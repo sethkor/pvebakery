@@ -37,16 +37,23 @@ fi
 # main's allowlist (tools/site-data-allow: what is meant to be published, a release key's public half), never the
 # branch's being pushed: a branch can't allow its own finding
 git show refs/heads/main:tools/site-data-allow >"$tmp/allow" 2>/dev/null || : >"$tmp/allow"
+# Attributes from the empty tree (git 2.40+) keep a real binary as "Binary files differ"; older git (Debian 12) gets
+# --text, whose raw bytes are why the log's NULs are stripped below
+attrs=--attr-source=$(git hash-object -t tree /dev/null)
+git "$attrs" version >/dev/null 2>&1 || attrs=
+gitlog() { if [ -n "$attrs" ]; then git "$attrs" log "$@"; else git log --text "$@"; fi; }
 rc=0
 while read -r _lref lsha rref _rsha; do
   [ "$lsha" = "$zero" ] && continue
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
-  # As scan_site_data.py's --history: attributes from the empty tree (a .gitattributes can't hide a patch, a real
-  # binary stays "Binary files differ", not raw bytes that would make the scan skip log.txt), --cc for a merge's own
-  # changes, and the user's git config (color, an external diff, textconv) can't change what's scanned.
-  git --attr-source="$(git hash-object -t tree /dev/null)" log -p --cc --no-color --no-ext-diff --no-textconv \
-      --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/commits/log.txt" ||
-    { rc=1; continue; }
+  # As scan_site_data.py's --history: a .gitattributes can't hide a patch, --cc for a merge's own changes, and the
+  # user's git config (color, an external diff, textconv) can't change what's scanned. NULs stripped: the scan
+  # would skip a log.txt holding one as binary.
+  if ! gitlog -p --cc --no-color --no-ext-diff --no-textconv \
+      --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
+    rc=1; continue
+  fi
+  tr -d '\000' <"$tmp/raw" >"$tmp/commits/log.txt"
   scan --denylist "$deny" --allow "$tmp/allow" "$top" >&2 || rc=1
   scan --denylist "$deny" --allow "$tmp/allow" "$tmp/commits" >&2 || rc=1
 done
