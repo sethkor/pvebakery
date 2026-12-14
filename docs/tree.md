@@ -227,12 +227,14 @@ A container's recipe (`kind: lxc`) takes `same-identity` only; `two-slots`, `war
 recipe.
 
 What a launch or refresh does, in order: the guest is made from the image (a container made by `pct create` then gets
-the image's own cron files back, before its first start); secrets and files go in (a container's before its first
-start, with its host key); the data volume is mounted; the launch hook (containers) runs; the launch
-command runs; the GitHub runner (VMs) is registered; then the health check must pass. A refresh that fails in the new
-guest's health check, data volume, launch command, launch hook or handover, or whose image file isn't the published
-one (its sha512 isn't its manifest's), is **held**: not tried again until the template (or its hook script) changes, a
-newer image arrives, or a refresh is asked for by name.
+the image's own cron files back, before its first start; a same-identity refresh's new root filesystem gets what
+`pct create` would have done: its machine-id deleted, and the image's snakeoil key, if it kept one, replaced by
+Proxmox's first-boot unit); secrets and files go in (a container's before its first start, with its host key); the
+data volume is mounted; the launch hook (containers) runs; the launch command runs; the GitHub runner (VMs) is
+registered; then the health check must pass. A refresh that fails in the new guest's health check, data volume, launch
+command, launch hook or handover, or whose image file isn't the published one (its sha512 isn't its manifest's), is
+**held**: not tried again until the template (or its hook script) changes, a newer image arrives, or a refresh is
+asked for by name.
 
 ### two-slots and same-identity
 

@@ -536,9 +536,10 @@ class Guest(instance.Instance):
 # container), then driven by `pct exec` on its node like the build's containers.
 SSH_KEYGEN = config.env("SSH_KEYGEN", "ssh-keygen")
 OTHER_HOST_KEYS = tuple(f"ssh_host_{t}_key{x}" for t in ("rsa", "ecdsa", "dsa") for x in ("", ".pub"))
-# Our ed25519 key the only one sshd offers: the image's machine-id is empty, so Debian
-# trixie's sshd-keygen.service (ConditionFirstBoot=yes, ssh-keygen -A) makes RSA and ECDSA keys at the first start of
-# every new root filesystem; with a HostKey line sshd loads only the keys named. In BASELINE_SKIP_LXC.
+# Our ed25519 key the only one sshd offers: a new root filesystem's first start is a first boot (pct create deletes
+# /etc/machine-id, and so does a refresh: first_boot()), so Debian trixie's sshd-keygen.service (ConditionFirstBoot=yes,
+# ssh-keygen -A) makes RSA and ECDSA keys then; with a HostKey line sshd loads only the keys named. In
+# BASELINE_SKIP_LXC.
 # A same-identity container's `launchHook`: launch-hooks/<name>.sh in the tree (config.TREE: --root, else the site
 # config's tree), run as root on the container's node.
 
@@ -550,6 +551,33 @@ def hooks_dir():
 
 HOOK_WAIT = 300   # seconds
 HOST_KEY_CONF = ("/etc/ssh/sshd_config.d", config.HOST_KEY_DROPIN, "HostKey /etc/ssh/ssh_host_ed25519_key\n")
+# What `pct create` does to a new container's root filesystem (pve-container's Setup/Base.pm post_create_hook) that a
+# same-identity refresh's extract (EXTRACT) doesn't, done by first_boot() before the new root filesystem's first start:
+# - its /etc/machine-id deleted (clear_machine_id), so that start is a first boot, as a created container's is. The
+#   image's is empty (the seal's), and systemd counts an empty one as no first boot (machine-id(5)), so without this a
+#   refreshed container's first start ran no ConditionFirstBoot=yes unit and applied no presets, unlike a created one.
+# - the image's snakeoil key deleted and a first-boot unit installed that makes the guest's own pair (Debian.pm,
+#   snakeoil_fixup; Ubuntu's setup is Debian's), when the image has the key: one that keeps ssl-cert without an
+#   enabled ssl-cert.service (integrity.STRIP_SNAKEOIL leaves the pair then), where Proxmox's unit is the only thing
+#   that makes a guest's pair. Without this, every container refreshed from that image kept the image's private key.
+#   The image normally holds Proxmox's unit and its link already (the build container's create made them): they're
+#   kept as they are, so a refreshed container's match a created one's; a missing one is written (SNAKEOIL_UNIT, the
+#   same directives as Proxmox's). Every parent pvebakery builds from boots systemd, so Proxmox's check for it isn't
+#   repeated. The key, the pair the unit makes and its hash link are in the baseline's skips (integrity.keeps_ssl_cert).
+SNAKEOIL_KEY = ("/etc/ssl/private", "ssl-cert-snakeoil.key")
+SNAKEOIL_UNIT_DIR, SNAKEOIL_UNIT = "/etc/systemd/system", "proxmox-regenerate-snakeoil.service"
+SNAKEOIL_WANTS = "/etc/systemd/system/first-boot-complete.target.wants"
+SNAKEOIL_UNIT_TEXT = """[Unit]
+Description=Make this container's own snakeoil certificate and key, once
+ConditionPathExists=/etc/ssl/certs/ssl-cert-snakeoil.pem
+ConditionFirstBoot=yes
+Wants=first-boot-complete.target
+Before=first-boot-complete.target
+
+[Service]
+Type=oneshot
+ExecStart=make-ssl-cert -f generate-default-snakeoil
+"""
 # A same-identity container's rollback: the old root filesystem a refresh parked as unused0, and its node, on a
 # line of its own under the <NOTE_PREFIX>-image one. Host side like the image line; a refresh frees only this volume.
 NOTE_ROLLBACK = re.compile(r"^" + re.escape(NOTE_PREFIX) + r"-rollback: (\S+) on (\S+)$", re.M)
@@ -573,7 +601,10 @@ EXTRACT_WAIT = 900
 # root's and nothing outside the tree that host root could reach is writable. <dir> is absolute in the container; each
 # of its components must be a real directory (made 0755 if missing), never a symlink, and the result must resolve
 # inside the tree (as the build's export refuses a /var/log out of it). The content comes on
-# stdin, into a new file (noclobber: never through a planted link) renamed over the old one. Exit 3: refused.
+# stdin, into a new file (noclobber: never through a planted link) renamed over the old one. `link <name> <target>`
+# makes a symlink the same way (renamed over <name>, never into a directory it names). `exists <name>`: exit 0 if
+# <name> is there (a file, or a link, not followed), 1 if it or a directory on the way isn't, and makes nothing.
+# Exit 3: refused.
 ROOTFS = r"""set -eu
 root=$1 dir=$2 op=$3
 shift 3
@@ -581,7 +612,10 @@ real=$(cd "$root" && pwd -P)
 p=$real
 for c in $(printf '%s' "$dir" | tr / ' '); do
   if [ -L "$p/$c" ]; then echo "$dir: a symlink in the container's tree; nothing written" >&2; exit 3; fi
-  [ -d "$p/$c" ] || mkdir -m 755 "$p/$c"
+  if [ ! -d "$p/$c" ]; then
+    if [ "$op" = exists ]; then exit 1; fi
+    mkdir -m 755 "$p/$c"
+  fi
   p=$p/$c
 done
 cd "$p"
@@ -589,6 +623,12 @@ if [ "$(pwd -P)" != "$real$dir" ]; then echo "$dir resolves outside the containe
 case $op in
   chmod) chmod "$1" . ;;
   rm) rm -f -- "$@" ;;
+  exists) if [ -e "$1" ] || [ -L "$1" ]; then exit 0; else exit 1; fi ;;
+  link)
+    if [ -d "$1" ] && [ ! -L "$1" ]; then echo "$dir/$1 is a directory; no link made" >&2; exit 3; fi
+    rm -f -- "$1@TEMP_SUFFIX@"
+    ln -s -- "$2" "$1@TEMP_SUFFIX@"
+    mv -fT -- "$1@TEMP_SUFFIX@" "$1" ;;
   write)
     if [ -L "$1" ] || [ -d "$1" ]; then echo "$dir/$1 is a symlink or a directory; not written" >&2; exit 3; fi
     rm -f -- "$1@TEMP_SUFFIX@"
@@ -694,18 +734,42 @@ class CtGuest(Guest):
             raise instance.BuildFailed(stage, "secrets", f"{os.path.basename(path)} not written "
                               f"({'timed out' if p is None else f'exit {p.returncode}'})")
 
-    def write_rootfs(self, root, op, d, *args, content="", what):
+    def write_rootfs(self, root, op, d, *args, content="", what, ok=(0,)):
         """ROOTFS on the stopped container's root filesystem <root> (its dataset on the node), as its mapped root.
-        Never the content in an argument or a message: only the script's own refusal (exit 3) is passed on."""
+        Never the content in an argument or a message: only the script's own refusal (exit 3) is passed on. Any exit
+        not in <ok> fails the refresh; returns the exit."""
         try:
             script = ROOTFS.replace("@TEMP_SUFFIX@", config.TEMP_SUFFIX)
             p = self.on_node(["lxc-usernsexec", *instance.ID_MAP, "--", "/bin/sh", "-c", script, "sh", root, d, op, *args],
                              input=content)
         except subprocess.TimeoutExpired:
             raise instance.BuildFailed("refresh", "root filesystem", f"{self.name}: {what}: timed out") from None
-        if p.returncode != 0:
+        if p.returncode not in ok:
             why = (p.stderr.strip().splitlines() or ["refused"])[-1] if p.returncode == 3 else f"exit {p.returncode}"
-            raise instance.BuildFailed("refresh", "root filesystem", f"{self.name}: {what} not written: {why}")
+            raise instance.BuildFailed("refresh", "root filesystem", f"{self.name}: {what} not "
+                                       f"{'checked' if op == 'exists' else 'written'}: {why}")
+        return p.returncode
+
+    def rootfs_has(self, root, d, name):
+        """Whether <d>/<name> is in the stopped root filesystem <root> (ROOTFS's exists: a link counts, unfollowed).
+        Fails the refresh, as write_rootfs, if the check itself can't run or is refused (a link on the way)."""
+        return self.write_rootfs(root, "exists", d, name, what=f"{d}/{name}", ok=(0, 1)) == 0
+
+    def first_boot(self, root):
+        """What `pct create` does to a new root filesystem and a refresh's extract doesn't (see SNAKEOIL_KEY): the
+        machine-id deleted, so its first start is a first boot, and the image's snakeoil key, if it has one, deleted,
+        with the first-boot unit that makes the guest's own pair written and enabled where the image lacks them."""
+        self.write_rootfs(root, "rm", "/etc", "machine-id", what="/etc/machine-id")
+        if not self.rootfs_has(root, *SNAKEOIL_KEY):
+            return
+        if not self.rootfs_has(root, SNAKEOIL_UNIT_DIR, SNAKEOIL_UNIT):
+            self.write_rootfs(root, "write", SNAKEOIL_UNIT_DIR, SNAKEOIL_UNIT, "644", content=SNAKEOIL_UNIT_TEXT,
+                              what=f"{SNAKEOIL_UNIT_DIR}/{SNAKEOIL_UNIT}")
+        if not self.rootfs_has(root, SNAKEOIL_WANTS, SNAKEOIL_UNIT):
+            self.write_rootfs(root, "link", SNAKEOIL_WANTS, SNAKEOIL_UNIT, f"{SNAKEOIL_UNIT_DIR}/{SNAKEOIL_UNIT}",
+                              what=f"{SNAKEOIL_WANTS}/{SNAKEOIL_UNIT}")
+        self.write_rootfs(root, "rm", *SNAKEOIL_KEY, what="the image's snakeoil key")
+        self.log.line(f"{self.name}: the image's snakeoil key deleted; {SNAKEOIL_UNIT} makes its own at its first boot")
 
     def host_key(self):
         """The template's hostKey in SECRETS_DIR (private key and .pub), made there on the first launch, so it outlives every container made from the template. Checked: the .pub is
@@ -738,10 +802,13 @@ class CtGuest(Guest):
         return root
 
     def push_identity(self, vol=None):
-        """Before the first start of a root filesystem (the container's, or <vol>, a refresh's new one): the host key
-        (and no other: Proxmox's create made rsa and ecdsa ones too) with the sshd drop-in that makes it the only one
-        offered, the secrets (GUEST_SECRETS 0700, each 0600) and the files (0644), as the container's mapped root."""
+        """Before the first start of a root filesystem (the container's, or <vol>, a refresh's new one, which first gets
+        what `pct create` would have done: first_boot()): the host key (and no other: Proxmox's create made rsa and
+        ecdsa ones too) with the sshd drop-in that makes it the only one offered, the secrets (GUEST_SECRETS 0700, each
+        0600) and the files (0644), as the container's mapped root."""
         root = self.path_of(vol or self.disk())
+        if vol:   # a refresh's: what the extract left out of `pct create` (a launch's create did it already)
+            self.first_boot(root)
         if self.lt.get("hostKey"):
             key, pub = self.host_key()
             self.write_rootfs(root, "rm", "/etc/ssh", *OTHER_HOST_KEYS, what="Proxmox's other host keys")

@@ -324,6 +324,14 @@ elif me == "ssh":
         os.makedirs(os.path.join(w[5], "etc", "ssh"))
         with open(os.path.join(w[5], *MARKER.split("/")), "w") as f:
             f.write(os.path.basename(w[4]))
+        open(os.path.join(w[5], "etc", "machine-id"), "w").close()   # the seal's empty one
+        for rel, body in st.get("image_files", {}).items():   # more of the image: a file's text, or ["link", target]
+            os.makedirs(os.path.dirname(os.path.join(w[5], rel)), exist_ok=True)
+            if isinstance(body, list):
+                os.symlink(body[1], os.path.join(w[5], rel))
+            else:
+                with open(os.path.join(w[5], rel), "w") as f:
+                    f.write(body)
         save()
         sys.exit(0)
     if w[0] == "/bin/bash" and w[1] == "-c" and len(w) == 5 and w[3].endswith(".sh"):   # a launchHook

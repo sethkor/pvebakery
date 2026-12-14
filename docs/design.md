@@ -173,10 +173,15 @@ covers every unit with default dependencies; a unit that sets `DefaultDependenci
 after a same-identity refresh: `ssl-cert.service` finished before `basic.target`, which waited for it, and nginx,
 postfix and sshd all started after it, with no failed unit. Without such a unit the pair stays and Proxmox's unit makes
 each guest's. Either way a created guest's pair and link differ from any image's. A same-identity refresh doesn't use
-`pct create` (it extracts the image into a new root filesystem), so Proxmox's unit never comes into it: with the pair
-removed, `ssl-cert.service` makes the refreshed guest's own at its boot, where before every refreshed guest booted with
-the image's pair. Known limit: an image that keeps the pair (no enabled `ssl-cert.service`) still gives a refreshed
-container the image's own pair, shared with every other guest refreshed from it, until something makes a new one. The
+`pct create` (it extracts the image into a new root filesystem), so it does create's part itself before the new root
+filesystem's first start (`guest.CtGuest.first_boot`, as pve-container's `post_create_hook` does): it deletes
+`/etc/machine-id`, so that start is a first boot (the image's is empty, and systemd counts an empty one as no first
+boot), and, where the image keeps the pair, deletes the image's key and writes and enables Proxmox's first-boot unit,
+`proxmox-regenerate-snakeoil.service` (`ConditionFirstBoot=yes`), unless the image already holds it, as it does when its
+build container's create installed it: kept as it is then, so the refreshed guest's files match a created one's. So a
+refreshed container makes its own pair at its first boot either way: `ssl-cert.service` where the image's pair was
+removed, Proxmox's unit where it was kept. Without this, a container refreshed from an image that kept the pair booted
+with the image's own private key, shared with every other guest refreshed from it. The
 snakeoil hash link's name is the certificate's subject hash, new in every guest, and a path pattern that matched it
 would hide every CA's hash link there too, so it's skipped by its target instead: a symlink directly in
 `/etc/ssl/certs`, named like a hash link (`????????.*`), whose target is exactly `ssl-cert-snakeoil.pem` or

@@ -578,7 +578,8 @@ def purge_ssl_cert():
 # link was left beside the guest's new one. So, right before the seal (after the components: nothing reboots in
 # between to make the pair again), the image loses the pair, its hash links and Proxmox's unit: no key for a guest's
 # create to find, so no Proxmox unit, and ssl-cert.service makes the guest's own pair alone at its first boot; and no
-# image holds a private key. Without such a unit, Proxmox's is the only one that makes a guest's pair: kept as it is.
+# image holds a private key. Without such a unit, Proxmox's is the only one that makes a guest's pair: kept as it is
+# (a same-identity refresh, which has no create, installs it itself: guest.CtGuest.first_boot).
 # Where the pair goes, a drop-in goes in (SSL_CERT_EARLY, as <unit_prefix>-early.conf: strip_snakeoil()), so the
 # guest's pair is there before any ordinary service starts: the package's unit has only the default dependencies
 # (after sysinit.target, before multi-user.target), so a service that reads the pair and doesn't wait for the
