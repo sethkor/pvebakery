@@ -420,12 +420,13 @@ PACKAGE_LIST = ("set -o pipefail\n"
 
 # Rebuild, not patch: nothing in an image updates itself, unless the recipe sets keepAutoUpdates: true (no_updates).
 # unattended-upgrades (if the parent has it) is purged; apt's timers are each disabled and masked, one at a time (one
-# `systemctl disable` naming a unit that isn't there disables none), with any wants link left removed by hand, and
-# their services masked. Masked, not only disabled: a launched guest's first boot (its machine-id is empty) applies
-# systemd's presets, which re-enabled the disabled timers on both Proxmox's Ubuntu 24.04 template (24.04-2, seen
-# 2026-12-11) and its Debian 13 template (13.6-1, seen 2026-12-14); a masked unit is never preset. apt-listchanges'
-# timer runs its service hourly until it has made its database, which then disables the timer: a change to /etc on
-# every guest an hour after it starts. Debian's archive keys stay, so a build's own apt full-upgrade still works.
+# `systemctl disable` naming a unit that isn't there disables none), with any wants link left removed by hand, and their
+# services masked. Masked, not only disabled: a launched guest's first boot (pct create, or a refresh, deletes its
+# machine-id) applies systemd's presets, which re-enabled the disabled timers on both Proxmox's Ubuntu 24.04 template
+# (24.04-2, seen 2026-12-11) and its Debian 13 template (13.6-1, seen 2026-12-14); a masked unit is never preset.
+# apt-listchanges' timer runs its service hourly until it has made its database, which then disables the timer: a change
+# to /etc on every guest an hour after it starts. Debian's archive keys stay, so a build's own apt full-upgrade still
+# works.
 NO_UPDATES = """set -eu
 export DEBIAN_FRONTEND=noninteractive
 if dpkg-query -W -f '${Status}' unattended-upgrades 2>/dev/null | grep -q installed; then
@@ -578,7 +579,8 @@ def purge_ssl_cert():
 # link was left beside the guest's new one. So, right before the seal (after the components: nothing reboots in
 # between to make the pair again), the image loses the pair, its hash links and Proxmox's unit: no key for a guest's
 # create to find, so no Proxmox unit, and ssl-cert.service makes the guest's own pair alone at its first boot; and no
-# image holds a private key. Without such a unit, Proxmox's is the only one that makes a guest's pair: kept as it is.
+# image holds a private key. Without such a unit, Proxmox's is the only one that makes a guest's pair: kept as it is
+# (a same-identity refresh, which has no create, installs it itself: guest.CtGuest.first_boot).
 # Where the pair goes, a drop-in goes in (SSL_CERT_EARLY, as <unit_prefix>-early.conf: strip_snakeoil()), so the
 # guest's pair is there before any ordinary service starts: the package's unit has only the default dependencies
 # (after sysinit.target, before multi-user.target), so a service that reads the pair and doesn't wait for the

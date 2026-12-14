@@ -432,7 +432,8 @@ done
 echo "no default route" >&2
 exit 1
 """
-# The container's seal (no cloud-init): an empty machine-id makes systemd write a new one at first boot; the host keys
+# The container's seal (no cloud-init): the machine-id emptied, so systemd writes a new one at boot (an empty one is no
+# first boot: pct create, or a refresh, deletes the file, which makes a guest's first start a first boot); the host keys
 # come from `pct create` or the launch template. The shutdown that follows writes nothing under /var/log (the node
 # never deletes inside the container's tree): from here the journal lives in /run only (a runtime drop-in, gone with
 # the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go.

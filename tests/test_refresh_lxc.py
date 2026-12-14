@@ -430,6 +430,76 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertLess(next(i for i, x in enumerate(lines) if "--export-journal local-zfs:subvol-9011-disk-0" in x),
                         next(i for i, x in enumerate(lines) if "pvesm free local-zfs:subvol-9011-disk-0" in x))
 
+    UNIT = "etc/systemd/system/proxmox-regenerate-snakeoil.service"
+    WANTS = "etc/systemd/system/first-boot-complete.target.wants/proxmox-regenerate-snakeoil.service"
+    SNAKEOIL = {"etc/ssl/private/ssl-cert-snakeoil.key": "IMAGE KEY\n", "etc/ssl/certs/ssl-cert-snakeoil.pem": "CERT\n"}
+
+    def refreshed(self, *rel):
+        return os.path.join(self.d, "disk-subvol-9011-disk-2", *rel)
+
+    def test_a_refresh_does_what_pct_create_does_with_the_images_snakeoil_key(self):
+        """An image that keeps ssl-cert without an enabled ssl-cert.service holds its snakeoil pair: the refresh deletes
+        the key and installs and enables the first-boot unit that makes the guest's own pair, as `pct create` does, and
+        deletes the machine-id so the first start is a first boot (the unit's ConditionFirstBoot)."""
+        self.node(image_files=self.SNAKEOIL)
+        self.run_it()
+        rc, out = self.run_it()   # build 2: the swap
+        self.assertEqual(rc, 0, out)
+        self.assert_swapped(2, 0, "img-hello-ct-1.0.0-2")
+        self.assertFalse(os.path.lexists(self.refreshed("etc", "ssl", "private", "ssl-cert-snakeoil.key")),
+                         "the image's key: gone before the first start")
+        self.assertTrue(os.path.isfile(self.refreshed("etc", "ssl", "certs", "ssl-cert-snakeoil.pem")),
+                        "the certificate stays: the unit runs only where it's there")
+        self.assertFalse(os.path.lexists(self.refreshed("etc", "machine-id")), "the first start is a first boot")
+        with open(self.refreshed(self.UNIT), encoding="utf-8") as f:
+            unit = f.read()
+        for line in ("ConditionFirstBoot=yes", "ConditionPathExists=/etc/ssl/certs/ssl-cert-snakeoil.pem",
+                     "Before=first-boot-complete.target", "ExecStart=make-ssl-cert -f generate-default-snakeoil"):
+            self.assertIn(line + "\n", unit)
+        self.assertEqual(oct(os.stat(self.refreshed(self.UNIT)).st_mode & 0o777), "0o644")
+        self.assertEqual(os.readlink(self.refreshed(self.WANTS)), "/" + self.UNIT, "enabled as Proxmox enables it")
+        self.assertFalse(os.path.lexists(self.refreshed(self.WANTS + ".pvebakery-new")), "no temporary link left")
+        self.assertIn("hello-ct-9011: the image's snakeoil key deleted; proxmox-regenerate-snakeoil.service makes its "
+                      "own at its first boot", out)
+
+    def test_an_images_own_regenerate_unit_is_kept_as_it_is(self):
+        """The image already holds Proxmox's unit and its link (its build container's create made them): kept
+        byte for byte, so the refreshed container's match a created one's and its baseline; only the key goes."""
+        self.node(image_files=dict(self.SNAKEOIL, **{self.UNIT: "PROXMOX'S UNIT\n",
+                                                     self.WANTS: ["link", "/" + self.UNIT]}))
+        self.run_it()
+        self.assertEqual(self.run_it()[0], 0)
+        with open(self.refreshed(self.UNIT), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "PROXMOX'S UNIT\n")
+        self.assertEqual(os.readlink(self.refreshed(self.WANTS)), "/" + self.UNIT)
+        self.assertFalse(os.path.lexists(self.refreshed("etc", "ssl", "private", "ssl-cert-snakeoil.key")))
+
+    def test_an_image_without_a_snakeoil_key_gets_no_unit(self):
+        """ssl-cert purged (the default), or its pair already stripped: nothing of the unit's, nothing made under
+        /etc/ssl or /etc/systemd; the machine-id still goes, as it does in `pct create`."""
+        self.run_it()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.lexists(self.refreshed("etc", "ssl")))
+        self.assertFalse(os.path.lexists(self.refreshed("etc", "systemd")))
+        self.assertFalse(os.path.lexists(self.refreshed("etc", "machine-id")))
+        self.assertNotIn("snakeoil", out)
+
+    def test_a_symlinked_key_directory_is_refused_and_the_old_root_filesystem_runs_on(self):
+        """A link on the way to the key (a tampered image): refused before anything is written through it, and the
+        refresh fails while the old root filesystem still runs."""
+        outside = os.path.join(self.d, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "ssl-cert-snakeoil.key"), "w", encoding="utf-8") as f:
+            f.write("NOT THE GUEST'S\n")
+        self.node(image_files={"etc/ssl/private": ["link", outside]})
+        self.run_it()
+        self.run_it()
+        self.assertEqual(os.listdir(outside), ["ssl-cert-snakeoil.key"], "nothing deleted or written through the link")
+        self.assertEqual(self.ct()["cfg"]["rootfs"], "local-zfs:subvol-9011-disk-0,size=4G", "not swapped")
+        self.assertEqual(self.ct()["status"], "running")
+        self.assertIn("/etc/ssl/private: a symlink in the container's tree", self.posts[-1][1])
+
     def test_a_failed_journal_export_is_posted_once_and_the_refresh_goes_on(self):
         self.run_it()
         self.run_it()
