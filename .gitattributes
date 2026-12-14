@@ -1,8 +1,4 @@
-# What the release tarball (git archive, release.yml) leaves out: CI and tests aren't needed to install.
-/.github export-ignore
-/.gitattributes export-ignore
-/.gitignore export-ignore
-/tests export-ignore
-/requirements-dev.txt export-ignore
+# No export-ignore here: GitHub's own tarball of the repository honours it too, and OpenSSF Scorecard reads the
+# repository through that tarball, so it would see no workflows or dependabot.yml. The release tarball leaves CI and
+# tests out with pathspecs instead (release.yml, the build step).
 *.sh text eol=lf
-/ruff.toml export-ignore

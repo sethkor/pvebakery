@@ -33,7 +33,8 @@ When they do open:
   `example.com`/`example.net`, and generic node names (`node1`, `node2`), as `examples/README.md` lists.
 - **CI must pass:** shellcheck, Python compile and lint (Python 3.11 and 3.13), the tests (`tests/run.sh`) in Debian
   12 and 13 containers, AWS's own validator on every component (`awstoe`), the site-data scan, and zizmor on the
-  workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`).
+  workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also
+  analyses the Python; its findings go to the Security tab, and it isn't a required check.
 
 ## Before you push (maintainers)
 

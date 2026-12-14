@@ -1,6 +1,7 @@
 """Every GitHub Actions workflow parses as YAML, with triggers and jobs. GitHub can't run a workflow it can't parse,
 and says so only as a failed run with no jobs on every push ("a workflow file issue"), whatever the file's triggers:
-release.yml did that from a step name with a colon in it, unnoticed until a release would have failed."""
+release.yml did that from a step name with a colon in it, unnoticed until a release would have failed. And
+.gitattributes marks nothing export-ignore, which would hide the workflows from OpenSSF Scorecard."""
 import glob
 import os
 import unittest
@@ -31,6 +32,23 @@ class Workflows(unittest.TestCase):
                         self.assertIsInstance(step, dict, f"{job} step {i}")
                         if "name" in step:
                             self.assertIsInstance(step["name"], str, f"{job} step {i}'s name")
+
+    def test_nothing_is_export_ignore(self):
+        # GitHub's tarball of the repository honours export-ignore, and OpenSSF Scorecard reads the repository
+        # through it: an ignored .github hides every workflow from it. release.yml leaves files out itself
+        with open(os.path.join(os.path.dirname(HERE), ".gitattributes"), encoding="utf-8") as fh:
+            rules = [line for line in fh if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual([line for line in rules if "export-ignore" in line], [])
+
+    def test_the_release_tarball_leaves_ci_tests_and_dev_files_out(self):
+        # With nothing export-ignore, release.yml's git archive pathspecs are all that keep these out of the tarball
+        with open(os.path.join(os.path.dirname(HERE), ".github", "workflows", "release.yml"), encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        archive = [s["run"] for s in doc["jobs"]["build"]["steps"] if "git archive" in s.get("run", "")]
+        self.assertEqual(len(archive), 1, "one build step runs git archive")
+        for path in (".github", "tests", ".gitattributes", ".gitignore", "requirements-dev.txt", "ruff.toml"):
+            with self.subTest(path):
+                self.assertIn(f"':(exclude){path}'", archive[0])
 
 
 if __name__ == "__main__":
