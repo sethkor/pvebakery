@@ -61,7 +61,7 @@ class SourcesConfig(ConfigBase):
                 (c.replace('"{ref}"', "--ref"), "{ref} as a whole argument at least once", 5),
                 (c.replace('"{ref}"', '"op://{ref}"'), "never inside another word", 5),
                 (c.replace('pvebakery-op, "{ref}"', 'pvebakery-op, "{ref}", "x{ref}"'), "never inside another", 5),
-                (c.replace("/usr/local/sbin/pvebakery-op", "/usr/{guest}/op"), "no field in the command's first", 5),
+                (c.replace("/usr/local/sbin/pvebakery-op", '"/usr/{guest}/op"'), "no field in the command's first", 5),
                 (c.replace('"{ref}"', '"{ref}", "{vault}"'), "unknown field(s) vault", 5),
                 (c.replace("/usr/local/sbin/", ""), "the command's first word must be an absolute path", 5),
                 (c + "      timeout: 0\n", "secrets.sources.op.timeout: a whole number of seconds (1-120)", 6),
@@ -97,7 +97,7 @@ class SourcesConfig(ConfigBase):
                            "secrets.sources.op: " + d)
         self.fails(self.CMD + f"      env: {{OP_TOKEN_FILE: {d}/op-token}}\n", "is in secrets.dir")
         self.fails(f"secrets:\n  sources:\n    t:\n      type: file\n      path: {d}/test.yaml\n", "is in secrets.dir")
-        self.fails(f"secrets:\n  dir: /srv/sec\n  sources:\n    t:\n      type: file\n      path: /srv/sec\n",
+        self.fails("secrets:\n  dir: /srv/sec\n  sources:\n    t:\n      type: file\n      path: /srv/sec\n",
                    "/srv/sec is in secrets.dir")
         pk.load_config(self.write(self.CMD.replace('"{ref}"', f'--x, {d}-other/token, "{{ref}}"')))   # beside it: fine
 
@@ -294,9 +294,10 @@ class Runner(unittest.TestCase):
         self.source("printf x")
         boom = mock.patch.object(pk.module("secretsrc"), "_command_value",
                                  side_effect=ValueError(f"bad value {VALUE}"))
-        with boom, self.assertRaises(pk.BuildFailed) as cm:
+        with boom, self.assertRaises(pk.SecretUnavailable) as cm:
             self.read({"source": "op", "ref": "r", "as": "a"})
-        self.assertEqual(cm.exception.detail, "app: secret a: not read (ValueError); nothing changed")
+        self.assertEqual(cm.exception.detail, "app: secret a: source op, ref r: not read (ValueError); nothing changed")
+        self.assertFalse(cm.exception.temporary)
         self.assertNotIn(VALUE, str(cm.exception))
         self.assertFalse(any(VALUE in x for x in self.log.lines))
 
@@ -423,7 +424,7 @@ class SourcesRefresh(bakery.RefreshBase):
         self.command("exit 75")
         rc, out = self.run_it()
         warned = [t for a, t in self.posts if a and "secret source op" in t]
-        self.assertEqual(warned, [":warning: secret source op unavailable and never reached: hello not refreshed; "
+        self.assertEqual(warned, [":warning: secret source op unavailable: hello not refreshed; "
                                   "retried each run"])
         self.assertFalse([t for a, t in self.posts if "guest hello not refreshed" in t], "one per source, not guest")
         self.assertEqual([(x["refs"], x["failed"], x["temporary"]) for x in self.metrics()], [(1, 1, 1)])

@@ -18,7 +18,8 @@ too, for a command whose argv has {guest}), and a source that fails temporarily 
 in that run: its other refs fail at once, so 40 refs behind a host that's down take one timeout, not 40. At the end
 (report_sources) each source used gets a journal line and a metrics.jsonl line, and a temporary failure a ⚠️ once a
 day per source naming the guests it blocked (and, after warn.source_down_days, since when it's been down). Anything
-unexpected while a source is read is a permanent failure naming its type. A permanent failure is the guest's ⚠️ once a day (launch.refresh_one).
+unexpected while a source is read is a permanent failure naming its type. A permanent failure is the guest's ⚠️ once
+a day (launch.refresh_one).
 
 A name used from another of pvebakery's modules is read as that module's attribute (guest.SECRETS_DIR,
 config.SECRET_SOURCES) at each call, which is where tests patch it.

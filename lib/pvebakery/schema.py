@@ -965,7 +965,7 @@ def file_source_warnings(t):
         for s in lt.get("secrets") or []:
             src = secret_source(s)
             if src and src[0] == "source" and (config.SECRET_SOURCES.get(src[1]) or {}).get("type") == "file":
-                used.setdefault(src[1], []).append(name)
+                used.setdefault(src[1], {})[name] = None   # each template once, in order
     return [f"secrets.sources.{src}: a file source, for testing only, used by {', '.join(names)}"
             for src, names in sorted(used.items())]
 
