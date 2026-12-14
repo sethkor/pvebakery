@@ -14,7 +14,7 @@ so the node's guests come first.
 import os
 import sys
 
-from pvebakery import config, instance, jobs, pipeline
+from pvebakery import config, jobs, pipeline
 
 # Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes, after which
 # its run record is stale anyway) plus the run lock's wait, so systemd stops only a run that hung or ran past what the
