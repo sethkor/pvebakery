@@ -103,7 +103,7 @@ jobs:
       run:
         shell: bash -e {0}   # no pipefail: grep -q may close a pipe early
     steps:
-      # git first: without it checkout downloads GitHub's archive instead of cloning, with no .git for the tests
+      # git first: without it checkout downloads GitHub's archive instead of cloning, and the tests run git themselves
       - name: Packages
         run: |
           apt-get update -q

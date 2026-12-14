@@ -1,6 +1,7 @@
 """Every GitHub Actions workflow parses as YAML, with triggers and jobs. GitHub can't run a workflow it can't parse,
 and says so only as a failed run with no jobs on every push ("a workflow file issue"), whatever the file's triggers:
-release.yml did that from a step name with a colon in it, unnoticed until a release would have failed."""
+release.yml did that from a step name with a colon in it, unnoticed until a release would have failed. And
+.gitattributes marks nothing export-ignore, which would hide the workflows from OpenSSF Scorecard."""
 import glob
 import os
 import unittest

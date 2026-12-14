@@ -87,6 +87,7 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
+          set -o pipefail   # the default shell has none: a failed git archive would still leave gzip's empty tarball
           mkdir dist
           # Installing needs none of CI, the tests or the dev tooling. Left out here, not by export-ignore in
           # .gitattributes, which would hide them from OpenSSF Scorecard too (it reads GitHub's tarball)
