@@ -371,7 +371,7 @@ class Instance:
         tmp = path + config.TEMP_SUFFIX
         write = (f"umask 022 && mkdir -p {os.path.dirname(path)} && cat > {tmp} && "
                  f"chmod 644 {tmp} && mv -f {tmp} {path}" if public else
-                 f"umask 077 && mkdir -p {os.path.dirname(path)} && cat > {path}")
+                 secret_write(path))
         qm = (f"{pve.QM if self.node == local else 'qm'} guest exec {self.vmid} --pass-stdin 1 --timeout 60 -- "
               f"/bin/sh -c '{write}'")
         argv = shlex.split(qm) if self.node == local else pve.node_ssh(self.node, f"root@{self.node}", qm)
@@ -507,6 +507,18 @@ def restore_cron(node, archive, root, who, stage, log):
              f"{who}: no cron files in the image to write back")
 
 
+def secret_write(path, q=""):
+    """The guest's /bin/sh command that writes its stdin to the secret <path>, 0600: its directory (guest.secrets_dir,
+    or the test instance's test_secrets_dir) 0700 if it's new, and every missing directory above it (guest.config_dir,
+    or test_secrets_dir's parent) 0755. Under umask 077 alone, `mkdir -p` made every missing directory 0700,
+    guest.config_dir too, so a template's `files` (0644) under it could be read by root only. A directory that's
+    already there keeps its mode. <q> quotes each path: "'" where the command isn't already inside single quotes.
+    Paths are GUEST_PATH (checked)."""
+    d = os.path.dirname(path)
+    return (f"umask 022 && mkdir -p {q}{os.path.dirname(d)}{q} && umask 077 && mkdir -p {q}{d}{q} && "
+            f"cat > {q}{path}{q}")
+
+
 def ct_exec_args(vmid):
     """`pct exec`'s arguments for Container.exec and CtGuest.exec: a script on stdin into a file, run from there with
     stdin from /dev/null, in pct exec's empty environment with PATH and HOME set."""
@@ -572,7 +584,7 @@ class Container(Instance):
     def write_file(self, path, content, stage="refresh", public=False):
         """A test secret into the running container, on stdin (never an argument), written 0600 by the container.
         Paths are GUEST_PATH (checked), safe inside the single quotes."""
-        write = f"umask 077 && mkdir -p '{os.path.dirname(path)}' && cat > '{path}'"
+        write = secret_write(path, "'")
         try:
             self.run([pve.PCT, "exec", str(self.vmid), "--", "/bin/sh", "-c", write], timeout=120, input=content)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:

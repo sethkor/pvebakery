@@ -37,7 +37,7 @@ an empty tree (`check` says `ok: 0 components, …`), so check the count after c
 | `base` | null | Where the dataset is mounted; null: `/` + `dataset`, ZFS's default. pvebakery doesn't set the mountpoint: `storage` fails unless the dataset and its children are mounted there |
 | `quota` | `50G` | ZFS quota on `dataset` (store, lib and log together): a whole number with an optional `K`, `M`, `G` or `T` |
 | `pve_id` | `pvebakery` | The Proxmox VE `dir` storage pvebakery adds, cluster-wide, on `<base>/store`: images (`import`), container templates (`vztmpl`) and cloud-init snippets. Every image goes to `<pve_id>:import` (VMs) or `<pve_id>:vztmpl` (containers) |
-| `disk` | `local-zfs` | A `zfspool` storage for build instances' and guests' disks: export reads the zvol or subvolume directly, and replication needs ZFS |
+| `disk` | `local-zfs` | A `zfspool` storage for build instances' and guests' disks: export reads an instance's zvol or subvolume directly, and guests' volumes are ZFS ones. A guest with `replicate: true` is replicated to every other online node, so with any such guest this storage must exist on every node |
 
 ## `state`
 
@@ -130,7 +130,7 @@ change what names them with them: a component's parameter or a launch template's
 
 | Key | Default | Meaning |
 |---|---|---|
-| `config_dir` | `/etc/pvebakery` | Where a guest's config files go by convention (a launch template's `files` may name any path), and its `secrets` subdirectory, where pvebakery writes a guest's secrets (the directory 0700, each file 0600, root's; a template's `files` may not write under it). The integrity baseline skips `<config_dir>/*` and `<config_dir>/secrets/*`, one level each, and the `<config_dir>` entry itself: a launch makes it and writes there |
+| `config_dir` | `/etc/pvebakery` | Where a guest's config files go by convention (a launch template's `files` may name any path), and its `secrets` subdirectory, where pvebakery writes a guest's secrets (the directory 0700, each file 0600, root's; a template's `files` may not write under it). A launch that makes `config_dir` makes it 0755, so a template's `files` there (0644) can be read by a service that isn't root. The integrity baseline skips `<config_dir>/*` and `<config_dir>/secrets/*`, one level each, and the `<config_dir>` entry itself: a launch makes it and writes there |
 | `test_secrets_dir` | `/run/pvebakery/secrets` | Where a test instance gets its pipeline's `testSecrets`. Must be under `/run/` |
 
 ## `timezone`

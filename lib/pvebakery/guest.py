@@ -727,7 +727,7 @@ class CtGuest(Guest):
         d = os.path.dirname(path)
         tmp = path + config.TEMP_SUFFIX
         write = (f"umask 022 && mkdir -p '{d}' && cat > '{tmp}' && chmod 644 '{tmp}' && "
-                 f"mv -f '{tmp}' '{path}'" if public else f"umask 077 && mkdir -p '{d}' && cat > '{path}'")
+                 f"mv -f '{tmp}' '{path}'" if public else instance.secret_write(path, "'"))
         try:
             p = self.on_node(["pct", "exec", str(self.vmid), "--", "/bin/sh", "-c", write], input=content)
         except subprocess.TimeoutExpired:

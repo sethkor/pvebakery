@@ -199,8 +199,9 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   ignored after 4 hours; `cache` takes no lock. The runner rule is what keeps jobs to one node.
 - **Hooks get guest-written data as root.** `hooks.export_journal` runs as root on the node against a volume the guest
   wrote: treat that input as hostile in the hook.
-- **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077; an existing file or
-  directory in the image keeps its mode, so an image that ships `<config_dir>/secrets` with loose modes loosens them.
+- **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077 (a new `config_dir`
+  above it 0755, a new `secrets` 0700); an existing file or directory in the image keeps its mode, so an image that
+  ships `<config_dir>/secrets` with loose modes loosens them.
 - **A data volume, by design, survives refresh**, and so does anything planted on it.
 - **The baseline's skips.** It skips `guest.config_dir/*` and `<config_dir>/secrets/*` (a launch writes there), the
   `config_dir` entry itself (a launch makes it and sets its mode), and
