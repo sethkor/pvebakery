@@ -238,6 +238,9 @@ pvebakery is pre-1.0: a release can refuse a site config or a tree that the prev
 in `check` (which the commands that build or refresh run first), naming what to change, so nothing builds until you
 change it. Each release's entry below says what to change; read it before you deploy that release.
 
+- **v0.1.1**: bug fixes, nothing to change. A same-identity container refresh now gives the guest a fresh
+  machine-id and snakeoil key pair, as `pct create` does, instead of the image's; a VM's first secret no longer
+  leaves `guest.config_dir` readable only by root. Refresh guests to pick both up.
 - **v0.1.0**: the first release. Nothing to upgrade from.
 
 ## Not configurable (yet)
