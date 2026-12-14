@@ -15,7 +15,7 @@ import sys
 import time
 import types
 
-from pvebakery import common, config, guest, launch, parentdefs, pve, recycle, times, upstream
+from pvebakery import common, config, guest, launch, parentdefs, pve, recycle, schedule, times, upstream
 
 
 # ---- distribution, lifecycle and the CVE scan ----------------------------------------------------------------
@@ -263,7 +263,6 @@ def held_warning(held_on, keep, log, now=None):
     """While the guests' images can't all be read the prune is held everywhere and storage grows by each build: a
     ⚠️ at most once a day (schedule.daily_warn), on top of each node's log line. Not an age limit: an image a guest
     on an offline node runs is the one it would be remade from, so it stays however long the node is gone."""
-    from pvebakery import schedule   # schedule imports this module
     total = sum(held_on.values())
     schedule.daily_warn("lifecycle", "lifecycle:held", now or times.utc_now(),
                         f":warning: lifecycle: {total} image(s) beyond the newest {keep} kept on "
