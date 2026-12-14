@@ -274,8 +274,8 @@ two-slots template may have.
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
 | `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
-| `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once. `check` does not look for the files |
-| `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}` |
+| `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files |
+| `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
 | `files[].content` | one of | The file's text |
 | `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>` |
@@ -393,7 +393,12 @@ guest uses.
 (an API token, a node key) and no image may. It runs as root on the container's node, as `bash` with the VMID as `$1`,
 after every first start of a root filesystem (a launch, a refresh, a put-back) and before the launch command and the
 health check. Its output is logged, so it must print no secret. It has 300 s; a non-zero exit fails the launch or
-refresh. A change to the script ends a hold. `check` only checks that a named hook's file exists. See
+refresh. A change to the script ends a hold. `check` only checks that a named hook's file exists. What a hook, or a
+`launchCommand`, writes `check` can't know in advance: under `guest.config_dir`, the baseline skips only
+`<config_dir>/*`, `<config_dir>/secrets/*` and the recipe's `baselineSkip`, and never anything named like a directory
+of code: what it writes there named like code is reported by every audit, and code anywhere a skip matches goes
+unaudited. A hook pushes data; code belongs in the image
+([baselineSkip](#recipes)). See
 [tests/fixtures/tree/launch-hooks/hello-hook.sh](../tests/fixtures/tree/launch-hooks/hello-hook.sh).
 
 ## Cross-references `check` enforces

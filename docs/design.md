@@ -239,12 +239,14 @@ match `/`, so a wildcard directory stands for exactly one level and a pattern na
 whole tree; no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
 `lib64`, `libexec` and the like). `pvebakery check` refuses anything else. `*` and `?` match a leading `.` too. And
 whatever a wildcard matched, no skip ever matches a path any part of which is named like code, a directory or the
-entry itself (`integrity.match_skip`), so the baseline can't hide code: code a launch hook would write belongs in the
-image, and the hook pushes data only. The baseline and the image's manifest record the skips it was taken with, so an
-audit skips exactly those, and a changed list takes effect from the next build. That code rule is why a baseline's
-first line says `v3`, and the manifest's `baseline.format` 3: an audit must apply it to a v3 baseline (a v2 one, from
-before wildcard directories, has no pattern it could reach) and refuse a version it doesn't know, rather than skip by
-older rules.
+entry itself (`integrity.match_skip`). That's names only: a skip can't tell code from data otherwise, and whatever it
+matches goes unaudited, so code a launch hook would write belongs in the image, and the hook pushes data only. For
+the same reason `check` refuses a launch template's secret, or a `files` path below `config_dir`, named like code:
+the built-in skips wouldn't cover it, and every audit would report it. The baseline and the image's manifest record
+the skips it was taken with, so an audit skips exactly those, and a changed list takes effect from the next build.
+That code rule is why a baseline's first line says `v3`, and the manifest's `baseline.format` 3: an audit applies
+each baseline's own version's rules: a v3 baseline's with the code rule, a v2 one's without it (its `<config_dir>/*`
+did skip an entry named `lib`), and it refuses a version it doesn't know rather than skip by other rules.
 
 **Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips)
 go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's

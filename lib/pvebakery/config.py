@@ -69,11 +69,12 @@ USER_WRITABLE = ("/run/lock", "/run/screen", "/run/shm", "/run/user")
 # build fails if a package in the image owns it or anything under it (integrity.check_config_dir_unowned). The baseline
 # already skips config_dir itself, config_dir/* and its secrets/*; a pattern reaches the levels below. Below config_dir
 # a directory's name may hold match_skip's `*` and `?` too (a launch hook's tree: `<config_dir>/app/*/*`), which never
-# match `/`: each wildcard directory stands for exactly one level, so a pattern still names files at known depths,
-# never a whole tree. config_dir itself is matched literally. No part below config_dir may be named like a directory of
-# code (CODE_DIR), and match_skip never skips a path any of whose directories is (whatever a wildcard matched), so the
-# baseline can't hide code: code a launch hook writes belongs in the image (rebuild, don't patch). No directory starts
-# with `.` (so never `.` or `..`). No whitespace: a baseline records its skips separated by spaces.
+# match `/`: each wildcard directory stands for exactly one level, so a pattern still names files at known depths, never
+# a whole tree. config_dir itself is matched literally. No part below config_dir may be named like a directory of code
+# (CODE_DIR), and match_skip never skips a path any part of which is (whatever a wildcard matched). That's names only: a
+# skip can't tell code from data otherwise, and whatever it matches goes unaudited, so code a launch hook writes belongs
+# in the image (rebuild, don't patch). No directory starts with `.` (so never `.` or `..`). No whitespace: a baseline
+# records its skips separated by spaces.
 SKIP_PATTERN = re.compile(r"(?:/[A-Za-z0-9_*?][A-Za-z0-9_.*?-]*)+/[A-Za-z0-9_.*?-]+")
 CODE_DIR = re.compile(r"s?bin|lib(?:32|64|x32|exec)?", re.I)
 

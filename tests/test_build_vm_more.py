@@ -853,6 +853,10 @@ class BuildMore(Helpers, bakery.BuildBase):
             self.assertFalse(m(f"/etc/x/app/{code}/mod.py", [f"/etc/x/app/{code}/*"]), "not even named literally")
             self.assertFalse(m(f"/etc/x/app/{code}", ["/etc/x/app/*"]), "nor its own entry: it could be a symlink")
         self.assertTrue(m("/etc/x/app/bins", ["/etc/x/app/*"]), "only whole names count")
+        c, builtin = pk.GUEST_CONFIG_DIR, pk.BASELINE_SKIP
+        self.assertTrue(m(f"{c}/role", builtin) and m(f"{c}/secrets/token", builtin))
+        for entry in (f"{c}/lib", f"{c}/secrets/lib", f"{c}/Bin", f"{c}/secrets/libexec"):
+            self.assertFalse(m(entry, builtin), f"the built-in skips don't reach {entry} either (check refuses it)")
 
     def test_a_metadata_record_that_doesnt_parse_fails_the_build(self):
         self.node(baseline_meta="f 7x5 0 0\0/usr/bin/bash\0\0")

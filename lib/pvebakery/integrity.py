@@ -334,9 +334,10 @@ def match_skip(path, patterns):
     """<path> matches one of <patterns>: fnmatch's `*` and `?`, except that neither matches `/` (a wildcard in a
     directory's name stands for exactly one level; both match a leading `.`), and never a path any part of which is
     named like a directory of code (config.CODE_DIR, any case: `/x/*/*` skips `/x/app/a.py` but neither `/x/lib/a.py`
-    nor the entry `/x/app/lib`, which could be a symlink to code elsewhere), whatever the pattern, so no skip can hide
-    code. An audit of running guests must match a v3 baseline's skips exactly the same way (a v2 one's had no code
-    rule, which no pattern then could reach)."""
+    nor the entry `/x/app/lib`, which could be a symlink to code elsewhere), whatever the pattern: no skip matches a
+    path under a directory named like code (names only: it can't tell code from data otherwise). An audit of running
+    guests matches a baseline's skips by its own version's rules: a v3 one's exactly this way, a v2 one's without the
+    code rule."""
     for p in patterns:
         rx = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in p)
         if re.fullmatch(rx, path, re.S):

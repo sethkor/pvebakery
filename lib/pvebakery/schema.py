@@ -533,6 +533,11 @@ def check_all(root):
                  f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}), "
                  "never values")
         want(len({secret_source(s)[1] for s in sec}) == len(sec), w, "secrets: each name in the guest once")
+        for s in sec:   # the baseline skips <config_dir>/secrets/*, but never an entry named like code (match_skip)
+            name = secret_source(s)[1]
+            want(not config.CODE_DIR.fullmatch(name), w,
+                 f"secrets: {name} is named like a directory of code (bin, sbin, lib, lib32, lib64, libx32, libexec), "
+                 f"which the integrity baseline never skips: every audit would report it")
         check_files(doc.get("files"), w)
         rb = doc.get("readBack") or []
         want(isinstance(rb, list), w, "readBack: a list")
@@ -774,6 +779,12 @@ def check_files(files, w):
         keys(f, f"{w}: file", ("path",), ("content", "knownHost", "from"))
         want(GUEST_PATH.fullmatch(str(f["path"])) and not str(f["path"]).startswith(guest.GUEST_SECRETS + "/"), w,
              f"files: an absolute path (not under {guest.GUEST_SECRETS}: that's what secrets are for)")
+        below = str(f["path"])[len(config.GUEST_CONFIG_DIR):]
+        code = [x for x in below.split("/") if config.CODE_DIR.fullmatch(x)] \
+            if str(f["path"]).startswith(config.GUEST_CONFIG_DIR + "/") else []
+        want(not code, w, f"files: {f['path']}: {code[0] if code else ''} is named like a directory of code (bin, "
+                          f"sbin, lib, lib32, lib64, libx32, libexec), which the integrity baseline never skips under "
+                          f"{config.GUEST_CONFIG_DIR}: code belongs in the image")
         want(f["path"] not in paths, w, f"files: {f['path']} twice")
         paths.add(f["path"])
         if "content" in f:

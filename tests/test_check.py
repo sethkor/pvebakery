@@ -485,7 +485,8 @@ class Check(bakery.TreeCase):
     def test_launch_extras(self):
         lt = "launch-templates/hello.yml"
         self.edit(lt, lambda d: d.update(secrets=[{"from": "deploy-keys/o/r/worker", "as": "deploy-key.r"}],
-                                         files=[{"path": "/etc/pvebakery/role", "content": "x\n"}],
+                                         files=[{"path": "/etc/pvebakery/role", "content": "x\n"},
+                                                {"path": "/etc/pvebakery/library/x", "content": "x\n"}],
                                          readBack=[{"from": "/var/lib/x/k.pub", "to": "k-active.pub"}],
                                          handoverCheck={"command": "true"}, launchCommand="true", rootDiskGiB=10))
         pk.check_all(self.root)
@@ -494,6 +495,14 @@ class Check(bakery.TreeCase):
                          ({"secrets": [{"from": "a", "as": "x/y"}]}, "secrets"),
                          ({"secrets": ["a", {"from": "b", "as": "a"}]}, "each name in the guest once"),
                          ({"files": [{"path": "/etc/pvebakery/secrets/x", "content": "y"}]}, "files"),
+                         # the baseline never skips an entry named like code: every audit would report it
+                         ({"secrets": ["lib"]}, "secrets: lib is named like a directory of code"),
+                         ({"secrets": [{"from": "a", "as": "SBin"}]},
+                          "secrets: SBin is named like a directory of code"),
+                         ({"files": [{"path": "/etc/pvebakery/app/lib/m.py", "content": "y"}]},
+                          "files: /etc/pvebakery/app/lib/m.py: lib is named like a directory of code"),
+                         ({"files": [{"path": "/etc/pvebakery/libexec", "content": "y"}]},
+                          "libexec is named like a directory of code"),
                          ({"files": [{"path": "/etc/x'; rm -rf /", "content": "y"}]}, "files"),
                          ({"files": [{"path": "/etc/x", "knownHost": "h.example.com", "from": "k"}]}, ".pub"),
                          ({"files": [{"path": "/etc/x", "content": "y", "from": "k.pub"}]}, "content"),
