@@ -281,7 +281,9 @@ Two kinds of older image are never pruned, however many builds come after them: 
 a guest still runs (the image its note names, on any node; say a guest whose refresh is held after a failure, or whose
 template moved to another recipe). When the guests' notes can't all be read (a guest's node offline, `pvesh`
 failing), no recipe image beyond the newest N is pruned anywhere until they can; parents are pruned as usual, since no
-guest runs one. So a run of builds can't delete what a guest was made from, and the log says why each one is kept.
+guest runs one, and the node's storage grows by each build until the notes can be read again (the log says how many
+images each node kept). So a run of builds can't delete what a guest was made from; the log names each image kept
+because a guest runs it.
 
 ## Launch templates and guests
 

@@ -748,12 +748,18 @@ class Build(Helpers, bakery.BuildBase):
     def test_guests_that_cant_be_read_prune_no_image(self):
         """running_images() None (a guest's node offline, pvesh failing): no recipe image beyond `keep` is pruned,
         since any of them may be one a guest runs; parents still are."""
-        r = self.node3_with_old_builds()
+        r = self.node3_with_old_builds()   # keep-two's keep: 2
+        parents = [f"debian-13-genericcloud-amd64-202610{d:02d}-2600.qcow2" for d in (1, 2, 3)]
+        for f in parents:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
         out = []
         with mock.patch.object(pk, "running_images", lambda: None):
             self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
         self.assertEqual(len([f for f in os.listdir(r) if f.startswith("img-hello-")]), 6, "none pruned")
-        self.assertIn("lifecycle: img-hello-0.9.0-1.qcow2 kept on node3: the guests' images can't be read", out)
+        self.assertIn("lifecycle: node3: 4 image(s) beyond the newest 2 kept: the guests' images can't be read", out)
+        self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("debian-")), parents[1:],
+                         "the oldest parent goes")
 
     def test_keep_defaults_to_five(self):
         """No distribution file sets lifecycle.keep: each node keeps the newest 5 (DEFAULT_KEEP)."""

@@ -88,7 +88,7 @@ def running_images():
     """The images the cluster's pipeline guests run now, as an audit of running guests reads them (the
     `<NOTE_PREFIX>-image:` note of every guest tagged GUEST_TAG, VMs and containers, on any node), or None when they
     can't all be read: then no baseline is deleted anywhere (sync_baselines), so a failed listing never stops an
-    audit."""
+    audit, and no recipe image beyond the newest `keep` is pruned (distribute), so none a guest runs goes."""
     try:
         out = set()
         for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm"):
@@ -102,7 +102,8 @@ def running_images():
                 out.add(m.group(1))
         return out
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
-        print(f"{config.LOG_PREFIX}: the guests' images can't be listed ({type(e).__name__}); no baseline deleted",
+        print(f"{config.LOG_PREFIX}: the guests' images can't be listed ({type(e).__name__}); no baseline deleted, "
+              "no image pruned",
               file=sys.stderr)
         return None
 
@@ -253,8 +254,9 @@ def lifecycle_keep(tree):
 def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
     of ours deleted unless pinned or a guest still runs them, and parent builds beyond the newest KEEP deleted.
-    Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and previous manifests to the cluster
-    filesystem. Safe to repeat (a caller may run it on every apply; a build runs it after publishing)."""
+    Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
+    previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
+    after publishing)."""
     # A distribution file holds only lifecycle.keep: every image goes to every online node's <STORAGE>:import (VM)
     # or :vztmpl (LXC).
     keep = lifecycle_keep(tree)
@@ -285,13 +287,13 @@ def distribute(tree, log=print):
         return pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl")
 
     def in_use(f):
-        return running is None or f.removesuffix(LXC_EXT).removesuffix(".qcow2") in running
+        return f.removesuffix(LXC_EXT).removesuffix(".qcow2") in running
 
     def prune(n):
         """Lifecycle on <n>: per recipe the newest `keep` builds (never one the runner still wants, nor one a guest
         still runs), and the newest `keep` builds of each parent."""
         have = ours(n)
-        mine = {}
+        mine, held = {}, []
         for f in have:
             k = image_key(f)
             if k:
@@ -303,11 +305,16 @@ def distribute(tree, log=print):
             for f in files[keep:]:
                 if f in wanted:
                     continue
+                if running is None:
+                    held.append(f)
+                    continue
                 if in_use(f):
-                    log(f"lifecycle: {f} kept on {n}: "
-                        + ("the guests' images can't be read" if running is None else "a guest still runs it"))
+                    log(f"lifecycle: {f} kept on {n}: a guest still runs it")
                     continue
                 remove_file(n, local, f, log)
+        if held:   # one line per node, not one per file
+            log(f"lifecycle: {n}: {len(held)} image(s) beyond the newest {keep} kept: the guests' images can't be "
+                "read")
         for p in parentdefs.BUILTIN.values():
             # Newest first by the version in the name, in Debian's order (13.10-1 after 13.9-1), not the name's
             builds = (f for f in have if p.file_re.fullmatch(f))
