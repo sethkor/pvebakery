@@ -501,7 +501,8 @@ def build(tree, name, state, now, commit=""):
             "packages": sorted(pkgs.split("\n")) if pkgs else [],
             "durations": durations, "logs": log.dir, "cves": cves,
             "baseline": {"file": image + ".files.gz", "files": nfiles, "sha256": hashlib.sha256(baseline).hexdigest(),
-                         "paths": list(integrity.BASELINE_PATHS), "skip": list(skip), "format": 2,
+                         "paths": list(integrity.BASELINE_PATHS), "skip": list(skip),
+                         "format": integrity.BASELINE_FORMAT,
                          "metaSkip": list(integrity.BASELINE_META_SKIP), "skipLinks": list(skip_links)},
         }
         if reset is not None:

@@ -113,15 +113,28 @@ The image's manifest records each resolved value. A recipe's sources are its par
 **`baselineSkip`.** Files a recipe's guests write after the build (from their launch or their own services), so an
 integrity audit doesn't report them as drift. The rules (`config.skip_pattern_problem`):
 
-- An absolute path. Each directory is letters, digits and `_ . -`, not starting with `.`. The file name may also use
-  the wildcards `*` and `?`, which never match `/`. So a pattern names files in one directory, never a tree.
-- It must be under `guest.config_dir` (default `/etc/pvebakery`, [config.md](config.md#guest)).
+- An absolute path. Each directory and the file name is letters, digits, `_ . -` and the wildcards `*` and `?`; a
+  directory can't start with `.`, and the file name can't be `.` or `..`.
+- It must be under `guest.config_dir` (default `/etc/pvebakery`, [config.md](config.md#guest)), named literally:
+  wildcards only in the directories below it and the file name.
 - No directory below `config_dir` in it may be named `bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32` or `libexec`
   (in any case).
-- The file name can't be `.` or `..`.
 
-Example: `baselineSkip: [/etc/pvebakery/app/state/*]`. The baseline already skips `<config_dir>` itself, `<config_dir>/*` and
-`<config_dir>/secrets/*`; a pattern reaches the levels below. A changed list takes effect from the next build.
+`*` matches any run of characters and `?` any one, a leading `.` too (`app/*/*` skips `app/.git/config`), but neither
+ever matches `/`: a wildcard directory stands for exactly one level, so `/etc/pvebakery/app/*/*` skips
+`app/keys/repo1` and `app/state/x.json`, but neither `app/top.json` (one level up) nor `app/a/b/c` (one down); add
+`app/*/*/*` for a third level. There's no recursive `**` (it's the same as `*`). And no pattern ever skips a file
+under a directory named like code, whatever a wildcard matched: `app/*/*` leaves `app/lib/mod.py` in the baseline, so
+an audit still checks it, and `app/*` leaves the entry `app/lib` itself in (it could be a symlink to code elsewhere).
+
+Examples: `baselineSkip: [/etc/pvebakery/app/state/*]`, or for a tree a launch hook writes,
+`[/etc/pvebakery/app/*/*, /etc/pvebakery/app/*/*/*]`. The baseline already skips `<config_dir>` itself,
+`<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below. A changed list takes effect from
+the next build.
+
+A launch hook pushes data only. Code it would write after the build (modules, scripts, anything root runs or loads)
+belongs in the image, built by a component, so the baseline covers it: rebuild, don't patch. A skip refuses a
+directory named like code, but it can't tell code from data otherwise: whatever a pattern matches goes unaudited.
 
 **`keepSnapd`.** The Ubuntu cloud image ships snapd, which refreshes its snaps by itself: an image would then change
 on every guest without a rebuild, and drift from its baseline. So after the build phases the build purges snapd (and
@@ -262,8 +275,8 @@ two-slots template may have.
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
 | `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
-| `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once. `check` does not look for the files |
-| `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}` |
+| `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files |
+| `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
 | `files[].content` | one of | The file's text |
 | `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>` |
@@ -381,7 +394,12 @@ guest uses.
 (an API token, a node key) and no image may. It runs as root on the container's node, as `bash` with the VMID as `$1`,
 after every first start of a root filesystem (a launch, a refresh, a put-back) and before the launch command and the
 health check. Its output is logged, so it must print no secret. It has 300 s; a non-zero exit fails the launch or
-refresh. A change to the script ends a hold. `check` only checks that a named hook's file exists. See
+refresh. A change to the script ends a hold. `check` only checks that a named hook's file exists. What a hook, or a
+`launchCommand`, writes `check` can't know in advance: under `guest.config_dir`, the baseline skips only
+`<config_dir>/*`, `<config_dir>/secrets/*` and the recipe's `baselineSkip`, and never anything named like a directory
+of code: what it writes there named like code is reported by every audit, and code anywhere a skip matches goes
+unaudited. A hook pushes data; code belongs in the image
+([baselineSkip](#recipes)). See
 [tests/fixtures/tree/launch-hooks/hello-hook.sh](../tests/fixtures/tree/launch-hooks/hello-hook.sh).
 
 ## Cross-references `check` enforces

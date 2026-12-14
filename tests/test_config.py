@@ -482,6 +482,8 @@ class Names(ConfigBase):
                 ("guest: {config_dir: /etc/rc2.d}", "is, or is under, /etc/rc*.d,"),
                 ("guest: {config_dir: /opt/x}", "guest.config_dir: an absolute path at least two levels deep under"),
                 ("guest: {config_dir: /etc/logrotate.d}", "is, or is under, /etc/logrotate.d,"),
+                ("guest: {config_dir: /etc/lib}", "guest.config_dir: /etc/lib is named like a directory of code"),
+                ("guest: {config_dir: /etc/SBin}", "guest.config_dir: /etc/SBin is named like a directory of code"),
                 ("guest: {test_secrets_dir: /run/user/0/s}", "guest.test_secrets_dir: /run/user/0/s is under "
                                                              "/run/user, which users in the guest can write to"),
                 ("guest: {test_secrets_dir: /run/lock}", "is under /run/lock,"),

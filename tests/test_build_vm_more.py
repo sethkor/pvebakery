@@ -757,12 +757,14 @@ class BuildMore(Helpers, bakery.BuildBase):
             self.assertEqual(data, b.read())
         self.assertEqual(hashlib.sha256(data).hexdigest(), m["baseline"]["sha256"])
 
-    def test_the_baseline_v2_holds_metadata_and_skips_only_one_level(self):
+    def test_the_baseline_v3_holds_metadata_and_its_skips(self):
         self.assertEqual(self.run_it()[0], 0)
         with open(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"), "rb") as f:
             data = gzip.decompress(f.read())
         head, _, meta = data.partition(b"\n# meta\n")
-        self.assertTrue(head.startswith(b"# pvebakery baseline v2\n# paths: /usr /etc /boot /opt\n# skip: "), head)
+        self.assertTrue(head.startswith(b"# pvebakery baseline v3\n# paths: /usr /etc /boot /opt\n# skip: "), head)
+        with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["baseline"]["format"], 3, "the manifest says the header's format")
         self.assertIn(b"\n# meta-skip: /boot/efi\n", head)
         self.assertIn(b"aaaa  /usr/bin/bash", head)
         records = pk.meta_records(meta)
@@ -789,6 +791,23 @@ class BuildMore(Helpers, bakery.BuildBase):
         with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
             self.assertEqual(f"{c}/app/*", json.load(f)["baseline"]["skip"][-1])
 
+    def test_a_wildcard_directory_skip_leaves_a_hooks_tree_out_but_never_its_code(self):
+        """`<config_dir>/app/*/*` leaves out what a launch hook writes two levels down, whatever the directory's name,
+        but a file under a directory named like code stays in the baseline, so an audit still sees it."""
+        c = pk.GUEST_CONFIG_DIR
+        self.tree["recipes"]["hello"]["1.0.0"]["baselineSkip"] = [f"{c}/app/*/*"]
+        self.node(baseline_meta=f"f 644 0 0\0{c}/app/keys/repo1\0\0f 644 0 0\0{c}/app/new-dir/x\0\0"
+                                f"f 644 0 0\0{c}/app/lib/mod.py\0\0f 644 0 0\0{c}/app/a/b\0\0")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"), "rb") as f:
+            _, _, meta = gzip.decompress(f.read()).partition(b"\n# meta\n")
+        records = pk.meta_records(meta)
+        self.assertNotIn(f"{c}/app/keys/repo1".encode(), meta)
+        self.assertNotIn(f"{c}/app/new-dir/x".encode(), meta, "a directory the hook adds later is skipped too")
+        self.assertNotIn(f"{c}/app/a/b".encode(), meta)
+        self.assertIn(("f 644 0 0", f"{c}/app/lib/mod.py".encode(), b""), records, "code under lib/ stays audited")
+
     def test_a_baseline_stays_while_a_guest_runs_its_image(self):
         self.run_it()
         f = os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")
@@ -812,6 +831,32 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertFalse(m("/etc/x\n/etc/hosts", ["/etc/hosts"]), "a name with a newline is matched whole")
         for p in pk.BASELINE_SKIP + pk.BASELINE_SKIP_LXC + sum(pk.BASELINE_SKIP_LXC_NET.values(), ()):
             self.assertFalse(m("/etc/cloud/cloud.cfg.d/99-bootcmd.cfg", [p]), p)
+
+    def test_a_wildcard_directory_matches_one_level_and_never_code(self):
+        """A wildcard in a directory's name stands for exactly one level (`*` never matches `/`), and no pattern
+        skips a path any of whose directories is named like a directory of code, whatever a wildcard matched."""
+        m = pk.match_skip
+        pat = ["/etc/x/app/*/*"]
+        self.assertTrue(m("/etc/x/app/keys/id.pub", pat))
+        self.assertTrue(m("/etc/x/app/state/.cache", pat))
+        self.assertTrue(m("/etc/x/app/library/x.py", pat), "only whole directory names count as code")
+        self.assertFalse(m("/etc/x/app/top.json", pat), "one level too few")
+        self.assertFalse(m("/etc/x/app/a/b/c.py", pat), "one level too many: not a tree")
+        self.assertTrue(m("/etc/x/app/a/b/c.py", ["/etc/x/app/*/*/*"]))
+        self.assertTrue(m("/etc/x/app/ab/f", ["/etc/x/app/a?/f"]))
+        self.assertFalse(m("/etc/x/app/a/b/f", ["/etc/x/app/a?b/f"]), "? never matches /")
+        for code in ("bin", "sbin", "lib", "lib32", "lib64", "libx32", "libexec", "LIB", "Bin", "LibExec"):
+            self.assertFalse(m(f"/etc/x/app/{code}/mod.py", pat), code)
+            self.assertFalse(m(f"/etc/x/app/a/{code}/mod.py", ["/etc/x/app/*/*/*"]), code)
+            self.assertFalse(m(f"/etc/x/{code}/a/mod.py", ["/etc/x/*/*/*"]), code)
+            self.assertFalse(m(f"/etc/x/app/{code}/mod.py", ["/etc/x/app/l*/*", "/etc/x/app/*/mod.py"]), code)
+            self.assertFalse(m(f"/etc/x/app/{code}/mod.py", [f"/etc/x/app/{code}/*"]), "not even named literally")
+            self.assertFalse(m(f"/etc/x/app/{code}", ["/etc/x/app/*"]), "nor its own entry: it could be a symlink")
+        self.assertTrue(m("/etc/x/app/bins", ["/etc/x/app/*"]), "only whole names count")
+        c, builtin = pk.GUEST_CONFIG_DIR, pk.BASELINE_SKIP
+        self.assertTrue(m(f"{c}/role", builtin) and m(f"{c}/secrets/token", builtin))
+        for entry in (f"{c}/lib", f"{c}/secrets/lib", f"{c}/Bin", f"{c}/secrets/libexec"):
+            self.assertFalse(m(entry, builtin), f"the built-in skips don't reach {entry} either (check refuses it)")
 
     def test_a_metadata_record_that_doesnt_parse_fails_the_build(self):
         self.node(baseline_meta="f 7x5 0 0\0/usr/bin/bash\0\0")
