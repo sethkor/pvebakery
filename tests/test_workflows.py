@@ -40,6 +40,16 @@ class Workflows(unittest.TestCase):
             rules = [line for line in fh if line.strip() and not line.lstrip().startswith("#")]
         self.assertEqual([line for line in rules if "export-ignore" in line], [])
 
+    def test_the_release_tarball_leaves_ci_tests_and_dev_files_out(self):
+        # With nothing export-ignore, release.yml's git archive pathspecs are all that keep these out of the tarball
+        with open(os.path.join(os.path.dirname(HERE), ".github", "workflows", "release.yml"), encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        archive = [s["run"] for s in doc["jobs"]["build"]["steps"] if "git archive" in s.get("run", "")]
+        self.assertEqual(len(archive), 1, "one build step runs git archive")
+        for path in (".github", "tests", ".gitattributes", ".gitignore", "requirements-dev.txt", "ruff.toml"):
+            with self.subTest(path):
+                self.assertIn(f"':(exclude){path}'", archive[0])
+
 
 if __name__ == "__main__":
     unittest.main()
