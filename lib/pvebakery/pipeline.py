@@ -318,7 +318,7 @@ def build(tree, name, state, now, commit=""):
     for n_, gib in dict.fromkeys(((node, need), (runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"]))):
         # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
         freed = recycle.make_room(n_, gib, log.line)
-        free = max(freed, pve.free_gib(n_))   # the runner, when it isn't the build node: room for the image it publishes
+        free = max(freed, pve.free_gib(n_))   # the runner, if it isn't the build node: room for the image it publishes
         if free < gib:
             raise instance.BuildFailed("setup", "free space", f"only {free:.1f} GiB free in {config.STORAGE} on {n_}; "
                                        f"needs {gib} for this build")
