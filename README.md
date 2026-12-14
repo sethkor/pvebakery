@@ -151,8 +151,9 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 ## Try it
 
 This builds the `hello` example on one node: a small Debian 13 VM image that serves a one-line page. You launch a
-guest from it, then change the image and move the guest onto the new one. CI runs these commands as they're written
-here, against the test suite's stand-in Proxmox VE (`tests/test_walkthrough.py`), so they don't go stale.
+guest from it, then change the image and move the guest onto the new one. CI runs these blocks, line by line, against
+the test suite's stand-in Proxmox VE (`tests/test_walkthrough.py`, whose header says what it stands in for), so they
+don't go stale.
 
 You need one Proxmox VE 9 node installed on ZFS, with the pool `rpool` and the storage `local-zfs` that the installer's
 ZFS option sets up, and:
@@ -160,7 +161,9 @@ ZFS option sets up, and:
 - the bridge `vmbr0`, with DHCP and a way out to the internet: the build and test instances and the guest take their
   address from DHCP, and the node and the instances download from Debian;
 - VMIDs 9001, 9002 and 9900 to 9999 free;
-- about 20 GiB free in the pool ([examples/hello](examples/hello/README.md#minimum-requirements) has the details).
+- about 35 GiB free in the pool: `run` wants 18 GiB free in pvebakery's dataset before it builds (10 GiB plus twice
+  the recipe's 4 GiB root disk), and `local-zfs` holds 4 GiB each for the build instance, the test instance and the
+  guest's two slots (16 GiB); [examples/hello](examples/hello/README.md#minimum-requirements) has the details.
 
 Run everything as root on the node.
 
@@ -177,7 +180,7 @@ cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pvebakery/
 cp -r /usr/local/lib/pvebakery/current/examples/hello /etc/pvebakery/tree
 cd /etc/pvebakery/tree
 rm -r README.md recipes/hello-ubuntu pipelines/hello-ubuntu.yml launch-templates/hello-same.yml
-sed -i "s/node: node1/node: $(hostname)/" /etc/pvebakery/pvebakery.yaml launch-templates/hello.yml
+sed -i "s/node: node1/node: $(hostname -s)/" /etc/pvebakery/pvebakery.yaml launch-templates/hello.yml
 pvebakery check
 ```
 
