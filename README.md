@@ -82,8 +82,13 @@ tree: [docs/tree.md](docs/tree.md).
 
 - **A Proxmox VE 9 cluster** (one node works). pvebakery drives `qm`, `pct` and `pvesh` on the nodes, and keeps its
   state in the cluster filesystem (`/etc/pve`), so it needs quorum to change anything.
-- **ZFS** on every node: build instances and guests use a ZFS-backed storage, because export reads the zvol or
-  subvolume directly and replication needs ZFS. A ZFS dataset holds the image store.
+- **ZFS** on every node, for two things pvebakery needs. Its disk storage (`storage.disk`, a `zfspool`) holds the
+  build and test instances' and the guests' disks: export reads an instance's zvol or subvolume directly, and a
+  guest's volumes are ZFS ones (a container's root filesystem and data volume are datasets). Its image store
+  (`storage.dataset`) is a ZFS dataset, and every online node gets every image. Replication is optional: pvebakery
+  sets up Proxmox storage replication only for guests whose launch template says `replicate: true` (which `ha: true`
+  needs). Such a guest is copied to every other online node, so then every node needs the same `disk` storage, even
+  one that runs no replicated guest; with no such guests, pvebakery sets up no replication.
 - **Debian 13 and Ubuntu 24.04 parents, amd64 only.** Images are built from Debian 13 (the cloud image for VMs, the
   Proxmox VE standard template for containers) or Ubuntu 24.04 LTS (the same two: its cloud image and Proxmox VE's
   Ubuntu 24.04 standard template). Each parent names its security index and its CVE scanner: for both Debian parents
