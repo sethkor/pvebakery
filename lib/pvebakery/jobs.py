@@ -65,9 +65,21 @@ def is_runner():
 # ---- a job anywhere in the cluster --------------------------------------------------------------------------------
 # run.lock serialises the image jobs on one node. A job also writes CLUSTER_LIB/run.json (node, pid, what, started), so
 # a node that became the runner while the old runner was still up and busy never starts a build or refresh beside one
-# still running there: the run.json of another node that's online, younger than JOB_MAX, counts as the lock held. One
-# that can't be written (no quorum) fails the job before it starts.
-JOB_MAX = 4 * 3600
+# still running there: the run.json of another node that's online, younger than job_stale_after(), counts as the lock
+# held. One that can't be written (no quorum) fails the job before it starts. JOB_MAX is jobs.max_minutes. The record
+# is written once the lock is held, but the unit's start limit (units.job_start_min: JOB_MAX plus the lock's wait)
+# counts from the unit's start, so a job that got the lock at once may run JOB_MAX + LOCK_WAIT past its record's start:
+# the record counts as held for all of that and for the unit's stop limit after it, in which systemd lets a refresh's
+# put-back finish (job_stale_after). A job run by hand, outside the units, has no such limit: its record still goes
+# stale then.
+JOB_MAX = config.CFG["jobs.max_minutes"] * 60
+STOP_LIMIT = (-(-instance.PUT_BACK_WORST // 60) + 2) * 60   # the units' TimeoutStopSec: no put-back killed half done
+
+
+def job_stale_after():
+    """Seconds after its start that another node's run record stops counting as a job: the unit's whole start limit
+    (JOB_MAX plus the lock's wait) and its stop limit."""
+    return JOB_MAX + pipeline.LOCK_WAIT + STOP_LIMIT
 
 
 def other_job():
@@ -80,7 +92,7 @@ def other_job():
         return None
     except (OSError, ValueError, KeyError, TypeError):
         return "unknown (run.json unreadable)"
-    if node == pve.here() or time.time() - started > JOB_MAX:
+    if node == pve.here() or time.time() - started > job_stale_after():
         return None
     try:
         online, _ = pve.online_nodes()
@@ -95,8 +107,8 @@ def mark_job(what):
 
 
 def clear_job():
-    """Removes run.json if it's still this job's mark (node and pid): after a takeover past JOB_MAX another node's
-    may be there, and that one stays."""
+    """Removes run.json if it's still this job's mark (node and pid): after a takeover past job_stale_after() another
+    node's may be there, and that one stays."""
     path = os.path.join(config.CLUSTER_LIB, "run.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -107,9 +119,9 @@ def clear_job():
         os.remove(path)
     except FileNotFoundError:
         pass
-    except ValueError:   # unreadable: not provably ours, left (it expires after JOB_MAX)
+    except ValueError:   # unreadable: not provably ours, left (it expires: job_stale_after)
         print(f"{config.LOG_PREFIX}: {path} unreadable, left as it is", file=sys.stderr)
-    except OSError as e:   # read-only without quorum: it expires (JOB_MAX), and this node's own never blocks it
+    except OSError as e:   # read-only without quorum: it expires (job_stale_after), and this node's own never blocks it
         print(f"{config.LOG_PREFIX}: {config.CLUSTER_LIB}/run.json not removed ({e})", file=sys.stderr)
 
 
