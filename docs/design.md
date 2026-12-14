@@ -58,8 +58,12 @@ This keeps every image's manifest true.
 **`pvebakery check`** validates the whole tree: every document against its schema (unknown keys are refused, naming
 the file), every cross-reference (a recipe's components and versions exist, a pipeline's recipe and configurations
 exist, each recipe has at most one pipeline, every guest VMID is unique and outside every build range), and the
-component scripts' parameters. Run it in your tree's CI; the commands that build or refresh run it first and stop on
-any error.
+component scripts' parameters. Like a linter, it reports every problem it finds in one run, one line each naming the
+file: every removed key, every unknown key at a document's top level and in its main mappings (a pipeline's
+`schedule`, a `network`, a `healthCheck`), and each document's first other problem (which ends that document's check,
+so an unknown key deeper in, such as in a component's step, waits for it; a document that refers to one that failed
+isn't checked further, rather than told it doesn't exist). Run it in your tree's CI; the commands that build or
+refresh run it first and stop on any error.
 
 ## Dependency sources
 

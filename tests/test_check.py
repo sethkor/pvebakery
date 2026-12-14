@@ -4,6 +4,7 @@ packed the same way every time."""
 import base64
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -751,3 +752,110 @@ class ComponentFiles(bakery.TreeCase):
     def test_test_secrets_are_names_not_values(self):
         self.edit("pipelines/hello.yml", lambda d: d.update(testSecrets=["a b"]))
         self.fails("testSecrets: names of files")
+
+
+class EveryProblem(bakery.TreeCase):
+    """check reports every problem it can in one run, as a linter does, each line as it always was: every unknown
+    or removed key in every document, and each document's first other problem. A document whose cross-references
+    need one that failed says nothing more (no "doesn't exist" for a file that's there but broken)."""
+
+    def problems(self):
+        with self.assertRaises(pk.Problems) as cm:
+            pk.check_all(self.root)
+        self.assertEqual(str(cm.exception), "\n".join(cm.exception.lines))
+        return cm.exception.lines
+
+    def test_every_unknown_and_removed_key_in_one_run(self):
+        """A tree migrating across a release that dropped keys: all of them at once, each named once (a removed key
+        isn't also an unknown one), from every kind of document."""
+        def infra(d):
+            d.update(logDir="/var/log/x")
+            d["network"].update(egress=["deb.example.org"])
+        self.edit("infrastructure/default.yml", infra)
+        self.edit("distribution/every-node.yml", lambda d: d.update(nodes="all", storage={"vm": "x"}))
+        for p in ("hello", "hello-ct"):
+            self.edit(f"pipelines/{p}.yml", lambda d: d["schedule"].update(expression="daily"))
+        for rel in ("components/hello/1.0.0.yml", "recipes/hello/1.0.0.yml", "launch-templates/hello.yml",
+                    "launch-templates/hello-pool.yml"):
+            self.edit(rel, lambda d: d.update(colour="blue"))
+        gone = pk.REMOVED
+        self.assertEqual(sorted(self.problems()), sorted([
+            f"infrastructure/default.yml: logDir is no longer a key ({gone['logDir']}): delete it",
+            f"infrastructure/default.yml: network: egress is no longer a key ({gone['egress']}): delete it",
+            f"distribution/every-node.yml: nodes is no longer a key ({gone['nodes']}): delete it",
+            f"distribution/every-node.yml: storage is no longer a key ({gone['storage']}): delete it",
+            f"pipelines/hello.yml: schedule: expression is no longer a key ({gone['expression']}): delete it",
+            f"pipelines/hello-ct.yml: schedule: expression is no longer a key ({gone['expression']}): delete it",
+            "components/hello/1.0.0.yml: unknown key colour",
+            "recipes/hello/1.0.0.yml: unknown key colour",
+            "launch-templates/hello.yml: unknown key colour",
+            "launch-templates/hello-pool.yml: unknown key colour",
+        ]))
+
+    def test_each_documents_first_problem_and_no_knock_on(self):
+        """Three broken documents, each reported; the pipelines and launch templates that refer to them are skipped,
+        not told their recipe, infrastructure or pipeline doesn't exist."""
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(colour="blue", rootDiskGiB=0))
+        with open(os.path.join(self.root, "infrastructure", "preferred.yml"), "w", encoding="utf-8") as f:
+            f.write("name: [preferred\n")
+        self.edit("pipelines/hello-ct.yml", lambda d: d["schedule"].update(expression="daily", maxAgeDays=45))
+        lines = self.problems()
+        self.assertIn("recipes/hello/1.0.0.yml: unknown key colour", lines)
+        self.assertIn("recipes/hello/1.0.0.yml: rootDiskGiB must be a positive integer", lines)
+        self.assertIn(f"pipelines/hello-ct.yml: schedule: expression is no longer a key ({pk.REMOVED['expression']}): "
+                      f"delete it", lines)
+        self.assertIn("pipelines/hello-ct.yml: maxAgeDays: 1 to 30 (at least monthly)", lines)
+        self.assertTrue(any(x.startswith("infrastructure/preferred.yml: not YAML") for x in lines), lines)
+        self.assertEqual(len(lines), 5, lines)
+        for x in lines:
+            self.assertTrue(x.startswith(("recipes/hello/", "infrastructure/preferred.yml", "pipelines/hello-ct.yml")),
+                            x)
+
+    def test_a_nested_unknown_key_beside_another_problem(self):
+        """A launch template's network and healthCheck keys are checked before the rest: a typo there is named even
+        when another of its values is wrong too."""
+        def lt(d):
+            d.update(refreshWindow="soon")
+            d["network"].update(colour="blue")
+            d["healthCheck"].update(colour="blue")
+        self.edit("launch-templates/hello.yml", lt)
+        lines = self.problems()
+        self.assertIn("launch-templates/hello.yml: network: unknown key colour", lines)
+        self.assertIn("launch-templates/hello.yml: healthCheck: unknown key colour", lines)
+        self.assertTrue(any(x.startswith("launch-templates/hello.yml: refreshWindow: HH:MM-HH:MM") for x in lines),
+                        lines)
+        self.assertEqual(len(lines), 3, lines)
+
+    def test_a_broken_recipe_directory_is_one_problem(self):
+        """recipes/<name> that isn't a directory: its pipeline isn't told the recipe doesn't exist, nor its launch
+        templates that no pipeline builds it."""
+        shutil.rmtree(os.path.join(self.root, "recipes", "hello"))
+        with open(os.path.join(self.root, "recipes", "hello"), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        self.assertEqual(self.problems(), ["recipes/hello: expected a directory <name>/"])
+        self.setUp()   # a file directly under components/ too, and nothing reads it as a component's directory
+        with open(os.path.join(self.root, "components", "README.md"), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        self.assertEqual(self.problems(), ["components/README.md: expected a directory <name>/"])
+
+    def test_the_command_prints_each_and_exits_non_zero(self):
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(colour="blue"))
+        self.edit("distribution/every-node.yml", lambda d: d.update(nodes="all"))
+        env = {k: v for k, v in os.environ.items() if k != "PVEBAKERY_CONFIG"}
+        p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", bakery.SITE_CONFIG, "--root", self.root,
+                            "check"], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(1, p.returncode, p.stderr)
+        self.assertIn("pvebakery: recipes/hello/1.0.0.yml: unknown key colour\n", p.stderr)
+        self.assertIn(f"pvebakery: distribution/every-node.yml: nodes is no longer a key ({pk.REMOVED['nodes']}): "
+                      f"delete it\n", p.stderr)
+        self.assertNotIn("ok:", p.stdout)
+
+    def test_outside_check_all_the_first_problem_raises(self):
+        """keys() and removed() used elsewhere (a build's own records) raise at once, as before: a missing key before
+        an unknown one."""
+        with self.assertRaisesRegex(pk.Invalid, r"^w: unknown key b$"):
+            pk.keys({"a": 1, "b": 2}, "w", ("a",))
+        with self.assertRaisesRegex(pk.Invalid, r"^w: missing a$"):
+            pk.keys({"b": 2}, "w", ("a",))
+        with self.assertRaisesRegex(pk.Invalid, r"^w: logDir is no longer a key"):
+            pk.removed({"logDir": "/x"}, "w", "logDir")

@@ -5,6 +5,7 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 import base64
+import contextlib
 import datetime
 import gzip
 import io
@@ -20,15 +21,80 @@ from pvebakery import config, distribution, guest, parentdefs, times
 
 # ---- loading and checking --------------------------------------------------------------------------------
 
+class Problems(config.Invalid):
+    """Every problem check_all found, one line each (str(): the lines, joined)."""
+
+    def __init__(self, lines):
+        super().__init__("\n".join(lines))
+        self.lines = lines
+
+
+class _Found:
+    """What check_all has found so far: its problem lines in order (each once), the documents that failed (by their
+    where, such as recipes/app/1.0.0.yml) and the removed keys already named, so keys() doesn't name them again."""
+
+    def __init__(self):
+        self.lines, self.failed, self.removed = [], set(), set()
+        self.maybe_built, self.any_built = set(), False
+
+    def add(self, line):
+        if line not in self.lines:
+            self.lines.append(line)
+
+    @contextlib.contextmanager
+    def document(self, where):
+        """Checks one document: its first problem other than an unknown or removed key (which keys() and removed()
+        add and carry on past) ends it and is added, and the document counts as failed."""
+        try:
+            yield
+        except _Skip:
+            self.failed.add(where)
+        except config.Invalid as e:
+            self.add(str(e))
+            self.failed.add(where)
+        except (TypeError, KeyError, AttributeError, ValueError) as e:   # a wrong shape the checks didn't name
+            self.add(f"{where}: malformed file: {type(e).__name__}: {e}")
+            self.failed.add(where)
+
+
+class _Skip(Exception):
+    """A document whose cross-references need one that already failed: check_all says nothing more about it."""
+
+
+_FOUND = None   # check_all's _Found while it runs: keys() and removed() add to it and carry on; else they raise
+
+
+def skip_if_failed(*wheres):
+    """Stops checking the current document if any of <wheres> (documents it refers to) failed."""
+    if _FOUND is not None and any(w in _FOUND.failed for w in wheres):
+        raise _Skip()
+
+
+def skip_if_unbuilt(recipe, built):
+    """Stops checking the current launch template if no pipeline that passed builds its <recipe> but one that failed
+    may (check_all's maybe_built, any_built): it isn't told no pipeline builds it."""
+    if _FOUND is not None and recipe not in built and (_FOUND.any_built or recipe in _FOUND.maybe_built):
+        raise _Skip()
+
+
+def problem(line):
+    """An unknown or removed key, or a line naming `local`: added while check_all runs (the check carries on),
+    else raised."""
+    if _FOUND is None:
+        raise config.Invalid(line)
+    _FOUND.add(line)
+
+
 def keys(doc, where, required, optional=()):
     if not isinstance(doc, dict):
         raise config.Invalid(f"{where}: expected a mapping")
     missing = [k for k in required if k not in doc]
-    unknown = sorted(set(doc) - set(required) - set(optional))
+    unknown = sorted(set(doc) - set(required) - set(optional)
+                     - {k for w, k in (_FOUND.removed if _FOUND else ()) if w == where})
+    if unknown and not (missing and _FOUND is None):   # one at a time outside check_all: missing first, as before
+        problem(f"{where}: unknown key {', '.join(unknown)}")
     if missing:
         raise config.Invalid(f"{where}: missing {', '.join(missing)}")
-    if unknown:
-        raise config.Invalid(f"{where}: unknown key {', '.join(unknown)}")
 
 
 # Keys an earlier pvebakery checked but never used, now refused by name (pre-1.0: no silent ignore), with what to do.
@@ -48,7 +114,9 @@ def removed(doc, where, *names):
         return
     for k in names:
         if k in doc:
-            raise config.Invalid(f"{where}: {k} is no longer a key ({REMOVED[k]}): delete it")
+            if _FOUND is not None:
+                _FOUND.removed.add((where, k))
+            problem(f"{where}: {k} is no longer a key ({REMOVED[k]}): delete it")
 
 
 def want(cond, where, msg):
@@ -60,30 +128,39 @@ def is_int(v, lo=None, hi=None):
     return isinstance(v, int) and not isinstance(v, bool) and (lo is None or v >= lo) and (hi is None or v <= hi)
 
 
-def load_dir(root, kind, versioned):
-    """{name: doc} or, versioned, {name: {version: doc}}; checks file names, and that each doc's name matches."""
+def load_dir(root, kind, versioned, found):
+    """{name: doc} or, versioned, {name: {version: doc}}; checks file names, and that each doc's name matches. A file
+    that fails is left out, its problem added to <found> (a _Found)."""
     out, base = {}, os.path.join(root, kind)
     if not os.path.isdir(base):
         return out
     for entry in sorted(os.listdir(base)):
         path = os.path.join(base, entry)
         if versioned:
-            want(os.path.isdir(path) and config.NAME.fullmatch(entry), f"{kind}/{entry}", "expected a directory <name>/")
+            with found.document(f"{kind}/{entry}"):
+                want(os.path.isdir(path) and config.NAME.fullmatch(entry), f"{kind}/{entry}",
+                     "expected a directory <name>/")
+            if f"{kind}/{entry}" in found.failed:
+                continue
             for f in sorted(os.listdir(path)):
                 where = f"{kind}/{entry}/{f}"
                 if kind == "components" and config.SEMVER.fullmatch(f) and (os.path.isdir(os.path.join(path, f))
                                                                      or os.path.islink(os.path.join(path, f))):
                     continue   # that version's files (component_files)
-                want(f.endswith(".yml") and config.SEMVER.fullmatch(f[:-4]), where, "file name must be <x.y.z>.yml")
-                doc = read(os.path.join(path, f), where)
-                want(doc.get("name") == entry, where, f"name must be {entry!r}, as its directory")
-                out.setdefault(entry, {})[f[:-4]] = doc
+                with found.document(where):
+                    want(f.endswith(".yml") and config.SEMVER.fullmatch(f[:-4]), where,
+                         "file name must be <x.y.z>.yml")
+                    doc = read(os.path.join(path, f), where)
+                    want(doc.get("name") == entry, where, f"name must be {entry!r}, as its directory")
+                    out.setdefault(entry, {})[f[:-4]] = doc
         else:
             where = f"{kind}/{entry}"
-            want(entry.endswith(".yml") and config.NAME.fullmatch(entry[:-4]), where, "file name must be <name>.yml")
-            doc = read(path, where)
-            want(doc.get("name") == entry[:-4], where, f"name must be {entry[:-4]!r}, as its file")
-            out[entry[:-4]] = doc
+            with found.document(where):
+                want(entry.endswith(".yml") and config.NAME.fullmatch(entry[:-4]), where,
+                     "file name must be <name>.yml")
+                doc = read(path, where)
+                want(doc.get("name") == entry[:-4], where, f"name must be {entry[:-4]!r}, as its file")
+                out[entry[:-4]] = doc
     return out
 
 
@@ -311,261 +388,303 @@ def memory_warnings(t):
 
 
 def check_all(root):
-    """Validate every file and reference; returns the loaded tree."""
-    t = {k: load_dir(root, k, k in ("components", "recipes"))
+    """Validate every file and reference; returns the loaded tree. Raises Problems naming every problem it found, as a
+    linter does: in each document, every removed key, every unknown key at its top level and in its mappings checked
+    first (a pipeline's schedule, a distribution's lifecycle, a network, a healthCheck, a dataVolume), and its first
+    other problem, which ends that document's check; an unknown key deeper in (a step, a list entry) is named only if
+    it comes before that. A document whose cross-references need one that failed isn't checked further (_Skip)."""
+    global _FOUND
+    found = _FOUND = _Found()
+    try:
+        t = _check_all(root, found)
+    finally:
+        _FOUND = None
+    if found.lines:
+        raise Problems(found.lines)
+    return t
+
+
+def _check_all(root, found):
+    t = {k: load_dir(root, k, k in ("components", "recipes"), found)
          for k in ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates")}
     params = {}
     for name, versions in t["components"].items():
         for v, doc in versions.items():
-            params[(name, v)] = check_component(doc, f"components/{name}/{v}.yml")
-    t["component_files"] = component_files(root, params)
+            with found.document(f"components/{name}/{v}.yml"):
+                params[(name, v)] = check_component(doc, f"components/{name}/{v}.yml")
+    # A version whose .yml failed still has it: its files aren't "for a version with no .yml"
+    failed = {tuple(f[len("components/"):-len(".yml")].split("/"))
+              for f in found.failed if f.startswith("components/") and f.endswith(".yml")}
+    t["component_files"] = {}
+    with found.document("components/"):
+        t["component_files"] = component_files(root, set(params) | failed)
 
     for name, versions in t["recipes"].items():
         for v, doc in versions.items():
             w = f"recipes/{name}/{v}.yml"
-            removed(doc, w, "dataVolume")
-            keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
-                 ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates"))
-            want(doc["version"] == v, w, f"version must be {v}, as its file name")
-            want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
-            want(config.PARENTS.get(doc["parent"]) == doc["kind"], w,
-                 f"parent must be a {doc['kind']} parent: {', '.join(p for p, k in config.PARENTS.items() if k == doc['kind'])}")
-            want(is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB must be a positive integer")
-            if "keepSnapd" in doc:
-                want(isinstance(doc["keepSnapd"], bool), w, "keepSnapd must be true or false")
-                snapd = [p for p, d in parentdefs.BUILTIN.items() if d.snapd]
-                want(doc["parent"] not in parentdefs.BUILTIN or parentdefs.BUILTIN[doc["parent"]].snapd, w,
-                     f"keepSnapd: parent {doc['parent']} has no snapd to keep (only {', '.join(snapd) or 'none'})")
-            if "keepAutoUpdates" in doc:
-                want(isinstance(doc["keepAutoUpdates"], bool), w, "keepAutoUpdates must be true or false")
-            skips = doc.get("baselineSkip", [])
-            want(isinstance(skips, list), w, "baselineSkip must be a list of path patterns")
-            for pat in skips:
-                why = config.skip_pattern_problem(pat)
-                want(why is None, w, f"baselineSkip: {pat!r}: {why}")
-            want(isinstance(doc["components"], list) and doc["components"], w, "components must be a non-empty list")
-            for c in doc["components"]:
-                keys(c, f"{w}: component", ("name", "version"), ("parameters",))
-                cw = f"{w}: component {c['name']}/{c['version']}"
-                want((c["name"], str(c["version"])) in params, cw, "no such component version")
-                declared = params[(c["name"], str(c["version"]))]
-                given = c.get("parameters") or {}
-                want(isinstance(given, dict), cw, "parameters must be a mapping")
-                for k, val in given.items():
-                    want(k in declared, cw, f"parameter {k} is not declared by the component")
-                    if isinstance(val, dict):
-                        keys(val, f"{cw} {k}", ("resolve",), ("pin", "field"))
-                        want(val["resolve"] in config.RESOLVABLE, f"{cw} {k}",
-                             f"resolve: {val['resolve']!r} isn't one of pvebakery.yaml's sources "
-                             f"({', '.join(sorted(config.RESOLVABLE)) or 'it declares none'})")
-                        want(isinstance(val.get("pin", ""), str), f"{cw} {k}", "pin must be a string")
-                        fields = config.RESOLVABLE[val["resolve"]]
-                        want(val.get("field", "version") in fields, f"{cw} {k}",
-                             f"field must be one of {', '.join(fields)} for {val['resolve']}")
-                        want(not ("pin" in val and "field" in val), f"{cw} {k}", "pin and field don't go together")
-                    else:
-                        want(isinstance(val, str), f"{cw} {k}",
-                             "a value is a string or {resolve: <source>[, field: <field> | pin: <version>]}")
-                for k, spec in declared.items():
-                    want(k in given or "default" in spec, cw, f"parameter {k} has no default and no value")
-                if doc["kind"] == "vm":
-                    # As component_params fills them, less an unpinned resolve: (its value comes at build time, never
-                    # the default it replaces)
-                    known = {k: spec["default"] for k, spec in declared.items() if "default" in spec}
+            with found.document(w):
+                removed(doc, w, "dataVolume")
+                keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
+                     ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates"))
+                want(doc["version"] == v, w, f"version must be {v}, as its file name")
+                want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
+                want(config.PARENTS.get(doc["parent"]) == doc["kind"], w,
+                     f"parent must be a {doc['kind']} parent: {', '.join(p for p, k in config.PARENTS.items() if k == doc['kind'])}")
+                want(is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB must be a positive integer")
+                if "keepSnapd" in doc:
+                    want(isinstance(doc["keepSnapd"], bool), w, "keepSnapd must be true or false")
+                    snapd = [p for p, d in parentdefs.BUILTIN.items() if d.snapd]
+                    want(doc["parent"] not in parentdefs.BUILTIN or parentdefs.BUILTIN[doc["parent"]].snapd, w,
+                         f"keepSnapd: parent {doc['parent']} has no snapd to keep (only {', '.join(snapd) or 'none'})")
+                if "keepAutoUpdates" in doc:
+                    want(isinstance(doc["keepAutoUpdates"], bool), w, "keepAutoUpdates must be true or false")
+                skips = doc.get("baselineSkip", [])
+                want(isinstance(skips, list), w, "baselineSkip must be a list of path patterns")
+                for pat in skips:
+                    why = config.skip_pattern_problem(pat)
+                    want(why is None, w, f"baselineSkip: {pat!r}: {why}")
+                want(isinstance(doc["components"], list) and doc["components"], w, "components must be a non-empty list")
+                for c in doc["components"]:
+                    keys(c, f"{w}: component", ("name", "version"), ("parameters",))
+                    cw = f"{w}: component {c['name']}/{c['version']}"
+                    skip_if_failed(f"components/{c['name']}", f"components/{c['name']}/{c['version']}.yml")
+                    want((c["name"], str(c["version"])) in params, cw, "no such component version")
+                    declared = params[(c["name"], str(c["version"]))]
+                    given = c.get("parameters") or {}
+                    want(isinstance(given, dict), cw, "parameters must be a mapping")
                     for k, val in given.items():
-                        if isinstance(val, str) or "pin" in val:
-                            known[k] = val if isinstance(val, str) else val["pin"]
+                        want(k in declared, cw, f"parameter {k} is not declared by the component")
+                        if isinstance(val, dict):
+                            keys(val, f"{cw} {k}", ("resolve",), ("pin", "field"))
+                            want(val["resolve"] in config.RESOLVABLE, f"{cw} {k}",
+                                 f"resolve: {val['resolve']!r} isn't one of pvebakery.yaml's sources "
+                                 f"({', '.join(sorted(config.RESOLVABLE)) or 'it declares none'})")
+                            want(isinstance(val.get("pin", ""), str), f"{cw} {k}", "pin must be a string")
+                            fields = config.RESOLVABLE[val["resolve"]]
+                            want(val.get("field", "version") in fields, f"{cw} {k}",
+                                 f"field must be one of {', '.join(fields)} for {val['resolve']}")
+                            want(not ("pin" in val and "field" in val), f"{cw} {k}", "pin and field don't go together")
                         else:
-                            known.pop(k, None)
-                    check_ascii_steps(t["components"][c["name"]][str(c["version"])], known, cw)
+                            want(isinstance(val, str), f"{cw} {k}",
+                                 "a value is a string or {resolve: <source>[, field: <field> | pin: <version>]}")
+                    for k, spec in declared.items():
+                        want(k in given or "default" in spec, cw, f"parameter {k} has no default and no value")
+                    if doc["kind"] == "vm":
+                        # As component_params fills them, less an unpinned resolve: (its value comes at build time, never
+                        # the default it replaces)
+                        known = {k: spec["default"] for k, spec in declared.items() if "default" in spec}
+                        for k, val in given.items():
+                            if isinstance(val, str) or "pin" in val:
+                                known[k] = val if isinstance(val, str) else val["pin"]
+                            else:
+                                known.pop(k, None)
+                        check_ascii_steps(t["components"][c["name"]][str(c["version"])], known, cw)
 
     for name, doc in t["infrastructure"].items():
         w = f"infrastructure/{name}.yml"
-        removed(doc, w, "logDir")
-        removed(doc.get("network"), f"{w}: network", "egress")
-        keys(doc, w, ("name", "node", "cores", "memoryMiB", "vmidRange", "network", "terminateOnFailure"),
-             ("description", "preferredNode"))
-        want(doc["node"] == "runner" or (isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"])), w,
-             "node: a node name, or runner")
-        want("preferredNode" not in doc or (doc["node"] == "runner" and isinstance(doc["preferredNode"], str)
-                                            and config.NODE_NAME.fullmatch(doc["preferredNode"])), w,
-             "preferredNode: a node name, only with node: runner (the fallback)")
-        want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-        r = doc["vmidRange"]
-        want(isinstance(r, list) and len(r) == 2 and all(is_int(x, 100, 999999999) for x in r) and r[0] < r[1], w,
-             "vmidRange: [first, last] VMIDs")
-        check_network(doc["network"], w, ("bridge", "vlan"))
-        want(isinstance(doc["terminateOnFailure"], bool), w, "terminateOnFailure must be true or false")
+        with found.document(w):
+            removed(doc, w, "logDir")
+            removed(doc.get("network"), f"{w}: network", "egress")
+            keys(doc, w, ("name", "node", "cores", "memoryMiB", "vmidRange", "network", "terminateOnFailure"),
+                 ("description", "preferredNode"))
+            check_network(doc["network"], w, ("bridge", "vlan"))
+            want(doc["node"] == "runner" or (isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"])), w,
+                 "node: a node name, or runner")
+            want("preferredNode" not in doc or (doc["node"] == "runner" and isinstance(doc["preferredNode"], str)
+                                                and config.NODE_NAME.fullmatch(doc["preferredNode"])), w,
+                 "preferredNode: a node name, only with node: runner (the fallback)")
+            want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+            r = doc["vmidRange"]
+            want(isinstance(r, list) and len(r) == 2 and all(is_int(x, 100, 999999999) for x in r) and r[0] < r[1], w,
+                 "vmidRange: [first, last] VMIDs")
+            want(isinstance(doc["terminateOnFailure"], bool), w, "terminateOnFailure must be true or false")
 
     for name, doc in t["distribution"].items():
         w = f"distribution/{name}.yml"
-        removed(doc, w, "nodes", "storage")
-        keys(doc, w, ("name", "lifecycle"), ("description",))
-        keys(doc["lifecycle"], f"{w}: lifecycle", ("keep",))
-        want(is_int(doc["lifecycle"]["keep"], 2), w, "lifecycle keep ≥ 2 (the previous version stays)")
+        with found.document(w):
+            removed(doc, w, "nodes", "storage")
+            keys(doc, w, ("name", "lifecycle"), ("description",))
+            keys(doc["lifecycle"], f"{w}: lifecycle", ("keep",))
+            want(is_int(doc["lifecycle"]["keep"], 2), w, "lifecycle keep ≥ 2 (the previous version stays)")
 
     built = {}   # recipe name -> kind, for each recipe a pipeline builds
     for name, doc in t["pipelines"].items():
         w = f"pipelines/{name}.yml"
-        keys(doc, w, ("name", "recipe", "infrastructure", "distribution", "schedule", "enabled"),
-             ("description", "testSecrets"))
-        ts = doc.get("testSecrets") or []
-        want(isinstance(ts, list) and all(isinstance(x, str) and FLAT_NAME.fullmatch(x) for x in ts), w,
-             f"testSecrets: names of files in {guest.SECRETS_DIR}/, never values")
-        rn, _, rv = str(doc["recipe"]).partition("/")
-        want(rv in t["recipes"].get(rn, {}), w, f"recipe {doc['recipe']} doesn't exist (<name>/<x.y.z>)")
-        want(rn not in built, w, f"recipe {rn} already has a pipeline")
-        built[rn] = t["recipes"][rn][rv]["kind"]
-        want(doc["infrastructure"] in t["infrastructure"], w, f"no infrastructure/{doc['infrastructure']}.yml")
-        want(doc["distribution"] in t["distribution"], w, f"no distribution/{doc['distribution']}.yml")
-        short = memory_short(t, name)
-        want(short is None or short[0] != "vm", w, short and short[1])
-        s = doc["schedule"]
-        removed(s, f"{w}: schedule", "expression")
-        keys(s, f"{w}: schedule", ("startCondition", "maxAgeDays"))
-        want(s["startCondition"] in ("dependency-updates-available", "expression-match-only"), w,
-             "startCondition: dependency-updates-available or expression-match-only")
-        want(is_int(s["maxAgeDays"], 1, 30), w, "maxAgeDays: 1 to 30 (at least monthly)")
-        want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
-        inst = f"{config.INSTANCE_PREFIX}-{name}-9999-build"   # a VM name or container hostname: 63 at most
-        want(len(inst) <= 63, w, f"its build instances' names ({inst}) would pass 63 characters: shorten the "
-                                 f"pipeline's name or naming.instance_prefix")
+        with found.document(w):
+            removed(doc.get("schedule"), f"{w}: schedule", "expression")   # before anything that can end the check
+            keys(doc, w, ("name", "recipe", "infrastructure", "distribution", "schedule", "enabled"),
+                 ("description", "testSecrets"))
+            s = doc["schedule"]
+            keys(s, f"{w}: schedule", ("startCondition", "maxAgeDays"))
+            want(s["startCondition"] in ("dependency-updates-available", "expression-match-only"), w,
+                 "startCondition: dependency-updates-available or expression-match-only")
+            want(is_int(s["maxAgeDays"], 1, 30), w, "maxAgeDays: 1 to 30 (at least monthly)")
+            want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+            inst = f"{config.INSTANCE_PREFIX}-{name}-9999-build"   # a VM name or container hostname: 63 at most
+            want(len(inst) <= 63, w, f"its build instances' names ({inst}) would pass 63 characters: shorten the "
+                                     f"pipeline's name or naming.instance_prefix")
+            ts = doc.get("testSecrets") or []
+            want(isinstance(ts, list) and all(isinstance(x, str) and FLAT_NAME.fullmatch(x) for x in ts), w,
+                 f"testSecrets: names of files in {guest.SECRETS_DIR}/, never values")
+            rn, _, rv = str(doc["recipe"]).partition("/")
+            skip_if_failed(f"recipes/{rn}", f"recipes/{rn}/{rv}.yml", f"infrastructure/{doc['infrastructure']}.yml",
+                           f"distribution/{doc['distribution']}.yml")
+            want(rv in t["recipes"].get(rn, {}), w, f"recipe {doc['recipe']} doesn't exist (<name>/<x.y.z>)")
+            want(rn not in built, w, f"recipe {rn} already has a pipeline")
+            built[rn] = t["recipes"][rn][rv]["kind"]
+            want(doc["infrastructure"] in t["infrastructure"], w, f"no infrastructure/{doc['infrastructure']}.yml")
+            want(doc["distribution"] in t["distribution"], w, f"no distribution/{doc['distribution']}.yml")
+            short = memory_short(t, name)
+            want(short is None or short[0] != "vm", w, short and short[1])
+    # A recipe a pipeline that failed may build: a launch template of it isn't told no pipeline does (skip_if_unbuilt)
+    found.maybe_built = {str(d.get("recipe")).partition("/")[0] for n, d in t["pipelines"].items()
+                         if f"pipelines/{n}.yml" in found.failed}
+    found.any_built = any(f.startswith("pipelines/") and f[len("pipelines/"):-len(".yml")] not in t["pipelines"]
+                          for f in found.failed)   # a pipeline file that didn't load: it may build any recipe, so
+    # no launch template in the tree is told no pipeline builds its recipe
 
-    vmids, ranges = {}, [tuple(i["vmidRange"]) for i in t["infrastructure"].values()]
+    vmids = {}
+    ranges = [tuple(i["vmidRange"]) for n, i in t["infrastructure"].items()
+              if f"infrastructure/{n}.yml" not in found.failed]
     hostnames = {}   # hostname: its launch template's, so two can't share one
     pools = []
     for name, doc in t["launch-templates"].items():
         w = f"launch-templates/{name}.yml"
-        if isinstance(doc, dict) and doc.get("refresh") == "warm-pool":
-            check_warm_pool(doc, w, built, vmids, ranges, t["recipes"])
-            pools.append((w, doc))
-            continue
-        if isinstance(doc, dict) and doc.get("refresh") == "template":
-            check_template(doc, w, built, vmids, ranges, t["recipes"])
-            continue
-        keys(doc, w, ("name", "recipe", "refresh", "vmids", "node", "cores", "memoryMiB", "network", "healthCheck",
-                      "enabled"), ("description", "dataVolume", "secrets", "pin", "ha", "replicate",
-                                   "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
-                                   "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
-                                   "handoverCheck", "hostname", "swapMiB"))
-        rw = doc.get("refreshWindow")
-        want(rw is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d", str(rw))
-                            and rw.split("-")[0] != rw.split("-")[1]), w,
-             "refreshWindow: HH:MM-HH:MM (pvebakery.yaml's timezone, else the node's local time), start and end "
-             "different")
-        want(isinstance(doc.get("ha", False), bool) and isinstance(doc.get("replicate", False), bool), w,
-             "ha, replicate: true or false")
-        want(not (doc.get("ha") and not doc.get("replicate")), w,
-             "ha needs replicate: HA can only start a guest on a node that has its disks")
-        want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
-        # An LXC recipe's guest is a container: same identity only (a two-slots container would never be refreshed;
-        # a warm pool and a template are VMs).
-        lxc = built[doc["recipe"]] == "lxc"
-        want(doc["refresh"] in ("two-slots", "same-identity"), w,
-             "refresh: two-slots or same-identity (warm-pool and template have their own checks)")
-        want(not (lxc and doc["refresh"] == "two-slots"), w,
-             "refresh: same-identity for a container (a two-slots container is made once and never refreshed)")
-        n = 2 if doc["refresh"] == "two-slots" else 1
-        want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
-             w, f"vmids: {n} VMID(s) for {doc['refresh']}")
-        for v in doc["vmids"]:
-            want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
-            want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
-            vmids[v] = name
-        want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w, "node: the guest's home node")
-        want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-        # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out, Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
-        sw = doc.get("swapMiB")
-        want(sw is None or (lxc and is_int(sw, 0)), w, "swapMiB: an LXC launch template's, an integer ≥ 0")
-        check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
-        gw = doc["network"].get("gateway")
-        want(gw is None or ipv4(gw), w, "gateway: a.b.c.d")
-        want(gw is None or doc["network"]["address"] != "dhcp", w,
-             "gateway: only with a static address (DHCP gives one)")
-        want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume")), w,
-             "dataVolume: same-identity only (two slots run side by side; there's nothing to carry)")
-        pin, ext = doc.get("pin"), distribution.LXC_EXT if lxc else ".qcow2"
-        want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,
-             f"pin: an image file of recipe {doc['recipe']}, {config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>{ext}")
-        hk = doc.get("hostKey")
-        want(hk is None or (lxc and FLAT_NAME.fullmatch(str(hk)) and not str(hk).endswith(".pub")), w,
-             f"hostKey: an LXC launch template's, the name of its ed25519 key in {guest.SECRETS_DIR}/ (made "
-             "there at the first launch, with its .pub)")
-        # hostname: a singleton container's own name at a fresh launch (`web`, not `web-101`), instead of
-        # <guestName>-<vmid>; a same-identity refresh keeps the container's config, so it only matters at a launch.
-        hn = doc.get("hostname")
-        want(hn is None or (lxc and doc["refresh"] == "same-identity" and isinstance(hn, str)
-                            and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", hn)), w,
-             "hostname: a same-identity LXC launch template's, 2-42 lower-case letters, digits and hyphens, starting "
-             "with a letter")
-        if isinstance(hn, str):
-            want(hn not in hostnames, w, f"hostname: {hn} is also {hostnames.get(hn)}'s")
-            hostnames[hn] = name
-        want(not (lxc and doc.get("readBack")), w,
-             "readBack: not for a container (it's for a VM's two-slots guests)")
-        hook = doc.get("launchHook")
-        want(hook is None or (lxc and doc["refresh"] == "same-identity"
-                              and re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(hook))
-                              and os.path.isfile(os.path.join(root, "launch-hooks", f"{hook}.sh"))), w,
-             "launchHook: a same-identity container's, the name of launch-hooks/<name>.sh (run on its node as root)")
-        a = doc["network"]["address"]
-        want(a == "dhcp" or ipv4(a, prefix=True), w, "address: dhcp or a.b.c.d/nn")
-        want(a == "dhcp" or doc["refresh"] != "two-slots", w,
-             "address: dhcp for two-slots (both slots run side by side at a swap: one static address would be on both)")
-        macs = doc["network"].get("macs")
-        want(macs is None or (doc["refresh"] == "two-slots" and "mac" not in doc["network"] and isinstance(macs, list)
-                              and len(macs) == 2 and all(isinstance(m, str) for m in macs)
-                              and len(set(macs)) == 2), w,
-             "macs: two-slots only, one per VMID in the same order, different (two slots run side by side at a "
-             "swap), instead of mac")
-        want(not (doc["refresh"] == "two-slots" and "mac" in doc["network"]), w,
-             "mac: not for two-slots (both slots would have it): macs, one per VMID")
-        for m in macs or [doc["network"].get("mac", "00:00:00:00:00:00")]:
-            want(re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", str(m)), w, "mac: upper-case XX:XX:XX:XX:XX:XX")
-        check_volume(doc.get("dataVolume"), w)
-        check_guest_name(doc, w)
-        sec = doc.get("secrets") or []
-        want(isinstance(sec, list), w, "secrets: a list")
-        for s in sec:
-            if isinstance(s, dict):
-                keys(s, f"{w}: secret", ("from", "as"))
-            want(secret_source(s) is not None, w,
-                 f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}), "
-                 "never values")
-        want(len({secret_source(s)[1] for s in sec}) == len(sec), w, "secrets: each name in the guest once")
-        check_files(doc.get("files"), w)
-        rb = doc.get("readBack") or []
-        want(isinstance(rb, list), w, "readBack: a list")
-        for r in rb:
-            keys(r, f"{w}: readBack", ("from", "to"))
-            want(GUEST_PATH.fullmatch(str(r["from"])) and FLAT_NAME.fullmatch(str(r["to"]))
-                 and str(r["to"]).endswith("-active.pub"), w,
-                 f"readBack: from an absolute path in the guest, to a <name>-active.pub in {guest.SECRETS_DIR}/ "
-                 "(a key read back from a guest never overwrites any other file there)")
-        want(not rb or doc["refresh"] == "two-slots", w,
-             "readBack: two-slots only (the new slot's key replaces the old one's at the swap)")
-        # The old slot is stopped only once the new one has used its key (Guest.handover)
-        hc = doc.get("handoverCheck")
-        want(bool(rb) == (hc is not None), w,
-             "handoverCheck: with readBack, and only then (the command that shows the new slot's key is taken: the "
-             "old slot is stopped only once it passes)")
-        if isinstance(hc, dict):
-            keys(hc, f"{w}: handoverCheck", ("command",))
-            want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
-        else:
-            want(hc is None, w, "handoverCheck: {command: <a shell command>}")
-        want(doc.get("launchCommand") is None or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
-             "launchCommand: a shell command")
-        want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
-        check_runner_keys(doc, w, lxc)
-        check_health(doc, w)
-        if not lxc:
-            check_ascii_commands(doc, w)
-        want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+        with found.document(w):
+            if isinstance(doc, dict) and doc.get("refresh") == "warm-pool":
+                check_warm_pool(doc, w, built, vmids, ranges, t["recipes"])
+                pools.append((w, doc))
+                continue
+            if isinstance(doc, dict) and doc.get("refresh") == "template":
+                check_template(doc, w, built, vmids, ranges, t["recipes"])
+                continue
+            keys(doc, w, ("name", "recipe", "refresh", "vmids", "node", "cores", "memoryMiB", "network", "healthCheck",
+                          "enabled"), ("description", "dataVolume", "secrets", "pin", "ha", "replicate",
+                                       "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
+                                       "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
+                                       "handoverCheck", "hostname", "swapMiB"))
+            # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
+            check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
+            check_health(doc, w)
+            check_volume(doc.get("dataVolume"), w)
+            rw = doc.get("refreshWindow")
+            want(rw is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d", str(rw))
+                                and rw.split("-")[0] != rw.split("-")[1]), w,
+                 "refreshWindow: HH:MM-HH:MM (pvebakery.yaml's timezone, else the node's local time), start and end "
+                 "different")
+            want(isinstance(doc.get("ha", False), bool) and isinstance(doc.get("replicate", False), bool), w,
+                 "ha, replicate: true or false")
+            want(not (doc.get("ha") and not doc.get("replicate")), w,
+                 "ha needs replicate: HA can only start a guest on a node that has its disks")
+            skip_if_unbuilt(doc["recipe"], built)
+            want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
+            # An LXC recipe's guest is a container: same identity only (a two-slots container would never be refreshed;
+            # a warm pool and a template are VMs).
+            lxc = built[doc["recipe"]] == "lxc"
+            want(doc["refresh"] in ("two-slots", "same-identity"), w,
+                 "refresh: two-slots or same-identity (warm-pool and template have their own checks)")
+            want(not (lxc and doc["refresh"] == "two-slots"), w,
+                 "refresh: same-identity for a container (a two-slots container is made once and never refreshed)")
+            n = 2 if doc["refresh"] == "two-slots" else 1
+            want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
+                 w, f"vmids: {n} VMID(s) for {doc['refresh']}")
+            for v in doc["vmids"]:
+                want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
+                want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
+                vmids[v] = name
+            want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w, "node: the guest's home node")
+            want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+            # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out, Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
+            sw = doc.get("swapMiB")
+            want(sw is None or (lxc and is_int(sw, 0)), w, "swapMiB: an LXC launch template's, an integer ≥ 0")
+            gw = doc["network"].get("gateway")
+            want(gw is None or ipv4(gw), w, "gateway: a.b.c.d")
+            want(gw is None or doc["network"]["address"] != "dhcp", w,
+                 "gateway: only with a static address (DHCP gives one)")
+            want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume")), w,
+                 "dataVolume: same-identity only (two slots run side by side; there's nothing to carry)")
+            pin, ext = doc.get("pin"), distribution.LXC_EXT if lxc else ".qcow2"
+            want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,
+                 f"pin: an image file of recipe {doc['recipe']}, {config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>{ext}")
+            hk = doc.get("hostKey")
+            want(hk is None or (lxc and FLAT_NAME.fullmatch(str(hk)) and not str(hk).endswith(".pub")), w,
+                 f"hostKey: an LXC launch template's, the name of its ed25519 key in {guest.SECRETS_DIR}/ (made "
+                 "there at the first launch, with its .pub)")
+            # hostname: a singleton container's own name at a fresh launch (`web`, not `web-101`), instead of
+            # <guestName>-<vmid>; a same-identity refresh keeps the container's config, so it only matters at a launch.
+            hn = doc.get("hostname")
+            want(hn is None or (lxc and doc["refresh"] == "same-identity" and isinstance(hn, str)
+                                and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", hn)), w,
+                 "hostname: a same-identity LXC launch template's, 2-42 lower-case letters, digits and hyphens, starting "
+                 "with a letter")
+            if isinstance(hn, str):
+                want(hn not in hostnames, w, f"hostname: {hn} is also {hostnames.get(hn)}'s")
+                hostnames[hn] = name
+            want(not (lxc and doc.get("readBack")), w,
+                 "readBack: not for a container (it's for a VM's two-slots guests)")
+            hook = doc.get("launchHook")
+            want(hook is None or (lxc and doc["refresh"] == "same-identity"
+                                  and re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(hook))
+                                  and os.path.isfile(os.path.join(root, "launch-hooks", f"{hook}.sh"))), w,
+                 "launchHook: a same-identity container's, the name of launch-hooks/<name>.sh (run on its node as root)")
+            a = doc["network"]["address"]
+            want(a == "dhcp" or ipv4(a, prefix=True), w, "address: dhcp or a.b.c.d/nn")
+            want(a == "dhcp" or doc["refresh"] != "two-slots", w,
+                 "address: dhcp for two-slots (both slots run side by side at a swap: one static address would be on both)")
+            macs = doc["network"].get("macs")
+            want(macs is None or (doc["refresh"] == "two-slots" and "mac" not in doc["network"] and isinstance(macs, list)
+                                  and len(macs) == 2 and all(isinstance(m, str) for m in macs)
+                                  and len(set(macs)) == 2), w,
+                 "macs: two-slots only, one per VMID in the same order, different (two slots run side by side at a "
+                 "swap), instead of mac")
+            want(not (doc["refresh"] == "two-slots" and "mac" in doc["network"]), w,
+                 "mac: not for two-slots (both slots would have it): macs, one per VMID")
+            for m in macs or [doc["network"].get("mac", "00:00:00:00:00:00")]:
+                want(re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", str(m)), w, "mac: upper-case XX:XX:XX:XX:XX:XX")
+            check_guest_name(doc, w)
+            sec = doc.get("secrets") or []
+            want(isinstance(sec, list), w, "secrets: a list")
+            for s in sec:
+                if isinstance(s, dict):
+                    keys(s, f"{w}: secret", ("from", "as"))
+                want(secret_source(s) is not None, w,
+                     f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}), "
+                     "never values")
+            want(len({secret_source(s)[1] for s in sec}) == len(sec), w, "secrets: each name in the guest once")
+            check_files(doc.get("files"), w)
+            rb = doc.get("readBack") or []
+            want(isinstance(rb, list), w, "readBack: a list")
+            for r in rb:
+                keys(r, f"{w}: readBack", ("from", "to"))
+                want(GUEST_PATH.fullmatch(str(r["from"])) and FLAT_NAME.fullmatch(str(r["to"]))
+                     and str(r["to"]).endswith("-active.pub"), w,
+                     f"readBack: from an absolute path in the guest, to a <name>-active.pub in {guest.SECRETS_DIR}/ "
+                     "(a key read back from a guest never overwrites any other file there)")
+            want(not rb or doc["refresh"] == "two-slots", w,
+                 "readBack: two-slots only (the new slot's key replaces the old one's at the swap)")
+            # The old slot is stopped only once the new one has used its key (Guest.handover)
+            hc = doc.get("handoverCheck")
+            want(bool(rb) == (hc is not None), w,
+                 "handoverCheck: with readBack, and only then (the command that shows the new slot's key is taken: the "
+                 "old slot is stopped only once it passes)")
+            if isinstance(hc, dict):
+                keys(hc, f"{w}: handoverCheck", ("command",))
+                want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
+            else:
+                want(hc is None, w, "handoverCheck: {command: <a shell command>}")
+            want(doc.get("launchCommand") is None or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
+                 "launchCommand: a shell command")
+            want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
+            check_runner_keys(doc, w, lxc)
+            if not lxc:
+                check_ascii_commands(doc, w)
+            want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
     for w, doc in pools:
-        d = t["launch-templates"].get(doc["dispatcher"])
-        want(d is not None and d["refresh"] == "two-slots" and d["recipe"] == doc["recipe"], w,
-             "dispatcher: a two-slots launch template of the same recipe (its active slot drives the pool)")
+        with found.document(w):
+            skip_if_failed(f"launch-templates/{doc['dispatcher']}.yml")
+            d = t["launch-templates"].get(doc["dispatcher"])
+            want(d is not None and d["refresh"] == "two-slots" and d["recipe"] == doc["recipe"], w,
+                 "dispatcher: a two-slots launch template of the same recipe (its active slot drives the pool)")
     check_layout(root)
     return t
 
@@ -593,8 +712,9 @@ def check_layout(root):
                 for i, line in enumerate(lines, 1):
                     if line.lstrip().startswith("#"):
                         continue
-                    want(not config.LOCAL_NAMES.search(line), f"{os.path.relpath(path, root)}:{i}",
-                         f"names `local` as a storage or /var/lib/vz: the pipeline keeps everything in {config.STORAGE}")
+                    if config.LOCAL_NAMES.search(line):
+                        problem(f"{os.path.relpath(path, root)}:{i}: names `local` as a storage or /var/lib/vz: the "
+                                f"pipeline keeps everything in {config.STORAGE}")
 
 
 def check_warm_pool(doc, w, built, vmids, ranges, recipes):
@@ -604,12 +724,14 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     keys(doc, w, ("name", "recipe", "refresh", "dispatcher", "workers", "cores", "memoryMiB", "network",
                   "authorizedKey", "pool", "acl", "healthCheck", "enabled"),
          ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName"))
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))   # nested keys first (check_all)
+    check_health(doc, w)
     check_guest_name(doc, w)
+    skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
     want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
          "recipe: a vm recipe (workers are VMs, reset by snapshot rollback)")
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-    check_network(doc["network"], w, ("bridge", "vlan", "address"))
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
     rows = doc["workers"]
     want(isinstance(rows, list) and rows, w, "workers: one row per worker")
@@ -649,7 +771,6 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     pin = doc.get("pin")
     want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
          f"pin: an image file of recipe {doc['recipe']}")
-    check_health(doc, w)
     check_ascii_commands(doc, w)
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
 
@@ -672,7 +793,9 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     a running guest uses: no MAC (each clone gets its own), no secrets, files, health check, HA or replication."""
     keys(doc, w, ("name", "recipe", "refresh", "templates", "cores", "memoryMiB", "network", "enabled"),
          ("description", "pin", "rootDiskGiB", "guestName"))
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))   # nested keys first (check_all)
     check_guest_name(doc, w)
+    skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
     want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
          "recipe: a vm recipe (a template VM is made from a VM image)")
@@ -692,7 +815,6 @@ def check_template(doc, w, built, vmids, ranges, recipes):
             want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
             vmids[v] = doc["name"]
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-    check_network(doc["network"], w, ("bridge", "vlan", "address"))
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (a template is never started; each clone its own)")
     want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
     pin = doc.get("pin")
@@ -707,6 +829,8 @@ def component_files(root, params):
     out = {}
     base = os.path.join(root, "components")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if not os.path.isdir(os.path.join(base, name)):
+            continue   # load_dir named it ("expected a directory"), and check_all carries on past it
         for v in sorted(os.listdir(os.path.join(base, name))):
             d = os.path.join(base, name, v)
             w = f"components/{name}/{v}/"
