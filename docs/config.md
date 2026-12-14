@@ -35,8 +35,8 @@ an empty tree (`check` says `ok: 0 components, …`), so check the count after c
 |---|---|---|
 | `dataset` | `rpool/pvebakery` | A ZFS dataset on every node, `<pool>/<name>` (below the pool, never the pool itself): `store`, `lib` and `log` beneath it. Its pool must be imported on every node; `pvebakery storage` creates the datasets |
 | `base` | null | Where the dataset is mounted; null: `/` + `dataset`, ZFS's default. pvebakery doesn't set the mountpoint: `storage` fails unless the dataset and its children are mounted there |
-| `quota` | `50G` | ZFS quota on `dataset` (store, lib and log together): a whole number with an optional `K`, `M`, `G` or `T` |
-| `pve_id` | `pvebakery` | The Proxmox VE `dir` storage pvebakery adds, cluster-wide, on `<base>/store`: images (`import`), container templates (`vztmpl`) and cloud-init snippets. Every image goes to `<pve_id>:import` (VMs) or `<pve_id>:vztmpl` (containers) |
+| `quota` | `50G` | ZFS quota on `dataset` (store, lib and log together; the runner's recycle bin counts, since moving an image there frees nothing until it's deleted): a whole number with an optional `K`, `M`, `G` or `T` |
+| `pve_id` | `pvebakery` | The Proxmox VE `dir` storage pvebakery adds, cluster-wide, on `<base>/store`: images (`import`), container templates (`vztmpl`) and cloud-init snippets. Every image goes to `<pve_id>:import` (VMs) or `<pve_id>:vztmpl` (containers); the runner's recycle bin is `<base>/store/recycle`, beside them on the same dataset but outside what Proxmox lists ([design](design.md#the-recycle-bin)) |
 | `disk` | `local-zfs` | A `zfspool` storage for build instances' and guests' disks: export reads an instance's zvol or subvolume directly, and guests' volumes are ZFS ones. A guest with `replicate: true` is replicated to every other online node, so with any such guest this storage must exist on every node |
 
 ## `state`

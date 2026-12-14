@@ -10,7 +10,7 @@
                                                  every online node
     pvebakery distribute                         root on the runner node: every published image (the newest per
                                                  recipe, as its distribution keeps) on every online node; old builds
-                                                 pruned
+                                                 pruned (the runner's into its recycle bin)
     pvebakery refresh [GUEST ...]                root on the runner node: each enabled launch template's guest onto its
                                                  target image (newest build, or its pin)
     pvebakery daily                              root on the runner node (its timer): sources, due builds, stale-image

@@ -1,0 +1,106 @@
+"""The recycle bin: images the lifecycle prunes on the runner, held there for lifecycle.recycleDays (default
+DAYS_DEFAULT) before they're deleted for good, like a cloud's recycle bin for deregistered machine images.
+
+A pruned image can't be rebuilt as it was (every build upgrades its packages), so the runner's copy, the one every
+node's comes from, goes into BIN (on STORAGE's dataset, outside what Proxmox lists, so the move is a rename) instead
+of being deleted. Other nodes delete theirs: distribute copies an image back to them if it's needed again. A launch
+template that pins an image in the bin takes it out (take_out, in distribute), and the next distribute copies it to
+every node: pinning is the way back. The bin is emptied oldest first when the runner needs room (make_room) for a
+build or a parent download; each node's own bin is expired only when it is the runner."""
+
+import os
+import re
+import subprocess
+import time
+
+from pvebakery import config, pve
+
+DAYS_DEFAULT = 7   # lifecycle.recycleDays when no distribution file sets it
+BIN = config.env("RECYCLE", config.STORE + "/recycle")
+# An image of ours, as the lifecycle prunes them (never a parent: those are downloaded again)
+NAME_RE = re.compile(re.escape(config.IMAGE_PREFIX) + r"-[a-z0-9][a-z0-9.-]*\.(qcow2|tar\.zst)")
+
+
+def days_of(tree):
+    """The smallest lifecycle.recycleDays set in any distribution file, else DAYS_DEFAULT; 0: no bin."""
+    sets = [d["lifecycle"]["recycleDays"] for d in tree["distribution"].values()
+            if isinstance(d.get("lifecycle"), dict) and "recycleDays" in d["lifecycle"]]
+    return min(sets) if sets else DAYS_DEFAULT
+
+
+def in_bin():
+    """{file: when it went into the bin (epoch seconds)} for every image in the bin on this node."""
+    try:
+        names = os.listdir(BIN)
+    except FileNotFoundError:
+        return {}
+    out = {}
+    for f in names:
+        if NAME_RE.fullmatch(f):
+            try:
+                out[f] = os.stat(os.path.join(BIN, f)).st_mtime
+            except FileNotFoundError:   # gone since the listing
+                continue
+    return out
+
+
+def put(path, log):
+    """The image at <path> (this node's STORAGE) into the bin, stamped now (its mtime) for the expiry."""
+    name = os.path.basename(path)
+    os.makedirs(BIN, mode=0o700, exist_ok=True)
+    dst = os.path.join(BIN, name)
+    os.replace(path, dst)
+    os.utime(dst)
+    log(f"lifecycle: {name} moved to the recycle bin on {pve.here()}")
+
+
+def take_out(name, dst_dir, log):
+    """<name> from the bin back into <dst_dir> (its STORAGE directory); True if it was there."""
+    src = os.path.join(BIN, name)
+    if not NAME_RE.fullmatch(name) or not os.path.exists(src):
+        return False
+    dst = os.path.join(dst_dir, name)
+    if os.path.exists(dst):   # already back in storage (copied there while another node was the runner)
+        os.remove(src)
+    else:
+        os.replace(src, dst)
+    log(f"lifecycle: {name} taken out of the recycle bin on {pve.here()} (a launch template pins it)")
+    return True
+
+
+def expire(days, log, now=None):
+    """Delete for good each image in the bin for longer than <days> (all of them at 0)."""
+    now = time.time() if now is None else now
+    for f, at in sorted(in_bin().items()):
+        if now - at >= days * 86400:
+            os.remove(os.path.join(BIN, f))
+            log(f"lifecycle: {f} deleted for good from the recycle bin on {pve.here()} (after {days} days)")
+
+
+def make_room(node, gib, log):
+    """When <node> is this one and has under <gib> GiB free in STORAGE, delete the bin's images, oldest first, until it
+    has (or the bin is empty). Free space is read once and each deleted file's blocks added to it: ZFS frees an
+    unlinked file's space only at its next transaction group, so reading it again at once would empty the whole bin.
+    Returns that estimate of the free GiB once any went, else 0: the caller checks max(it, what STORAGE says).
+    Best effort, never raises."""
+    if node != pve.here():
+        return 0
+    try:
+        bin_ = sorted(in_bin().items(), key=lambda x: x[1])
+        if not bin_:
+            return 0
+        free = pve.free_gib(node)
+        went = False
+        for f, _ in bin_:
+            if free >= gib:
+                break
+            path = os.path.join(BIN, f)
+            size = os.stat(path).st_blocks * 512 / 2**30
+            os.remove(path)
+            free += size
+            went = True
+            log(f"lifecycle: {f} deleted early from the recycle bin on {node}: {gib} GiB needed free")
+        return free if went else 0
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
+        log(f"lifecycle: the recycle bin on {node} not emptied for room: {type(e).__name__}: {e}")
+        return 0

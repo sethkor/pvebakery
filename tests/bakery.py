@@ -192,7 +192,7 @@ class BuildBase(unittest.TestCase):
         audit = self.stub.path("pvebakery-vm-audit")   # the journal hooks' command
         self.patch("JOURNAL_EXPORT", (audit, "--export-journal", "{vol}", "{guest}", "{image}"))
         self.patch("JOURNAL_PRUNE", (audit, "--prune-journals"))
-        for k in ("LIB", "LOGS", "IMPORT_DIR", "VZTMPL_DIR"):
+        for k in ("LIB", "LOGS", "IMPORT_DIR", "VZTMPL_DIR", "BIN"):
             os.makedirs(os.path.join(self.d, k.lower()))
             self.patch(k, os.path.join(self.d, k.lower()))
         with open(os.path.join(pk.IMPORT_DIR, VM_PARENT["file"]), "wb") as f:   # the cached parent, hashed each build

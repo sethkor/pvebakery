@@ -329,6 +329,13 @@ class Check(bakery.TreeCase):
         self.edit("distribution/every-node.yml", lambda d: d["lifecycle"].update(keep=1))
         self.fails("lifecycle keep ≥ 2")
 
+    def test_lifecycle_recycle_days(self):
+        self.edit("distribution/every-node.yml", lambda d: d["lifecycle"].update(recycleDays=0))
+        pk.check_all(self.root)
+        for bad in (-1, 366, True, "7"):
+            self.edit("distribution/every-node.yml", lambda d, bad=bad: d["lifecycle"].update(recycleDays=bad))
+            self.fails("lifecycle recycleDays: 0 to 365")
+
     def test_lifecycle_and_its_keep_are_optional(self):
         """No lifecycle, or one without keep: the default (5) applies; an unknown key under it still fails."""
         self.edit("distribution/every-node.yml", lambda d: d.pop("lifecycle"))

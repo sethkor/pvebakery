@@ -1,5 +1,6 @@
 """pvebakery.distribution: distribution and the lifecycle: every published image
-on every online node, old builds pruned, manifests and baselines copied (distribute()).
+on every online node, old builds pruned (the runner's into the recycle bin, recycle.py), manifests and baselines
+copied (distribute()).
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from pvebakery import common, config, guest, launch, parentdefs, pve, times, upstream
+from pvebakery import common, config, guest, launch, parentdefs, pve, recycle, times, upstream
 
 
 # ---- distribution, lifecycle and the CVE scan ----------------------------------------------------------------
@@ -122,6 +123,9 @@ def sync_baselines(node, local, wanted, log, running=None, manifests=None, deadl
     if node == local:
         if running is None:
             return
+        binned = recycle.in_bin()   # an image in the bin keeps its baseline here, for when it's pinned again
+        want.update({m["baseline"]["file"]: m["baseline"]["sha256"] for ms in (manifests or {}).values() for m in ms
+                     if m.get("baseline") and m.get("file") in binned})
         have = set(os.listdir(bdir)) if os.path.isdir(bdir) else set()
         for f in have - set(want):
             if re.fullmatch(re.escape(config.IMAGE_PREFIX) + r"-[a-z0-9.-]+\.files\.gz", f):
@@ -171,11 +175,14 @@ def sync_manifests(node, local, log, deadline=None):
             log(f"distribute: manifest {rn}/{f} copied to {node}")
 
 
-def remove_file(node, local, name, log):
+def remove_file(node, local, name, log, to_bin=False):
     """Delete one of our files from <node>'s <STORAGE>:import or :vztmpl (names are checked against our patterns
-    first)."""
+    first). <to_bin>: an image of ours on the runner goes into the recycle bin (recycle.py) instead."""
     if not (IMAGE_RE.fullmatch(name) or parentdefs.parent_of_file(name)):
         raise RuntimeError(f"{name} isn't one of ours; not deleting it")
+    if node == local and to_bin and IMAGE_RE.fullmatch(name):
+        recycle.put(os.path.join(image_dir(name), name), log)
+        return
     if node == local:
         os.remove(os.path.join(image_dir(name), name))
     else:
@@ -251,9 +258,20 @@ def lifecycle_keep(tree):
     return min(given) if given else DEFAULT_KEEP
 
 
+def unbin_pins(tree, log=print):
+    """Each image a launch template pins that's in this node's recycle bin, back into its storage (distribute; and
+    a refresh first, so a guest on this node can use it at once). Never raises: a failure is a log line."""
+    for f in sorted({lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}):
+        try:
+            recycle.take_out(f, image_dir(f), log)
+        except OSError as e:
+            log(f"lifecycle: {f} not taken out of the recycle bin on {pve.here()}: {type(e).__name__}: {e}")
+
+
 def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
-    of ours deleted unless pinned or a guest still runs them, and parent builds beyond the newest KEEP deleted.
+    of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py), and
+    parent builds beyond the newest KEEP deleted.
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
     previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
@@ -270,10 +288,18 @@ def distribute(tree, log=print):
         log(f"distribute: {n} offline, skipped (the next apply catches it up)")
     manifests = newest_manifests(tree)
     created = {m["file"]: times.time_key(m.get("created")) for ms in manifests.values() for m in ms}
-    wanted = {m["file"]: m for ms in manifests.values() for m in ms[:keep]
-              if os.path.exists(os.path.join(image_dir(m["file"]), m["file"]))}
     # A launch template's pin (a rollback through a PR) is kept, and copied, however old it is.
     pins = {lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}
+    # The recycle bin, before `wanted` is read: a pinned image in it comes back out (and so is copied out again),
+    # then the bin's expired images go. A failure never stops the distribute: the next apply tries again.
+    days = recycle.days_of(tree)
+    unbin_pins(tree, log)
+    try:
+        recycle.expire(days, log)
+    except OSError as e:
+        log(f"lifecycle: the recycle bin on {local} not expired: {type(e).__name__}: {e}")
+    wanted = {m["file"]: m for ms in manifests.values() for m in ms[:keep]
+              if os.path.exists(os.path.join(image_dir(m["file"]), m["file"]))}
     for ms in manifests.values():
         for m in ms:
             if m["file"] in pins and os.path.exists(os.path.join(image_dir(m["file"]), m["file"])):
@@ -285,6 +311,13 @@ def distribute(tree, log=print):
 
     def ours(n):
         return pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl")
+
+    told = set()   # (node, line): prune runs again after a copy; each line once per node
+
+    def tell(n, line):
+        if (n, line) not in told:
+            told.add((n, line))
+            log(line)
 
     def in_use(f):
         return f.removesuffix(LXC_EXT).removesuffix(".qcow2") in running
@@ -309,12 +342,12 @@ def distribute(tree, log=print):
                     held.append(f)
                     continue
                 if in_use(f):
-                    log(f"lifecycle: {f} kept on {n}: a guest still runs it")
+                    tell(n, f"lifecycle: {f} kept on {n}: a guest still runs it")
                     continue
-                remove_file(n, local, f, log)
+                remove_file(n, local, f, log, to_bin=days > 0)
         if held:   # one line per node, not one per file
-            log(f"lifecycle: {n}: {len(held)} image(s) beyond the newest {keep} kept: the guests' images can't be "
-                "read")
+            tell(n, f"lifecycle: {n}: {len(held)} image(s) beyond the newest {keep} kept: the guests' images can't be "
+                 "read")
         for p in parentdefs.BUILTIN.values():
             # Newest first by the version in the name, in Debian's order (13.10-1 after 13.9-1), not the name's
             builds = (f for f in have if p.file_re.fullmatch(f))

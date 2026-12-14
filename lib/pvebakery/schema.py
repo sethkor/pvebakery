@@ -505,9 +505,12 @@ def _check_all(root, found):
             removed(doc, w, "nodes", "storage")
             keys(doc, w, ("name",), ("description", "lifecycle"))
             if "lifecycle" in doc:   # optional: no file setting keep means DEFAULT_KEEP (distribution.py)
-                keys(doc["lifecycle"], f"{w}: lifecycle", (), ("keep",))
+                keys(doc["lifecycle"], f"{w}: lifecycle", (), ("keep", "recycleDays"))
                 if "keep" in doc["lifecycle"]:
                     want(is_int(doc["lifecycle"]["keep"], 2), w, "lifecycle keep ≥ 2 (the previous version stays)")
+                if "recycleDays" in doc["lifecycle"]:   # optional: recycle.DAYS_DEFAULT
+                    want(is_int(doc["lifecycle"]["recycleDays"], 0, 365), w,
+                         "lifecycle recycleDays: 0 to 365 (0: no recycle bin)")
 
     built = {}   # recipe name -> kind, for each recipe a pipeline builds
     for name, doc in t["pipelines"].items():

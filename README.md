@@ -146,7 +146,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |
 | `pvebakery cache` | the runner, as root | Every recipe's newest parent on every online node |
 | `pvebakery run PIPELINE` | the runner, as root | Build and test one image now (the daily run starts this as a unit) |
-| `pvebakery distribute` | the runner, as root | Every published image on every online node, old builds pruned |
+| `pvebakery distribute` | the runner, as root | Every published image on every online node; old builds pruned (never one pinned or still run), the runner's into a recycle bin for `recycleDays` (default 7) |
 | `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, and a hold on it released |
 | `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly |
 | `pvebakery sources` | a node | Resolve every dependency source now, as JSON |
