@@ -104,7 +104,7 @@ def main(argv=None):
     if a.cmd == "check":
         n = {k: sum(map(len, d.values())) if k in ("components", "recipes") else len(d) for k, d in tree.items()}
         print("ok: " + ", ".join(f"{n[k]} {k}" for k in tree))
-        for line in schema.memory_warnings(tree):
+        for line in schema.memory_warnings(tree) + schema.file_source_warnings(tree):
             print(f"warning: {line}", file=sys.stderr)
         return 0
     if a.cmd == "sources":

@@ -51,6 +51,84 @@ an empty tree (`check` says `ok: 0 components, …`), so check the count after c
 | Key | Default | Meaning |
 |---|---|---|
 | `dir` | `/etc/pve/priv/pvebakery/secrets` | One file per secret, named as a launch template's `secrets` or a pipeline's `testSecrets` names it. Images never hold secrets: they are written into a guest when it is launched or refreshed |
+| `sources` | none | Secret sources, by name: what a launch template's `{source, ref, as}` secrets are read from instead of a file in `dir` ([below](#secretssources)) |
+
+### `secrets.sources`
+
+A secret source reads a value from a secrets manager (1Password, AWS Secrets Manager, Vault, …), so the manager holds
+the only copy of each credential. A launch template names it with `{source: <name>, ref: <ref>, as: <name in the
+guest>}` ([tree.md](tree.md#launch-templates)); pvebakery reads the value once per launch or refresh, before anything
+about the guest changes, and writes it into the guest exactly as a `dir` file is written.
+
+```yaml
+secrets:
+  dir: /etc/pve/priv/pvebakery/secrets
+  sources:
+    op:                                   # the name entries use (lower-case letters, digits, -)
+      type: command
+      argv: [/usr/local/sbin/pvebakery-op, "{ref}"]
+      timeout: 30                         # seconds, 1-120; optional, default 30
+    aws-prod:                             # per-source settings in argv: one wrapper, many accounts
+      type: command
+      argv: [/usr/local/sbin/pvebakery-aws-sm, --region, eu-west-1, "{ref}"]
+      env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/sources/aws/config}   # optional, non-secret
+```
+
+- **`type: command`.** `argv` is a command as `hooks.*` take one (an absolute path first, one-line strings), with two
+  fields: `{ref}`, which must appear at least once and only as a whole argument, so a ref is never split or pasted
+  into another word; and `{guest}`, the launch template's name, for the manager's audit log. Fields are filled in one
+  pass, so a ref holding the text `{guest}` stays as it is.
+- **`env`** adds non-secret variables to the fixed environment: config paths (`AWS_CONFIG_FILE`, `VAULT_ADDR`), a
+  proxy. pvebakery.yaml isn't in `/etc/pve/priv` and often lives in git, so it refuses: a name in the fixed
+  environment (`PATH`, `HOME`, `LANG`) or the loader's (`LD_*`); a name that looks like a credential (it contains
+  `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `KEY` or `CREDENTIAL`) unless its value is an absolute path
+  (`SOPS_AGE_KEY_FILE`); and a URL with a user or password in it. This is a guard against mistakes, not a boundary:
+  the config is trusted as code.
+- **A source's own credential lives outside `dir`,** by convention in `/etc/pve/priv/pvebakery/sources/`, root-only.
+  Any file in `dir` can be pushed into a guest by a template, so the config is refused if a source's `argv` (a word,
+  or an option's `--x=/path`), `env` or `path` names a path in or under `dir`.
+- **The same on every node** that can be the runner, like the rest of `pvebakery.yaml`. A source runs as root, as
+  trusted as the config itself.
+
+**The command contract.**
+
+| | |
+|---|---|
+| Runs | As root on the node running pvebakery (the runner), with its fields filled in. No shell. In a new session: when it ends, its **whole process group** is killed, so a wrapper's child never outlives it |
+| Environment | `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root`, `LANG=C.UTF-8`, plus the source's `env`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
+| Success | Exit 0 with the value on stdout, taken **verbatim**: nothing is trimmed, so leave out a trailing newline the guest's software doesn't want. Non-empty, strictly UTF-8 and at most 60 KiB |
+| Current value | The value as the provider holds it now, never a local copy or an agent's cache: otherwise a rotation is missed silently |
+| Temporary failure | Exit 75 (`EX_TEMPFAIL`), or no answer within `timeout`: the manager is unreachable or rate-limited |
+| Permanent failure | Any other exit, empty output, more than 60 KiB, or output that isn't UTF-8: the ref is wrong, revoked or not readable |
+| stderr | Its last 3 lines go to the journal, prefixed `secret source <name>: `, never to a notification. The journal can be read by the `adm` and `systemd-journal` groups, so never print the value there |
+| Its own credential | The command reads it itself, from a file under `/etc/pve/priv/pvebakery/sources/` |
+
+Each ref is read once per run (once per guest, for a source whose `argv` has `{guest}`). After a source's first
+temporary failure in a run, its other refs fail at once without being run, so a host that's down costs one timeout,
+not one per ref. A failure changes nothing and is retried each run; it's never a ❌ or a hold. A temporary failure
+posts one ⚠️ a day per source, naming the guests it blocked (and, after `warn.source_down_days`, since when); a
+permanent one posts one ⚠️ a day per guest. Each run that used a source logs `secret source <name>: <n> refs, <n>
+failed, <s> s` and adds `{"event": "secret-source", "source", "refs", "failed", "temporary", "seconds", "at"}` to
+`metrics.jsonl`.
+
+**`type: file`, for testing.** `path` is a YAML file of `ref: value`, so a test cluster can run the production tree
+unchanged by mapping the production source's name to a file:
+
+```yaml
+secrets:
+  sources:
+    op:
+      type: file
+      path: /etc/pve/priv/pvebakery/sources/test-secrets.yaml   # "op://vault/item/password": not-a-real-password
+```
+
+It's read on every resolve (an edit is a rotation), loaded as `pvebakery.yaml` is (one document, no aliases, no key
+twice, at most 1 MiB), and refused if group or others can read it; each value is held to a command's rules. Every
+failure is permanent, and a parse error names the file and line only, never the line's text. It brings back the
+second copy of every credential that sources exist to remove, so it warns wherever it's used, with no switch to
+silence it: `check` prints a `warning:` line per file source the tree uses, the journal says
+`<template>: secret <name> from file source <source> (testing only)`, and the refresh's ✅ ends
+`secrets from file source <source>: testing only`.
 
 ## `naming`
 

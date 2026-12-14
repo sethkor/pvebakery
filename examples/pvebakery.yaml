@@ -20,6 +20,12 @@ state:
 
 secrets:
   dir: /etc/pve/priv/pvebakery/secrets # one file per secret a launch template or testSecrets names
+  sources: {}                       # what {source, ref, as} secrets are read from instead (docs/config.md); none:
+  # op:                             # the name entries use
+  #   type: command                 # run as root on the runner with the ref; prints the value on stdout
+  #   argv: [/usr/local/sbin/pvebakery-op, "{ref}"]
+  #   timeout: 30                   # seconds, 1-120
+  #   env: {}                       # non-secret variables only (config paths, a proxy)
 
 naming:
   image_prefix: img                 # images: img-<recipe>-<x.y.z>-<build>.qcow2 / .tar.zst

@@ -250,7 +250,7 @@ The login is the same as Key Vault's. The read is `az appconfig kv show --name <
 The built-in `file` type isn't a provider; it is for test clusters and trying sources out. Its mapping file takes
 refs in any provider's syntax, so a test cluster maps `op`, `aws-prod` or `vault` to a file and runs the production
 tree unchanged. pvebakery warns wherever it's used: in `check`, in the journal, and in the refresh's notification.
-See [the built-in `file` type](secret-sources.md#the-built-in-file-type-for-testing).
+See [the built-in `file` type](../config.md#secretssources).
 
 ## HashiCorp Vault and OpenBao (phase 2)
 
