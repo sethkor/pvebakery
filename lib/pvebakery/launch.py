@@ -15,7 +15,7 @@ import subprocess
 import time
 
 from pvebakery import (common, config, configdrift, containers, distribution, guest, instance, pipeline, pool, pve,
-                       recovery, schedule, times, twoslots)
+                       recovery, schedule, secretsrc, times, twoslots)
 
 
 def public_key(text, what):
@@ -285,6 +285,9 @@ def refresh(tree, name, now, log, force=False):
     if not lxc:   # up front: a refused file costs no rollback slot (a container's is checked before its marker)
         check_image(lt["node"], image)
     disk = recipe_disk(tree, image, lt)
+    # Each path below reads the secrets (secretsrc.resolve) just before its first change to a guest (the idle slot's
+    # destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read fails
+    # with the guest that runs now untouched, and a guest left alone isn't failed for it.
     t0 = time.monotonic()
     written = False
     if lxc:
@@ -293,6 +296,7 @@ def refresh(tree, name, now, log, force=False):
             return None
     elif lt["refresh"] == "two-slots":
         a, b = lt["vmids"]
+        values = secretsrc.resolve(lt, log)   # before a slot is retired or destroyed
         # Each slot that exists is read, stopped and destroyed on the node it's on now (HA may have moved it); only
         # the new slot is made on the template's node.
         slots, present = {}, []
@@ -323,6 +327,7 @@ def refresh(tree, name, now, log, force=False):
                 export_journal(old, cfg["scsi0"].split(",", 1)[0], m.group(1) if m else None, "its destroy", log)
             old.destroy()   # the slot's previous rollback copy, on whichever node it was
         g = guest.Guest(lt, idle, log)   # made on the template's node
+        g.values = values
         try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) is removed
             g.create_from(image, disk)
             g.start()
@@ -375,6 +380,7 @@ def refresh(tree, name, now, log, force=False):
         if why:
             raise instance.BuildFailed("refresh", "replaces", f"VM {vmid} not started: {why}")
         if not g.exists():
+            g.values = secretsrc.resolve(lt, log)   # before anything is made
             try:   # the import and resize too, so a timed-out import can't leave it without its data volume
                 g.create_from(image, disk)
                 if lt.get("dataVolume"):
@@ -428,6 +434,7 @@ def refresh(tree, name, now, log, force=False):
             if new_fields is None:   # forced, and the drift has gone since: nothing to do
                 return None
             fields, before, drifted = new_fields
+            g.values = secretsrc.resolve(lt, log)   # before the marker and the stop
             check_image(g.node, image)   # where it runs now (HA may have moved it), and before the marker and the stop
             # Before the stop, the swap's marker: a run cut off where nothing can put old_disk back (SIGKILL after
             # TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts old_disk back before

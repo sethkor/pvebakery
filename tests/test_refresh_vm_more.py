@@ -1020,6 +1020,83 @@ class RefreshMore(bakery.RefreshBase):
         self.assertNotIn("s3cr3t-value", self.calls(), "never on a command line")
         self.assertNotIn("s3cr3t-value", "".join(t for _, t in self.posts))
 
+    def secret(self, lt, content="s3cr3t-value"):
+        """<lt> given the secret test-token, in a secrets directory of its own; returns the file."""
+        sec = os.path.join(self.d, "secrets")
+        os.makedirs(sec, exist_ok=True)
+        path = os.path.join(sec, "test-token")
+        with open(path, "wb") as f:
+            f.write(content.encode("utf-8") if isinstance(content, str) else content)
+        self.patch("SECRETS_DIR", sec)
+        self.tree["launch-templates"][lt]["secrets"] = ["test-token"]
+        return path
+
+    def assert_secret_failure(self, lt, why):
+        """<lt>'s refresh failed reading test-token (<why>, the exception's type only), and isn't held."""
+        alerts = [t for a, t in self.posts if a and f"guest {lt} not refreshed (secrets)" in t]
+        self.assertEqual(len(alerts), 1, self.posts)
+        self.assertIn(f"{lt}: secret test-token: ", alerts[0])
+        self.assertIn(f"not read ({why}); nothing changed", alerts[0])
+        self.assertNotIn(lt, self.holds(), "never held: putting the file back is enough for the next run")
+
+    def test_a_missing_secret_fails_a_two_slots_refresh_before_the_idle_slot_is_destroyed(self):
+        self.enable("hello")
+        path = self.secret("hello")
+        self.run_it()
+        self.run_it()   # 9001 made, then 9002: 9001 is now the stopped rollback, the slot the next refresh replaces
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+        os.remove(path)
+        before = len(self.calls())
+        self.run_it()
+        self.assert_secret_failure("hello", "FileNotFoundError")
+        self.assertIsNotNone(self.vm(9001), "the rollback slot kept")
+        self.assertEqual(self.vm(9002)["status"], "running")
+        self.assertEqual((self.guests()["hello"]["active"], self.guests()["hello"]["image"]), (9002, IMG2))
+        self.assertNotIn(f"delete /nodes/{OTHER}/qemu/9001", self.calls()[before:], "the rollback slot not destroyed")
+        self.assertNotIn("qemu/9002/status/shutdown", self.calls()[before:])
+
+    def test_a_missing_secret_fails_a_same_identity_swap_before_its_marker_and_stop(self):
+        self.enable("hello-same")
+        path = self.secret("hello-same")
+        self.run_it()
+        disk = self.disk_of()
+        os.remove(path)
+        writes = []
+        real = pk.write_json
+        with mock.patch.object(pk.module("common"), "write_json",
+                               side_effect=lambda p, st: (writes.append(json.dumps(st)), real(p, st))[1]):
+            before = len(self.calls())
+            self.run_it()
+        self.assert_secret_failure("hello-same", "FileNotFoundError")
+        self.assertEqual((self.disk_of(), self.vm(SAME)["status"]), (disk, "running"), "never stopped")
+        self.assertNotIn(f"qemu/{SAME}/status/shutdown", self.calls()[before:])
+        self.assertFalse(any('"swap"' in w for w in writes), "no swap marker written")
+        self.assertEqual(self.guests()["hello-same"]["image"], IMG1)
+        # Back, as a {from, as} entry: the next run swaps, with no hold to clear first
+        os.makedirs(os.path.join(os.path.dirname(path), "deploy"))
+        with open(os.path.join(os.path.dirname(path), "deploy", "token"), "w", encoding="utf-8") as f:
+            f.write("s3cr3t-deploy")
+        self.tree["launch-templates"]["hello-same"]["secrets"] = [{"from": "deploy/token", "as": "test-token"}]
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.guests()["hello-same"]["image"], IMG3)
+        self.assertEqual(self.node()["files"]["/etc/pvebakery/secrets/test-token"], "s3cr3t-deploy")
+
+    def test_a_missing_secret_fails_a_first_launch_before_anything_is_made(self):
+        self.enable("hello-same")
+        os.remove(self.secret("hello-same"))
+        self.run_it()
+        self.assert_secret_failure("hello-same", "FileNotFoundError")
+        self.assertIsNone(self.vm(SAME))
+
+    def test_a_secret_that_isnt_utf8_fails_naming_only_the_exception_type(self):
+        self.enable("hello-same")
+        self.secret("hello-same", b"\xffs3cr3t-value")
+        self.run_it()
+        self.assert_secret_failure("hello-same", "UnicodeDecodeError")
+        self.assertIsNone(self.vm(SAME))
+        self.assertNotIn("s3cr3t", "".join(t for _, t in self.posts))
+        self.assertNotIn("xff", "".join(t for _, t in self.posts), "not the bytes the decode met")
+
     def test_a_slot_vmid_that_isnt_ours_ends_the_refresh_before_anything(self):
         self.enable("hello")
         self.node(others=[{"type": "qemu", "vmid": 9002, "node": OTHER, "tags": "prod", "name": "someone"}])
