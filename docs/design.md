@@ -282,8 +282,10 @@ a guest still runs (the image its note names, on any node; say a guest whose ref
 template moved to another recipe). When the guests' notes can't all be read (a guest's node offline, `pvesh`
 failing), no recipe image beyond the newest N is pruned anywhere until they can; parents are pruned as usual, since no
 guest runs one, and the node's storage grows by each build until the notes can be read again (the log says how many
-images each node kept). So a run of builds can't delete what a guest was made from; the log names each image kept
-because a guest runs it, once per node per distribute.
+images each node kept, and a ⚠️ alert says so at most once a day). There's no age limit: an image a guest on an
+offline node runs is the one it would be remade from, so it stays however long the node is gone. So a run of builds
+can't delete what a guest was made from; the log names each image kept because a guest runs it, once per node per
+distribute.
 
 ### The recycle bin
 
@@ -294,15 +296,20 @@ deleting it; the other nodes delete theirs. It stays there for `lifecycle.recycl
 wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties it at the next distribute.
 
 - **Getting one back:** pin it in a launch template (`pin: <file>`). The next refresh or distribute takes it out of
-  the bin, and distribute copies it to every node, as it does any pin. A refresh runs before its own distribute, so
-  a guest on another node than the runner may fail that first refresh with `<image> isn't in <storage>:import on
-  <node> yet` (not held: the next refresh, after the copy, uses it); run `pvebakery distribute` first to avoid it; its manifest was never removed and its baseline was kept on the
-  runner. Remove the pin and, once no guest runs it, the lifecycle prunes it into the bin again, its `recycleDays`
-  starting over.
+  the bin, and distribute copies it to every node, as it does any pin. Its manifest was never removed, and its
+  baseline was kept on the runner.
+  A refresh runs before its own distribute, so a guest on a node other than the runner may fail that first refresh
+  with `<image> isn't in <storage>:import on <node> yet`. That failure isn't held: the next refresh, after the copy,
+  uses the image. Run `pvebakery distribute` after the pin to avoid it.
+  Remove the pin and, once no guest runs it, the lifecycle prunes it into the bin again, its `recycleDays` starting
+  over.
 - **Space:** the bin counts against the dataset's `storage.quota`, since moving an image in frees nothing. Before a
   build or a parent download fails for lack of room on the runner, the bin is emptied, oldest first, until there is
   room; each image deleted early is logged. Nothing else empties it early: the runner's logs and journals can still
-  fill the quota while the bin holds space, so size the quota for `recycleDays` of builds.
+  fill the quota while the bin holds space, so size the quota for `recycleDays` of builds. A build makes room once
+  per node, for its largest need, and counts each deleted file's blocks as freed (ZFS frees them a few seconds
+  later). With snapshots on the dataset a delete frees nothing until they go, so that count is optimistic and a build
+  can start then run out of room: keep snapshots off `storage.dataset`, or leave room for them in the quota.
 - **Logs:** `lifecycle: <file> moved to the recycle bin on <node>`, `… taken out of the recycle bin …`, `… deleted
   for good from the recycle bin …`, `… deleted early from the recycle bin …`.
 - **Limit:** the bin is the runner's. If another node becomes the runner, the old runner's bin stays where it is

@@ -315,7 +315,10 @@ def build(tree, name, state, now, commit=""):
     # The export (staging) and STORAGE's import share the dataset's quota: room for the image twice over, plus the
     # guard the cache keeps, before anything is written. Not recorded, but backed off (BACKOFF): the next run after
     # the back-off tries again, once there may be room.
-    for n_, gib in dict.fromkeys(((node, need), (runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"]))):
+    needs = {}   # per node, the largest: one make_room each (a second would re-read free space before ZFS frees it)
+    for n_, gib in ((node, need), (runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"])):
+        needs[n_] = max(needs.get(n_, 0), gib)
+    for n_, gib in needs.items():
         # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
         freed = recycle.make_room(n_, gib, log.line)
         free = max(freed, pve.free_gib(n_))   # the runner, if it isn't the build node: room for the image it publishes
@@ -329,7 +332,8 @@ def build(tree, name, state, now, commit=""):
                         else ("vztmpl", distribution.LXC_EXT, instance.Container))
     if parent["file"] not in pve.cached_files(node, store):
         try:
-            parents.cache_parent(recipe["parent"], parent, node, config.DOWNLOAD_TIMEOUT)
+            # room=False: the check above made it (and free space may not show it yet)
+            parents.cache_parent(recipe["parent"], parent, node, config.DOWNLOAD_TIMEOUT, room=False)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError) as e:
             raise instance.BuildFailed("setup", "parent", f"{parent['file']} not cached: {type(e).__name__}: "
                               f"{common.tail(str(getattr(e, 'stderr', None) or e), 3)}") from None

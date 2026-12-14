@@ -761,6 +761,35 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("debian-")), parents[1:],
                          "the oldest parent goes")
 
+    def test_a_held_prune_alerts_once_a_day(self):
+        """While the guests can't be read: one ⚠️ a day naming each node's held count, on top of the log lines."""
+        self.node3_with_old_builds()   # keep-two's keep: 2; 4 held on node3
+        posted = []
+        with mock.patch.object(pk, "running_images", lambda: None), \
+                mock.patch.object(pk, "slack", lambda text, alert: posted.append((text, alert)) or True), \
+                mock.patch.object(sys, "stderr", io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(pk.distribute(self.tree, log=[].append), 0)
+            self.assertEqual(len(posted), 1, posted)
+            self.assertTrue(posted[0][1], "an alert")
+            self.assertIn("lifecycle: 4 image(s) beyond the newest 2 kept on node3 (4)", posted[0][0])
+            day2 = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+            pk.held_warning({"node3": 4}, 2, [].append, now=day2)
+            self.assertEqual(len(posted), 2, "the next day, again")
+        with mock.patch.object(pk, "running_images", lambda: set()), \
+                mock.patch.object(pk, "slack", lambda text, alert: posted.append((text, alert)) or True):
+            self.assertEqual(pk.distribute(self.tree, log=[].append), 0)
+        self.assertEqual(len(posted), 2, "read again: nothing held, no alert")
+
+    def test_a_build_makes_room_once_per_node_for_its_largest_need(self):
+        calls = []
+        with mock.patch.object(pk, "make_room", lambda n, gib, log: calls.append((n, gib)) or 0):
+            self.run_it()
+        nodes = [n for n, _ in calls]
+        self.assertTrue(nodes and len(nodes) == len(set(nodes)), f"once per node: {calls}")
+        disk = self.tree["recipes"]["hello"]["1.0.0"]["rootDiskGiB"]
+        self.assertIn(pk.MIN_FREE_GIB + 2 * disk, [g for _, g in calls], "the build node's need: the larger")
+
     def test_keep_defaults_to_five(self):
         """No distribution file sets lifecycle.keep: each node keeps the newest 5 (DEFAULT_KEEP)."""
         for d in self.tree["distribution"].values():
