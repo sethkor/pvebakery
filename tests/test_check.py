@@ -327,7 +327,8 @@ class Check(bakery.TreeCase):
 
     def test_data_volume_never_hides_system_files(self):
         for bad in ("/etc", "/etc/app", "/usr", "/usr/local/data", "/var", "/var/lib", "/var/log", "/proc/x", "/run/x",
-                    "/boot", "/root", "/tmp", "/lib64"):
+                    "/boot", "/root", "/tmp", "/lib64", "/var/run", "/var/lock/x", "/var/lib/dpkg",
+                    "/var/lib/systemd/x"):
             self.edit("launch-templates/hello-same.yml", lambda d, bad=bad: d["dataVolume"].update(mountPoint=bad))
             self.fails(f"dataVolume: mountPoint {bad} would hide the system's own files")
         for good in ("/srv/data", "/var/lib/app", "/opt/app", "/home/app", "/mnt/data", "/etcetera", "/usrdata"):
