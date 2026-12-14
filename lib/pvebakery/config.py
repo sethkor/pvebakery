@@ -184,6 +184,10 @@ CONFIG = {
     "refresh.replicate_schedule": ("*/15", ONE_LINE),
     "warn.source_down_days": (2, "days"),
     "warn.image_max_days": (35, "days"),
+    # The longest a build or a refresh runs once it holds the run lock (jobs.JOB_MAX): the build and refresh units'
+    # start limit is this plus the lock's wait (units.job_start_min), and another node treats a job's run record as
+    # stale only once that limit and the units' stop limit have passed (jobs.job_stale_after), so they move together.
+    "jobs.max_minutes": (240, "minutes"),
     # Which node runs the jobs (builds, refreshes, distribution, the cache, the timers'). Exactly one of: node: that
     # node's name; check: a command, exit 0 on that node, 1 on any other, anything else "can't tell". Neither set: no
     # node runs them (they refuse and say so): the default, so a cluster never has two runners by accident. Fails
@@ -279,6 +283,10 @@ def _cfg_check(path, key, node, value):
     if kind == "days":
         if type(value) is not int or not 1 <= value <= 3650:
             raise _cfg_err(path, node, f"{key}: a whole number of days (1-3650), not {value!r}")
+        return value
+    if kind == "minutes":
+        if type(value) is not int or not 60 <= value <= 1440:
+            raise _cfg_err(path, node, f"{key}: a whole number of minutes (60-1440), not {value!r}")
         return value
     if kind == "choice":
         if value not in check[1:]:

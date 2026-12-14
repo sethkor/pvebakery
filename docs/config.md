@@ -151,6 +151,12 @@ warnings are counted in) is read in. Timestamps in state and manifests are alway
 | `source_down_days` | `2` | A dependency source unreachable this many days is a warning |
 | `image_max_days` | `35` | An enabled pipeline whose newest image is older than this is a warning |
 
+## `jobs`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_minutes` | `240` | The longest a build or a refresh may run once it holds the run lock, in whole minutes (60-1440). It sets both limits that bound a job, so they move together: the build and refresh units' `TimeoutStartSec` is this plus the lock's 30-minute wait (270 minutes by default), counted from the unit's start, and another node treats a job's run record as stale, and may start a job of its own, only once that limit and the units' stop limit (the time systemd lets a refresh's put-back finish after stopping it) have passed since the job started. The limit holds only for jobs the units run: a `pvebakery run` or `refresh` started by hand from a shell has none, and once its record goes stale another node may start a job beside it. Raise it for a refresh that can run longer, such as a `warm-pool` whose workers each wait long for their drain. After any change, with the same file on every node, rewrite the units on each and reload systemd: run `install.sh` again, or `pvebakery units /etc/systemd/system` (with `PVEBAKERY_CONFIG`, if the config isn't at the default path) then `systemctl daemon-reload`. Until then systemd keeps the limit the units were loaded with, and a unit left longer than the key allows (after lowering it) could outlast its run record |
+
 ## `runner`
 
 Only one node builds, caches parents, distributes and refreshes: the runner. Set **exactly one** of `node` and
@@ -260,8 +266,9 @@ These are fixed in the code today; each is a candidate for a setting:
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,
-  a build or a refresh waits up to 30 minutes for the run lock, a job's run record expires after 4 h, a pipeline that
+  a build or a refresh waits up to 30 minutes for the run lock, a pipeline that
   failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
   after 20, 20 and 30 s.
 - A build needs 10 GiB free on the storage. Images are amd64 only.
-- The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them: README.md, "Install").
+- The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them: README.md, "Install"),
+  except the build and refresh units' start limit, which follows [`jobs.max_minutes`](#jobs).
