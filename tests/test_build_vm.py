@@ -721,6 +721,59 @@ class Build(Helpers, bakery.BuildBase):
                                 "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
                                 "img-hello-1.0.0-4.qcow2", "someone-elses.qcow2"])
 
+    def node3_with_old_builds(self):
+        """node3 holding hello's builds 0.9.0-1 and 1.0.0-2 to -6 (no manifests: newest by build number)."""
+        r = self.remote("node3")
+        os.makedirs(r)
+        for f in ["img-hello-0.9.0-1.qcow2", *(f"img-hello-1.0.0-{n}.qcow2" for n in range(2, 7))]:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        return r
+
+    def test_an_image_a_guest_still_runs_is_never_pruned(self):
+        """The lifecycle keeps the newest `keep`, and also any older build a guest's note says it runs (a refresh held
+        after a failure, a template moved to another recipe); a build no guest runs goes as before."""
+        r = self.node3_with_old_builds()   # keep-two's keep: 2
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: {"img-hello-0.9.0-1"}):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("img-hello-")),
+                         ["img-hello-0.9.0-1.qcow2", "img-hello-1.0.0-5.qcow2", "img-hello-1.0.0-6.qcow2"])
+        self.assertIn("lifecycle: img-hello-0.9.0-1.qcow2 kept on node3: a guest still runs it", out)
+        with mock.patch.object(pk, "running_images", lambda: set()):   # the guest moved on: it goes now
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertNotIn("img-hello-0.9.0-1.qcow2", os.listdir(r))
+
+    def test_guests_that_cant_be_read_prune_no_image(self):
+        """running_images() None (a guest's node offline, pvesh failing): no recipe image beyond `keep` is pruned,
+        since any of them may be one a guest runs; parents still are."""
+        r = self.node3_with_old_builds()
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: None):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(len([f for f in os.listdir(r) if f.startswith("img-hello-")]), 6, "none pruned")
+        self.assertIn("lifecycle: img-hello-0.9.0-1.qcow2 kept on node3: the guests' images can't be read", out)
+
+    def test_keep_defaults_to_five(self):
+        """No distribution file sets lifecycle.keep: each node keeps the newest 5 (DEFAULT_KEEP)."""
+        for d in self.tree["distribution"].values():
+            d.pop("lifecycle", None)
+        r = self.node3_with_old_builds()
+        out = []
+        self.assertEqual(pk.lifecycle_keep(self.tree), 5)
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("img-hello-")),
+                         [f"img-hello-1.0.0-{n}.qcow2" for n in range(2, 7)])
+
+    def test_the_smallest_keep_set_wins_over_the_default(self):
+        self.tree["distribution"]["keep-two"].pop("lifecycle")   # sets none: every-node's 3 applies, not 5
+        self.assertEqual(pk.lifecycle_keep(self.tree), 3)
+        self.tree["distribution"]["keep-two"]["lifecycle"] = {}   # a lifecycle without keep: the same
+        self.assertEqual(pk.lifecycle_keep(self.tree), 3)
+        self.tree["distribution"] = {}
+        self.assertEqual(pk.lifecycle_keep(self.tree), 5)
+
     def test_a_reverted_version_bump_keeps_the_new_lower_version_image(self):
         # hello 1.1.0 was built three times, then reverted: the recipe is 1.0.0 again
         del self.tree["distribution"]["keep-two"]   # every-node's keep: 3 (keep-two would make it 2)

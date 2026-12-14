@@ -329,6 +329,15 @@ class Check(bakery.TreeCase):
         self.edit("distribution/every-node.yml", lambda d: d["lifecycle"].update(keep=1))
         self.fails("lifecycle keep ≥ 2")
 
+    def test_lifecycle_and_its_keep_are_optional(self):
+        """No lifecycle, or one without keep: the default (5) applies; an unknown key under it still fails."""
+        self.edit("distribution/every-node.yml", lambda d: d.pop("lifecycle"))
+        self.edit("distribution/keep-two.yml", lambda d: d.update(lifecycle={}))
+        t = pk.check_all(self.root)
+        self.assertEqual(pk.lifecycle_keep(t), 5)
+        self.edit("distribution/keep-two.yml", lambda d: d.update(lifecycle={"kept": 2}))
+        self.fails("unknown key kept")
+
     def test_removed_keys_are_refused_by_name(self):
         """Keys an earlier pvebakery checked but never used: a tree that still has one fails, naming it."""
         for path, change, key in (

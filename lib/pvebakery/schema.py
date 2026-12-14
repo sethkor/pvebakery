@@ -503,9 +503,11 @@ def _check_all(root, found):
         w = f"distribution/{name}.yml"
         with found.document(w):
             removed(doc, w, "nodes", "storage")
-            keys(doc, w, ("name", "lifecycle"), ("description",))
-            keys(doc["lifecycle"], f"{w}: lifecycle", ("keep",))
-            want(is_int(doc["lifecycle"]["keep"], 2), w, "lifecycle keep ≥ 2 (the previous version stays)")
+            keys(doc, w, ("name",), ("description", "lifecycle"))
+            if "lifecycle" in doc:   # optional: no file setting keep means DEFAULT_KEEP (distribution.py)
+                keys(doc["lifecycle"], f"{w}: lifecycle", (), ("keep",))
+                if "keep" in doc["lifecycle"]:
+                    want(is_int(doc["lifecycle"]["keep"], 2), w, "lifecycle keep ≥ 2 (the previous version stays)")
 
     built = {}   # recipe name -> kind, for each recipe a pipeline builds
     for name, doc in t["pipelines"].items():
