@@ -508,10 +508,11 @@ def restore_cron(node, archive, root, who, stage, log):
 
 def secret_write(path, q=""):
     """The guest's /bin/sh command that writes its stdin to the secret <path>, 0600: its directory (guest.secrets_dir,
-    or the test instance's test_secrets_dir) 0700 if it's new, and that directory's parent (guest.config_dir) 0755 if
-    it's new. Under umask 077 alone, `mkdir -p` made every missing directory 0700, guest.config_dir too, so a
-    template's `files` (0644) under it could be read by root only. <q> quotes each path: "'" where the command isn't
-    already inside single quotes. Paths are GUEST_PATH (checked)."""
+    or the test instance's test_secrets_dir) 0700 if it's new, and every missing directory above it (guest.config_dir,
+    or test_secrets_dir's parent) 0755. Under umask 077 alone, `mkdir -p` made every missing directory 0700,
+    guest.config_dir too, so a template's `files` (0644) under it could be read by root only. A directory that's
+    already there keeps its mode. <q> quotes each path: "'" where the command isn't already inside single quotes.
+    Paths are GUEST_PATH (checked)."""
     d = os.path.dirname(path)
     return (f"umask 022 && mkdir -p {q}{os.path.dirname(d)}{q} && umask 077 && mkdir -p {q}{d}{q} && "
             f"cat > {q}{path}{q}")

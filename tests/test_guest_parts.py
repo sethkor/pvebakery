@@ -140,16 +140,25 @@ class SecretModes(unittest.TestCase):
         with open(os.path.join(self.cfg, "secrets", "token"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "s3cr3t\n")
 
-    def test_an_existing_directory_keeps_its_mode(self):
+    def test_existing_directories_keep_their_modes(self):
         os.makedirs(os.path.join(self.cfg, "secrets"))
         os.chmod(self.cfg, 0o750)
+        os.chmod(os.path.join(self.cfg, "secrets"), 0o711)
         self.vm_write(os.path.join(self.cfg, "secrets", "token"), "s3cr3t\n")
-        self.assertEqual((self.mode(), self.mode("secrets", "token")), ("0o750", "0o600"))
+        self.assertEqual((self.mode(), self.mode("secrets"), self.mode("secrets", "token")),
+                         ("0o750", "0o711", "0o600"))
 
-    def test_a_containers_secret_too(self):
-        path = os.path.join(self.cfg, "secrets", "token")
-        p = self.under_umask_077(["/bin/sh", "-c", pk.secret_write(path, "'")], "s3cr3t\n")
-        self.assertEqual(p.returncode, 0, p.stderr)
+    def test_a_test_containers_secret_too(self):
+        """Container.write_file (a container test instance's testSecrets, through pct exec): its command run for
+        real, as the container would, under umask 077."""
+        g = mock.Mock(vmid=9001)
+
+        def run(argv, timeout, input):
+            p = self.under_umask_077(argv[argv.index("--") + 1:], input)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p
+        g.run = run
+        pk.Container.write_file(g, os.path.join(self.cfg, "secrets", "token"), "s3cr3t\n")
         self.assertEqual((self.mode(), self.mode("secrets"), self.mode("secrets", "token")),
                          ("0o755", "0o700", "0o600"))
 
