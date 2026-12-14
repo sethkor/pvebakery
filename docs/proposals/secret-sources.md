@@ -408,62 +408,104 @@ These are the rules today's secret writes already follow, extended to cover sour
 
 ## Implementation plan
 
-Four phases. Each PR carries its tests and docs.
+Three workstreams: **A**, the code in pvebakery itself, mostly in order; **B**, the reference wrappers, which run in
+parallel once A2 has fixed the contract; and **C**, the docs, which move with each PR. Each PR is one change with its
+tests and its part of the docs, as CONTRIBUTING.md asks. Sizes are rough: S under ~200 lines, M under ~600, L more.
 
-**Phase 1: the mechanism, 1Password and AWS.**
+```mermaid
+flowchart LR
+  A1["A1 resolve up front<br/>(files only)"] --> A2["A2 sources"]
+  A1 --> A4["A4 fingerprints,<br/>rotation by name"]
+  A2 --> A3["A3 secret-source test"]
+  A2 --> A6["A6 testSecrets sources"]
+  A2 --> A5["A5 rotation modes,<br/>alerting, notes"]
+  A4 --> A5
+  A3 --> B1["B1 1Password, AWS"]
+  B1 --> V["live validation"]
+  A5 --> V
+  A6 --> V
+  V --> R["release: phase 1"]
+  R --> B2["B2 Vault, OpenBao"] --> B3["B3 Azure"] --> B4["B4 SOPS, GCP, others"]
+```
 
-1. **Sources for launch templates.**
-   - `config.py`: `secrets.sources` (with `env`) and its check.
-   - `schema.py`: the `{source, ref, as}` form, `secret_source`'s new shape, and the check against configured sources.
-   - New `secretsrc.py`: `resolve`, the per-run memo, the `file` type (with its warnings in `check`, the journal
-     and the ✅ summary), the command runner (the fixed environment plus `env`, `{ref}` and `{guest}`, a cap on stdout
-     with `common.run_capped`, the timeout, and the exit-75 split).
-   - `guest.py`: `push_secrets` and `push_identity` read `g.values`.
-   - `launch.py` and `containers.py`: `resolve` called up front, the hold steps, and alerts grouped per source.
-   - `pvebakery secret-source test <source> <ref>`: a root-only contract check that runs the source as a resolve
-     would and reports the exit class, the time, the output's size and encoding, and a trailing-newline warning, but
-     never the value.
-   - `examples/secret-sources/`: reference wrappers for 1Password, AWS Secrets Manager and AWS Parameter Store, with
-     stubs of each CLI in `tests/fixtures` and tests covering success, a JSON field, not found, throttled, a hang and
-     oversized output. Shell wrappers pass shellcheck, Python ones ruff.
-   - Tests: a stub source script in `tests/fixtures` that prints, fails, exits 75, hangs, or prints too much. A
-     failure leaves a two-slots, same-identity VM and same-identity CT guest untouched. A `secrets.dir` file that's
-     missing now fails before the stop. Values never show up in the journal, notifications or metrics, checked with
-     a known value grepped out of the captured log, the Slack stub and `metrics.jsonl`. `check` refuses an unknown
-     source and bad refs. One outage across three guests makes one ❌.
-2. **Fingerprints and rotation by name.**
-   - `guests.json`'s `secrets` record and `.fingerprint-key`.
-   - Secret drift in `configdrift.forced_drift` and `swap_drift`.
-   - `pvebakery secrets status`.
-   - Tests: a forced refresh with a changed value swaps; one with an unchanged value doesn't; a row without a record
-     swaps once.
-3. **Rotation modes and the hook.**
-   - `secretRotation` (`auto`, `notify`, `manual`) and its defaults per strategy, in the daily refresh run.
-   - `hooks.after_secret_applied`, the daily ⚠️s and the source-down warning.
-   - The `<note_prefix>-kind:` line in guests' notes (`launch.image_note`, and the up-to-date pass's rewrite).
-   - Tests: `auto` swaps a two-slots guest inside its window and not outside it; `notify` warns once a day and never
-     swaps; `manual` never calls a source; a guest that is up to date with `manual` never resolves.
-4. **`testSecrets` sources.**
-   - The source form in `pipeline.build`, `testSecretRefs` in the failure record (with its schema check in
-     `schema.check_state`), `plan()`, and the back-off step.
-   - Tests in `test_plan.py` and the build tests.
+### Workstream A: pvebakery
 
-**Phase 2: HashiCorp Vault and OpenBao.** One reference wrapper for both (`vault kv get -field=`, and `bao` where
-that's the CLI), logging in with a certificate or AppRole from `secrets.dir`, with `VAULT_ADDR` and `VAULT_CACERT`
-via `env`, and `{guest}` tagging each read for Vault's audit log. Wrapper, stubs, tests and docs only.
+| PR | What | Depends on | Size |
+|---|---|---|---|
+| **A1. Resolve up front, files only** | `secretsrc.resolve` for today's two entry forms (a name and `{from, as}`). `guest.push_secrets` and `push_identity` read `g.values`, and `launch.refresh`, `containers.launch_ct` and `refresh_ct` call `resolve` before anything changes. No new config and no new tree keys. | — | S |
+| **A2. Sources** | `secrets.sources` (the `command` and `file` types, and `env`). The `{source, ref, as}` form and its checks. The command runner: the fixed environment, `{ref}` and `{guest}`, the stdout cap, the timeout, and the exit-75 split. The per-run memo, the hold steps, one ❌ per source per run, the `file` type's warnings, and the source line in `metrics.jsonl`. | A1 | L |
+| **A3. `pvebakery secret-source test`** | The contract check, run as a resolve would, reporting everything but the value. | A2 | S |
+| **A4. Fingerprints and rotation by name** | `guests.json`'s `secrets` record, `.fingerprint-key`, secret drift in `forced_drift` and `swap_drift`, and `pvebakery secrets status`. It works for `secrets.dir` files alone, so it can be built alongside A2. | A1 | M |
+| **A5. Rotation modes and alerting** | `secretRotation` and its defaults per strategy in the daily run, `hooks.after_secret_applied`, the daily ⚠️s, the source-down warning, and the `<note_prefix>-kind:` line. | A2, A4 | M |
+| **A6. `testSecrets` sources** | The source form in `pipeline.build`, `testSecretRefs` in the failure record and `schema.check_state`, `plan()`, and the back-off step. It can be built alongside A4 and A5. | A2 | M |
 
-**Phase 3: Azure.** Key Vault and App Configuration (following its Key Vault references), with their stubs and the
-same tests ([secret-sources-providers.md](secret-sources-providers.md#azure-key-vault-phase-3)). Wrappers, tests and
-docs only.
+Why the work is cut this way:
 
-**Phase 4: the rest.**
+- **A1 goes first and alone** because it's the riskiest code. It moves a read into the refresh paths' most careful
+  part: before the swap marker, the stop, and the idle slot's destroy. It's a fix on its own merits, since a missing
+  `secrets.dir` file no longer causes downtime, and it adds no new feature, so its review can focus on the
+  ordering. Its tests: a missing file leaves each strategy's guest untouched (two-slots, same-identity VM,
+  same-identity CT, and a first launch), and the rest of the refresh suite passes unchanged.
+- **A2 is the one large PR.** The config, the tree form and the runner only make sense together, and splitting them
+  would merge config keys that do nothing. Its tests use a stub source (prints, fails, exits 75, hangs, prints too
+  much) and the `file` type. A known value is grepped for in the captured journal, the Slack stub and
+  `metrics.jsonl`, and must appear in none. One outage across three guests makes one ❌.
+- **A4 alongside A2** keeps the two largest pieces of design independent. Fingerprints don't care where a value
+  came from.
+- **A5 last in A** because it's the only part that adds behaviour to the daily run.
 
-- Reference wrappers for SOPS with age-encrypted files, and for Google Cloud Secret Manager.
-- A docs-only list of what's been checked against the recipe: Bitwarden Secrets Manager (`bws`, and that
-  Vaultwarden doesn't serve it), Infisical, Doppler, Keeper Secrets Manager, CyberArk Conjur and Akeyless.
+### Workstream B: reference wrappers
 
-PR 2 also changes behaviour for sites that use only `secrets.dir`: a by-name refresh now applies a changed file. The
-upgrade notes in config.md should say so.
+Each B PR is wrappers in `examples/secret-sources/`, a stub of each CLI in `tests/fixtures`, tests (success, a JSON
+field, not found, throttled, a hang, oversized output, and a newline left in), and that provider's section moved
+from secret-sources-providers.md into the docs. They change no pvebakery code, so they can be reviewed quickly and
+in any order once their dependencies are in.
+
+| PR | What | Depends on |
+|---|---|---|
+| **B1** | 1Password, AWS Secrets Manager, AWS Parameter Store | A3 (each wrapper's tests run it through `secret-source test`) |
+| **B2** | HashiCorp Vault and OpenBao, and settling how `{guest}` reaches Vault's audit log | B1's layout |
+| **B3** | Azure Key Vault and App Configuration | B1's layout |
+| **B4** | SOPS with age, Google Cloud Secret Manager, Bitwarden Secrets Manager, and the docs list of the rest | B1's layout |
+
+B2 to B4 are phases 2 to 4. They follow B1 for its layout and test harness, not because of code they need.
+
+### Workstream C: docs
+
+- Each A and B PR moves its own part into config.md, tree.md, design.md and threat-model.md. The threat model rows
+  land with A2; the upgrade notes land with the PR whose behaviour they describe.
+- The proposal files are deleted by the PR that finishes phase 1. A pointer to #32 and this design's PR in
+  design.md keeps the reasoning findable.
+
+### Validation and release
+
+Phase 1 ships as one release, once A1 to A6 and B1 are in. A1 may go out earlier in a patch release, since it's a
+fix with nothing new to configure.
+
+Before that release, run it on a real cluster, since the tests use `stubpve` and stub CLIs. Use a test cluster with
+one real provider (1Password or AWS) and the `file` type, and check that:
+
+- [ ] A two-slots VM, a same-identity VM and a same-identity CT launch with sourced secrets.
+- [ ] Rotating a secret in the manager and running `refresh <name>` swaps each guest. Running it again with nothing
+      changed does nothing.
+- [ ] `auto` swaps a two-slots guest at the next daily run, inside its window. `notify` warns a pet and doesn't
+      swap.
+- [ ] Blocking the manager's host fails the run before any change, makes one ❌, and recovers the run after it's
+      unblocked.
+- [ ] Revoking a ref holds the guest, and `refresh <name>` after fixing it ends the hold.
+- [ ] `secret-source test` passes on every node that can be the runner, and fails cleanly on one without the CLI.
+- [ ] No value appears in the journal, Slack or `metrics.jsonl` (grep for a known one).
+
+Upgrade notes for that release:
+
+- **A1:** a missing `secrets.dir` file now fails before a guest is touched.
+- **A4:**
+  - A refresh by name now applies a changed `secrets.dir` file.
+  - A guest launched before the upgrade has no fingerprint record, so its first refresh by name swaps it once.
+- **A5:**
+  - `two-slots` guests default to `secretRotation: auto`, which includes `secrets.dir` files. A changed file is now
+    applied by the daily run, inside the window. Set `manual` to keep today's behaviour.
+  - Same-identity guests default to `notify`, and will warn daily about a changed file.
 
 ## Deferred
 
