@@ -57,11 +57,12 @@ secrets:
   sources:
     op:                                   # the name entries use (lower-case letters, digits, -)
       type: command
-      argv: [/usr/local/sbin/pvebakery-op-read, "{ref}"]
+      argv: [/usr/local/sbin/pvebakery-op, "{ref}"]
       timeout: 30                         # seconds, 1-120; optional, default 30
-    vault:
+    aws-prod:                             # per-source settings in argv: one wrapper, many accounts
       type: command
-      argv: [/usr/local/sbin/pvebakery-vault-read, "{ref}"]
+      argv: [/usr/local/sbin/pvebakery-aws-sm, --region, eu-west-1, --profile, pvebakery, "{ref}"]
+      env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/aws/config}   # optional, non-secret
 ```
 
 - **Checked like the other keys.** `config.CONFIG` gains `"secrets.sources": ({}, "secret_sources")`, checked in
@@ -70,6 +71,11 @@ secrets:
 - **`argv` follows the `hooks.*` rules** (the existing `argv` check): an absolute path first, one-line strings, and
   `{ref}` as the only field. `{ref}` must appear at least once, as a whole argument, so a ref is never split or
   pasted into another word.
+- **`env` (optional)** adds non-secret variables to the fixed environment, such as config paths (`AWS_CONFIG_FILE`,
+  `AZURE_CONFIG_DIR`, `VAULT_ADDR`) and a proxy (`HTTPS_PROXY`). Names are upper-case letters, digits and `_`, and
+  values are one line. `check` refuses names that look like a credential (containing `TOKEN`, `SECRET`, `PASSWORD`,
+  `PASSWD`, `KEY` or `CREDENTIAL`), and names that change how a program loads (`LD_*`, `PYTHON*`, `PATH`, `HOME`):
+  `pvebakery.yaml` isn't in `/etc/pve/priv`, and it often lives in git.
 - **Trusted as code.** Like `hooks.*` and `notify.command`, a source runs as root and is as trusted as the config
   itself.
 
@@ -106,23 +112,19 @@ schema checks.
 | | |
 |---|---|
 | Runs | As root on the node running pvebakery (the runner, for refreshes and builds), argv as configured with `{ref}` filled in. No shell |
-| Environment | A fixed one: `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root`, `LANG=C.UTF-8`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
+| Environment | A fixed one: `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root`, `LANG=C.UTF-8`, plus the source's `env`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
 | Success | Exit 0 with the value on stdout, taken **verbatim** (no trimming, so a trailing newline the guest's software doesn't want is the command's to leave out, as `op read --no-newline` does). Non-empty, UTF-8, at most 60 KiB, which keeps a VM's write under the guest agent's 64 KiB input limit |
+| Current value | The value as the provider holds it now, never a local copy or a cache (`lpass show --sync=now`, not an agent's cache), or a rotation is missed silently |
 | Temporary failure | Exit 75 (`EX_TEMPFAIL`), or a timeout: the manager is unreachable or rate-limited. The launch or refresh fails, is retried at the next run, and is never held |
 | Failure | Any other exit, empty output, output too large or not UTF-8: the ref is wrong, revoked or not readable. The launch or refresh fails; a two-slots or same-identity refresh is held, as for a failed health check |
 | stderr | To the journal only: its last 3 lines, prefixed with the source's name. Never in a notification. The command must not print the value there |
 | Its own credential | The command fetches it itself (from a file of its own, such as `<secrets.dir>/op-token`). pvebakery doesn't pass it in |
 
-A wrapper for 1Password's CLI (shipped as `examples/secret-sources/op-read.sh`, with a Vault one beside it):
-
-```sh
-#!/bin/sh
-# pvebakery secret source: prints the value of 1Password ref $1. The token stays in a file, root-only.
-set -eu
-OP_SERVICE_ACCOUNT_TOKEN=$(cat /etc/pve/priv/pvebakery/secrets/op-token)
-export OP_SERVICE_ACCOUNT_TOKEN
-exec op read --no-newline -- "$1"
-```
+In practice every provider needs a wrapper: to drop a trailing newline, pick a field out of JSON, fetch its own
+credential, or tell "try again" from "wrong". [secret-sources-providers.md](secret-sources-providers.md) has them for
+1Password, LastPass, AWS Secrets Manager and Parameter Store, Azure Key Vault and App Configuration, Bitwarden and
+Vault. A 1Password wrapper, for example, reads its service account's token from a file and runs
+`op read --no-newline`, exporting `OP_SERVICE_ACCOUNT_TOKEN` only for that call.
 
 The token sits in the environment of a process that lives for a second. Only root can read its
 `/proc/<pid>/environ`, and root can read the token file anyway. The issue's rule ("never in argv or the environment
@@ -232,6 +234,9 @@ These are the rules today's secret writes already follow, extended to cover sour
 - **A tree author can name any ref the token reaches** and have it written into a guest they define. Today they can
   do the same with any file in `secrets.dir`, so this adds no capability. What bounds it is the token's scope; the
   tree is trusted as code (A5).
+- **Providers without a machine identity.** LastPass and Bitwarden's `bw` need a user's master password and a
+  login session on each node. They are listed as "works, not recommended": the credential can't be scoped
+  read-only, and a runner failover breaks resolving until someone logs in again.
 - **Availability.** The manager is now a dependency of every launch and refresh that uses it, but never of a guest
   that is already running. An outage fails those launches and refreshes before any change, and they are retried at
   the next run.
@@ -249,7 +254,13 @@ Three PRs, each with its tests and docs.
      with `common.run_capped`, the timeout, and the exit-75 split).
    - `guest.py`: `push_secrets` and `push_identity` read `g.values`.
    - `launch.py` and `containers.py`: `resolve` called up front, and the hold steps.
-   - `examples/secret-sources/`: the wrappers.
+   - `pvebakery secret-source test <source> <ref>`: a root-only contract check that runs the source as a resolve
+     would and reports the exit class, the time, the output's size and encoding, and a trailing-newline warning, but
+     never the value. It's how a new provider, or a newly added runner node, is checked.
+   - `examples/secret-sources/`: reference wrappers for 1Password, AWS Secrets Manager, AWS Parameter Store, Azure Key
+     Vault and Azure App Configuration (with its Key Vault references), with stubs of each CLI in `tests/fixtures`
+     and tests covering success, a JSON field, not found, throttled, a hang and oversized output. Shell wrappers pass
+     shellcheck, Python ones ruff. LastPass's is documented, not shipped.
    - Docs: config.md, tree.md, design.md, threat-model.md.
    - Tests: a stub source script in `tests/fixtures` that prints, fails, exits 75, hangs, or prints too much. A
      failure leaves a two-slots, same-identity VM and same-identity CT guest untouched. A `secrets.dir` file that's
@@ -281,14 +292,33 @@ upgrade notes in config.md should say so.
   follow it with refreshes by name. That keeps the manager calls out of the daily run.
 - **More fields.** `{guest}` in a source's `argv`, so a wrapper can tag its requests in the manager's audit log.
 
-## Open questions
+## Decisions
 
-1. **Should a permanent resolve failure be held?** The proposal holds it, like a failed health check. The cost: a
-   fix in the manager alone needs a refresh by name to end the hold. The alternative is an alert on every run until
-   the fix.
-2. **Should a guest with no fingerprint record count as changed on a forced refresh?** The proposal says yes, which
-   swaps every such guest once. The alternative: record the fingerprints silently on the first forced refresh, with
-   no swap.
-3. **Is the value taken verbatim, or with one trailing newline trimmed?** The proposal says verbatim, to match
-   `secrets.dir` files. A per-source `trim: true` could be added if wrappers keep needing it.
-4. **Should `testSecrets` get the `{from, as}` form as well,** to match launch templates?
+1. **A permanent resolve failure is held,** like a failed health check. After a fix in the manager, `refresh <name>`
+   ends the hold.
+2. **A guest with no fingerprint record counts as changed** on a forced refresh, so each such guest swaps once.
+3. **The value is taken verbatim.** Wrappers leave out the trailing newline, and `secret-source test` warns when one
+   is there.
+4. **`testSecrets` doesn't get the `{from, as}` form for now.** It can be added if someone asks.
+
+## Changes from testing against providers
+
+[secret-sources-providers.md](secret-sources-providers.md) checks the `command` pattern against 1Password, LastPass,
+AWS Secrets Manager and Parameter Store, Azure Key Vault and App Configuration, Bitwarden Secrets Manager and Vault.
+The pattern holds for all of them. These are the changes the check led to, already made above:
+
+- **Wrappers are the normal case, not one line of config.** pvebakery ships tested reference wrappers and a contract
+  check (`pvebakery secret-source test`), which is also how a new provider is accepted.
+- **Sources get an optional `env`** of non-secret variables (config paths, a proxy), because the fixed environment
+  was too strict.
+- **The contract requires the current value**, never a cache.
+- **Refs that pick a field out of JSON** use one convention: `<native id>[#<field>]`.
+- **The cost of a wrong exit code.** No provider's CLI separates throttling from not-found by exit code, so the
+  wrapper decides from stderr. A wrong decision is safe either way: a temporary failure misread as permanent puts the
+  guest on hold until `refresh <name>`, and a permanent one misread as temporary alerts every run until it's fixed.
+  Neither changes a guest or uses a stale value.
+- **Every node that can be the runner** needs the provider's CLI, and any per-node session. The docs say so, and
+  `secret-source test` checks it.
+- **Providers without a machine identity** (LastPass, Bitwarden's `bw`) are rated "works, not recommended" in the
+  docs and the threat model. Their credential is a user's master password, and their session is per node, so a
+  runner failover breaks resolving until someone logs in again by hand.
