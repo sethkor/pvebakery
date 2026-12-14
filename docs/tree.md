@@ -4,9 +4,10 @@ The tree is a directory of YAML documents that says what pvebakery builds and ru
 infrastructure and distribution configurations, pipelines, launch templates and launch hooks. It is normally a git
 checkout; the site config's `tree` (or `--root`) points at it ([config.md](config.md#tree)). `pvebakery check`
 validates every document and every reference between them, and the commands that build or refresh run the same check
-first and stop on any error. Unknown keys are refused, naming the file. A component or recipe version is immutable: a
-change is a new version. This page lists every key `check` accepts (lib/pvebakery/schema.py). How the parts fit
-together is in [design.md](design.md). The [examples](../examples/) are real trees that pass `check`;
+first and stop on any error. Unknown keys are refused, naming the file; one run reports every problem it finds. A
+component or recipe version is immutable: a change is a new version. This page lists every key `check` accepts
+(lib/pvebakery/schema.py). How the parts fit together is in [design.md](design.md).
+The [examples](../examples/) are real trees that pass `check`;
 the repository's `tests/fixtures/tree` (not in the release tarball) adds the cases the examples don't show (a warm
 pool, a launch hook).
 

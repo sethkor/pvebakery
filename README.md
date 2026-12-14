@@ -190,7 +190,8 @@ sed -i "s/node: node1/node: $(hostname -s)/" /etc/pvebakery/pvebakery.yaml launc
 pvebakery check
 ```
 
-`check` validates the tree and prints `ok:` with what it holds.
+`check` validates the tree and prints `ok:` with what it holds, or every problem it finds, one line each, and
+exits 1.
 
 **3. Storage and the parent image.** `storage` makes the `rpool/pvebakery` datasets and adds the `pvebakery` storage;
 `cache` downloads the Debian 13 cloud image and checks it against Debian's checksums.

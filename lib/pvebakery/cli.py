@@ -88,8 +88,11 @@ def main(argv=None):
         tree = schema.check_all(a.root)
     # TypeError and the rest: wrong shapes the checks didn't name
     except (config.Invalid, TypeError, KeyError, AttributeError, ValueError) as e:
-        why = str(e) if isinstance(e, config.Invalid) else f"malformed file: {type(e).__name__}: {e}"
-        print(f"{config.LOG_PREFIX}: {why}", file=sys.stderr)
+        lines = (e.lines if isinstance(e, schema.Problems) else
+                 [str(e) if isinstance(e, config.Invalid) else f"malformed file: {type(e).__name__}: {e}"])
+        for line in lines:   # check_all's: every problem it found, one line each
+            print(f"{config.LOG_PREFIX}: {line}", file=sys.stderr)
+        why = lines[0][:250] + (f" (and {len(lines) - 1} more)" if len(lines) > 1 else "")   # Slack's: [:300]
         if unit_job:
             what = "guest refresh" if a.cmd == "refresh" else f"image pipeline {a.pipelines[0]}"
             common.slack(f":x: {what} not started on {pve.here()}: the tree doesn't pass its checks ({why[:300]})",
