@@ -16,8 +16,8 @@ import sys
 
 from pvebakery import config, jobs, pipeline
 
-# Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes, after which
-# its run record is stale anyway) plus the run lock's wait, so systemd stops only a run that hung or ran past what the
+# Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes) plus the run
+# lock's wait, so systemd stops only a run that hung or ran past what the
 # cluster allows; a component step may set a longer timeoutSeconds, and a build that long is stopped here and alerts. A
 # stop limit of the worst-case put-back (jobs.STOP_LIMIT, from instance.PUT_BACK_WORST), rounded up, so systemd never
 # kills one half done; a run record counts as held through both (jobs.job_stale_after).
