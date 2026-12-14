@@ -1,7 +1,7 @@
 # Design: secret sources (issue 32)
 
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
-up front, `secretsrc.resolve`); the rest isn't yet. Once it is, the user-facing parts move into
+up front, `secretsrc.read_secrets`); the rest isn't yet. Once it is, the user-facing parts move into
 [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md),
 and this page goes.
 
@@ -223,7 +223,7 @@ No switch silences these. A switch to silence them is exactly what would get cop
 
 **Once per guest per run, up front, and in one place:** `launch.refresh`.
 
-- **What resolve returns.** `secretsrc.resolve(lt, log)` returns `{name: value}` for both kinds of entry, so a
+- **What resolve returns.** `secretsrc.read_secrets(lt, log)` returns `{name: value}` for both kinds of entry, so a
   missing `secrets.dir` file is caught at the same point as a failing source.
 - **Where the values go.** `launch.refresh` passes them to the guest object (`g.values`), and on to
   `containers.launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values[name]` instead of
@@ -466,7 +466,7 @@ These are the rules today's secret writes already follow, extended to cover sour
 - **Availability.** The manager becomes a dependency of every launch and refresh that uses it, but never of a guest
   that's already running. An outage fails those launches and refreshes before any change, and they are retried.
 - **Mitigations table: a new row.** "A secret that can't be resolved breaking a guest: resolved before any change,
-  no fallback value. Code: `secretsrc.resolve`, `launch.refresh`."
+  no fallback value. Code: `secretsrc.read_secrets`, `launch.refresh`."
 
 ## Implementation plan
 
@@ -498,7 +498,7 @@ flowchart LR
 
 | PR | What | Depends on | Size |
 |---|---|---|---|
-| **A1. Resolve up front, files only** | `secretsrc.resolve` for today's two entry forms, called once in `launch.refresh` and passed to the guest and to `launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values`. No new config, no new tree keys, no cap on file values | — | M |
+| **A1. Resolve up front, files only** | `secretsrc.read_secrets` for today's two entry forms, called once in `launch.refresh` and passed to the guest and to `launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values`. No new config, no new tree keys, no cap on file values | — | M |
 | **A2. Sources** | `secrets.sources` (`command`, `file`, `env`), the `{source, ref, as}` form and its checks, including refs starting with `-` and credentials in `secrets.dir`. The runner (a new session, killing the whole process group, strict UTF-8, the cap, one-pass fields), the memo, skipping a source that's down, the sanitised errors, the daily ⚠️s, the `file` warnings and the metrics line | A1 | L |
 | **A3. `pvebakery secret-source test`** | Runs a source as a resolve would, reporting everything but the value | A2 | S |
 | **A4. Fingerprints and rotation by name** | The `guests.json` record and key id, the key file, `secret_drift` (including removed names) and its path through `swap_drift` and both swap paths, the separate summary text, the baseline rule, and `pvebakery secrets status` | A1 | M |

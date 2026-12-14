@@ -78,7 +78,7 @@ class Guest(instance.Instance):
         super().__init__(lt["node"], vmid, f"{lt.get('guestName') or lt['name']}-{vmid}", log)
         self.lt = lt
         self.registered = False   # register_runner() ran: a rollback must register the old disk's runner again
-        # {name: value} of the template's secrets, read up front by launch.refresh (secretsrc.resolve) before anything
+        # {name: value} of the template's secrets, read up front by launch.refresh (secretsrc.read_secrets) before anything
         # about the guest changed; None: read when first needed (secret_values).
         self.values = None
 
@@ -320,9 +320,9 @@ class Guest(instance.Instance):
 
     def secret_values(self):
         """The template's secrets, {name in GUEST_SECRETS: value}: as launch.refresh read them up front, or read now
-        (secretsrc.resolve) by a caller that didn't."""
+        (secretsrc.read_secrets) by a caller that didn't."""
         if self.values is None:
-            self.values = secretsrc.resolve(self.lt, self.log)
+            self.values = secretsrc.read_secrets(self.lt, self.log)
         return self.values
 
     def push_secrets(self):

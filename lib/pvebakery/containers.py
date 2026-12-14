@@ -22,7 +22,7 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False):
     well, and is freed here like any other; replication then deletes its copy on the node the container left as
     stale. Only one that isn't here (HA moved it before a replication run) is left, its line replaced, and the
     summary names it. A stopped container (parked by a failed launch, or stopped by hand) is left alone. Its secrets
-    are read before the marker (secretsrc.resolve): one that can't be read changes nothing. Returns the summary, or
+    are read before the marker (secretsrc.read_secrets): one that can't be read changes nothing. Returns the summary, or
     None."""
     (vmid,) = lt["vmids"]
     g = guest.CtGuest(lt, vmid, log)
@@ -70,7 +70,7 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False):
     if got is None:   # forced, and the drift has gone since: nothing to do
         return None
     fields, before, drifted = got
-    g.values = secretsrc.resolve(lt, log)   # before the marker and the new root filesystem
+    g.values = secretsrc.read_secrets(lt, log)   # before the marker and the new root filesystem
     left = recorded if parked and not here and recorded[1] != g.node else None   # moved before a replication run
     new = g.next_rootfs()
     launch.check_image(g.node, image)   # where it runs now, before the marker: a refusal changes nothing, as a VM's
@@ -192,7 +192,7 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False):
     (pct exec on its node), then onboot, replication to every other node and HA. A container already there is never
     recreated: a same-identity one is refreshed (refresh_ct, the root-filesystem swap), any other left as it is. A
     launch that fails after the create leaves the container stopped, out of HA and not started at boot, data volume
-    and all, for a look; the next run leaves it alone too. Its secrets are read before the create (secretsrc.resolve):
+    and all, for a look; the next run leaves it alone too. Its secrets are read before the create (secretsrc.read_secrets):
     one that can't be read makes nothing. Returns the summary, or None if nothing was done."""
     gs = [guest.CtGuest(lt, v, log) for v in lt["vmids"]]
     for g in gs:
@@ -206,7 +206,7 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False):
             return None
         return refresh_ct(lt, name, image, disk, state.get(name) or {}, state, now, log, forced)
     g = gs[0]
-    g.values = secretsrc.resolve(lt, log)
+    g.values = secretsrc.read_secrets(lt, log)
     g.create_from(image, disk)
     try:
         g.restore_cron(image)
