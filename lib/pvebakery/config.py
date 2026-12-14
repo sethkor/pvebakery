@@ -186,7 +186,7 @@ CONFIG = {
     "warn.image_max_days": (35, "days"),
     # The longest a build or a refresh runs once it holds the run lock (jobs.JOB_MAX): the build and refresh units'
     # start limit is this plus the lock's wait (units.job_start_min), and another node treats a job's run record as
-    # stale only once that whole limit has passed (jobs.job_stale_after), so the two always move together.
+    # stale only once that limit and the units' stop limit have passed (jobs.job_stale_after), so they move together.
     "jobs.max_minutes": (240, "minutes"),
     # Which node runs the jobs (builds, refreshes, distribution, the cache, the timers'). Exactly one of: node: that
     # node's name; check: a command, exit 0 on that node, 1 on any other, anything else "can't tell". Neither set: no

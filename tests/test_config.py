@@ -187,7 +187,10 @@ class Config(ConfigBase):
                        "hooks: {after_readback: [/usr/local/sbin/apply], prune_journals: [/usr/local/sbin/audit, -p]}\n"
                        "hints: {refresh: 'bake refresh {name}'}\njobs: {max_minutes: 570}\n")
         self.assertEqual(570 * 60, m.JOB_MAX, "the site's maximum")
-        self.assertEqual(600 * 60, m.job_stale_after(), "a run record is stale only after its unit's whole limit")
+        self.assertEqual(600 * 60 + m.STOP_LIMIT, m.job_stale_after(),
+                         "a run record is stale only after its unit's start and stop limits")
+        self.assertIn(f"TimeoutStopSec={m.STOP_LIMIT // 60}min\n",
+                      m.render(None, "/x", None)["pvebakery-refresh.service"])
         for name in ("pvebakery@.service", "pvebakery-refresh.service"):
             self.assertIn("TimeoutStartSec=600min\n", m.render(None, "/x", None)[name],
                           "the units' start limit moves with it: 570 + the lock's 30-minute wait")

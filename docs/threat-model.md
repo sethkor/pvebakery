@@ -196,8 +196,9 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   is current: an attacker on that path who replays an older signed index can hold a container parent at an older
   signed template (never an unsigned or arbitrary one).
 - **The run lock is advisory across nodes.** The run record in the cluster filesystem is read, then written, and
-  ignored once the job's unit limit has passed (`jobs.max_minutes` plus the lock's 30-minute wait, 4.5 hours by
-  default); `cache` takes no lock. The runner rule is what keeps jobs to one node.
+  ignored once the job's unit limits have passed (`jobs.max_minutes`, plus the lock's 30-minute wait and the units'
+  stop limit); a job run by hand, outside the units, has no such limit, and its record goes stale all the same.
+  `cache` takes no lock. The runner rule is what keeps jobs to one node.
 - **Hooks get guest-written data as root.** `hooks.export_journal` runs as root on the node against a volume the guest
   wrote: treat that input as hostile in the hook.
 - **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077 (a new `config_dir`

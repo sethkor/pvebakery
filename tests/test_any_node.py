@@ -225,7 +225,9 @@ class AnyNode(bakery.BuildBase):
         self.node(nodes={self.local(): "online", ELSEWHERE: "online"})
         self.job(ELSEWHERE, age=pk.JOB_MAX + 60)   # past JOB_MAX, but its unit may still run: it got the lock at once
         self.assertEqual(pk.other_job(), ELSEWHERE)
-        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + 60)   # past the unit's whole limit: stale
+        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + 60)   # stopped, but its put-back may still run
+        self.assertEqual(pk.other_job(), ELSEWHERE)
+        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + pk.STOP_LIMIT + 60)   # past both unit limits: stale
         self.assertIsNone(pk.other_job())
         os.remove(os.path.join(self.clib, "run.json"))
         self.main("distribute")

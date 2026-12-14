@@ -19,13 +19,14 @@ from pvebakery import config, instance, jobs, pipeline
 # Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes, after which
 # its run record is stale anyway) plus the run lock's wait, so systemd stops only a run that hung or ran past what the
 # cluster allows; a component step may set a longer timeoutSeconds, and a build that long is stopped here and alerts. A
-# stop limit of the worst-case put-back (instance.PUT_BACK_WORST), rounded up, so systemd never kills one half done.
+# stop limit of the worst-case put-back (jobs.STOP_LIMIT, from instance.PUT_BACK_WORST), rounded up, so systemd never
+# kills one half done; a run record counts as held through both (jobs.job_stale_after).
 def job_start_min():
     """The build and refresh units' TimeoutStartSec, in minutes: JOB_MAX plus the lock's wait, rounded up."""
     return -(-(jobs.JOB_MAX + pipeline.LOCK_WAIT) // 60)
 
 
-STOP_MIN = -(-instance.PUT_BACK_WORST // 60) + 2
+STOP_MIN = jobs.STOP_LIMIT // 60
 
 AFTER = "After=network-online.target pve-cluster.service pve-guests.service\nWants=network-online.target\n"
 

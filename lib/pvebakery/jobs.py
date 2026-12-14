@@ -69,13 +69,17 @@ def is_runner():
 # held. One that can't be written (no quorum) fails the job before it starts. JOB_MAX is jobs.max_minutes. The record
 # is written once the lock is held, but the unit's start limit (units.job_start_min: JOB_MAX plus the lock's wait)
 # counts from the unit's start, so a job that got the lock at once may run JOB_MAX + LOCK_WAIT past its record's start:
-# the record counts as held for all of that (job_stale_after), and systemd stops the job before it goes stale.
+# the record counts as held for all of that and for the unit's stop limit after it, in which systemd lets a refresh's
+# put-back finish (job_stale_after). A job run by hand, outside the units, has no such limit: its record still goes
+# stale then.
 JOB_MAX = config.CFG["jobs.max_minutes"] * 60
+STOP_LIMIT = (-(-instance.PUT_BACK_WORST // 60) + 2) * 60   # the units' TimeoutStopSec: no put-back killed half done
 
 
 def job_stale_after():
-    """Seconds after its start that another node's run record stops counting as a job: the unit's whole limit."""
-    return JOB_MAX + pipeline.LOCK_WAIT
+    """Seconds after its start that another node's run record stops counting as a job: the unit's whole start limit
+    (JOB_MAX plus the lock's wait) and its stop limit."""
+    return JOB_MAX + pipeline.LOCK_WAIT + STOP_LIMIT
 
 
 def other_job():
