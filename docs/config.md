@@ -247,9 +247,9 @@ entry below says what to change; read it before you deploy that release.
 
 - **v0.1.3**: one thing may need changing.
   - **A `dataVolume.mountPoint` over the system's own directories** (on or under `/bin`, `/boot`, `/dev`, `/etc`,
-    `/lib*`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr` and a few under `/var`, or on `/root`, `/tmp`, `/var` and its
-    usual top folders themselves) is now refused by `check`: move it, to `/srv/<app>` or `/var/lib/<app>`, say
-    ([tree.md](tree.md#launch-templates)).
+    `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr` and a few under `/var`, or on
+    `/root`, `/tmp`, `/var` and its usual top folders themselves) is now refused by `check`: move it, to `/srv/<app>`
+    or `/var/lib/<app>`, say ([tree.md](tree.md#launch-templates)).
 
   New: an image a guest still runs is never pruned, and `lifecycle.keep` is optional, 5 when no distribution file
   sets one. A pruned image now waits in the runner's recycle bin for `lifecycle.recycleDays` (default 7; `0` turns it
