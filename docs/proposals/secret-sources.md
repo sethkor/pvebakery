@@ -115,7 +115,7 @@ schema checks.
 | Runs | As root on the node running pvebakery (the runner, for refreshes and builds), argv as configured with `{ref}` filled in. No shell |
 | Environment | A fixed one: `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root`, `LANG=C.UTF-8`, plus the source's `env`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
 | Success | Exit 0 with the value on stdout, taken **verbatim** (no trimming, so a trailing newline the guest's software doesn't want is the command's to leave out, as `op read --no-newline` does). Non-empty, UTF-8, at most 60 KiB, which keeps a VM's write under the guest agent's 64 KiB input limit |
-| Current value | The value as the provider holds it now, never a local copy or a cache (`lpass show --sync=now`, not an agent's cache), or a rotation is missed silently |
+| Current value | The value as the provider holds it now, never a local copy or a cache (not a CLI's local copy or an agent's cache), or a rotation is missed silently |
 | Temporary failure | Exit 75 (`EX_TEMPFAIL`), or a timeout: the manager is unreachable or rate-limited. The launch or refresh fails, is retried at the next run, and is never held |
 | Failure | Any other exit, empty output, output too large or not UTF-8: the ref is wrong, revoked or not readable. The launch or refresh fails; a two-slots or same-identity refresh is held, as for a failed health check |
 | stderr | To the journal only: its last 3 lines, prefixed with the source's name. Never in a notification. The command must not print the value there |
@@ -123,8 +123,8 @@ schema checks.
 
 In practice every provider needs a wrapper: to drop a trailing newline, pick a field out of JSON, fetch its own
 credential, or tell "try again" from "wrong". [secret-sources-providers.md](secret-sources-providers.md) has them for
-1Password, LastPass, AWS Secrets Manager and Parameter Store, Azure Key Vault and App Configuration, Bitwarden and
-Vault. A 1Password wrapper, for example, reads its service account's token from a file and runs
+1Password, AWS Secrets Manager and Parameter Store, Azure Key Vault and App Configuration, Bitwarden Secrets
+Manager and Vault. A 1Password wrapper, for example, reads its service account's token from a file and runs
 `op read --no-newline`, exporting `OP_SERVICE_ACCOUNT_TOKEN` only for that call.
 
 The token sits in the environment of a process that lives for a second. Only root can read its
@@ -290,9 +290,10 @@ These are the rules today's secret writes already follow, extended to cover sour
 - **A tree author can name any ref the token reaches** and have it written into a guest they define. Today they can
   do the same with any file in `secrets.dir`, so this adds no capability. What bounds it is the token's scope; the
   tree is trusted as code (A5).
-- **Providers without a machine identity.** LastPass and Bitwarden's `bw` need a user's master password and a
-  login session on each node. They are listed as "works, not recommended": the credential can't be scoped
-  read-only, and a runner failover breaks resolving until someone logs in again.
+- **Providers without a machine identity are out of scope.** A password manager CLI that logs in as a user (such
+  as Bitwarden's `bw`) needs a master password and a login session on each node: the credential can't be scoped
+  read-only, and a runner failover breaks resolving. The docs point to the provider's machine-identity product
+  instead.
 - **Availability.** The manager is now a dependency of every launch and refresh that uses it, but never of a guest
   that is already running. An outage fails those launches and refreshes before any change, and they are retried at
   the next run.
@@ -314,10 +315,9 @@ Three PRs, each with its tests and docs.
    - `pvebakery secret-source test <source> <ref>`: a root-only contract check that runs the source as a resolve
      would and reports the exit class, the time, the output's size and encoding, and a trailing-newline warning, but
      never the value. It's how a new provider, or a newly added runner node, is checked.
-   - `examples/secret-sources/`: reference wrappers for 1Password, AWS Secrets Manager, AWS Parameter Store, Azure Key
-     Vault and Azure App Configuration (with its Key Vault references), with stubs of each CLI in `tests/fixtures`
-     and tests covering success, a JSON field, not found, throttled, a hang and oversized output. Shell wrappers pass
-     shellcheck, Python ones ruff. LastPass's is documented, not shipped.
+   - `examples/secret-sources/`: reference wrappers for 1Password, AWS Secrets Manager and AWS Parameter Store, with
+     stubs of each CLI in `tests/fixtures` and tests covering success, a JSON field, not found, throttled, a hang and
+     oversized output. Shell wrappers pass shellcheck, Python ones ruff.
    - Docs: config.md, tree.md, design.md, threat-model.md.
    - Tests: a stub source script in `tests/fixtures` that prints, fails, exits 75, hangs, or prints too much. A
      failure leaves a two-slots, same-identity VM and same-identity CT guest untouched. A `secrets.dir` file that's
@@ -332,6 +332,13 @@ Three PRs, each with its tests and docs.
    - The source form in `pipeline.build`, `testSecretRefs` in the failure record (with its schema check in
      `schema.check_state`), `plan()`, and the back-off step.
    - Tests in `test_plan.py` and the build tests.
+
+Phase 2, after those three:
+
+4. **Azure reference wrappers.** Key Vault and App Configuration (following its Key Vault references), with their
+   stubs and the same tests. The contract already covers them
+   ([secret-sources-providers.md](secret-sources-providers.md#azure-key-vault-phase-2)), so this is wrappers, tests
+   and docs only, with no change to pvebakery itself.
 
 PR 2 also changes behaviour for sites that use only `secrets.dir`: a by-name refresh now applies a changed file. The
 upgrade notes in config.md should say so.
@@ -360,8 +367,9 @@ upgrade notes in config.md should say so.
 
 ## Changes from testing against providers
 
-[secret-sources-providers.md](secret-sources-providers.md) checks the `command` pattern against 1Password, LastPass,
-AWS Secrets Manager and Parameter Store, Azure Key Vault and App Configuration, Bitwarden Secrets Manager and Vault.
+[secret-sources-providers.md](secret-sources-providers.md) checks the `command` pattern against 1Password, AWS
+Secrets Manager and Parameter Store, Azure Key Vault and App Configuration (phase 2), Bitwarden Secrets Manager and
+Vault.
 The pattern holds for all of them. These are the changes the check led to, already made above:
 
 - **Wrappers are the normal case, not one line of config.** pvebakery ships tested reference wrappers and a contract
@@ -374,8 +382,7 @@ The pattern holds for all of them. These are the changes the check led to, alrea
   wrapper decides from stderr. A wrong decision is safe either way: a temporary failure misread as permanent puts the
   guest on hold until `refresh <name>`, and a permanent one misread as temporary alerts every run until it's fixed.
   Neither changes a guest or uses a stale value.
-- **Every node that can be the runner** needs the provider's CLI, and any per-node session. The docs say so, and
+- **Every node that can be the runner** needs the provider's CLI. The docs say so, and
   `secret-source test` checks it.
-- **Providers without a machine identity** (LastPass, Bitwarden's `bw`) are rated "works, not recommended" in the
-  docs and the threat model. Their credential is a user's master password, and their session is per node, so a
-  runner failover breaks resolving until someone logs in again by hand.
+- **A provider needs a machine identity.** CLIs that log in as a user, with a session kept on one node (such as
+  Bitwarden's `bw`), are out of scope.

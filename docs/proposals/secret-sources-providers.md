@@ -8,11 +8,10 @@ to make it hold. The changes are folded into secret-sources.md, under
 The providers checked:
 
 - 1Password
-- LastPass
 - AWS Secrets Manager
 - AWS Systems Manager Parameter Store
-- Azure Key Vault
-- Azure App Configuration, the Parameter Store equivalent
+- Azure Key Vault and Azure App Configuration (the Parameter Store equivalent): checked here, with their reference
+  wrappers in phase 2
 - Bitwarden Secrets Manager and HashiCorp Vault, for comparison
 
 The last section is the recipe for adding a provider that isn't listed.
@@ -20,11 +19,10 @@ The last section is the recipe for adding a provider that isn't listed.
 ## Verdict
 
 The pattern holds for every provider: one argv, the ref as an argument, the value on stdout, and exit 75 for "try
-again". No provider needs pvebakery to know its API. Two things in the first draft didn't hold, and one provider
-fits badly.
+again". No provider needs pvebakery to know its API. Three things in the first draft didn't hold.
 
 - **"A line of config" was optimistic.** Every provider needed a wrapper, for at least one of four reasons:
-  - **The trailing newline.** `aws --output text`, `az -o tsv` and `lpass show` all add one. Only `op read
+  - **The trailing newline.** `aws --output text` and `az -o tsv` both add one. Only `op read
     --no-newline` can leave it out.
   - **Picking one field out of a JSON secret.** AWS Secrets Manager key/value secrets, Bitwarden's JSON output, and
     App Configuration's Key Vault references all need it.
@@ -38,25 +36,25 @@ fits badly.
 - **The fixed environment was too strict.** A node behind an HTTP proxy needs `HTTPS_PROXY`. The AWS and Azure CLIs
   want their config directory pointed somewhere other than `/root`. A source therefore gets an optional `env` of
   non-secret variables.
-- **LastPass works mechanically, but it fits badly.** It has no machine identity that can be scoped read-only: the
-  credential is a whole user's master password. Its session lives on one node, so a runner failover breaks it until
-  someone logs in again by hand. Bitwarden's Password Manager CLI (`bw`) has the same shape. The docs should rate
-  these "works, not recommended".
+- **A provider needs a machine identity.** Password managers whose CLI logs in as a user (Bitwarden's `bw`, for
+  example) need a master password and a login session kept on one node, so a runner failover breaks resolving
+  until someone logs in again by hand. They're out of scope: the docs say to use the provider's machine-identity
+  product instead (Bitwarden Secrets Manager's `bws` rather than `bw`).
 
 ## At a glance
 
-| | 1Password | LastPass | AWS Secrets Manager | AWS Parameter Store | Azure Key Vault | Azure App Configuration |
-|---|---|---|---|---|---|---|
-| CLI | `op` | `lpass` | `aws` | `aws` | `az`, or `curl` to the REST API | `az`, or `curl` |
-| Machine identity | Service account (read-only, scoped to chosen vaults) | **None**: a user's master password | IAM Roles Anywhere (an X.509 certificate), or an access key | Same as Secrets Manager | A service principal with a certificate; Azure Arc's managed identity | Same as Key Vault |
-| Where that credential lives | A token file in `secrets.dir` | Master password file and **per-node session state** | Certificate and key in `secrets.dir`; the AWS config file via `env` | Same as Secrets Manager | Certificate in `secrets.dir`; the az config directory via `env` | Same as Key Vault |
-| Ref | `op://<vault>/<item>/<field>` (native) | `<item id or path>#<field>` | `<secret id or ARN>[#<json key>]` | `<parameter name>` | `<vault>/<secret>[/<version>]` | `<store>/<key>[@<label>]` |
-| Size limit | Generous | Generous | 64 KB: **above pvebakery's 60 KiB cap**, refused clearly | 4 KB, or 8 KB for advanced parameters | 25 KB | 10 KB |
-| Trailing newline | Avoidable (`--no-newline`) | Added | Added by `--output text` | Added by `--output text` | Added by `-o tsv` | Added by `-o tsv` |
-| Fresh value every call | Yes | **Only with `--sync=now`** (it keeps a local copy of the vault) | Yes | Yes | Yes | Yes, but a Key Vault reference must be followed |
-| Throttling vs not found | Both exit 1 | Both exit 1 | Both exit 254 | Both exit 254 | Both exit 1 | Both exit 1 |
-| Batch read | No | No | `batch-get-secret-value` | `get-parameters` (10 at a time) | No | `kv list` with a filter |
-| Fit | Good | **Poor** | Good | Good | Good | Good, for config rather than secrets |
+| | 1Password | AWS Secrets Manager | AWS Parameter Store | Azure Key Vault (phase 2) | Azure App Configuration (phase 2) |
+|---|---|---|---|---|---|
+| CLI | `op` | `aws` | `aws` | `az`, or `curl` to the REST API | `az`, or `curl` |
+| Machine identity | Service account (read-only, scoped to chosen vaults) | IAM Roles Anywhere (an X.509 certificate), or an access key | Same as Secrets Manager | A service principal with a certificate; Azure Arc's managed identity | Same as Key Vault |
+| Where that credential lives | A token file in `secrets.dir` | Certificate and key in `secrets.dir`; the AWS config file via `env` | Same as Secrets Manager | Certificate in `secrets.dir`; the az config directory via `env` | Same as Key Vault |
+| Ref | `op://<vault>/<item>/<field>` (native) | `<secret id or ARN>[#<json key>]` | `<parameter name>` | `<vault>/<secret>[/<version>]` | `<store>/<key>[@<label>]` |
+| Size limit | Generous | 64 KB: **above pvebakery's 60 KiB cap**, refused clearly | 4 KB, or 8 KB for advanced parameters | 25 KB | 10 KB |
+| Trailing newline | Avoidable (`--no-newline`) | Added by `--output text` | Added by `--output text` | Added by `-o tsv` | Added by `-o tsv` |
+| Fresh value every call | Yes | Yes | Yes | Yes | Yes, but a Key Vault reference must be followed |
+| Throttling vs not found | Both exit 1 | Both exit 254 | Both exit 254 | Both exit 1 | Both exit 1 |
+| Batch read | No | `batch-get-secret-value` | `get-parameters` (10 at a time) | No | `kv list` with a filter |
+| Fit | Good | Good | Good | Good | Good, for config rather than secrets |
 
 ## 1Password
 
@@ -89,46 +87,6 @@ exit 1
 - **Errors.** `op` exits 1 for everything, so the wrapper reads stderr to choose 75.
 - **Install.** `op` is a single binary. 1Password publishes an apt repository; it must be on every node that can be
   the runner.
-
-## LastPass
-
-```yaml
-    lastpass:
-      type: command
-      argv: [/usr/local/sbin/pvebakery-lpass, "{ref}"]
-      env: {LPASS_HOME: /root/.lpass-pvebakery}
-```
-
-```sh
-#!/bin/sh
-# Prints LastPass item $1 (<id or path>#<field>, field default "password") exactly.
-set -u
-item=${1%%#*}; field=${1#*#}; [ "$field" = "$1" ] && field=password
-lpass status -q || { echo "not logged in on $(hostname): lpass login --trust <user>, by hand" >&2; exit 1; }
-if [ "$field" = password ]; then v=$(lpass show --sync=now --password -- "$item") || exit 75
-else v=$(lpass show --sync=now --field="$field" -- "$item") || exit 75; fi
-printf %s "$v"
-```
-
-Here the pattern holds mechanically, but the provider strains the design's security assumptions:
-
-- **No machine identity.** LastPass has no service account and no read-only API token for vault items. The
-  credential is a user's master password. The best you can do is a dedicated user that only has the items shared
-  into it from a shared folder. That is still a full login, usually with MFA turned off or "trusted" on the node, and
-  one that can change what it sees.
-- **Session state on one node.** `lpass login` is interactive (master password, then MFA), and the session it
-  leaves lives under `LPASS_HOME` on that node, not in the cluster filesystem. When the runner moves (`runner.check`),
-  the new runner has no session and every resolve fails until someone logs in there. To avoid that, log in on every
-  runner-eligible node in advance; sessions then expire on their own schedule.
-- **A local copy of the vault.** `lpass` reads from a local copy unless it's told to sync. Without `--sync=now`, a
-  rotation is missed silently. The contract now says outright that the value must be current.
-- **Errors.** `lpass` doesn't separate an outage from a missing item, so the wrapper treats any failure after a
-  successful `status` as temporary (75). A wrong ref is then retried and alerts on every run instead of being held.
-  That is noisy but safe: see
-  [the cost of a wrong exit code](secret-sources.md#changes-from-testing-against-providers).
-
-Bitwarden's Password Manager CLI (`bw`, with `bw unlock` and `BW_SESSION`) has the same shape and the same verdict.
-Bitwarden's *Secrets Manager* (`bws`, below) does not.
 
 ## AWS Secrets Manager
 
@@ -218,7 +176,9 @@ It's the same wrapper as Secrets Manager, with the call changed to
   through this source.
 - **Sizes and limits.** Values are small (4 or 8 KB). The default throughput limit is ample with the per-run memo.
 
-## Azure Key Vault
+## Azure Key Vault (phase 2)
+
+Checked now so the pattern is known to hold; its reference wrapper and stub tests come after the first three PRs.
 
 ```yaml
     akv:
@@ -248,7 +208,9 @@ Points:
   `ServiceUnavailable` and connection errors to choose 75.
 - **Size.** 25 KB is well under the cap.
 
-## Azure App Configuration
+## Azure App Configuration (phase 2)
+
+Phase 2, together with Key Vault.
 
 ```yaml
     appconfig:
@@ -271,7 +233,7 @@ The login is the same as Key Vault's. The read is `az appconfig kv show --name <
 ## The built-in `file` type
 
 The built-in `file` type isn't a provider; it is for test clusters and trying sources out. Its mapping file takes
-refs in any provider's syntax, so a test cluster maps `op`, `aws-prod` or `akv` to a file and runs the production
+refs in any provider's syntax, so a test cluster maps `op` or `aws-prod` to a file and runs the production
 tree unchanged. pvebakery warns wherever it's used: in `check`, in the journal, and in the refresh's notification.
 See [the built-in `file` type](secret-sources.md#the-built-in-file-type-for-testing).
 
@@ -292,8 +254,8 @@ reference wrappers do:
 1. **Choose the ref.** Use the provider's native id, plus `#<field>` if its values are JSON. The ref is in the tree,
    so it must not hold anything secret.
 2. **Choose the machine identity.** Prefer one that is read-only, scoped to the guests' secrets, and stored as a
-   file in `secrets.dir`, so every node has it. Avoid identities that need a login session on each node (see
-   [LastPass](#lastpass)).
+   file in `secrets.dir`, so every node has it. Avoid a user login with a session kept on each node: a runner failover
+   breaks it.
 3. **Write the wrapper**, starting from the AWS one above:
    - print exactly the value, with no trailing newline;
    - read the current value, never a cache;
@@ -321,12 +283,12 @@ These are the general findings behind the amendments to secret-sources.md:
   - a permanent failure misread as temporary alerts on every run until it's fixed.
 
   Neither changes a guest or uses a stale value.
-- **"Current, not cached" goes into the contract.** `lpass` and caching agents would otherwise miss a rotation
-  silently.
+- **"Current, not cached" goes into the contract.** A CLI that keeps a local copy, or a caching agent in front of
+  the provider, would otherwise miss a rotation silently.
 - **Per-source settings go in argv** (region, profile, tenant) **and `env`** (config paths, a proxy). Secrets go in
   neither: `env` refuses names that look like credentials.
 - **The provider's CLI and credential must work on every node that can be the runner.** Credentials in
-  `/etc/pve/priv` are on every node already. CLIs and per-node sessions aren't. The contract test is the way to check
+  `/etc/pve/priv` are on every node already. The CLIs aren't. The contract test is the way to check
   each node.
 - **Binary values are stored as base64 text and decoded in the guest.** A later `encoding: base64` on a template's
   secret entry could have pvebakery decode it before writing, but only if guests keep needing it.
