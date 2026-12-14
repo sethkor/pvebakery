@@ -29,14 +29,15 @@ from pvebakery import common, config, distribution, instance, parentdefs, pve, u
 
 # System paths whose every entry is the baseline: each regular file's sha256, and every entry's type, mode, owner,
 # group and symlink target (v2: a setuid bit, a unit symlinked from /var, a chown are drift too). Less what first boot
-# and a refresh write by design, matched with match_skip(): `*` never matches `/`, so a pattern names files in one
-# directory, never a tree (`/etc/cloud/*` would hide /etc/cloud/cloud.cfg.d/, where a `bootcmd` runs as root on every
-# boot). Measured by comparing an image file against guests started from it and their clean snapshots, read as the
-# audit reads them: first boot writes machine-id, hostname, hosts, cloud-init's netplan file, the host keys and
-# /etc/shadow- (rewritten unchanged); a launch or refresh writes guest.config_dir/* and guest.secrets_dir/*, and makes
-# guest.config_dir itself, which an image usually doesn't have: its own entry is skipped too, as launch state like its
-# contents (the launch sets its mode), rather than shipped in every image. Nothing else: not
-# passwd, shadow, group, gshadow or their other backups, subuid/subgid or sudoers.d, nor anything under /etc/cloud.
+# and a refresh write by design, matched with match_skip(): `*` never matches `/`, so a pattern names files at one known
+# depth, never a tree (`/etc/cloud/*` would hide /etc/cloud/cloud.cfg.d/, where a `bootcmd` runs as root on every boot),
+# and never a path any part of which is named like code (config.CODE_DIR). Measured by comparing an image file against
+# guests started from it and their clean snapshots, read as the audit reads them: first boot writes machine-id,
+# hostname, hosts, cloud-init's netplan file, the host keys and /etc/shadow- (rewritten unchanged); a launch or refresh
+# writes guest.config_dir/* and guest.secrets_dir/*, and makes guest.config_dir itself, which an image usually doesn't
+# have: its own entry is skipped too, as launch state like its contents (the launch sets its mode), rather than shipped
+# in every image. Nothing else: not passwd, shadow, group, gshadow or their other backups, subuid/subgid or sudoers.d,
+# nor anything under /etc/cloud.
 # Those two directories can't be, or be under, one the baseline must never skip: config.NEVER_SKIP.
 # /var, /home, /srv and the data volume change by design and aren't in it.
 BASELINE_PATHS = ("/usr", "/etc", "/boot", "/opt")
@@ -327,12 +328,17 @@ def baseline_script():
 
 
 def match_skip(path, patterns):
-    """<path> matches one of <patterns>: fnmatch's `*` and `?`, except that neither matches `/`.
-    An audit of running guests must match a v2 baseline's skips exactly the same way."""
+    """<path> matches one of <patterns>: fnmatch's `*` and `?`, except that neither matches `/` (a wildcard in a
+    directory's name stands for exactly one level; both match a leading `.`), and never a path any part of which is
+    named like a directory of code (config.CODE_DIR, any case: `/x/*/*` skips `/x/app/a.py` but neither `/x/lib/a.py`
+    nor the entry `/x/app/lib`, which could be a symlink to code elsewhere), whatever the pattern, so no skip can hide
+    code. An audit of running guests must match a v3 baseline's skips exactly the same way (a v2 one's had no code
+    rule, which no pattern then could reach)."""
     for p in patterns:
         rx = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in p)
         if re.fullmatch(rx, path, re.S):
-            return True
+            # The code rule depends on the path alone, not the pattern: no other pattern could skip it either.
+            return not any(config.CODE_DIR.fullmatch(d) for d in path.split("/"))
     return False
 
 
@@ -656,12 +662,13 @@ def record_baseline(inst, log, skip=BASELINE_SKIP, skip_links=()):
     """The image's system files, read in the build instance just before it's shut down, through the same exec wrapper
     as every step (a container's too: paths and content as it sees them, as a read of the mapped root would):
     each regular file's sha256 and every entry's metadata, less <skip> and the symlinks <skip_links> matches.
-    Returns the baseline (v2, gzip'd) and its file count. The two lines are 5.7 MB for an Ubuntu 24.04 image, more
+    Returns the baseline (v3, gzip'd) and its file count. The two lines are 5.7 MB for an Ubuntu 24.04 image, more
     than one agent answer carries, so they come back through a file in the instance, in chunks checked against its
     size and sha256 (Instance.exec_large). Output short, cut or that doesn't decode fails the build rather than
     recording half a baseline.
 
-    v2 layout: `#` header lines (version, paths, skip, meta-skip, skip-link), the `sha256sum` lines, `# meta`, then the
+    v3 layout (v2's, with match_skip's code rule): `#` header lines (version, paths, skip, meta-skip, skip-link), the
+    `sha256sum` lines, `# meta`, then the
     metadata records as find printed them (NUL-separated, so any file name passes)."""
     try:
         code, out, err = inst.exec_large(baseline_script(), 600, "build-baseline")
@@ -686,7 +693,7 @@ def record_baseline(inst, log, skip=BASELINE_SKIP, skip_links=()):
     entries = [r for r in records if kept_entry(*r)]
     log.line(f"build-baseline: {len(kept)} files, {len(entries)} entries")
     # The rules travel with the list, so an audit reads exactly the paths and skips this build used.
-    header = (f"# {config.BASELINE_HEADER} baseline v2\n# paths: {' '.join(BASELINE_PATHS)}\n# skip: {' '.join(skip)}\n"
+    header = (f"# {config.BASELINE_HEADER} baseline v3\n# paths: {' '.join(BASELINE_PATHS)}\n# skip: {' '.join(skip)}\n"
               f"# meta-skip: {' '.join(BASELINE_META_SKIP)}\n# skip-link: {' '.join(skip_links)}\n").encode()
     body = b"\n".join(kept) + b"\n# meta\n" + b"".join(b"%s\0%s\0%s\0" % (h.encode(), p, t) for h, p, t in entries)
     return gzip.compress(header + body, mtime=0), len(kept)

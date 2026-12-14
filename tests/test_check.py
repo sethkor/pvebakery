@@ -203,15 +203,22 @@ class Check(bakery.TreeCase):
 
     def test_recipe_baseline_skip_names_files_under_the_config_dir_only(self):
         """baselineSkip: what a launch or the guest's own service writes after the build, left out of the baseline.
-        An allow-list: only under guest.config_dir (the site's own directory, which no package may own), wildcards
-        only in the file name, never in a directory below it named like a directory of code."""
+        An allow-list: only under guest.config_dir (the site's own directory, which no package may own, matched
+        literally), wildcards in the file name and in the directories below it, never a directory below it named like
+        a directory of code."""
         c = pk.GUEST_CONFIG_DIR
-        ok = [f"{c}/app/*", f"{c}/app/state/*.json", f"{c}/app/run/pid?", f"{c}/token", f"{c}/app/library/x"]
+        ok = [f"{c}/app/*", f"{c}/app/state/*.json", f"{c}/app/run/pid?", f"{c}/token", f"{c}/app/library/x",
+              f"{c}/app/*/*", f"{c}/a*/x", f"{c}/*/state/*", f"{c}/app/keys/?*/*.pub", f"{c}/app/*/*/*.py",
+              f"{c}/app/*/.env"]
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(baselineSkip=ok))
         self.assertEqual(ok, pk.check_all(self.root)["recipes"]["hello"]["1.0.0"]["baselineSkip"])
         for bad, msg in ((f"{c[1:]}/app/*", "an absolute path"),
-                         (f"{c}/a*/x", "an absolute path"),             # a wildcard directory
                          (f"{c}/.hidden/x", "an absolute path"),
+                         (f"{c}/app/.*/x", "an absolute path"),          # a wildcard directory starting with .
+                         (f"{c}/app/*/../x", "an absolute path"),
+                         ("/etc/*/app/x", "not under guest.config_dir"),   # wildcards only below config_dir
+                         (f"{c}*/app/x", "not under guest.config_dir"),
+                         (f"{c[:-1]}?/app/x", "not under guest.config_dir"),
                          (f"{c}/app/x y", "an absolute path"),          # a baseline's skips are space-separated
                          (f"{c}/app/..", "can't be . or .."),
                          ("/etc/app/*", "not under guest.config_dir"),  # any other /etc/<dir>: NEVER_SKIP can't be
@@ -225,7 +232,9 @@ class Check(bakery.TreeCase):
                          (f"{c}/app/bin/*", "bin is named like a directory of code"),
                          (f"{c}/app/x/lib64/y", "lib64 is named like a directory of code"),
                          (f"{c}/libexec/x", "libexec is named like a directory of code"),
-                         (f"{c}/app/Bin/x", "Bin is named like a directory of code")):
+                         (f"{c}/app/Bin/x", "Bin is named like a directory of code"),
+                         (f"{c}/app/*/lib/*", "lib is named like a directory of code"),   # beside a wildcard too
+                         (f"{c}/*/LibExec/*/x", "LibExec is named like a directory of code")):
             self.edit("recipes/hello/1.0.0.yml", lambda d, b=bad: d.update(baselineSkip=[b]))
             self.fails(msg)
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(baselineSkip=f"{c}/app/*"))

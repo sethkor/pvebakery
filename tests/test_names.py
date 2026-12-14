@@ -148,7 +148,7 @@ class InBuild(Helpers, bakery.BuildBase):
         self.assertEqual(self.node()["files"], {f"/run/kt/secrets/{SECRET}": SECRET_TEXT})
         with open(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"), "rb") as f:
             head = gzip.decompress(f.read())
-        self.assertTrue(head.startswith(b"# kt-baseline baseline v2\n"), head[:40])
+        self.assertTrue(head.startswith(b"# kt-baseline baseline v3\n"), head[:40])
         self.assertIn(b"/etc/kt/* /etc/kt/secrets/*", head, "the skips it was taken with")
         self.assertIn("kt-log: img-hello-1.0.0-1 on ", out, "the routine lines too: distribution's")
         self.assert_no_default(c + out + repr(self.node()) + head.decode("utf-8", "replace"))

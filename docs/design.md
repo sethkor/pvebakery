@@ -189,10 +189,10 @@ would hide every CA's hash link there too, so it's skipped by its target instead
 only through its hash link, so this is what lets root in a guest swap a CA of its own in for the snakeoil certificate
 unseen ([threat model](threat-model.md)); an image whose ssl-cert is purged skips none of it. The rules are in the
 manifest's `baseline.skipLinks` and in the baseline's `# skip-link:` header line, space-separated like `# skip:`, each
-`<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`) and
-whose target, the link's text as `find -printf %l` prints it, unresolved, is exactly `<target>`, and nothing that isn't
-a symlink. A baseline without the line (one recorded before it existed) has no link skips. Every other link, file and
-directory there stays audited.
+`<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`, and
+never a path any part of which is named like code) and whose target, the link's text as `find -printf %l` prints it,
+unresolved, is exactly `<target>`, and nothing that isn't a symlink. A baseline without the line (one recorded before
+it existed) has no link skips. Every other link, file and directory there stays audited.
 
 **The parent is hashed at every build** against its index's checksum (the algorithm the parent's descriptor names),
 whoever put the file in the storage. A mismatch
@@ -228,17 +228,22 @@ and checked against the file's size and sha256 (`instance.Instance.exec_large`):
 together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. A
 container's comes back the same way, through `pct exec`'s pipe, in one read.
 
-**`baselineSkip`** lists the files a recipe's guests write after the build, from its launch or its own services,
-so an audit doesn't report them as drift: `baselineSkip: [/etc/pvebakery/app/state/*]`. A pattern must be under
+**`baselineSkip`** lists the files a recipe's guests write after the build, from its launch or its own services, so
+an audit doesn't report them as drift: `baselineSkip: [/etc/pvebakery/app/state/*]`. A pattern must be under
 `guest.config_dir` (`/etc/pvebakery` by default), the site's own directory. That's an allow-list: no list of the
 system's directories could name every one whose files root runs or loads. `config_dir` itself is already kept off
 those (`config.NEVER_SKIP`), and every build fails if a package in the image owns it or anything under it. The
-baseline already skips `<config_dir>` itself, `<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below. Only its
-file name may hold the wildcards `*` and `?`, which never match `/`, so a pattern names files in one directory,
-never a tree, and no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
-`lib64`, `libexec` and the like). `pvebakery check` refuses anything else. The baseline and the image's manifest
-record the skips it was taken with, so an audit skips exactly those, and a changed list takes effect from the next
-build.
+baseline already skips `<config_dir>` itself, `<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the
+levels below. Its file name and the directories below `config_dir` may hold the wildcards `*` and `?`, which never
+match `/`, so a wildcard directory stands for exactly one level and a pattern names files at known depths, never a
+whole tree; no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
+`lib64`, `libexec` and the like). `pvebakery check` refuses anything else. `*` and `?` match a leading `.` too. And
+whatever a wildcard matched, no skip ever matches a path any part of which is named like code, a directory or the
+entry itself (`integrity.match_skip`), so the baseline can't hide code: code a launch hook would write belongs in the
+image, and the hook pushes data only. The baseline and the image's manifest record the skips it was taken with, so an
+audit skips exactly those, and a changed list takes effect from the next build. That code rule is why a baseline's
+first line says `v3`: an audit must apply it to a v3 baseline (a v2 one, from before wildcard directories, has no
+pattern it could reach) and refuse a version it doesn't know, rather than skip by older rules.
 
 **Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips)
 go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's

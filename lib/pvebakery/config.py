@@ -67,25 +67,29 @@ USER_WRITABLE = ("/run/lock", "/run/screen", "/run/shm", "/run/user")
 # directory: an allow-list, where a deny-list of the system's directories (NEVER_SKIP) could never name every one whose
 # files root runs or loads. config_dir is already checked against NEVER_SKIP (a directory directly in /etc), and every
 # build fails if a package in the image owns it or anything under it (integrity.check_config_dir_unowned). The baseline
-# already skips config_dir itself, config_dir/* and its secrets/*; a pattern reaches the levels below. Its directory's
-# parts are plain names: only the file name may hold match_skip's `*` and `?`, so a pattern names files in one known
-# directory, never a tree, and no part below config_dir may be named like a directory of code (CODE_DIR). No
-# whitespace: a baseline records its skips separated by spaces.
-SKIP_PATTERN = re.compile(r"(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+/[A-Za-z0-9_.*?-]+")
+# already skips config_dir itself, config_dir/* and its secrets/*; a pattern reaches the levels below. Below config_dir
+# a directory's name may hold match_skip's `*` and `?` too (a launch hook's tree: `<config_dir>/app/*/*`), which never
+# match `/`: each wildcard directory stands for exactly one level, so a pattern still names files at known depths,
+# never a whole tree. config_dir itself is matched literally. No part below config_dir may be named like a directory of
+# code (CODE_DIR), and match_skip never skips a path any of whose directories is (whatever a wildcard matched), so the
+# baseline can't hide code: code a launch hook writes belongs in the image (rebuild, don't patch). No directory starts
+# with `.` (so never `.` or `..`). No whitespace: a baseline records its skips separated by spaces.
+SKIP_PATTERN = re.compile(r"(?:/[A-Za-z0-9_*?][A-Za-z0-9_.*?-]*)+/[A-Za-z0-9_.*?-]+")
 CODE_DIR = re.compile(r"s?bin|lib(?:32|64|x32|exec)?", re.I)
 
 
 def skip_pattern_problem(p):
     """Why <p> can't be a recipe's baselineSkip pattern (SKIP_PATTERN, under guest.config_dir), or None if it can."""
     if not isinstance(p, str) or not SKIP_PATTERN.fullmatch(p):
-        return ("an absolute path, each directory letters, digits and _ . - (not starting with .), the file name those "
-                "and the wildcards * and ?")
+        return ("an absolute path, each directory and the file name letters, digits, _ . - and the wildcards * and ?, "
+                "a directory not starting with .")
     d, _, f = p.rpartition("/")
     if f in (".", ".."):
         return "the file name can't be . or .."
     base = GUEST_CONFIG_DIR
     if d != base and not d.startswith(base + "/"):
-        return f"not under guest.config_dir ({base}), the only directory a recipe's baselineSkip may name"
+        return (f"not under guest.config_dir ({base}, no wildcards in it), the only directory a recipe's baselineSkip "
+                f"may name")
     for part in d[len(base):].split("/")[1:]:
         if CODE_DIR.fullmatch(part):
             return f"{part} is named like a directory of code (bin, sbin, lib, lib32, lib64, libx32, libexec)"
@@ -157,7 +161,7 @@ CONFIG = {
     # host_key_dropin: the sshd drop-in in /etc/ssh/sshd_config.d naming a container's host key. seal_dropin: the
     # build container's runtime journald drop-in (/run/systemd/journald.conf.d). data_label: a VM's data volume's ext4
     # label (at most 16 characters: ext4's limit), in its fstab. created_marker: the file at a data volume's root
-    # holding when it was made. baseline_header: a baseline's first line is "# <baseline_header> baseline v2".
+    # holding when it was made. baseline_header: a baseline's first line is "# <baseline_header> baseline v3".
     # unit_prefix: the systemd units the daily run starts (<unit_prefix>@<pipeline>.service,
     # <unit_prefix>-refresh.service) and the transient ones a refresh starts (<unit_prefix>-handover-…,
     # <unit_prefix>-reapply-…), and the ssl-cert.service drop-in a container image may get (<unit_prefix>-early.conf,
@@ -271,6 +275,9 @@ def _cfg_check(path, key, node, value):
                 raise _cfg_err(path, node, f"{key}: {value} is under {d}, which users in the guest can write to")
         if key == "guest.config_dir" and value.count("/") != 2:   # its secrets are always <config_dir>/secrets
             raise _cfg_err(path, node, f"{key}: a directory directly in /etc (/etc/<name>), not {value!r}")
+        if key == "guest.config_dir" and CODE_DIR.fullmatch(value[5:]):   # the baseline never skips under one
+            raise _cfg_err(path, node, f"{key}: {value} is named like a directory of code (bin, sbin, lib, lib32, "
+                                       f"lib64, libx32, libexec), which the integrity baseline never skips")
         return value
     if kind == "name":
         if not isinstance(value, str) or not FILE_NAME.fullmatch(value):

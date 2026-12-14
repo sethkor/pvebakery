@@ -112,15 +112,28 @@ The image's manifest records each resolved value. A recipe's sources are its par
 **`baselineSkip`.** Files a recipe's guests write after the build (from their launch or their own services), so an
 integrity audit doesn't report them as drift. The rules (`config.skip_pattern_problem`):
 
-- An absolute path. Each directory is letters, digits and `_ . -`, not starting with `.`. The file name may also use
-  the wildcards `*` and `?`, which never match `/`. So a pattern names files in one directory, never a tree.
-- It must be under `guest.config_dir` (default `/etc/pvebakery`, [config.md](config.md#guest)).
+- An absolute path. Each directory and the file name is letters, digits, `_ . -` and the wildcards `*` and `?`; a
+  directory can't start with `.`, and the file name can't be `.` or `..`.
+- It must be under `guest.config_dir` (default `/etc/pvebakery`, [config.md](config.md#guest)), named literally:
+  wildcards only in the directories below it and the file name.
 - No directory below `config_dir` in it may be named `bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32` or `libexec`
   (in any case).
-- The file name can't be `.` or `..`.
 
-Example: `baselineSkip: [/etc/pvebakery/app/state/*]`. The baseline already skips `<config_dir>` itself, `<config_dir>/*` and
-`<config_dir>/secrets/*`; a pattern reaches the levels below. A changed list takes effect from the next build.
+`*` matches any run of characters and `?` any one, a leading `.` too (`app/*/*` skips `app/.git/config`), but neither
+ever matches `/`: a wildcard directory stands for exactly one level, so `/etc/pvebakery/app/*/*` skips
+`app/keys/repo1` and `app/state/x.json`, but neither `app/top.json` (one level up) nor `app/a/b/c` (one down); add
+`app/*/*/*` for a third level. There's no recursive `**` (it's the same as `*`). And no pattern ever skips a file
+under a directory named like code, whatever a wildcard matched: `app/*/*` leaves `app/lib/mod.py` in the baseline, so
+an audit still checks it, and `app/*` leaves the entry `app/lib` itself in (it could be a symlink to code elsewhere).
+
+Examples: `baselineSkip: [/etc/pvebakery/app/state/*]`, or for a tree a launch hook writes,
+`[/etc/pvebakery/app/*/*, /etc/pvebakery/app/*/*/*]`. The baseline already skips `<config_dir>` itself,
+`<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below. A changed list takes effect from
+the next build.
+
+A launch hook pushes data only. Code it would write after the build (modules, scripts, anything root runs or loads)
+belongs in the image, built by a component, so the baseline covers it: rebuild, don't patch. A skip refuses a
+directory named like code, but it can't tell code from data otherwise: whatever a pattern matches goes unaudited.
 
 **`keepSnapd`.** The Ubuntu cloud image ships snapd, which refreshes its snaps by itself: an image would then change
 on every guest without a rebuild, and drift from its baseline. So after the build phases the build purges snapd (and

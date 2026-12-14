@@ -219,6 +219,7 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   no package owns but that root's own hooks or services read is still the site's responsibility: files planted there
   go unaudited, and so do files a component (not a package) puts there.
 - **A recipe's `baselineSkip`** leaves more files out, but only under `guest.config_dir`, and never in a directory
-  named like code (`bin`, `sbin`, `lib`, `libexec` and the like); only directory names are checked, so a file
-  pattern such as `hooks/*.sh` is allowed. Whatever root's own hooks or services read from a skipped file goes
+  named like code (`bin`, `sbin`, `lib`, `libexec` and the like): a pattern can't name one, and no skip matches a path
+  in one even when a wildcard directory (`app/*/*`) would. Only directory names are checked, so a file pattern such
+  as `hooks/*.sh` is allowed. Whatever root's own hooks or services read from a skipped file goes
   unaudited, and the recipe's author decides what's safe to skip.
