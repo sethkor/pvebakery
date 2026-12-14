@@ -2,8 +2,9 @@
 
 [![CI](https://github.com/sethkor/pvebakery/actions/workflows/ci.yml/badge.svg)](https://github.com/sethkor/pvebakery/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sethkor/pvebakery/badge)](https://scorecard.dev/viewer/?uri=github.com/sethkor/pvebakery)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18146/badge)](https://www.bestpractices.dev/projects/18146)
 [![Release](https://img.shields.io/github/v/release/sethkor/pvebakery)](https://github.com/sethkor/pvebakery/releases/latest)
-[![License: Apache-2.0](https://img.shields.io/github/license/sethkor/pvebakery)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 An image pipeline for Proxmox VE, modelled on EC2 Image Builder: declare components, recipes and pipelines in YAML,
 and pvebakery builds, tests and distributes VM and container images across your cluster, then refreshes the guests
