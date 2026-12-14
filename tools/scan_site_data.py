@@ -183,11 +183,15 @@ def die(msg):
 
 
 def scan_history(root, site, allow):
-    """Every commit on every ref: author, committer, message and the whole patch (removed lines too). --text and --cc:
-    a .gitattributes `-diff` or `binary` can't hide a patch, and a merge commit's own changes are shown."""
+    """Every commit on every ref: author, committer, message and the whole patch (removed lines too). Attributes come
+    from the empty tree, so a .gitattributes `-diff` or `binary` can't hide a patch while a real binary still shows as
+    "Binary files differ" (git 2.40 or later); --cc shows a merge commit's own changes."""
     if not is_git(root):
         die(f"--history: {root} isn't a git work tree")
-    cmd = ["git", "-C", root, "log", "--all", "-p", "--text", "--cc", "--no-color", "--no-ext-diff", "--no-textconv",
+    empty = subprocess.run(["git", "-C", root, "hash-object", "-t", "tree", "--stdin"], input=b"",
+                           capture_output=True, check=True).stdout.decode().strip()
+    cmd = ["git", "-C", root, f"--attr-source={empty}", "log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff",
+           "--no-textconv",
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     hits, commit = 0, "?"
