@@ -6,7 +6,8 @@
 #   tools/scan-site-data.sh [--history] [--denylist FILE]... [--allow FILE]... [PATH]
 #
 # Keep the site's denylist OUTSIDE the repo (tools/denylist.example shows the format): a list of your hostnames,
-# domain and names is itself site data. Exits 1 on any finding, 0 when clean. Python 3 standard library only.
+# domain and names is itself site data. Exits 1 on any finding, 2 on a usage error (a bad or unreadable list,
+# --history outside a git work tree), 0 when clean. Python 3 standard library only.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 exec python3 -I "$here/scan_site_data.py" "$@"
