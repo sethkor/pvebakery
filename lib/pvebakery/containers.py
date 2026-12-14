@@ -192,8 +192,8 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False):
     (pct exec on its node), then onboot, replication to every other node and HA. A container already there is never
     recreated: a same-identity one is refreshed (refresh_ct, the root-filesystem swap), any other left as it is. A
     launch that fails after the create leaves the container stopped, out of HA and not started at boot, data volume
-    and all, for a look; the next run leaves it alone too. Its secrets are read before the create (secretsrc.read_secrets):
-    one that can't be read makes nothing. Returns the summary, or None if nothing was done."""
+    and all, for a look; the next run leaves it alone too. Its secrets are read before the create
+    (secretsrc.read_secrets): one that can't be read makes nothing. Returns the summary, or None if nothing was done."""
     gs = [guest.CtGuest(lt, v, log) for v in lt["vmids"]]
     for g in gs:
         g.node = launch.guest_node(g.vmid) or g.node   # HA may have moved it

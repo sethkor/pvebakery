@@ -285,8 +285,8 @@ def refresh(tree, name, now, log, force=False):
     if not lxc:   # up front: a refused file costs no rollback slot (a container's is checked before its marker)
         check_image(lt["node"], image)
     disk = recipe_disk(tree, image, lt)
-    # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle slot's
-    # destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read fails
+    # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle
+    # slot's destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read fails
     # with the guest that runs now untouched, and a guest left alone isn't failed for it.
     t0 = time.monotonic()
     written = False

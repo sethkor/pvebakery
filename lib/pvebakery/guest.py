@@ -78,8 +78,8 @@ class Guest(instance.Instance):
         super().__init__(lt["node"], vmid, f"{lt.get('guestName') or lt['name']}-{vmid}", log)
         self.lt = lt
         self.registered = False   # register_runner() ran: a rollback must register the old disk's runner again
-        # {name: value} of the template's secrets, read up front by launch.refresh (secretsrc.read_secrets) before anything
-        # about the guest changed; None: read when first needed (secret_values).
+        # {name: value} of the template's secrets, read up front (secretsrc.read_secrets) before anything about the
+        # guest changed; None: read when first needed (secret_values).
         self.values = None
 
     def api(self, sub=""):
