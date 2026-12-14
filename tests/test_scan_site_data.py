@@ -6,6 +6,7 @@ scanner to find when it scans the repo.
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -122,6 +123,31 @@ class ScanSiteData(unittest.TestCase):
         code, out = self.scan(f"gone {dotted(10, 3, 3, 3)}\n", "--history", history=True)
         self.assertEqual(code, 1, out)
         self.assertIn("history ", out)
+
+    def test_usage_errors_exit_2_not_1(self):
+        """1 means a finding; a usage error (an unreadable or bad list, --history outside a work tree) is 2."""
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "missing.deny")
+            bad = os.path.join(d, "bad.deny")
+            with open(bad, "w") as f:
+                f.write("(unclosed\n")
+            latin1 = os.path.join(d, "latin1.deny")
+            with open(latin1, "wb") as f:
+                f.write(b"caf\xe9\n")
+            for args in (("--denylist", missing), ("--denylist", bad), ("--allow", bad), ("--denylist", latin1),
+                         ("--history",)):
+                with self.subTest(args=args):
+                    r = subprocess.run(["bash", SCAN, *args, d], check=False, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertTrue(r.stderr.startswith("scan-site-data: "), r.stderr)
+
+    def test_git_missing_exits_2(self):
+        """A scan that couldn't run (git not on PATH for a work tree) is a usage error too, never a finding."""
+        with tempfile.TemporaryDirectory() as d:
+            py = os.path.join(os.path.dirname(SCAN), "scan_site_data.py")   # by path: PATH has no git, nor bash
+            r = subprocess.run([sys.executable, "-I", py, "--history", d], check=False, capture_output=True,
+                               text=True, env=dict(os.environ, PATH="/nonexistent"))
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

@@ -127,9 +127,11 @@ def load_patterns(paths, what):
                     try:
                         out.append(re.compile(line, re.IGNORECASE))
                     except re.error as e:
-                        sys.exit(f"scan-site-data: {what} {p}:{n}: bad regex: {e}")
+                        die(f"{what} {p}:{n}: bad regex: {e}")
         except OSError as e:
-            sys.exit(f"scan-site-data: can't read {what} {p}: {e.strerror}")
+            die(f"can't read {what} {p}: {e.strerror}")
+        except UnicodeDecodeError:
+            die(f"can't read {what} {p}: not UTF-8")
     return out
 
 
@@ -173,10 +175,17 @@ def scan_tree(root, site, allow, skip):
     return hits
 
 
+def die(msg):
+    """A usage error (a bad or unreadable list, --history outside a work tree, a failed git log): the message on
+    stderr and exit 2, never 1, which means a finding."""
+    print(f"scan-site-data: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
 def scan_history(root, site, allow):
     """Every commit on every ref: author, committer, message and the whole patch (removed lines too)."""
     if not is_git(root):
-        sys.exit(f"scan-site-data: --history: {root} isn't a git work tree")
+        die(f"--history: {root} isn't a git work tree")
     cmd = ["git", "-C", root, "log", "--all", "-p", "--no-color", "--no-ext-diff", "--no-textconv",
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
@@ -190,7 +199,7 @@ def scan_history(root, site, allow):
             print(f"history {commit}: {cat}: {show(text, redact)}")
             hits += 1
     if proc.wait() != 0:
-        sys.exit("scan-site-data: git log failed")
+        die("git log failed")
     return hits
 
 
@@ -227,4 +236,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError) as e:   # git missing or failing, a file gone mid-scan: no scan
+        die(f"the scan didn't run: {type(e).__name__}: {e}")
