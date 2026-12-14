@@ -37,7 +37,7 @@ an empty tree (`check` says `ok: 0 components, …`), so check the count after c
 | `base` | null | Where the dataset is mounted; null: `/` + `dataset`, ZFS's default. pvebakery doesn't set the mountpoint: `storage` fails unless the dataset and its children are mounted there |
 | `quota` | `50G` | ZFS quota on `dataset` (store, lib and log together): a whole number with an optional `K`, `M`, `G` or `T` |
 | `pve_id` | `pvebakery` | The Proxmox VE `dir` storage pvebakery adds, cluster-wide, on `<base>/store`: images (`import`), container templates (`vztmpl`) and cloud-init snippets. Every image goes to `<pve_id>:import` (VMs) or `<pve_id>:vztmpl` (containers) |
-| `disk` | `local-zfs` | A `zfspool` storage for build instances' and guests' disks: export reads the zvol or subvolume directly, and replication needs ZFS |
+| `disk` | `local-zfs` | A `zfspool` storage for build instances' and guests' disks: export reads the zvol or subvolume directly. Proxmox storage replication, for guests with `replicate: true`, needs ZFS too, so the same storage suits them |
 
 ## `state`
 
