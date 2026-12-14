@@ -733,7 +733,7 @@ class Cli(bakery.TreeCase):
     def test_malformed_value_is_an_error_not_a_crash(self):
         self.edit("pipelines/hello.yml", lambda d: d.update(infrastructure=["default"]))
         self.assertEqual(self.run_cli("check", root=self.root)[0], 1)
-        self.assertIn("pvebakery: malformed file: TypeError", self.err)
+        self.assertIn("pvebakery: pipelines/hello.yml: malformed file: TypeError", self.err)
         self.assertNotIn("Traceback", self.err)
 
     def test_bad_state_is_an_error_not_a_traceback(self):
