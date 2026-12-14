@@ -223,7 +223,11 @@ class AnyNode(bakery.BuildBase):
         self.job(ELSEWHERE)
         self.assertIsNone(pk.other_job())
         self.node(nodes={self.local(): "online", ELSEWHERE: "online"})
-        self.job(ELSEWHERE, age=pk.JOB_MAX + 60)
+        self.job(ELSEWHERE, age=pk.JOB_MAX + 60)   # past JOB_MAX, but its unit may still run: it got the lock at once
+        self.assertEqual(pk.other_job(), ELSEWHERE)
+        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + 60)   # stopped, but its put-back may still run
+        self.assertEqual(pk.other_job(), ELSEWHERE)
+        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + pk.STOP_LIMIT + 60)   # past both unit limits: stale
         self.assertIsNone(pk.other_job())
         os.remove(os.path.join(self.clib, "run.json"))
         self.main("distribute")
@@ -232,7 +236,7 @@ class AnyNode(bakery.BuildBase):
     def test_a_job_clears_only_its_own_mark(self):
         os.makedirs(self.clib, exist_ok=True)
         pk.mark_job("refresh")
-        self.job(ELSEWHERE)                  # a takeover past JOB_MAX wrote its own mark meanwhile: it stays
+        self.job(ELSEWHERE)                  # a takeover past job_stale_after() wrote its own mark meanwhile: it stays
         pk.clear_job()
         with open(os.path.join(self.clib, "run.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["node"], ELSEWHERE)
