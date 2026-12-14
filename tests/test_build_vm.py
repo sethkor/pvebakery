@@ -721,6 +721,72 @@ class Build(Helpers, bakery.BuildBase):
                                 "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
                                 "img-hello-1.0.0-4.qcow2", "someone-elses.qcow2"])
 
+    def old_hello_on_node3(self, n=7):
+        """node3 holding img-hello-1.0.0-1 … -<n> (keep-two's keep: 2 applies); returns its directory."""
+        r = self.remote("node3")
+        os.makedirs(r)
+        for b in range(1, n + 1):
+            with open(os.path.join(r, f"img-hello-1.0.0-{b}.qcow2"), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        return r
+
+    def test_lifecycle_keeps_an_image_a_guest_runs_until_none_does(self):
+        r = self.old_hello_on_node3(4)
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: {"img-hello-1.0.0-1"}):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(os.listdir(r)), ["img-hello-1.0.0-1.qcow2", "img-hello-1.0.0-3.qcow2",
+                                                 "img-hello-1.0.0-4.qcow2"], "past keep 2, but a guest runs it")
+        self.assertIn("lifecycle: node3: kept img-hello-1.0.0-1.qcow2, past keep 2: a guest runs it", out)
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: set()):   # its guest refreshed
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(os.listdir(r)), ["img-hello-1.0.0-3.qcow2", "img-hello-1.0.0-4.qcow2"])
+        self.assertFalse(any("kept" in x for x in out), out)
+
+    def test_lifecycle_logs_why_it_keeps_a_pinned_image(self):
+        r = self.old_hello_on_node3(4)
+        lt = next(n for n, d in self.tree["launch-templates"].items() if d["recipe"] == "hello")
+        self.tree["launch-templates"][lt]["pin"] = "img-hello-1.0.0-2.qcow2"
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: set()):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertIn("img-hello-1.0.0-2.qcow2", os.listdir(r))
+        self.assertNotIn("img-hello-1.0.0-1.qcow2", os.listdir(r))
+        self.assertIn(f"lifecycle: node3: kept img-hello-1.0.0-2.qcow2, past keep 2: launch template {lt} pins it",
+                      out)
+
+    def test_lifecycle_prunes_none_of_ours_when_the_guests_cant_be_listed(self):
+        r = self.old_hello_on_node3(4)
+        parent = "debian-13-genericcloud-amd64-202609{:02d}-2500.qcow2"
+        for d in (1, 2, 3):
+            with open(os.path.join(r, parent.format(d)), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: None):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        left = os.listdir(r)
+        self.assertEqual(len([f for f in left if f.startswith("img-hello-")]), 4, "nothing of ours pruned")
+        self.assertNotIn(parent.format(1), left, "parents still pruned: no guest runs a parent")
+        self.assertTrue(any(x.startswith("lifecycle: node3: the guests' images can't all be listed") for x in out),
+                        out)
+
+    def test_lifecycle_keep_is_the_smallest_set_not_the_default(self):
+        self.tree["distribution"]["every-node"]["lifecycle"]["keep"] = 7
+        del self.tree["distribution"]["keep-two"]["lifecycle"]
+        self.assertEqual(pk.keep_of(self.tree), 7, "a file without keep doesn't bring in the default")
+        self.tree["distribution"]["every-node"]["lifecycle"] = {}
+        self.assertEqual(pk.keep_of(self.tree), 5)
+
+    def test_lifecycle_keep_defaults_to_5(self):
+        for d in self.tree["distribution"].values():
+            del d["lifecycle"]
+        r = self.old_hello_on_node3(7)
+        with mock.patch.object(pk, "running_images", lambda: set()):
+            self.assertEqual(pk.distribute(self.tree, log=[].append), 0)
+        self.assertEqual(sorted(os.listdir(r)), [f"img-hello-1.0.0-{b}.qcow2" for b in range(3, 8)])
+
     def test_a_reverted_version_bump_keeps_the_new_lower_version_image(self):
         # hello 1.1.0 was built three times, then reverted: the recipe is 1.0.0 again
         del self.tree["distribution"]["keep-two"]   # every-node's keep: 3 (keep-two would make it 2)

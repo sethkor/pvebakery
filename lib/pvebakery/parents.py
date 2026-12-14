@@ -81,7 +81,7 @@ def cache(tree, record_path, now):
     """Every parent a recipe uses, newest build, on every online node. Returns the number of failures.
 
     Old builds are pruned by distribute()'s lifecycle, which keeps the newest `keep` on each node (the smallest
-    lifecycle.keep of the distribution files, 3 today): old parents too, VM (debian-13-genericcloud,
+    lifecycle.keep set in the distribution files, else 5): old parents too, VM (debian-13-genericcloud,
     ubuntu-24.04-server-cloudimg) and LXC (debian-13-standard, ubuntu-24.04-standard). Every recipe's parent, whether
     or not a pipeline uses the recipe or is enabled.
     A source that can't be reached keeps what's cached and counts as a failure only if no node has any build."""

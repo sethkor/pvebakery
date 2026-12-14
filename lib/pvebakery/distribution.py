@@ -18,6 +18,7 @@ from pvebakery import common, config, guest, launch, parentdefs, pve, times, ups
 
 # ---- distribution, lifecycle and the CVE scan ----------------------------------------------------------------
 CLUSTER_RECORDS = config.CFG["state.records"]
+KEEP_DEFAULT = 5   # a distribution file's lifecycle.keep when none sets it
 LXC_EXT = ".tar.zst"   # an LXC image (in <STORAGE>:vztmpl); a VM image is a .qcow2 (in :import)
 
 IMAGE_RE = re.compile(re.escape(config.IMAGE_PREFIX) + r"-([a-z0-9][a-z0-9-]*)-"                       # recipe
@@ -38,6 +39,22 @@ COPY_FLOOR = 30
 def image_dir(name):
     """Where an image or parent file lives on a node: <STORAGE>:vztmpl for an LXC one, :import for a VM one."""
     return config.VZTMPL_DIR if name.endswith(LXC_EXT) else config.IMPORT_DIR
+
+
+def keep_of(tree):
+    """The lifecycle's N: the smallest lifecycle.keep set in any distribution file, else KEEP_DEFAULT (a file that
+    leaves it out doesn't count)."""
+    sets = [d["lifecycle"]["keep"] for d in tree["distribution"].values()
+            if isinstance(d.get("lifecycle"), dict) and "keep" in d["lifecycle"]]
+    return min(sets) if sets else KEEP_DEFAULT
+
+
+def image_name(file):
+    """<file> without its extension (.qcow2, LXC_EXT): the image's name, as a guest's note gives it."""
+    for ext in (".qcow2", LXC_EXT):
+        if file.endswith(ext):
+            return file[:-len(ext)]
+    return file
 
 
 def image_key(name):
@@ -241,12 +258,13 @@ def verify_image(node, name):
 
 def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
-    of ours deleted, and parent builds beyond the newest KEEP deleted. Returns the number of failures; one node
+    of ours deleted unless one is in use (a launch template pins it, or a guest runs it), and parent builds beyond
+    the newest KEEP deleted. Returns the number of failures; one node
     failing doesn't stop the others. Also writes each recipe's current and previous manifests to the cluster
     filesystem. Safe to repeat (a caller may run it on every apply; a build runs it after publishing)."""
     # A distribution file holds only lifecycle.keep: every image goes to every online node's <STORAGE>:import (VM)
     # or :vztmpl (LXC).
-    keep = min(d["lifecycle"]["keep"] for d in tree["distribution"].values()) if tree["distribution"] else 3
+    keep = keep_of(tree)
     local = pve.here()
     try:
         nodes, offline = pve.online_nodes()
@@ -259,8 +277,14 @@ def distribute(tree, log=print):
     created = {m["file"]: times.time_key(m.get("created")) for ms in manifests.values() for m in ms}
     wanted = {m["file"]: m for ms in manifests.values() for m in ms[:keep]
               if os.path.exists(os.path.join(image_dir(m["file"]), m["file"]))}
-    # A launch template's pin (a rollback through a PR) is kept, and copied, however old it is.
-    pins = {lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}
+    # An image in use is never pruned, however old: one a launch template (of any kind) pins, a rollback through a
+    # PR, which is copied too; and one a guest still runs (its template has moved on but its refresh hasn't, or
+    # failed): it's the one to fall back to. running None: the guests can't all be listed, so no image of ours is
+    # pruned this time (the next apply prunes).
+    held = {lt["pin"]: f"launch template {n} pins it"
+            for n, lt in sorted(tree["launch-templates"].items(), reverse=True) if lt.get("pin")}
+    pins = set(held)
+    running = running_images()
     for ms in manifests.values():
         for m in ms:
             if m["file"] in pins and os.path.exists(os.path.join(image_dir(m["file"]), m["file"])):
@@ -277,13 +301,24 @@ def distribute(tree, log=print):
             k = image_key(f)
             if k:
                 mine.setdefault(k[0], []).append(f)
+        old = []
         for files in mine.values():
             # Newest built first: by the manifest's time, else (a file with no manifest here) its build number,
             # which only ever grows per recipe.
             files.sort(key=lambda f: (created.get(f, times.OLDEST), image_key(f)[2]), reverse=True)
-            for f in files[keep:]:
-                if f not in wanted:
-                    remove_file(n, local, f, log)
+            old += [f for f in files[keep:] if f not in wanted or f in held]
+        if old and running is None:
+            # Fails safe, but storage grows while it lasts (say a node holding one of our guests stays offline):
+            # copies then stop at MIN_FREE_GIB with a failure that names the space.
+            log(f"lifecycle: {n}: the guests' images can't all be listed, so none of ours is pruned "
+                f"({len([f for f in old if f not in held])} past keep {keep}; the first apply that lists them prunes)")
+            old = []
+        for f in sorted(old):
+            why = held.get(f) or ("a guest runs it" if image_name(f) in running else None)
+            if why:
+                log(f"lifecycle: {n}: kept {f}, past keep {keep}: {why}")
+            else:
+                remove_file(n, local, f, log)
         for p in parentdefs.BUILTIN.values():
             # Newest first by the version in the name, in Debian's order (13.10-1 after 13.9-1), not the name's
             builds = (f for f in have if p.file_re.fullmatch(f))
@@ -300,7 +335,6 @@ def distribute(tree, log=print):
               TypeError, OSError)
     deadline = time.monotonic() + DISTRIBUTE_BUDGET
     fails, failed_nodes = 0, []
-    running = running_images()
     for n in nodes:
         if time.monotonic() < deadline:   # inside the step's budget too; the next apply catches up
             launch.prune_journals(n, log)   # exported journals after 90 days; never fails the node

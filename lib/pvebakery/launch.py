@@ -44,11 +44,7 @@ def image_note(image_file, rollback=None):
     """The guest's Proxmox description: which image it runs, for an audit of running guests on whichever node it's
     on, and for a same-identity container the rollback root filesystem (volume, node) its last refresh parked
     (NOTE_ROLLBACK). Host side, so the guest can't change it."""
-    for ext in (".qcow2", distribution.LXC_EXT):
-        if image_file.endswith(ext):
-            image_file = image_file[:-len(ext)]
-            break
-    return (f"{guest.NOTE_PREFIX}-image: {image_file}"
+    return (f"{guest.NOTE_PREFIX}-image: {distribution.image_name(image_file)}"
             + (f"\n{guest.NOTE_PREFIX}-rollback: {rollback[0]} on {rollback[1]}" if rollback else ""))
 
 

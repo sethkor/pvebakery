@@ -16,7 +16,7 @@ flowchart LR
   D -->|"due"| B["build<br/>(build instance)"]
   B --> X["test<br/>(fresh instance from the export)"]
   X -->|"passed"| P["publish<br/>image + manifest + baseline"]
-  P --> DI["distribute<br/>every node, keep newest N"]
+  P --> DI["distribute<br/>every node, keep newest N<br/>and any in use"]
   DI --> R["refresh guests<br/>(launch templates)"]
   D -->|"in its window"| R
   B & X & R -.->|"info / alert"| N["notify"]
@@ -273,9 +273,18 @@ recorded but backed off for 6 hours.
 
 Every published image, its manifest and its baseline are copied to every online node's storage (`storage.pve_id`)
 over the cluster's root SSH, with host keys pinned by the cluster's `ssh_known_hosts`, and the checksum is checked
-again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent; an image a guest
-is pinned to is never pruned. N is the smallest `lifecycle.keep` of all the distribution files, applied to every
-recipe and parent alike. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2.
+again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent. N is the smallest
+`lifecycle.keep` set in any distribution file, applied to every recipe and parent alike, or 5 when none sets it. So a
+distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2.
+
+An image in use is never pruned, however old: one a launch template pins, and one a guest still runs (by its
+`<note_prefix>-image:` note), say one whose template has moved on but whose refresh hasn't happened yet or failed. It is
+the image that guest would fall back to, so no build, however often builds run, can remove it. The lifecycle logs each
+image it keeps past N and why (`lifecycle: <node>: kept <file>, past keep N: a guest runs it`); once nothing uses it,
+the next prune removes it. When the guests can't all be listed (a node holding one of our guests offline, say), no
+image of ours is pruned that time, and the log says so. That fails safe, but while it lasts each node's storage
+grows; once a node's free space falls below 10 GiB plus an image's size, copying to it fails, naming the
+space, and that fails the distribute.
 
 ## Launch templates and guests
 
@@ -400,7 +409,7 @@ from the plugin's documentation and pvebakery's code:
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
-| Lifecycle | Yours | Each node keeps the newest N images per recipe and of each parent; an image a guest is pinned to is never pruned |
+| Lifecycle | Yours | Each node keeps the newest N images per recipe and of each parent; any image in use (one a launch template pins, or one a guest runs) is never pruned |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
 | Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |

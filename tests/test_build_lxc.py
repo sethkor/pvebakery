@@ -223,6 +223,22 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertTrue(any("gone: FAILED" in x for x in out), out)
         self.assertEqual(os.listdir(self.remote("node3")), ["img-hello-ct-1.0.0-1.tar.zst"])
 
+    def test_lifecycle_keeps_a_container_image_a_guest_runs(self):
+        r = self.remote("node3")
+        os.makedirs(r)
+        keep = pk.keep_of(self.tree)
+        files = [f"img-hello-ct-1.0.0-{b}.tar.zst" for b in range(1, keep + 3)]
+        for f in files:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = []
+        # a guest's note names the image without its extension
+        with mock.patch.object(pk, "running_images", lambda: {"img-hello-ct-1.0.0-1"}):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(os.listdir(r)), sorted([files[0]] + files[-keep:]))
+        self.assertIn(f"lifecycle: node3: kept {files[0]}, past keep {keep}: a guest runs it", out)
+
     def test_lifecycle_keeps_the_newest_three_builds_by_build_time(self):
         for _ in range(4):
             rc, out = self.run_it()

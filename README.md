@@ -28,7 +28,7 @@ flowchart LR
   C --> P["plan<br/>what is due<br/>(the daily run)"]
   P --> B["build<br/>VM or container,<br/>build + validate phases,<br/>seal, baseline"]
   B --> X["test instance<br/>test phases, health checks,<br/>CVE scan"]
-  X --> D["distribute<br/>every node, checksums,<br/>keep newest N"]
+  X --> D["distribute<br/>every node, checksums,<br/>keep newest N<br/>and any in use"]
   D --> R["refresh guests<br/>same VMID, MAC, HA,<br/>put back on failure"]
 ```
 
@@ -146,7 +146,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |
 | `pvebakery cache` | the runner, as root | Every recipe's newest parent on every online node |
 | `pvebakery run PIPELINE` | the runner, as root | Build and test one image now (the daily run starts this as a unit) |
-| `pvebakery distribute` | the runner, as root | Every published image on every online node, old builds pruned |
+| `pvebakery distribute` | the runner, as root | Every published image on every online node, old builds pruned (never one a guest runs or a template pins) |
 | `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, and a hold on it released |
 | `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly |
 | `pvebakery sources` | a node | Resolve every dependency source now, as JSON |

@@ -1091,7 +1091,7 @@ class RefreshMore(bakery.RefreshBase):
         self.run_it()
         self.tree["launch-templates"]["hello"]["pin"] = IMG1   # held on build 1
         # The lifecycle keeps the smallest `keep` of the tree's distributions (keep-two's: 2)
-        keep = min(d["lifecycle"]["keep"] for d in self.tree["distribution"].values())
+        keep = pk.keep_of(self.tree)
         for _ in range(keep + 1):
             self.run_it()   # builds 2 to keep + 2: keep alone would prune build 1
         self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, IMG1)))
