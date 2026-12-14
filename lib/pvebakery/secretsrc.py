@@ -254,8 +254,8 @@ def _kill_group(p):
 def _file_value(spec, ref):
     """A file source's value for <ref>: the file is read on every resolve (an edit is a rotation), loaded as
     pvebakery.yaml is (one document, no aliases, no key twice, at most 1 MiB), and refused if group or others have
-    any access to it. Every failure is permanent; a parse error gives the line only, never the YAML error's text (it quotes the
-    line, which can be a value)."""
+    any access to it. Every failure is permanent; a parse error gives the line only, never the YAML error's text (it
+    quotes the line, which can be a value)."""
     path = spec["path"]
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
