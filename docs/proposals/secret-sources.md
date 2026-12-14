@@ -298,6 +298,22 @@ Notes:
   keeps no old values, so it couldn't put the old value back after a failed reload. A pet that can't afford the swap
   should become cattle (`two-slots`) for this reason alone. This could be revisited if it's asked for.
 
+**Cattle or pet is decided at launch, not at bake time.** One image can back a `two-slots` template and a
+`same-identity` one, and moving a guest between them is a template change, not a rebuild, so the image carries no
+label. For operators, the guest's Proxmox notes get one more line beside `<note_prefix>-image:`:
+
+```
+pvebakery-image: img-app-1.4.0-3
+pvebakery-kind: cattle (two-slots; secrets rotate: auto)
+```
+
+- **Written from the launch template** by `launch.image_note` at every launch and refresh. The up-to-date pass
+  rewrites it when it differs, as it already does a missing image line, so a template change shows without a swap.
+- **Display only.** pvebakery never reads the line back: the template stays the only source of truth.
+- **A note, not a tag.** `Guest.ours()` requires every tag `tags()` returns, so a cattle/pet tag would turn every
+  existing guest into "not ours", and so would a change of strategy. Tags also carry ownership in the threat model,
+  so a label anyone with tag rights can edit has no place among them.
+
 What pvebakery can't do for you is make old and new values overlap:
 
 - **Rotate with overlap.** pvebakery applies a new value; it can't make the old one stay valid in the meantime.
@@ -424,6 +440,7 @@ Four phases. Each PR carries its tests and docs.
 3. **Rotation modes and the hook.**
    - `secretRotation` (`auto`, `notify`, `manual`) and its defaults per strategy, in the daily refresh run.
    - `hooks.after_secret_applied`, the daily ⚠️s and the source-down warning.
+   - The `<note_prefix>-kind:` line in guests' notes (`launch.image_note`, and the up-to-date pass's rewrite).
    - Tests: `auto` swaps a two-slots guest inside its window and not outside it; `notify` warns once a day and never
      swaps; `manual` never calls a source; a guest that is up to date with `manual` never resolves.
 4. **`testSecrets` sources.**
@@ -456,6 +473,8 @@ upgrade notes in config.md should say so.
 - **A batch protocol.** `type: command` with `batch: true`: the refs as a JSON list on stdin, and `{ref: value}` as
   JSON on stdout. This is for managers with a bulk read and tight rate limits. The per-run memo may make it
   unnecessary.
+- **Recipes declaring the secrets their image expects,** so `check` catches a launch template that doesn't supply
+  them: #40.
 - **Applying a rotation in place to a pet**, with a reload command. See
   [Rotation: cattle and pets](#rotation-cattle-and-pets) for why not.
 
