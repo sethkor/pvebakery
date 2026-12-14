@@ -290,6 +290,16 @@ class Runner(unittest.TestCase):
             e = self.fails({"source": "op", "ref": "r", "as": "a"}, why="not read (OSError)")
         self.assertNotIn(VALUE, e.detail)
 
+    def test_a_stop_during_a_read_ends_the_run_and_isnt_kept(self):
+        self.source("printf x")
+        stop = mock.patch.object(pk.module("secretsrc"), "_command_value",
+                                 side_effect=pk.BuildFailed("stopped", "stop", "systemd stopped the run"))
+        with stop, self.assertRaises(pk.BuildFailed) as cm:
+            self.read({"source": "op", "ref": "r", "as": "a"})
+        self.assertNotIsInstance(cm.exception, pk.SecretUnavailable)
+        self.assertEqual(cm.exception.stage, "stopped")
+        self.assertEqual(self.read({"source": "op", "ref": "r", "as": "a"}), {"a": "x"}, "nothing memoised")
+
     def test_anything_unexpected_is_its_type_only(self):
         self.source("printf x")
         boom = mock.patch.object(pk.module("secretsrc"), "_command_value",
@@ -322,7 +332,8 @@ class Runner(unittest.TestCase):
     def test_a_bad_file_source_is_permanent_and_never_quotes_the_file(self):
         for text, why, kw in (
                 ("other: x\n", "not in ", {}),
-                (f"r: {VALUE}\n", "can be read by group or others", {"mode": 0o640}),
+                (f"r: {VALUE}\n", "is open to group or others", {"mode": 0o640}),
+                (f"r: {VALUE}\n", "is open to group or others", {"mode": 0o620}),
                 (f"r: {VALUE}\nr: {VALUE}\n", ":2: a ref twice", {}),
                 (f"a: &x {VALUE}\nr: *x\n", ":2: not YAML", {}),
                 (f"r: [{VALUE}\n", ": not YAML", {}),
@@ -411,6 +422,11 @@ class SourcesRefresh(bakery.RefreshBase):
         self.run_it()
         self.assertEqual(len([t for a, t in self.posts if a and "guest hello not refreshed" in t]), 1, "once a day")
         self.assert_no_leak(out, stderr_ok=True)
+        self.command(f'printf "%s" "{VALUE}"')   # fixed in the manager: a later failure the same day posts again
+        self.run_it()
+        self.command("exit 1")
+        self.run_it()
+        self.assertEqual(len([t for a, t in self.posts if a and "guest hello not refreshed" in t]), 2)
 
     def test_a_permanent_failure_on_a_first_launch_claims_no_guest(self):
         self.command("exit 1")

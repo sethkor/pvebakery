@@ -72,6 +72,7 @@ class SourceRun:
         self.stats = {}      # source -> {"refs", "failed", "temporary", "seconds"}
         self.blocked = {}    # source -> {template names} a temporary failure stopped
         self.file_used = {}  # template name -> {file sources} its secrets came from
+        self.read_ok = set()  # template names all of whose secrets were read: their secret:<name> ⚠️ may post again
 
 
 def source_run(log):
@@ -105,6 +106,8 @@ def read_secrets(lt, log):
                                        f"({type(e).__name__}); nothing changed") from None
     if values:
         log.line(f"{lt['name']}: {len(values)} secret{'s' if len(values) != 1 else ''} read")
+    if getattr(log, "secret_run", None):
+        log.secret_run.read_ok.add(lt["name"])
     return values
 
 
@@ -139,6 +142,8 @@ def _read_source(lt, source, ref, name, log):
                 run.memo[key] = _file_value(spec, ref)
             else:
                 run.memo[key] = _command_value(source, spec, ref, lt["name"], log)
+        except instance.BuildFailed:   # a stop (pipeline.stopped's SIGTERM): it must end the run, never be kept
+            raise
         except Exception as e:   # _Failed, or anything unexpected: its type only, counted and kept like any other
             f = e if isinstance(e, _Failed) else _Failed(f"not read ({type(e).__name__})")
             f.__traceback__ = None   # its frames may hold the output: nothing of a read outlives it
@@ -248,8 +253,8 @@ def _kill_group(p):
 
 def _file_value(spec, ref):
     """A file source's value for <ref>: the file is read on every resolve (an edit is a rotation), loaded as
-    pvebakery.yaml is (one document, no aliases, no key twice, at most 1 MiB), and refused if group or others can
-    read it. Every failure is permanent; a parse error gives the line only, never the YAML error's text (it quotes the
+    pvebakery.yaml is (one document, no aliases, no key twice, at most 1 MiB), and refused if group or others have
+    any access to it. Every failure is permanent; a parse error gives the line only, never the YAML error's text (it quotes the
     line, which can be a value)."""
     path = spec["path"]
     try:
@@ -260,8 +265,8 @@ def _file_value(spec, ref):
         st = os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise _Failed(f"{path} isn't a file")
-        if st.st_mode & 0o044:
-            raise _Failed(f"{path} can be read by group or others: chmod 600 it")
+        if st.st_mode & 0o077:
+            raise _Failed(f"{path} is open to group or others: chmod 600 it")
         data = f.read(SECRET_FILE_MAX + 1)
     if len(data) > SECRET_FILE_MAX:
         raise _Failed(f"{path} is over {SECRET_FILE_MAX // 1024 // 1024} MiB")
@@ -321,6 +326,8 @@ def report_sources(log, now):
         except (OSError, ValueError) as e:
             log.line(f"secret sources: daily.json unreadable ({type(e).__name__}); a warning may post again")
             rec = {}
+        for name in run.read_ok:   # read again: a later failure is news the same day
+            rec.get("alerted", {}).pop(f"secret:{name}", None)
         # When each source that's down was first found down (cleared once it answers): "since" counts from there,
         # not from its last good read, which can be long before when no guest needed it.
         down = rec.setdefault("secret_sources_down", {})

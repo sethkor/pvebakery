@@ -123,7 +123,7 @@ secrets:
 ```
 
 It's read on every resolve (an edit is a rotation), loaded as `pvebakery.yaml` is (one document, no aliases, no key
-twice, at most 1 MiB), and refused if group or others can read it; each value is held to a command's rules. Every
+twice, at most 1 MiB), and refused if group or others have any access to it (keep it 0600); each value is held to a command's rules. Every
 failure is permanent, and a parse error names the file and line only, never the line's text. It brings back the
 second copy of every credential that sources exist to remove, so it warns wherever it's used, with no switch to
 silence it: `check` prints a `warning:` line per file source the tree uses, the journal says
