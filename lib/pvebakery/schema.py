@@ -240,8 +240,10 @@ def check_component(doc, where):
             want(st["name"] not in names, sw, "step name used twice in this phase")
             want(st["name"] != "files", sw, "step name 'files' is reserved (the component files' log)")
             names.add(st["name"])
-            want(st["action"] in config.ACTIONS, sw, f"action {st['action']!r} not supported ({', '.join(sorted(config.ACTIONS))})")
-            want(st.get("onFailure", "Abort") in config.ON_FAILURE, sw, f"onFailure must be one of {', '.join(sorted(config.ON_FAILURE))}")
+            want(st["action"] in config.ACTIONS, sw,
+                 f"action {st['action']!r} not supported ({', '.join(sorted(config.ACTIONS))})")
+            want(st.get("onFailure", "Abort") in config.ON_FAILURE, sw,
+                 f"onFailure must be one of {', '.join(sorted(config.ON_FAILURE))}")
             want(is_int(st.get("timeoutSeconds", 7200), 1) or st.get("timeoutSeconds") == -1, sw,
                  "timeoutSeconds must be a positive integer or -1")
             want(is_int(st.get("maxAttempts", 1), 1), sw, "maxAttempts must be an integer ≥ 1")
@@ -263,7 +265,8 @@ def check_inputs(action, inputs, w):
     schema is checked by `awstoe validate` in CI)."""
     if action == "ExecuteBash":
         keys(inputs, f"{w}: inputs", ("commands",))
-        want(isinstance(inputs["commands"], list) and inputs["commands"] and all(isinstance(c, str) for c in inputs["commands"]),
+        want(isinstance(inputs["commands"], list) and inputs["commands"]
+             and all(isinstance(c, str) for c in inputs["commands"]),
              w, "ExecuteBash commands: a non-empty list of strings")
     elif action == "Reboot":
         keys(inputs, f"{w}: inputs", (), ("delaySeconds",))
@@ -429,7 +432,8 @@ def _check_all(root, found):
                 want(doc["version"] == v, w, f"version must be {v}, as its file name")
                 want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
                 want(config.PARENTS.get(doc["parent"]) == doc["kind"], w,
-                     f"parent must be a {doc['kind']} parent: {', '.join(p for p, k in config.PARENTS.items() if k == doc['kind'])}")
+                     f"parent must be a {doc['kind']} parent: "
+                     f"{', '.join(p for p, k in config.PARENTS.items() if k == doc['kind'])}")
                 want(is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB must be a positive integer")
                 if "keepSnapd" in doc:
                     want(isinstance(doc["keepSnapd"], bool), w, "keepSnapd must be true or false")
@@ -443,7 +447,8 @@ def _check_all(root, found):
                 for pat in skips:
                     why = config.skip_pattern_problem(pat)
                     want(why is None, w, f"baselineSkip: {pat!r}: {why}")
-                want(isinstance(doc["components"], list) and doc["components"], w, "components must be a non-empty list")
+                want(isinstance(doc["components"], list) and doc["components"], w,
+                     "components must be a non-empty list")
                 for c in doc["components"]:
                     keys(c, f"{w}: component", ("name", "version"), ("parameters",))
                     cw = f"{w}: component {c['name']}/{c['version']}"
@@ -470,8 +475,8 @@ def _check_all(root, found):
                     for k, spec in declared.items():
                         want(k in given or "default" in spec, cw, f"parameter {k} has no default and no value")
                     if doc["kind"] == "vm":
-                        # As component_params fills them, less an unpinned resolve: (its value comes at build time, never
-                        # the default it replaces)
+                        # As component_params fills them, less an unpinned resolve: (its value comes at build time,
+                        # never the default it replaces)
                         known = {k: spec["default"] for k, spec in declared.items() if "default" in spec}
                         for k, val in given.items():
                             if isinstance(val, str) or "pin" in val:
@@ -488,7 +493,8 @@ def _check_all(root, found):
             keys(doc, w, ("name", "node", "cores", "memoryMiB", "vmidRange", "network", "terminateOnFailure"),
                  ("description", "preferredNode"))
             check_network(doc["network"], w, ("bridge", "vlan"))
-            want(doc["node"] == "runner" or (isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"])), w,
+            want(doc["node"] == "runner"
+                 or (isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"])), w,
                  "node: a node name, or runner")
             want("preferredNode" not in doc or (doc["node"] == "runner" and isinstance(doc["preferredNode"], str)
                                                 and config.NODE_NAME.fullmatch(doc["preferredNode"])), w,
@@ -591,15 +597,18 @@ def _check_all(root, found):
             want(not (lxc and doc["refresh"] == "two-slots"), w,
                  "refresh: same-identity for a container (a two-slots container is made once and never refreshed)")
             n = 2 if doc["refresh"] == "two-slots" else 1
-            want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
+            want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n
+                 and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
                  w, f"vmids: {n} VMID(s) for {doc['refresh']}")
             for v in doc["vmids"]:
                 want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
                 want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
                 vmids[v] = name
-            want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w, "node: the guest's home node")
+            want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w,
+                 "node: the guest's home node")
             want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-            # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out, Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
+            # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out,
+            # Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
             sw = doc.get("swapMiB")
             want(sw is None or (lxc and is_int(sw, 0)), w, "swapMiB: an LXC launch template's, an integer ≥ 0")
             gw = doc["network"].get("gateway")
@@ -609,8 +618,10 @@ def _check_all(root, found):
             want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume")), w,
                  "dataVolume: same-identity only (two slots run side by side; there's nothing to carry)")
             pin, ext = doc.get("pin"), distribution.LXC_EXT if lxc else ".qcow2"
-            want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,
-                 f"pin: an image file of recipe {doc['recipe']}, {config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>{ext}")
+            want(pin is None
+                 or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,
+                 f"pin: an image file of recipe {doc['recipe']}, "
+                 f"{config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>{ext}")
             hk = doc.get("hostKey")
             want(hk is None or (lxc and FLAT_NAME.fullmatch(str(hk)) and not str(hk).endswith(".pub")), w,
                  f"hostKey: an LXC launch template's, the name of its ed25519 key in {guest.SECRETS_DIR}/ (made "
@@ -620,8 +631,8 @@ def _check_all(root, found):
             hn = doc.get("hostname")
             want(hn is None or (lxc and doc["refresh"] == "same-identity" and isinstance(hn, str)
                                 and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", hn)), w,
-                 "hostname: a same-identity LXC launch template's, 2-42 lower-case letters, digits and hyphens, starting "
-                 "with a letter")
+                 "hostname: a same-identity LXC launch template's, 2-42 lower-case letters, digits and hyphens, "
+                 "starting with a letter")
             if isinstance(hn, str):
                 want(hn not in hostnames, w, f"hostname: {hn} is also {hostnames.get(hn)}'s")
                 hostnames[hn] = name
@@ -631,13 +642,16 @@ def _check_all(root, found):
             want(hook is None or (lxc and doc["refresh"] == "same-identity"
                                   and re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(hook))
                                   and os.path.isfile(os.path.join(root, "launch-hooks", f"{hook}.sh"))), w,
-                 "launchHook: a same-identity container's, the name of launch-hooks/<name>.sh (run on its node as root)")
+                 "launchHook: a same-identity container's, the name of launch-hooks/<name>.sh "
+                 "(run on its node as root)")
             a = doc["network"]["address"]
             want(a == "dhcp" or ipv4(a, prefix=True), w, "address: dhcp or a.b.c.d/nn")
             want(a == "dhcp" or doc["refresh"] != "two-slots", w,
-                 "address: dhcp for two-slots (both slots run side by side at a swap: one static address would be on both)")
+                 "address: dhcp for two-slots (both slots run side by side at a swap: "
+                 "one static address would be on both)")
             macs = doc["network"].get("macs")
-            want(macs is None or (doc["refresh"] == "two-slots" and "mac" not in doc["network"] and isinstance(macs, list)
+            want(macs is None or (doc["refresh"] == "two-slots" and "mac" not in doc["network"]
+                                  and isinstance(macs, list)
                                   and len(macs) == 2 and all(isinstance(m, str) for m in macs)
                                   and len(set(macs)) == 2), w,
                  "macs: two-slots only, one per VMID in the same order, different (two slots run side by side at a "
@@ -682,7 +696,8 @@ def _check_all(root, found):
                 want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
             else:
                 want(hc is None, w, "handoverCheck: {command: <a shell command>}")
-            want(doc.get("launchCommand") is None or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
+            want(doc.get("launchCommand") is None
+                 or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
                  "launchCommand: a shell command")
             want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
             check_runner_keys(doc, w, lxc)
@@ -779,7 +794,8 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
          "launchCommand: a shell command")
     want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
     pin = doc.get("pin")
-    want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
+    want(pin is None
+         or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
          f"pin: an image file of recipe {doc['recipe']}")
     check_ascii_commands(doc, w)
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
@@ -828,7 +844,8 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (a template is never started; each clone its own)")
     want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
     pin = doc.get("pin")
-    want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
+    want(pin is None
+         or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
          f"pin: an image file of recipe {doc['recipe']}, {config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>.qcow2")
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
 
@@ -880,7 +897,8 @@ def ipv4(a, prefix=False):
 
 
 FLAT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")                            # a file in SECRETS_DIR
-SECRET_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")   # under it: no .., no dot first
+# Under it: no .., no dot first
+SECRET_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 GUEST_PATH = re.compile(r"(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")                        # absolute; safe inside single quotes
 MOUNT_POINT = re.compile(r"(/(?!\.\.?(/|$))[A-Za-z0-9_.-]+)+")                    # a dataVolume: dot-files, no . or ..
 HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
