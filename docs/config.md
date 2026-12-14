@@ -236,7 +236,8 @@ sources:
 
 pvebakery is pre-1.0: a release can refuse a site config or a tree that the previous one accepted. It fails closed,
 in `check` (which the commands that build or refresh run first), naming what to change, so nothing builds until you
-change it. One run of `check` names every key a release no longer accepts, in every document. Each release's entry below says what to change; read it before you deploy that release.
+change it. One run of `check` names every key a release no longer accepts, in every document. Each release's
+entry below says what to change; read it before you deploy that release.
 
 - **v0.1.1**: bug fixes, nothing to change. A same-identity container refresh now gives the guest a fresh
   machine-id and snakeoil key pair, as `pct create` does, instead of the image's; a VM's first secret no longer

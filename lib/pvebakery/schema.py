@@ -389,8 +389,10 @@ def memory_warnings(t):
 
 def check_all(root):
     """Validate every file and reference; returns the loaded tree. Raises Problems naming every problem it found, as a
-    linter does: each document's unknown and removed keys, and its first other problem, which ends that document's
-    check. A document whose cross-references need one that failed isn't checked further (_Skip)."""
+    linter does: in each document, every removed key, every unknown key at its top level and in its mappings checked
+    first (a pipeline's schedule, a distribution's lifecycle, a network, a healthCheck, a dataVolume), and its first
+    other problem, which ends that document's check; an unknown key deeper in (a step, a list entry) is named only if
+    it comes before that. A document whose cross-references need one that failed isn't checked further (_Skip)."""
     global _FOUND
     found = _FOUND = _Found()
     try:
@@ -445,7 +447,7 @@ def _check_all(root, found):
                 for c in doc["components"]:
                     keys(c, f"{w}: component", ("name", "version"), ("parameters",))
                     cw = f"{w}: component {c['name']}/{c['version']}"
-                    skip_if_failed(f"components/{c['name']}/{c['version']}.yml")
+                    skip_if_failed(f"components/{c['name']}", f"components/{c['name']}/{c['version']}.yml")
                     want((c["name"], str(c["version"])) in params, cw, "no such component version")
                     declared = params[(c["name"], str(c["version"]))]
                     given = c.get("parameters") or {}
@@ -525,7 +527,7 @@ def _check_all(root, found):
             want(isinstance(ts, list) and all(isinstance(x, str) and FLAT_NAME.fullmatch(x) for x in ts), w,
                  f"testSecrets: names of files in {guest.SECRETS_DIR}/, never values")
             rn, _, rv = str(doc["recipe"]).partition("/")
-            skip_if_failed(f"recipes/{rn}/{rv}.yml", f"infrastructure/{doc['infrastructure']}.yml",
+            skip_if_failed(f"recipes/{rn}", f"recipes/{rn}/{rv}.yml", f"infrastructure/{doc['infrastructure']}.yml",
                            f"distribution/{doc['distribution']}.yml")
             want(rv in t["recipes"].get(rn, {}), w, f"recipe {doc['recipe']} doesn't exist (<name>/<x.y.z>)")
             want(rn not in built, w, f"recipe {rn} already has a pipeline")
@@ -538,7 +540,8 @@ def _check_all(root, found):
     found.maybe_built = {str(d.get("recipe")).partition("/")[0] for n, d in t["pipelines"].items()
                          if f"pipelines/{n}.yml" in found.failed}
     found.any_built = any(f.startswith("pipelines/") and f[len("pipelines/"):-len(".yml")] not in t["pipelines"]
-                          for f in found.failed)   # a pipeline that didn't load: it may build any recipe
+                          for f in found.failed)   # a pipeline file that didn't load: it may build any recipe, so
+    # no launch template in the tree is told no pipeline builds its recipe
 
     vmids = {}
     ranges = [tuple(i["vmidRange"]) for n, i in t["infrastructure"].items()
@@ -560,6 +563,10 @@ def _check_all(root, found):
                                        "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
                                        "handoverCheck", "hostname", "swapMiB"))
+            # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
+            check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
+            check_health(doc, w)
+            check_volume(doc.get("dataVolume"), w)
             rw = doc.get("refreshWindow")
             want(rw is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d", str(rw))
                                 and rw.split("-")[0] != rw.split("-")[1]), w,
@@ -590,7 +597,6 @@ def _check_all(root, found):
             # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out, Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
             sw = doc.get("swapMiB")
             want(sw is None or (lxc and is_int(sw, 0)), w, "swapMiB: an LXC launch template's, an integer ≥ 0")
-            check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
             gw = doc["network"].get("gateway")
             want(gw is None or ipv4(gw), w, "gateway: a.b.c.d")
             want(gw is None or doc["network"]["address"] != "dhcp", w,
@@ -635,7 +641,6 @@ def _check_all(root, found):
                  "mac: not for two-slots (both slots would have it): macs, one per VMID")
             for m in macs or [doc["network"].get("mac", "00:00:00:00:00:00")]:
                 want(re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", str(m)), w, "mac: upper-case XX:XX:XX:XX:XX:XX")
-            check_volume(doc.get("dataVolume"), w)
             check_guest_name(doc, w)
             sec = doc.get("secrets") or []
             want(isinstance(sec, list), w, "secrets: a list")
@@ -671,7 +676,6 @@ def _check_all(root, found):
                  "launchCommand: a shell command")
             want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
             check_runner_keys(doc, w, lxc)
-            check_health(doc, w)
             if not lxc:
                 check_ascii_commands(doc, w)
             want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
@@ -720,13 +724,14 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     keys(doc, w, ("name", "recipe", "refresh", "dispatcher", "workers", "cores", "memoryMiB", "network",
                   "authorizedKey", "pool", "acl", "healthCheck", "enabled"),
          ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName"))
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))   # nested keys first (check_all)
+    check_health(doc, w)
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
     want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
          "recipe: a vm recipe (workers are VMs, reset by snapshot rollback)")
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-    check_network(doc["network"], w, ("bridge", "vlan", "address"))
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
     rows = doc["workers"]
     want(isinstance(rows, list) and rows, w, "workers: one row per worker")
@@ -766,7 +771,6 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     pin = doc.get("pin")
     want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
          f"pin: an image file of recipe {doc['recipe']}")
-    check_health(doc, w)
     check_ascii_commands(doc, w)
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
 
@@ -789,6 +793,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     a running guest uses: no MAC (each clone gets its own), no secrets, files, health check, HA or replication."""
     keys(doc, w, ("name", "recipe", "refresh", "templates", "cores", "memoryMiB", "network", "enabled"),
          ("description", "pin", "rootDiskGiB", "guestName"))
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))   # nested keys first (check_all)
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
@@ -810,7 +815,6 @@ def check_template(doc, w, built, vmids, ranges, recipes):
             want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
             vmids[v] = doc["name"]
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
-    check_network(doc["network"], w, ("bridge", "vlan", "address"))
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (a template is never started; each clone its own)")
     want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
     pin = doc.get("pin")

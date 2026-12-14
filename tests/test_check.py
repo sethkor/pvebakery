@@ -4,6 +4,7 @@ packed the same way every time."""
 import base64
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -809,6 +810,29 @@ class EveryProblem(bakery.TreeCase):
         for x in lines:
             self.assertTrue(x.startswith(("recipes/hello/", "infrastructure/preferred.yml", "pipelines/hello-ct.yml")),
                             x)
+
+    def test_a_nested_unknown_key_beside_another_problem(self):
+        """A launch template's network and healthCheck keys are checked before the rest: a typo there is named even
+        when another of its values is wrong too."""
+        def lt(d):
+            d.update(refreshWindow="soon")
+            d["network"].update(colour="blue")
+            d["healthCheck"].update(colour="blue")
+        self.edit("launch-templates/hello.yml", lt)
+        lines = self.problems()
+        self.assertIn("launch-templates/hello.yml: network: unknown key colour", lines)
+        self.assertIn("launch-templates/hello.yml: healthCheck: unknown key colour", lines)
+        self.assertTrue(any(x.startswith("launch-templates/hello.yml: refreshWindow: HH:MM-HH:MM") for x in lines),
+                        lines)
+        self.assertEqual(len(lines), 3, lines)
+
+    def test_a_broken_recipe_directory_is_one_problem(self):
+        """recipes/<name> that isn't a directory: its pipeline isn't told the recipe doesn't exist, nor its launch
+        templates that no pipeline builds it."""
+        shutil.rmtree(os.path.join(self.root, "recipes", "hello"))
+        with open(os.path.join(self.root, "recipes", "hello"), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        self.assertEqual(self.problems(), ["recipes/hello: expected a directory <name>/"])
 
     def test_the_command_prints_each_and_exits_non_zero(self):
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(colour="blue"))
