@@ -833,6 +833,10 @@ class EveryProblem(bakery.TreeCase):
         with open(os.path.join(self.root, "recipes", "hello"), "w", encoding="utf-8") as f:
             f.write("x\n")
         self.assertEqual(self.problems(), ["recipes/hello: expected a directory <name>/"])
+        self.setUp()   # a file directly under components/ too, and nothing reads it as a component's directory
+        with open(os.path.join(self.root, "components", "README.md"), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        self.assertEqual(self.problems(), ["components/README.md: expected a directory <name>/"])
 
     def test_the_command_prints_each_and_exits_non_zero(self):
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(colour="blue"))

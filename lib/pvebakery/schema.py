@@ -511,10 +511,10 @@ def _check_all(root, found):
     for name, doc in t["pipelines"].items():
         w = f"pipelines/{name}.yml"
         with found.document(w):
+            removed(doc.get("schedule"), f"{w}: schedule", "expression")   # before anything that can end the check
             keys(doc, w, ("name", "recipe", "infrastructure", "distribution", "schedule", "enabled"),
                  ("description", "testSecrets"))
             s = doc["schedule"]
-            removed(s, f"{w}: schedule", "expression")
             keys(s, f"{w}: schedule", ("startCondition", "maxAgeDays"))
             want(s["startCondition"] in ("dependency-updates-available", "expression-match-only"), w,
                  "startCondition: dependency-updates-available or expression-match-only")
@@ -829,6 +829,8 @@ def component_files(root, params):
     out = {}
     base = os.path.join(root, "components")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if not os.path.isdir(os.path.join(base, name)):
+            continue   # load_dir named it ("expected a directory"), and check_all carries on past it
         for v in sorted(os.listdir(os.path.join(base, name))):
             d = os.path.join(base, name, v)
             w = f"components/{name}/{v}/"
