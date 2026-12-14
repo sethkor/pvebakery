@@ -258,6 +258,16 @@ def lifecycle_keep(tree):
     return min(given) if given else DEFAULT_KEEP
 
 
+def unbin_pins(tree, log=print):
+    """Each image a launch template pins that's in this node's recycle bin, back into its storage (distribute; and
+    a refresh first, so a guest on this node can use it at once). Never raises: a failure is a log line."""
+    for f in sorted({lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}):
+        try:
+            recycle.take_out(f, image_dir(f), log)
+        except OSError as e:
+            log(f"lifecycle: {f} not taken out of the recycle bin on {pve.here()}: {type(e).__name__}: {e}")
+
+
 def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
     of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py), and
@@ -283,11 +293,7 @@ def distribute(tree, log=print):
     # The recycle bin, before `wanted` is read: a pinned image in it comes back out (and so is copied out again),
     # then the bin's expired images go. A failure never stops the distribute: the next apply tries again.
     days = recycle.days_of(tree)
-    for f in sorted(pins):
-        try:
-            recycle.take_out(f, image_dir(f), log)
-        except OSError as e:
-            log(f"lifecycle: {f} not taken out of the recycle bin on {local}: {type(e).__name__}: {e}")
+    unbin_pins(tree, log)
     try:
         recycle.expire(days, log)
     except OSError as e:

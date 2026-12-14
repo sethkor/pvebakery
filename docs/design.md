@@ -293,8 +293,10 @@ So the runner, whose copy every node's comes from, moves an image the lifecycle 
 deleting it; the other nodes delete theirs. It stays there for `lifecycle.recycleDays` (default 7; the smallest set
 wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties it at the next distribute.
 
-- **Getting one back:** pin it in a launch template (`pin: <file>`). The next distribute takes it out of the bin
-  and copies it to every node, as it does any pin; its manifest was never removed and its baseline was kept on the
+- **Getting one back:** pin it in a launch template (`pin: <file>`). The next refresh or distribute takes it out of
+  the bin, and distribute copies it to every node, as it does any pin. A refresh runs before its own distribute, so
+  a guest on another node than the runner may fail that first refresh with `<image> isn't in <storage>:import on
+  <node> yet` (not held: the next refresh, after the copy, uses it); run `pvebakery distribute` first to avoid it; its manifest was never removed and its baseline was kept on the
   runner. Remove the pin and, once no guest runs it, the lifecycle prunes it into the bin again, its `recycleDays`
   starting over.
 - **Space:** the bin counts against the dataset's `storage.quota`, since moving an image in frees nothing. Before a

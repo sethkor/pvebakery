@@ -853,6 +853,18 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(self.binned(), [files[1]])
         self.assertIn(f"lifecycle: {files[0]} taken out of the recycle bin on {LOCAL} (a launch template pins it)", out)
 
+    def test_a_refresh_takes_a_pinned_image_out_of_the_bin_first(self):
+        files = self.old_hello_here()
+        self.distribute_quietly()
+        lt = next(n for n, d in self.tree["launch-templates"].items() if d["recipe"] == "hello")
+        self.tree["launch-templates"][lt]["pin"] = files[0]
+        seen = []
+        with mock.patch.object(pk, "refresh_each", lambda *a, **k: seen.append(
+                os.path.exists(os.path.join(pk.IMPORT_DIR, files[0]))) or 0):
+            self.assertEqual(pk.refresh_all(self.tree, NOW, log_print=lambda *a, **k: None), 0)
+        self.assertEqual(seen, [True], "back in storage before any guest is refreshed")
+        self.assertNotIn(files[0], self.binned())
+
     def test_the_runner_empties_the_bin_oldest_first_for_room(self):
         """Free space is read once and each deleted file's blocks added (ZFS frees them late): 1 MiB files, 5 GiB
         free, 1.5 MiB more needed: the two oldest go, the newest stays."""

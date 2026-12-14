@@ -660,6 +660,7 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None):
     old guest's state in the message)."""
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
+    distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
     try:
         return refresh_each(tree, now, only, log, force, clock or (lambda: now))
     finally:
