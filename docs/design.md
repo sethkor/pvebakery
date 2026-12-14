@@ -352,8 +352,9 @@ node can become the runner and know every published image. Build logs stay on th
 **Only one node runs at a time.** The runner is chosen by a rule in the site config: a fixed node (`runner.node`),
 or a command (`runner.check`) that answers "this node", "not this node" or "can't tell" (which counts as no, and
 alerts: so does a check program missing from the node). With neither, no node runs builds, distribution or
-refreshes. Each job also takes a lock on its node and writes a cluster-wide run record (`run.json`, ignored after 4
-hours), so a node that became the runner while the old one was still busy waits for it.
+refreshes. Each job also takes a lock on its node and writes a cluster-wide run record (`run.json`, ignored once the
+job's unit limits have passed: `jobs.max_minutes`, plus the lock's 30-minute wait and the units' stop limit), so a
+node that became the runner while the old one was still busy waits for it.
 
 ## Schedules and notifications
 
