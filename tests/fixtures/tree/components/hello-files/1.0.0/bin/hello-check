@@ -1,0 +1,3 @@
+#!/bin/sh
+# hello-files fixture: an executable uploaded with its component (mode 0755 in the archive)
+test -s /etc/hello.conf

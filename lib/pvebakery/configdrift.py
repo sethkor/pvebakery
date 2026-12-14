@@ -1,0 +1,230 @@
+"""pvebakery.configdrift: a guest's config against its launch template's (net0, mount points,
+resources): what a same-identity swap carries over, and the drift warnings.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import re
+import subprocess
+
+from pvebakery import config, guest, instance, launch, pve, schedule
+
+
+def net_settings(line):
+    """A net0 or ipconfig0 line as {key: value}; a VM's `<model>=<MAC>` (virtio=, e1000e=, any model) and a CT's
+    hwaddr both as `mac`: whichever setting's value is a MAC. Settings without a value are dropped."""
+    out = {}
+    for part in str(line or "").split(","):
+        k, sep, v = part.partition("=")
+        if not sep:
+            continue
+        out["mac" if re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", v) else k] = v
+    return out
+
+
+def template_drift(lt, g, cfg, lxc):
+    """[(field, guest's, template's)] for the launch template fields that reach a running guest only when it's made
+    again: vmids (the guest's VMID no longer one of them), cores, memoryMiB, a CT's swapMiB (only when the template
+    sets one; no line is Proxmox's 512), the network's bridge, VLAN, MAC (only when the template sets one), address
+    and gateway, a VM's name (<guestName>-<vmid>), and a CT's data volume's mount path (dataVolume.mountPoint against
+    mp1's mp=, when both are there; the volume itself never changes).
+    Read from the guest's running config <cfg>: a VM's net0 and ipconfig0, a CT's net0 and mp1. A CT's hostname isn't
+    compared: a refresh never changes it, and a fresh launch takes the template's hostname. Settings the template
+    doesn't make (a CT's firewall=1, type=veth) aren't either. A CT without a cores line has every host core: none."""
+    n = lt["network"]
+    if g.vmid not in lt["vmids"]:   # g.net() can't pick its slot's MAC; the VMID is the drift that matters
+        return [("vmids", g.vmid, lt["vmids"])]
+    have, want = net_settings(cfg.get("net0")), net_settings(g.net())
+    ip_have = have if lxc else net_settings(cfg.get("ipconfig0"))
+    ip_want = want if lxc else net_settings(g.ipconfig())
+    cores = int(cfg["cores"]) if "cores" in cfg else (None if lxc else 1)
+    rows = [("cores", cores, lt["cores"]),
+            ("memoryMiB", int(cfg.get("memory", 512)), lt["memoryMiB"]),
+            ("network.bridge", have.get("bridge"), n["bridge"]),
+            ("network.vlan", int(have["tag"]) if have.get("tag") else None, n["vlan"]),
+            ("network.address", ip_have.get("ip"), ip_want.get("ip")),
+            ("network.gateway", ip_have.get("gw"), ip_want.get("gw"))]
+    if lxc and "swapMiB" in lt:
+        rows.insert(2, ("swapMiB", int(cfg.get("swap", 512)), lt["swapMiB"]))
+    if want.get("mac"):
+        rows.append(("network.mac", (have.get("mac") or "").upper() or None, want["mac"].upper()))
+    if not lxc:
+        rows.append(("name", cfg.get("name"), g.name))
+    if lxc and lt.get("dataVolume") and cfg.get("mp1"):
+        have = mp_settings(cfg["mp1"]).get("mp")
+        rows.append(("dataVolume.mountPoint", have.rstrip("/") or "/" if have else have, lt["dataVolume"]["mountPoint"]))
+    return [r for r in rows if r[1] != r[2]]
+
+
+def mp_settings(line):
+    """A CT's mpN line as {key: value}, its volume (the first part, which has no key) left out."""
+    return dict(part.partition("=")[::2] for part in str(line or "").split(",")[1:] if "=" in part)
+
+
+def moved_mp(line, path):
+    """The CT's mpN <line> with only its mp= set to <path>: the same volume and every other setting as it was
+    (a service's state directory that moves with a new image)."""
+    parts = str(line).split(",")
+    rest = [f"mp={path}" if p.partition("=")[0] == "mp" else p for p in parts[1:]]
+    return ",".join([parts[0]] + (rest if f"mp={path}" in rest else [f"mp={path}"] + rest))
+
+
+def drift_text(drift):
+    return ", ".join(f"{f} {'none' if a is None else a} → {'none' if b is None else b}" for f, a, b in drift)
+
+
+MAC_RE = r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
+
+
+def merged_net0(g, line, lxc):
+    """The guest's net0 <line> with the template's bridge, VLAN, MAC (when it names one; a VM keeps its NIC model)
+    and, for a container, ip and gw; every other setting it had (firewall=1, mtu, queues, type=veth, name=eth0) as
+    it was."""
+    want = net_settings(g.net())
+    parts, seen = [], set()
+    for part in str(line or "").split(","):
+        k, sep, v = part.partition("=")
+        key = "mac" if sep and re.fullmatch(MAC_RE, v) else k
+        if key not in ("bridge", "tag", "mac", "ip", "gw"):
+            parts.append(part)
+            continue
+        seen.add(key)
+        if key == "mac" and not want.get("mac"):   # the template names none: the one it has stays
+            parts.append(part)
+        elif want.get(key) is not None:
+            parts.append(f"{k}={want[key]}")
+    for key in ("bridge", "mac", "tag", "ip", "gw"):
+        if key not in seen and want.get(key) is not None:
+            if key == "mac" and not lxc:   # a VM's MAC is its model's value, first
+                parts.insert(0, f"virtio={want[key]}")
+            else:
+                parts.append(f"{'hwaddr' if key == 'mac' else key}={want[key]}")
+    return ",".join(parts)
+
+
+def drift_config(lt, g, cfg, lxc):
+    """(new, old, drift) for a same-identity swap: the config lines that give the guest its
+    launch template's fields (template_drift), set with the new root disk while it's stopped, and what they were
+    (None: no such line, deleted again on a put-back). Nothing when nothing differs, or when its VMID left `vmids`
+    (no swap can apply that)."""
+    drift = template_drift(lt, g, cfg, lxc)
+    fields = {f for f, _, _ in drift}
+    if not fields or "vmids" in fields:
+        return {}, {}, []
+    net, ip = {"network.bridge", "network.vlan", "network.mac"}, {"network.address", "network.gateway"}
+    new = {}
+    if "cores" in fields:
+        new["cores"] = str(lt["cores"])
+    if "memoryMiB" in fields:
+        new["memory"] = str(lt["memoryMiB"])
+    if "swapMiB" in fields:
+        new["swap"] = str(lt["swapMiB"])
+    if fields & (net | ip if lxc else net):
+        new["net0"] = merged_net0(g, cfg.get("net0"), lxc)
+    if not lxc and fields & ip:
+        new["ipconfig0"] = g.ipconfig()
+    if "name" in fields:
+        new["name"] = g.name
+    # The data volume's mount path, set with the new root filesystem so the image and the path its services keep
+    # their state in change together; put back with the old root filesystem. What Proxmox does with it (from
+    # pve-container's src/PVE/LXC/Config.pm, and seen on a live refresh, which left only the swap's unused0): on a
+    # stopped container the whole `set` is queued as pending, applied key by key and written once under the config lock
+    # (any option that fails raises before the write, so nothing changes); an mpN naming an existing volid is taken as
+    # it is (rescanned for its size, nothing allocated); the old line's volume is offered as an unusedN
+    # (apply_pending_mountpoint), but write_pct_config drops an unusedN whose volume a mount point still uses, so the
+    # same volume under a new path leaves no unused line. The swap's own --unused0 is the only one, as before. If that
+    # ever changed, the extra unusedN would stop the next refresh before it changed anything (refresh_ct's stray check).
+    # And should a call ever apply some lines and not the root filesystem, swap_back and resume_ct set the old lines
+    # again before the old root filesystem starts.
+    if "dataVolume.mountPoint" in fields:
+        new["mp1"] = moved_mp(cfg["mp1"], lt["dataVolume"]["mountPoint"])
+    return new, {k: cfg.get(k) for k in new}, drift
+
+
+def config_args(values):
+    """pvesh set arguments for {key: value}; a None deletes that line (it wasn't there before)."""
+    gone = [k for k, v in values.items() if v is None]
+    return ([a for k, v in values.items() if v is not None for a in (f"--{k}", str(v))]
+            + (["--delete", ",".join(gone)] if gone else []))
+
+
+def swap_drift(lt, name, g, lxc, log, forced):
+    """drift_config() on the running guest's config (current=1) just before its swap. A config it can't read or make
+    sense of applies nothing: a new image's swap goes on as before (the up-to-date check warns again), but a forced
+    one onto the same image (<forced>) would change nothing, so it fails before the stop. So does a container with a
+    data volume: its mount path may be what has to change with the image, and swapping without it only stops the guest for a put-back (the hook or check refuses), so it
+    fails before the stop and runs as before. A forced one whose drift has gone since forced_drift read it (fixed by
+    hand) returns None: nothing to apply, no swap."""
+    try:
+        new = drift_config(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
+            AttributeError) as e:
+        log.line(f"{name}: template drift not read before the swap ({type(e).__name__}); its fields not applied")
+        if forced:
+            raise instance.BuildFailed("refresh", "drift", f"{g.word} {g.vmid}'s template drift couldn't be read again before "
+                              "the swap, so a swap onto the same image would apply nothing: not stopped, it runs as "
+                              "before") from None
+        if lxc and lt.get("dataVolume"):
+            raise instance.BuildFailed("refresh", "drift", f"CT {g.vmid}'s config couldn't be read before the swap, so its "
+                              "data volume's mount path couldn't be checked against the template: not stopped, it "
+                              "runs as before") from None
+        return {}, {}, []
+    if forced and not new[0]:
+        log.line(f"{name}: up to date; the template drift has gone since it was read (fixed by hand?): nothing to "
+                 "apply, not swapped")
+        return None
+    return new
+
+
+def forced_drift(lt, name, cur, lxc, log):
+    """A refresh asked for by name (hints.refresh, force) of a guest already on its target image: the template
+    drift that makes it swap onto the same image to apply it, or None (nothing differs,
+    or it can't tell: the up-to-date path runs then, as on any apply)."""
+    active = cur.get("active")
+    try:
+        where = launch.guest_node(active) if active else None
+        if not where:
+            return None
+        g = (guest.CtGuest if lxc else guest.Guest)(lt, active, log)
+        g.node = where
+        if not g.ours() or g.status() != "running":
+            return None
+        drift = template_drift(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
+            AttributeError) as e:
+        log.line(f"{name}: up to date; template drift not read ({type(e).__name__}), so not swapped")
+        return None
+    if not drift:
+        log.line(f"{name}: up to date; no template drift, nothing to apply")
+        return None
+    if drift[0][0] == "vmids":
+        log.line(f"{name}: {g.word} {active} is no longer in the template's vmids: a refresh can't apply that; "
+                 "not swapped")
+        return None
+    log.line(f"{name}: up to date, but {drift_text(drift)}: swapped onto the same image to apply them (asked for "
+             "by name)")
+    return drift
+
+
+def drift_warning(lt, name, g, lxc, image, now, log):
+    """The up-to-date path's check: a log line every run and a ⚠️ once a day per guest while a
+    running guest's config differs from its launch template in a field only a new guest gets (a template change, or
+    one by hand). Nothing is changed. The config is read with current=1: what the guest runs with, not a change by
+    hand that's pending until its next start. A second drift found the same day is logged, and posted the next day.
+    Never raises: a config it can't read or make sense of is a log line."""
+    try:
+        drift = template_drift(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
+            AttributeError) as e:
+        log.line(f"{name}: up to date; template drift not checked ({type(e).__name__})")
+        return
+    if not drift:
+        return
+    what = drift_text(drift)
+    log.line(f"{name}: up to date on {image}; template drift: {what}")
+    how = ("a new VMID is a new guest, which no refresh makes: put the template's vmids back" if drift[0][0] == "vmids" else f"`{config.hint('refresh', name=name)}` applies them now with " + (
+           "no downtime (a new slot from the same image)" if lt["refresh"] == "two-slots"
+           else "a swap onto the same image (stopped for about a minute)") + ", or its next image does")
+    schedule.daily_warn(name, f"drift:{name}", now, f":warning: guest {name}: {g.word} {g.vmid} is on its target image, but "
+               f"its config differs from its launch template (a template change since it was made, or a change by "
+               f"hand): {what}. Nothing changes a running guest by itself: {how}", log)

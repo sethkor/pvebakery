@@ -1,0 +1,23 @@
+# Fixture: a same-identity container with a launch hook (launch-hooks/hello-hook.sh, run as root on its node after
+# each first start of a root filesystem), a static address, HA and replication.
+name: hello-ct-hook
+description: The container example with a launch hook
+recipe: hello-ct
+refresh: same-identity
+vmids: [9012]
+node: node2
+cores: 1
+memoryMiB: 512
+network:
+  bridge: vmbr0
+  vlan: null
+  address: 192.0.2.12/24
+  gateway: 192.0.2.1
+  mac: 00:00:5E:00:53:12
+launchHook: hello-hook
+secrets: []
+healthCheck:
+  command: test -s /etc/hello/hooked
+ha: true
+replicate: true
+enabled: false

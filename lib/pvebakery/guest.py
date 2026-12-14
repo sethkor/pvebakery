@@ -1,0 +1,918 @@
+"""pvebakery.guest: a launch template's guest: Guest (a VM) and CtGuest (a container), made
+from an image, health-checked, swapped, rolled back.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import time
+
+from pvebakery import common, config, configdrift, instance, launch, pipeline, pve, schema
+
+
+# ---- launch templates and instance refresh --------------------------------------------------------------------
+# A launch template is everything about a guest that isn't in its image. A refresh puts the newest image of its
+# recipe (or the template's `pin`) into the guest, through the cluster API on the guest's node:
+#   two-slots      two VMIDs used in turn: the idle slot is made from the image, health-checked, then the old one
+#                  is shut down and kept stopped for rollback. No downtime. No data volume (nothing to carry). With a
+#                  key read back (`readBack`), the old one is shut down only after the hooks.after_readback command
+#                  has run and the new slot's handoverCheck passes.
+#   same-identity  one VMID, MAC, address and data volume for good: shut down, the root disk swapped for one from
+#                  the image (the old one stays attached as unused for rollback), started, health-checked; a failed
+#                  check swaps the old disk back. About a minute's downtime.
+#   warm-pool      one row per worker, each made from the image and snapshotted `clean`, for a dispatcher to use.
+#   template       per node, two VMIDs used in turn, each a Proxmox template made from the image and never started,
+#                  for something on that node to linked-clone (a CI pool's VM slots); the older one is destroyed
+#                  once no linked clone uses it, tried again by every refresh until Proxmox lets it go.
+# HA and replication come from the template (`ha`, `replicate`): set when a guest becomes active, and brought in line
+# for an up-to-date guest on every refresh (activate()).
+
+GUESTS = config.env("GUESTS", "")   # state file; default CLUSTER_LIB/guests.json, read at call time
+GUEST_TAG = config.CFG["naming.tags.guest"]
+TEMPLATE_TAG = config.CFG["naming.tags.template"]   # a template VM's, with its launch template's name (never GUEST_TAG)
+REPLICATE_SCHEDULE = config.CFG["refresh.replicate_schedule"]   # how often a replicated guest's disks are copied
+SECRETS_DIR = config.CFG["secrets.dir"]
+GUEST_SECRETS = config.CFG["guest.secrets_dir"]   # where a guest finds its secrets (root only)
+HEALTH_TRIES, HEALTH_WAIT = 12, 10       # a new guest's health check: 12 tries, each up to 60 s + 10 s: ~14 min
+# A two-slots swap with a key read back: the hooks.after_readback command runs before the old slot stops, retried
+# while it exits 75 (whatever it runs is busy, say the run that started this refresh holds its lock) for
+# APPLY_WAIT; then the template's handoverCheck runs in the new slot every HANDOVER_POLL s for up to HANDOVER_WAIT.
+APPLY_WAIT, APPLY_RUN = 1800, 1800       # the lock wait; the command itself, at most (minutes normally)
+HANDOVER_WAIT, HANDOVER_POLL = 900, 20
+HANDOVER_EXEC = 240   # one check, which may ask a slow outside service
+DATA_DEV = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1"
+# The journal export hook (hooks.export_journal), on the disk's node: it copies a guest's journal from a disk the
+# refresh is about to delete; hooks.prune_journals prunes old exports (the lifecycle, in distribute).
+JOURNAL_EXPORT = tuple(config.CFG["hooks.export_journal"] or ())   # hooks.export_journal; empty: not exported
+JOURNAL_PRUNE = tuple(config.CFG["hooks.prune_journals"] or ())     # hooks.prune_journals; empty: not pruned
+AFTER_READBACK = tuple(config.CFG["hooks.after_readback"] or ())   # hooks.after_readback; empty: no re-apply
+JOURNAL_WAIT = 600 + 900 + 120   # its wait for replication's lock, its appliance's limit, and some slack
+# A destroy waits this long for Proxmox to remove the guest's replicas: deleting a job only marks
+# it, the source node's pvesr removes the target's copies and then the job, and `destroy --purge` drops a marked job
+# outright, so destroying first leaves the copies on every target for good.
+REPLICA_DROP_WAIT, REPLICA_DROP_POLL = 300, 5
+NOTE_PREFIX = config.CFG["naming.note_prefix"]   # the guest notes' "<NOTE_PREFIX>-image: …" and "<NOTE_PREFIX>-rollback: …"
+NOTE_IMAGE = re.compile(re.escape(NOTE_PREFIX) + r"-image: (" + re.escape(config.IMAGE_PREFIX) + r"-[a-z0-9][a-z0-9.-]*)")
+# A launch template's `githubRunner`: the node-side GitHub App helper, /usr/local/lib/<app>/github-app.sh
+# (`registration-token`, `status`), installed on the runner, which is the node running refreshes. The App key
+# stays on the node, in /etc/pve/priv.
+RUNNER_LIB = config.env("RUNNER_LIB", "/usr/local/lib")
+ONLINE_TRIES, ONLINE_WAIT = 12, 5        # up to a minute for GitHub to see a registered runner online
+
+
+def guests_path():
+    return GUESTS or os.path.join(config.CLUSTER_LIB, "guests.json")
+
+
+class Guest(instance.Instance):
+    """A guest made from a launch template, on its own node, driven through the cluster API."""
+
+    kind, word, sid_prefix = "qemu", "VM", "vm"   # CtGuest: lxc, CT, ct
+
+    def __init__(self, lt, vmid, log):
+        super().__init__(lt["node"], vmid, f"{lt.get('guestName') or lt['name']}-{vmid}", log)
+        self.lt = lt
+        self.registered = False   # register_runner() ran: a rollback must register the old disk's runner again
+
+    def api(self, sub=""):
+        """This guest's path in the cluster API, on the node it's on."""
+        return f"/nodes/{self.node}/{self.kind}/{self.vmid}{sub}"
+
+    def config(self):
+        return pve.pvesh_json("get", self.api("/config"))
+
+    def tags(self):
+        if self.lt["refresh"] == "template":   # not GUEST_TAG: an audit of running guests reads only guests
+            return f"{TEMPLATE_TAG};{self.lt['name']}"
+        return f"{GUEST_TAG};lt-{self.lt['name']}"
+
+    def exists(self):
+        return any(int(g.get("vmid", 0)) == self.vmid for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm"))
+
+    def status(self):
+        return pve.pvesh_json("get", self.api("/status/current")).get("status")
+
+    def ours(self):
+        return set(self.tags().split(";")) <= set(str(self.config().get("tags", "")).split(";"))
+
+    def net(self):
+        n = self.lt["network"]
+        mac = n["macs"][self.lt["vmids"].index(self.vmid)] if n.get("macs") else n.get("mac")
+        s = "virtio" + (f"={mac}" if mac else "") + f",bridge={n['bridge']}"
+        return s + (f",tag={n['vlan']}" if n["vlan"] else "")
+
+    def ipconfig(self):
+        n = self.lt["network"]
+        if n["address"] == "dhcp":
+            return "ip=dhcp"
+        return f"ip={n['address']}" + (f",gw={n['gateway']}" if n.get("gateway") else "")
+
+    def create_from(self, image_file, want_gib, onboot=False):
+        launch.check_image(self.node, image_file)
+        pve.api_task(self.node, "create", f"/nodes/{self.node}/qemu", "--vmid", str(self.vmid), "--name", self.name,
+                 "--tags", self.tags(), "--memory", str(self.lt["memoryMiB"]), "--cores", str(self.lt["cores"]),
+                 "--cpu", "host", "--ostype", "l26", "--scsihw", "virtio-scsi-single",
+                 "--scsi0", f"{instance.DISK_STORAGE}:0,import-from={config.STORAGE}:import/{image_file},discard=on",
+                 "--ide2", f"{instance.DISK_STORAGE}:cloudinit", "--boot", "order=scsi0", "--serial0", "socket",
+                 "--vga", "serial0", "--agent", "enabled=1", "--net0", self.net(), "--ipconfig0", self.ipconfig(),
+                 "--ciupgrade", "0", "--onboot", "1" if onboot else "0", "--description", launch.image_note(image_file),
+                 timeout=900)
+        self.grow(want_gib)
+
+    def grow(self, want_gib):
+        if instance.disk_gib(self.config()["scsi0"]) < want_gib:
+            pve.api_task(self.node, "set", f"/nodes/{self.node}/qemu/{self.vmid}/resize", "--disk", "scsi0",
+                     "--size", f"{want_gib}G")
+
+    def start(self):
+        pve.api_task(self.node, "create", f"/nodes/{self.node}/qemu/{self.vmid}/status/start")
+        self.wait_agent()
+
+    def onboot(self, on):
+        """Only the active guest starts with its node: a retired slot kept for rollback must not come back up
+        beside the new one after a reboot, and a new guest isn't started at boot until activate() (after its health
+        check), so a reboot mid-refresh doesn't start a half-made one. Written only when it
+        differs (absent is 0, as Proxmox reads it), so an up-to-date guest's config isn't rewritten on every apply."""
+        want = "1" if on else "0"
+        if str(self.config().get("onboot", 0)) != want:
+            pve.pvesh("set", self.api("/config"), "--onboot", want)
+
+    def retire(self):
+        """Out of HA first (HA would start it again), then down, then its replicas dropped: a rollback copy stays
+        only on the node it ran on (after an HA move, not the template's node)."""
+        self.ha(False)
+        self.onboot(False)
+        self.stop()
+        self.replicate(False)
+
+    def ha(self, on):
+        """HA resource vm:<vmid> (a container's ct:<vmid>), requested state started, as the installers add their
+        containers. Off: out of the template's `haRule` first (ha_rule), so a retired or destroyed guest, a two-slots
+        template's old slot above all, never stays a member of it. A leave that fails is only
+        logged: the HA resource is still deleted, and Proxmox's purge on that delete takes it out of the rule anyway,
+        so a failed leave never keeps a retired or parked guest in HA."""
+        sid = f"{self.sid_prefix}:{self.vmid}"
+        if not on and self.lt.get("haRule"):
+            try:
+                self.ha_rule(False)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
+                self.log.line(f"{self.name}: not taken out of HA rule {self.lt['haRule']} ({type(e).__name__}); "
+                              "Proxmox's purge does it as it leaves HA")
+        have = any(r.get("sid") == sid for r in pve.pvesh_json("get", "/cluster/ha/resources"))
+        if on and not have:
+            pve.pvesh("create", "/cluster/ha/resources", "--sid", sid, "--state", "started", "--max_restart", "1",
+                  "--max_relocate", "1", "--comment", f"{self.lt['name']} ({config.LOG_PREFIX} refresh)")
+            self.log.line(f"{self.name}: in HA")
+        elif not on and have:
+            pve.pvesh("delete", f"/cluster/ha/resources/{sid}")
+            self.log.line(f"{self.name}: out of HA")
+
+    def replicate(self, on):
+        """A replication job to every other cluster node (local ZFS, every REPLICATE_SCHEDULE), so HA can start it
+        anywhere; off: its jobs deleted (Proxmox removes the replicas)."""
+        jobs = [j for j in pve.pvesh_json("get", "/cluster/replication") if str(j.get("guest")) == str(self.vmid)]
+        if not on:
+            for j in jobs:
+                if j.get("remove_job"):   # deleted already, its removal still to run
+                    continue
+                pve.pvesh("delete", f"/cluster/replication/{j['id']}")
+                self.log.line(f"{self.name}: replication {j['id']} deleted")
+            return
+        have = {j.get("target") for j in jobs}
+        used = {j["id"] for j in jobs}
+        nodes, _ = pve.online_nodes()
+        for n in nodes:
+            if n == self.node or n in have:
+                continue
+            k = 0
+            while f"{self.vmid}-{k}" in used:
+                k += 1
+            used.add(f"{self.vmid}-{k}")
+            pve.pvesh("create", "/cluster/replication", "--id", f"{self.vmid}-{k}", "--type", "local", "--target", n,
+                  "--schedule", REPLICATE_SCHEDULE, "--comment", f"{self.lt['name']} ({config.LOG_PREFIX} refresh)")
+            self.log.line(f"{self.name}: replication {self.vmid}-{k} -> {n}")
+
+    def activate(self):
+        """The guest is the template's now: started at boot, replicated and in HA exactly as the template asks
+        (what it no longer asks for is removed: HA before replication, as HA needs the replicas)."""
+        self.onboot(True)
+        if self.lt.get("replicate"):
+            self.replicate(True)
+        if self.lt.get("ha"):
+            self.ha(True)
+            if self.lt.get("haRule"):
+                self.ha_rule()
+        else:
+            self.ha(False)
+        if not self.lt.get("replicate"):
+            self.replicate(False)
+
+    def ha_rule(self, on=True):
+        """The template's `haRule` (a node-affinity rule, Proxmox config made by hand) lists this guest's
+        HA resource (on) or doesn't (off), written with the rule's digest so a change made meanwhile isn't
+        overwritten, and only when it differs. On: a missing rule fails. Off: a missing rule, or one this guest isn't
+        in, is nothing to do; nor is a rule this guest is the only member of, which can't be left empty (Proxmox's
+        purge as the HA resource is deleted takes it out). Two-slots: the new slot joins as activate() puts it in HA, the old one
+        leaves as retire() takes it out, so the rule names the active slot (both for the minutes of a swap)."""
+        sid, name = f"{self.sid_prefix}:{self.vmid}", self.lt["haRule"]
+        if on:
+            rule = pve.pvesh_json("get", f"/cluster/ha/rules/{name}")
+        else:
+            rule = next((r for r in pve.pvesh_json("get", "/cluster/ha/rules") if r.get("rule") == name), None)
+            if rule is None:
+                return
+        have = [r for r in str(rule.get("resources", "")).split(",") if r]
+        if (sid in have) == on:
+            return
+        if not on and have == [sid]:
+            self.log.line(f"{self.name}: {sid} is HA rule {name}'s only member; left to Proxmox's purge")
+            return
+        members = have + [sid] if on else [r for r in have if r != sid]
+        args = ["set", f"/cluster/ha/rules/{name}", "--type", rule["type"], "--resources", ",".join(members)]
+        if rule.get("digest"):
+            args += ["--digest", rule["digest"]]
+        pve.pvesh(*args)
+        self.log.line(f"{self.name}: {sid} {'in' if on else 'out of'} HA rule {name}")
+
+    def stop(self, force=True):
+        """A clean shutdown, forced after SHUTDOWN_TIMEOUT unless force=False (then a guest still up fails it)."""
+        if not self.ours():
+            raise RuntimeError(f"{self.word} {self.vmid} isn't tagged {self.tags()}; not stopping it")
+        if self.status() == "running":
+            pve.api_task(self.node, "create", self.api("/status/shutdown"),
+                     "--timeout", str(instance.SHUTDOWN_TIMEOUT), "--forceStop", "1" if force else "0",
+                     timeout=instance.SHUTDOWN_TIMEOUT + 60)
+        # For an HA-managed guest the call only asks HA to stop it and returns: wait until it is down, so a disk
+        # swap never meets a running VM.
+        end = time.monotonic() + instance.SHUTDOWN_TIMEOUT + 60
+        while self.status() != "stopped":
+            if time.monotonic() > end:
+                raise instance.BuildFailed("refresh", "shutdown", f"{self.name} still {self.status()} after shutdown")
+            time.sleep(5)
+
+    def wait_agent(self):
+        end = time.monotonic() + instance.AGENT_WAIT
+        while True:
+            try:
+                pve.pvesh("create", f"/nodes/{self.node}/qemu/{self.vmid}/agent/ping", timeout=30)
+                return
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if time.monotonic() > end:
+                    raise instance.BuildFailed("refresh", "boot", f"{self.name}: guest agent not answering after "
+                                      f"{instance.AGENT_WAIT} s") from None
+                self.follow()   # HA's failback may have moved it as it started
+                time.sleep(5)
+
+    def follow(self):
+        """Where HA has this guest now. A failback (its node back, or out of maintenance mode) can move it in the
+        middle of a refresh: every start asks again while it waits for the agent (a same-identity
+        swap, a two-slot guest's new slot, a first creation alike: nothing changes unless it really moved), and a
+        same-identity swap also after the disk swap and before a put-back. Left as it was when the cluster can't tell
+        (a failed lookup, an offline node): the next call then fails on the old node, loudly, as before."""
+        try:
+            where = launch.guest_node(self.vmid)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError):
+            return
+        if where and where != self.node:
+            self.log.line(f"{self.name}: HA moved it to {where} (from {self.node}) during the refresh; followed")
+            self.node = where
+
+    def drop_replicas(self):
+        """Its replication jobs deleted and gone, with them its copies on every target: pvesr on its node is asked
+        to run them now (POST /nodes/<node>/replication/<id>/schedule_now, as `pvesr schedule-now`) and is waited
+        for. One still there after REPLICA_DROP_WAIT (a target offline) fails it: a destroy then would leave the
+        copies behind for good (`--purge` drops a marked job without its clean-up)."""
+        self.replicate(False)
+        def mine():
+            return [j["id"] for j in pve.pvesh_json("get", "/cluster/replication") if str(j.get("guest")) == str(self.vmid)]
+        left = mine()
+        for j in left:   # only sooner: pvescheduler runs them within a minute anyway, so a refusal is just logged
+            try:
+                pve.pvesh("create", f"/nodes/{self.node}/replication/{j}/schedule_now")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                self.log.line(f"{self.name}: replication {j} not run now ({type(e).__name__}); waiting for pvesr")
+        end = time.monotonic() + REPLICA_DROP_WAIT
+        while left:
+            if time.monotonic() > end:
+                raise instance.BuildFailed("refresh", "replicas", f"{self.name}: replication {' '.join(left)} not removed "
+                                  f"after {REPLICA_DROP_WAIT} s (a target offline?); not destroying it")
+            time.sleep(REPLICA_DROP_POLL)
+            left = mine()
+        self.log.line(f"{self.name}: replicas removed")
+
+    def destroy(self):
+        if not self.ours():
+            raise RuntimeError(f"{self.word} {self.vmid} isn't tagged {self.tags()}; not destroying it")
+        self.ha(False)
+        self.drop_replicas()   # before the destroy: Proxmox refuses one with jobs, and --purge skips their clean-up
+        self.stop()
+        pve.api_task(self.node, "delete", self.api(), "--purge", "1", "--destroy-unreferenced-disks", "1",
+                 *(["--skiplock", "1"] if self.kind == "qemu" else []))   # pct destroy has no --skiplock
+        self.log.line(f"{self.word} {self.vmid} destroyed")
+
+    def push_secrets(self):
+        """Each secret named in the template, from SECRETS_DIR, into GUEST_SECRETS (0600, root),
+        under its `as` name if it has one."""
+        for s in self.lt.get("secrets") or []:
+            src, name = schema.secret_source(s)
+            with open(os.path.join(SECRETS_DIR, src), encoding="utf-8") as f:
+                content = f.read()
+            self.write_file(f"{GUEST_SECRETS}/{name}", content)
+            self.log.line(f"{self.name}: secret {name} pushed")
+
+    def file_content(self, f):
+        """A template `files` entry's content: literal, or a known_hosts line for a host from its public key in
+        SECRETS_DIR (kept there so it survives the other host's rebuilds)."""
+        if "content" in f:
+            return f["content"]
+        with open(os.path.join(SECRETS_DIR, f["from"]), encoding="utf-8") as fh:
+            return f"{f['knownHost']} {launch.public_key(fh.read(), f['from'])}\n"
+
+    def push_files(self):
+        """The template's `files` (nothing secret, 0644), at launch."""
+        for f in self.lt.get("files") or []:
+            self.write_file(f["path"], self.file_content(f), public=True)
+            self.log.line(f"{self.name}: {f['path']} written")
+
+    def sync_files(self):
+        """A running, up-to-date guest's `files` brought in line with the template: each one written only if it
+        differs (a template change takes effect without a new slot, such as a mode switch written to a file
+        under GUEST_CONFIG_DIR). Files the template no longer lists are left alone."""
+        for f in self.lt.get("files") or []:
+            want = self.file_content(f)
+            code, out, _ = self.exec(f"cat '{f['path']}' 2>/dev/null", 60, "files")
+            if code == 0 and out == want:
+                continue
+            self.write_file(f["path"], want, public=True)
+            self.log.line(f"{self.name}: {f['path']} written (the template changed)")
+
+    def launch_command(self):
+        """The template's `launchCommand` (root, through the agent), after the secrets and files: e.g. start the
+        services that need them. A failure fails the launch."""
+        cmd = self.lt.get("launchCommand")
+        if cmd:
+            code, out, err = self.exec(cmd, 120, "launch command")
+            if code != 0:
+                raise instance.BuildFailed("refresh", "launch command", f"{self.name}: `{cmd}` exit {code}: {common.tail(err or out)}")
+            self.log.line(f"{self.name}: launch command ran")
+
+    def read_back(self):
+        """Each `readBack` file (an SSH public key the guest made on its first start) from the guest into
+        SECRETS_DIR, checked to be one ed25519 key and written in a fixed shape, so a guest can't put anything else
+        there (whatever consumes it may render it into an authorized_keys line). Returns the names whose key changed; what each
+        held before is kept in self.replaced ({name: old text, "" for none}) for a handover that fails."""
+        changed = []
+        self.replaced = {}
+        for r in self.lt.get("readBack") or []:
+            code, out, err = self.exec(f"cat '{r['from']}'", 60, "read back")
+            if code != 0:
+                raise instance.BuildFailed("refresh", "read back", f"{self.name}: {r['from']}: exit {code}: {common.tail(err)}")
+            key = f"{launch.public_key(out, r['from'])} {self.name}\n"
+            dest = os.path.join(SECRETS_DIR, r["to"])
+            try:
+                with open(dest, encoding="utf-8") as f:
+                    old = f.read()
+            except FileNotFoundError:
+                old = ""
+            if old.split()[:2] != key.split()[:2]:
+                with open(dest + ".new", "w", encoding="utf-8") as f:
+                    f.write(key)
+                os.replace(dest + ".new", dest)
+                changed.append(r["to"])
+                self.replaced[r["to"]] = old
+                self.log.line(f"{self.name}: {r['from']} -> {dest}")
+        return changed
+
+    def mount_data(self):
+        """The data volume (scsi1): formatted once (ext4, label DATA_LABEL) if it's blank, mounted at the
+        template's mountPoint by its label (fstab), so a new root disk finds it again."""
+        mp = self.lt["dataVolume"]["mountPoint"]
+        label, marker = config.DATA_LABEL, f"{mp}/{config.CREATED_MARKER}"
+        # The created marker is written once, so a refresh can show the volume (not a new one) came along.
+        # Format only a blank volume: blkid -p exits 2 for "nothing found"; any other failure (an ambiguous probe, an
+        # I/O error) stops here rather than risk wiping a volume that holds data.
+        script = (f"set -eu\ndev={DATA_DEV}\nrc=0\nblkid -p \"$dev\" >/dev/null || rc=$?\n"
+                  f"if [ $rc -eq 2 ]; then mkfs.ext4 -q -L {label} \"$dev\"; "
+                  f"elif [ $rc -ne 0 ]; then echo \"blkid -p exit $rc on $dev: not formatting\" >&2; exit 1; fi\n"
+                  f"mkdir -p '{mp}'\ngrep -q '^LABEL={label} ' /etc/fstab || "
+                  f"echo 'LABEL={label} {mp} ext4 defaults,nofail 0 2' >> /etc/fstab\nmount -a\n"
+                  # Not mounted: say so, and if the volume's label isn't naming.data_label (changed since it was
+                  # made), what to do, rather than a bare exit 1.
+                  f"if ! mountpoint -q '{mp}'; then have=$(blkid -o value -s LABEL \"$dev\" || true)\n"
+                  f"if [ \"$have\" != '{label}' ]; then echo \"data volume $dev is labelled '$have', not "
+                  f"naming.data_label '{label}': set naming.data_label back, or relabel it (e2label $dev {label}) "
+                  f"and change LABEL=$have to LABEL={label} in the running guest's /etc/fstab at the same "
+                  f"time\" >&2; else echo \"data volume LABEL={label} isn't mounted at {mp}\" >&2; fi\nexit 1\nfi\n"
+                  f"[ -e '{marker}' ] || "
+                  f"date -u +%Y-%m-%dT%H:%M:%SZ > '{marker}'\n"
+                  f"cat '{marker}'\n")
+        code, out, err = self.exec(script, 120, "data volume")
+        if code != 0:
+            raise instance.BuildFailed("refresh", "data volume", common.tail(err or out))
+        self.log.line(f"{self.name}: data volume mounted at {mp} (created {out.strip()})")
+
+    def healthy(self):
+        for _ in range(HEALTH_TRIES):
+            code, _, _ = self.exec(pipeline.health_command(self.lt), 60, "health check")
+            if code == 0:
+                return True
+            time.sleep(HEALTH_WAIT)
+        return False
+
+    def handover(self):
+        """The template's handoverCheck in this (new) slot, every HANDOVER_POLL s until it passes or HANDOVER_WAIT
+        runs out: a check that uses the slot's own read-back key passes only once the service it talks to has taken
+        that key. Returns True if it passed."""
+        end = time.monotonic() + HANDOVER_WAIT
+        while True:
+            code, _, _ = self.exec(self.lt["handoverCheck"]["command"], HANDOVER_EXEC, "handover")
+            if code == 0:
+                return True
+            if time.monotonic() + HANDOVER_POLL > end:
+                return False
+            time.sleep(HANDOVER_POLL)
+
+    def put_keys_back(self):
+        """A handover that failed: each key read_back() replaced goes back to what it was (a file it made is
+        removed), so the service that uses it keeps, or gets again when hooks.after_readback runs, the old slot's
+        key. Returns the names put back."""
+        back = []
+        for to, old in (getattr(self, "replaced", None) or {}).items():
+            dest = os.path.join(SECRETS_DIR, to)
+            if old:
+                with open(dest + ".new", "w", encoding="utf-8") as f:
+                    f.write(old)
+                os.replace(dest + ".new", dest)
+            else:
+                try:
+                    os.remove(dest)
+                except FileNotFoundError:
+                    pass
+            back.append(to)
+            self.log.line(f"{self.name}: {dest} put back to the old slot's key")
+        return back
+
+    def prepare(self):
+        """After a start from a new image: secrets and files in, data volume mounted, the launch command, the GitHub
+        runner registered, health check, and GitHub seeing the runner online."""
+        self.push_secrets()
+        self.push_files()
+        if self.lt.get("dataVolume"):
+            self.mount_data()
+        self.launch_command()
+        if self.lt.get("githubRunner"):
+            self.register_runner()
+        if not self.healthy():
+            raise instance.BuildFailed("refresh", "health check", f"{self.name}: `{pipeline.health_command(self.lt)}` "
+                              f"didn't pass in {HEALTH_TRIES} tries")
+        if self.lt.get("githubRunner"):
+            status = self.wait_online()
+            if not status.startswith("online"):
+                raise instance.BuildFailed("refresh", "runner online", f"{self.name}: GitHub sees the runner as '{status}' "
+                                  f"after {ONLINE_TRIES * ONLINE_WAIT} s")
+
+    def runner_app(self, *args):
+        """The template's GitHub App helper on this node (githubRunner.app), as root; its stdout. Only `status` is
+        ever shown: a token is passed on, never printed or put in an error."""
+        return pve.run(["bash", os.path.join(RUNNER_LIB, self.lt["githubRunner"]["app"], "github-app.sh"), *args],
+                   timeout=120)
+
+    def runner_status(self):
+        """'online busy=false', 'offline busy=false', 'absent' (GitHub's view of the runner), or raises. Asked through
+        the GitHub App helper on the node running the refresh, whichever node the guest is on."""
+        lines = self.runner_app("status").strip().splitlines()
+        return lines[-1] if lines else ""
+
+    def wait_online(self):
+        status = ""
+        for _ in range(ONLINE_TRIES):
+            try:
+                status = self.runner_status()
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                status = f"unknown ({type(e).__name__})"
+            if status.startswith("online"):
+                break
+            time.sleep(ONLINE_WAIT)
+        self.log.line(f"{self.name}: GitHub sees the runner {status}")
+        return status
+
+    def register_runner(self):
+        """A one-hour registration token from the App helper on this node, straight into githubRunner.register (root
+        in the guest) on `qm guest exec --pass-stdin` on the guest's node, as secrets go: never an argument, a log line
+        or an error message. register.sh refuses while a job runs; it registers with --replace."""
+        try:
+            token = self.runner_app("registration-token").strip()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+            raise instance.BuildFailed("refresh", "register", f"{self.name}: no registration token from the GitHub App "
+                              f"({type(e).__name__})") from None
+        if not token or "\n" in token:
+            raise instance.BuildFailed("refresh", "register", f"{self.name}: the GitHub App gave no registration token")
+        local = pve.here()
+        qm = [pve.QM if self.node == local else "qm", "guest", "exec", str(self.vmid), "--pass-stdin", "1", "--timeout",
+              "180", "--", *self.lt["githubRunner"]["register"]]
+        argv = qm if self.node == local else pve.node_ssh(self.node, f"root@{self.node}", shlex.join(qm))
+        try:
+            res = json.loads(self.agent_stdin(argv, token + "\n", 300))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+            raise instance.BuildFailed("refresh", "register", f"{self.name} on {self.node}: registration failed "
+                              f"({type(e).__name__}{instance.refused_why(e)})") from None
+        finally:
+            token = None
+        code = res.get("exitcode") if isinstance(res, dict) else None
+        if code != 0:
+            err = (res.get("err-data") or res.get("out-data") or "") if isinstance(res, dict) else ""
+            raise instance.BuildFailed("refresh", "register", f"{self.name}: registration exit {code}: {common.tail(err, 3)}")
+        self.registered = True
+        self.log.line(f"{self.name}: runner registered with GitHub")
+
+
+# An LXC launch template's guest: made through the cluster API from its image in <STORAGE>:vztmpl, its host key,
+# secrets and files written into the stopped root filesystem before its first start (`pct push` needs a running
+# container), then driven by `pct exec` on its node like the build's containers.
+SSH_KEYGEN = config.env("SSH_KEYGEN", "ssh-keygen")
+OTHER_HOST_KEYS = tuple(f"ssh_host_{t}_key{x}" for t in ("rsa", "ecdsa", "dsa") for x in ("", ".pub"))
+# Our ed25519 key the only one sshd offers: the image's machine-id is empty, so Debian
+# trixie's sshd-keygen.service (ConditionFirstBoot=yes, ssh-keygen -A) makes RSA and ECDSA keys at the first start of
+# every new root filesystem; with a HostKey line sshd loads only the keys named. In BASELINE_SKIP_LXC.
+# A same-identity container's `launchHook`: launch-hooks/<name>.sh in the tree (config.TREE: --root, else the site
+# config's tree), run as root on the container's node.
+
+
+def hooks_dir():
+    return os.path.join(config.TREE, "launch-hooks")
+
+
+
+HOOK_WAIT = 300   # seconds
+HOST_KEY_CONF = ("/etc/ssh/sshd_config.d", config.HOST_KEY_DROPIN, "HostKey /etc/ssh/ssh_host_ed25519_key\n")
+# A same-identity container's rollback: the old root filesystem a refresh parked as unused0, and its node, on a
+# line of its own under the <NOTE_PREFIX>-image one. Host side like the image line; a refresh frees only this volume.
+NOTE_ROLLBACK = re.compile(r"^" + re.escape(NOTE_PREFIX) + r"-rollback: (\S+) on (\S+)$", re.M)
+# Run as root on the guest's node: a refresh's new root filesystem, from the image as `pct create` extracts one
+# (PVE/LXC/Create.pm restore_archive): the empty dataset given to the container's mapped root, then tar run as that
+# root, so owners come out as they do for a created container. Only into a new, empty directory. Exit 3: refused.
+EXTRACT = r"""set -euo pipefail
+archive=$1 dest=$2
+if [ -L "$dest" ] || [ ! -d "$dest" ] || [ -n "$(ls -A "$dest")" ]; then
+  echo "$dest isn't a new, empty dataset; nothing extracted" >&2; exit 3
+fi
+chown 100000:100000 "$dest"
+chmod 755 "$dest"
+cd "$dest"
+zstd -q -dc -- "$archive" | lxc-usernsexec -m u:0:100000:65536 -m g:0:100000:65536 -- tar -xpf - -C "$dest" \
+  --numeric-owner --xattrs --xattrs-include='user.*' --xattrs-include='security.capability' --acls --sparse \
+  --anchored --exclude='./dev/*' --warning=no-file-ignored --warning=no-xattr-write
+"""
+EXTRACT_WAIT = 900
+# Run on the guest's node as the container's mapped root (lxc-usernsexec), so whatever it makes is the container's
+# root's and nothing outside the tree that host root could reach is writable. <dir> is absolute in the container; each
+# of its components must be a real directory (made 0755 if missing), never a symlink, and the result must resolve
+# inside the tree (as the build's export refuses a /var/log out of it). The content comes on
+# stdin, into a new file (noclobber: never through a planted link) renamed over the old one. Exit 3: refused.
+ROOTFS = r"""set -eu
+root=$1 dir=$2 op=$3
+shift 3
+real=$(cd "$root" && pwd -P)
+p=$real
+for c in $(printf '%s' "$dir" | tr / ' '); do
+  if [ -L "$p/$c" ]; then echo "$dir: a symlink in the container's tree; nothing written" >&2; exit 3; fi
+  [ -d "$p/$c" ] || mkdir -m 755 "$p/$c"
+  p=$p/$c
+done
+cd "$p"
+if [ "$(pwd -P)" != "$real$dir" ]; then echo "$dir resolves outside the container's tree; nothing written" >&2; exit 3; fi
+case $op in
+  chmod) chmod "$1" . ;;
+  rm) rm -f -- "$@" ;;
+  write)
+    if [ -L "$1" ] || [ -d "$1" ]; then echo "$dir/$1 is a symlink or a directory; not written" >&2; exit 3; fi
+    rm -f -- "$1@TEMP_SUFFIX@"
+    umask 077
+    set -C
+    cat > "$1@TEMP_SUFFIX@"
+    chmod "$2" "$1@TEMP_SUFFIX@"
+    mv -f -- "$1@TEMP_SUFFIX@" "$1" ;;
+esac
+"""
+
+
+class CtGuest(Guest):
+    """A container made from an LXC launch template, on its own node, through the cluster API and `pct exec` there.
+    Unprivileged with nesting, as the build's containers."""
+    kind, word, sid_prefix = "lxc", "CT", "ct"
+    hooked = False   # launch_hook() ran: a refresh put back must run it again for the old root filesystem
+
+    def on_node(self, argv, input="", timeout=120, capped=False):
+        """<argv> (pct, pvesm or lxc-usernsexec) on this guest's node: here, or over the nodes' pinned root SSH as
+        Guest.write_file does. Returns the CompletedProcess; raises TimeoutExpired. capped: the output is the guest's
+        (pct exec), so at most common.OUTPUT_MAX of it is kept."""
+        local = pve.here()
+        if self.node == local:
+            argv = [{"pct": pve.PCT, "pvesm": pve.PVESM, "lxc-usernsexec": pve.LXC_USERNSEXEC}[argv[0]], *argv[1:]]
+        else:
+            argv = pve.node_ssh(self.node, f"root@{self.node}", shlex.join(argv))
+        if capped:
+            return common.run_capped(argv, input, timeout)
+        return subprocess.run(argv, input=input, capture_output=True, text=True, timeout=timeout)
+
+    def net(self):
+        n = self.lt["network"]
+        mac = n["macs"][self.lt["vmids"].index(self.vmid)] if n.get("macs") else n.get("mac")
+        ip = "dhcp" if n["address"] == "dhcp" else n["address"] + (f",gw={n['gateway']}" if n.get("gateway") else "")
+        return (f"name=eth0,bridge={n['bridge']}" + (f",hwaddr={mac}" if mac else "")
+                + (f",tag={n['vlan']}" if n["vlan"] else "") + f",ip={ip}")
+
+    def create_from(self, image_file, want_gib, onboot=False):
+        """Made stopped and not started at boot; activate() turns that on once it has passed its health check. The
+        data volume (mp1) is a ZFS dataset Proxmox makes with it, owned by the container's root, mounted at its path
+        and left out of vzdump (backup=0): made here once, and nothing in the pipeline touches it again."""
+        dv = self.lt.get("dataVolume")
+        launch.check_image(self.node, image_file)
+        pve.api_task(self.node, "create", f"/nodes/{self.node}/lxc", "--vmid", str(self.vmid),
+                 "--ostemplate", f"{config.STORAGE}:vztmpl/{image_file}", "--hostname", self.lt.get("hostname") or self.name,
+                 "--tags", self.tags(),
+                 "--unprivileged", "1", "--features", "nesting=1", "--memory", str(self.lt["memoryMiB"]),
+                 *(["--swap", str(self.lt["swapMiB"])] if "swapMiB" in self.lt else []),
+                 "--cores", str(self.lt["cores"]), "--rootfs", f"{instance.DISK_STORAGE}:{want_gib}", "--net0", self.net(),
+                 *(["--mp1", f"{instance.DISK_STORAGE}:{dv['sizeGiB']},mp={dv['mountPoint']},backup=0"] if dv else []),
+                 "--onboot", "1" if onboot else "0", "--start", "0", "--description", launch.image_note(image_file),
+                 timeout=900)
+        self.log.line(f"{self.name}: CT {self.vmid} created from {image_file}")
+
+    def restore_cron(self, image_file):
+        """Before the first start of a container create_from made: the image's cron files back over the ones the
+        create randomised, so it matches its baseline (instance.restore_cron). A same-identity refresh extracts the
+        image itself, with no create, so its files are the image's already."""
+        instance.restore_cron(self.node, self.path_of(f"{config.STORAGE}:vztmpl/{image_file}"),
+                              self.path_of(self.disk()), self.name, "refresh", self.log)
+
+    def disk(self):
+        return self.config()["rootfs"].split(",", 1)[0]
+
+    def start(self):
+        pve.api_task(self.node, "create", self.api("/status/start"))
+        # Under HA the call only asks HA to start it and returns: wait until it runs, so pct exec finds it.
+        end = time.monotonic() + instance.SHUTDOWN_TIMEOUT
+        while self.status() != "running":
+            if time.monotonic() > end:
+                raise instance.BuildFailed("refresh", "boot", f"{self.name} still {self.status()} after its start")
+            time.sleep(2)
+        self.wait_agent()
+
+    def wait_agent(self):
+        """Up: booted, with a default route (the build's CT_READY)."""
+        code, out, err = self.exec(instance.CT_READY, instance.READY_WAIT + 120)
+        if code != 0:
+            raise instance.BuildFailed("refresh", "boot", f"{self.name}: not up with a default route: "
+                              + ("timed out" if code is None else common.tail(err or out, 3)))
+
+    def exec(self, script, timeout, step="exec"):
+        try:
+            p = self.on_node(["pct", *instance.ct_exec_args(self.vmid)], input=script, timeout=timeout, capped=True)
+        except subprocess.TimeoutExpired as e:
+            dec = lambda x: x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "")
+            return None, dec(e.stdout), dec(e.stderr)
+        return p.returncode, p.stdout, p.stderr
+
+    def write_file(self, path, content, stage="refresh", public=False):
+        """Into the running container (sync_files), on stdin through pct exec on its node, never an argument. A new
+        container's go into its root filesystem before it starts (push_identity)."""
+        d = os.path.dirname(path)
+        tmp = path + config.TEMP_SUFFIX
+        write = (f"umask 022 && mkdir -p '{d}' && cat > '{tmp}' && chmod 644 '{tmp}' && "
+                 f"mv -f '{tmp}' '{path}'" if public else f"umask 077 && mkdir -p '{d}' && cat > '{path}'")
+        try:
+            p = self.on_node(["pct", "exec", str(self.vmid), "--", "/bin/sh", "-c", write], input=content)
+        except subprocess.TimeoutExpired:
+            p = None
+        if p is None or p.returncode != 0:
+            raise instance.BuildFailed(stage, "secrets", f"{os.path.basename(path)} not written "
+                              f"({'timed out' if p is None else f'exit {p.returncode}'})")
+
+    def write_rootfs(self, root, op, d, *args, content="", what):
+        """ROOTFS on the stopped container's root filesystem <root> (its dataset on the node), as its mapped root.
+        Never the content in an argument or a message: only the script's own refusal (exit 3) is passed on."""
+        try:
+            script = ROOTFS.replace("@TEMP_SUFFIX@", config.TEMP_SUFFIX)
+            p = self.on_node(["lxc-usernsexec", *instance.ID_MAP, "--", "/bin/sh", "-c", script, "sh", root, d, op, *args],
+                             input=content)
+        except subprocess.TimeoutExpired:
+            raise instance.BuildFailed("refresh", "root filesystem", f"{self.name}: {what}: timed out") from None
+        if p.returncode != 0:
+            why = (p.stderr.strip().splitlines() or ["refused"])[-1] if p.returncode == 3 else f"exit {p.returncode}"
+            raise instance.BuildFailed("refresh", "root filesystem", f"{self.name}: {what} not written: {why}")
+
+    def host_key(self):
+        """The template's hostKey in SECRETS_DIR (private key and .pub), made there on the first launch, so it outlives every container made from the template. Checked: the .pub is
+        one ed25519 key, the private key's. Returns (private key text, .pub line)."""
+        name = self.lt["hostKey"]
+        path = os.path.join(SECRETS_DIR, name)
+        if not (os.path.isfile(path) and os.path.getsize(path)):
+            for x in (path, path + ".pub"):
+                if os.path.lexists(x):
+                    os.remove(x)
+            os.makedirs(SECRETS_DIR, exist_ok=True)
+            pve.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", f"root@{self.name}", "-f", path], input="")
+            self.log.line(f"{self.name}: new SSH host key {name} in {SECRETS_DIR}")
+        with open(path + ".pub", encoding="utf-8") as f:
+            pub = launch.public_key(f.read(), name + ".pub")
+        if launch.public_key(pve.run([SSH_KEYGEN, "-y", "-f", path], input=""), name) != pub:
+            raise instance.BuildFailed("refresh", "host key", f"{name}.pub isn't {name}'s public key")
+        with open(path, encoding="utf-8") as f:
+            return f.read(), f"{pub} root@{self.name}\n"
+
+    def path_of(self, vol):
+        """The node's path of volume <vol> (a container's dataset), or BuildFailed."""
+        try:
+            r = self.on_node(["pvesm", "path", vol])
+        except subprocess.TimeoutExpired:
+            r = None
+        root = r.stdout.strip() if r is not None and r.returncode == 0 else ""
+        if not root.startswith("/"):
+            raise instance.BuildFailed("refresh", "root filesystem", f"{self.name}: no path for {vol}")
+        return root
+
+    def push_identity(self, vol=None):
+        """Before the first start of a root filesystem (the container's, or <vol>, a refresh's new one): the host key
+        (and no other: Proxmox's create made rsa and ecdsa ones too) with the sshd drop-in that makes it the only one
+        offered, the secrets (GUEST_SECRETS 0700, each 0600) and the files (0644), as the container's mapped root."""
+        root = self.path_of(vol or self.disk())
+        if self.lt.get("hostKey"):
+            key, pub = self.host_key()
+            self.write_rootfs(root, "rm", "/etc/ssh", *OTHER_HOST_KEYS, what="Proxmox's other host keys")
+            self.write_rootfs(root, "write", "/etc/ssh", "ssh_host_ed25519_key", "600", content=key, what="host key")
+            self.write_rootfs(root, "write", "/etc/ssh", "ssh_host_ed25519_key.pub", "644", content=pub,
+                              what="host key")
+            d, f, conf = HOST_KEY_CONF
+            self.write_rootfs(root, "write", d, f, "644", content=conf, what=f"{d}/{f}")
+            self.log.line(f"{self.name}: host key {self.lt['hostKey']} written, the only one sshd offers")
+        sec = self.lt.get("secrets") or []
+        if sec:
+            self.write_rootfs(root, "chmod", GUEST_SECRETS, "700", what=GUEST_SECRETS)
+        for s in sec:
+            src, name = schema.secret_source(s)
+            with open(os.path.join(SECRETS_DIR, src), encoding="utf-8") as f:
+                self.write_rootfs(root, "write", GUEST_SECRETS, name, "600", content=f.read(), what=f"secret {name}")
+            self.log.line(f"{self.name}: secret {name} written")
+        for f in self.lt.get("files") or []:
+            self.write_rootfs(root, "write", os.path.dirname(f["path"]), os.path.basename(f["path"]), "644",
+                              content=self.file_content(f), what=f["path"])
+            self.log.line(f"{self.name}: {f['path']} written")
+
+    def mount_data(self):
+        """mp1 mounted at its path (Proxmox mounts it), and the created marker written once, so a refresh can
+        show the same volume came along. As the container's root, in a directory its service may own: never through
+        a link that service planted. The write is
+        noclobber (O_EXCL: a dangling link isn't followed) and the read dd's nofollow (a link fails it) and nonblock (a
+        FIFO reads as empty at once), so the worst a planted name does is fail the launch or refresh (put back), never
+        a root write or read elsewhere, nor a hang."""
+        mp = self.lt["dataVolume"]["mountPoint"]
+        f = f"{mp}/{config.CREATED_MARKER}"
+        code, out, err = self.exec(f"set -eu\nmountpoint -q '{mp}'\n[ -e '{f}' ] || [ -L '{f}' ] || "
+                                   f"(set -C; date -u +%Y-%m-%dT%H:%M:%SZ > '{f}')\n"
+                                   f"dd if='{f}' iflag=nofollow,nonblock bs=64 count=1 status=none\n", 120)
+        if code != 0:
+            raise instance.BuildFailed("refresh", "data volume", f"{self.name}: {mp}: "
+                              + ("timed out" if code is None else common.tail(err or out)))
+        self.log.line(f"{self.name}: data volume at {mp} (created {out.strip()})")
+
+    def launch_hook(self):
+        """The template's `launchHook` (launch-hooks/<name>.sh): run as root on the container's node with its VMID,
+        after the start and before the health check, for what only the cluster can give a running container and no
+        image may hold (API tokens or a node key, say, recreated each time). Its output is logged
+        (it prints no secret); a failure fails the launch or refresh."""
+        name = self.lt["launchHook"]
+        with open(os.path.join(hooks_dir(), f"{name}.sh"), encoding="utf-8") as f:
+            script = f.read()
+        self.hooked = True   # from here the old root filesystem's credentials may be gone: a put-back runs it again
+        try:
+            r = launch.node_run(self.node, ["/bin/bash", "-c", script, f"{name}.sh", str(self.vmid)], HOOK_WAIT)
+        except subprocess.TimeoutExpired:
+            raise instance.BuildFailed("refresh", "launch hook", f"{self.name}: {name}: timed out after {HOOK_WAIT} s") from None
+        for line in r.stdout.strip().splitlines():
+            self.log.line(f"{self.name}: {line}")
+        if r.returncode != 0:
+            raise instance.BuildFailed("refresh", "launch hook", f"{self.name}: {name}: exit {r.returncode}: "
+                              + common.tail(r.stderr or r.stdout, 3))
+
+    def prepare(self):
+        """After the first start (its secrets and files went in before it): data volume, launch hook, launch command,
+        health check."""
+        if self.lt.get("dataVolume"):
+            self.mount_data()
+        if self.lt.get("launchHook"):
+            self.launch_hook()
+        self.launch_command()
+        if not self.healthy():
+            raise instance.BuildFailed("refresh", "health check", f"{self.name}: `{pipeline.health_command(self.lt)}` "
+                              f"didn't pass in {HEALTH_TRIES} tries")
+
+    def park(self):
+        """A launch that didn't finish: out of HA, not started at boot, stopped; kept with its data volume for a
+        look. Errors are logged, not raised over the launch's own."""
+        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish even if systemd stops the run now
+        try:
+            for step in (lambda: self.ha(False), lambda: self.onboot(False), self.stop):
+                try:
+                    step()
+                except Exception as e:
+                    self.log.line(f"{self.name}: parking it: {type(e).__name__}: {e}")
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    # ---- the same-identity refresh: a root filesystem swap ------------------------------------------------------
+    def volumes(self, node=None):
+        """This container's volumes on DISK_STORAGE on <node> (default its own), as volids."""
+        return {str(c.get("volid")) for c in pve.pvesh_json("get", f"/nodes/{node or self.node}/storage/{instance.DISK_STORAGE}"
+                                                         "/content", "--vmid", str(self.vmid))}
+
+    def next_rootfs(self):
+        """The volid a new root filesystem dataset gets: subvol-<vmid>-disk-<N>, N past every such volume on any online
+        node and in the config, so its replicas never meet a stale one of the same name. Named before it's made, so
+        the swap's marker can record it first."""
+        names = set(self.volumes())
+        for n in pve.online_nodes()[0]:
+            if n != self.node:
+                names |= self.volumes(n)
+        names |= {str(v).split(",", 1)[0] for v in self.config().values()}
+        pat = re.compile(rf"{instance.DISK_STORAGE}:subvol-{self.vmid}-disk-(\d+)")
+        k = 1 + max([int(m.group(1)) for m in map(pat.fullmatch, names) if m] or [-1])
+        return f"{instance.DISK_STORAGE}:subvol-{self.vmid}-disk-{k}"
+
+    def new_rootfs(self, vol, gib):
+        """<vol> (next_rootfs()) made: a new, empty root filesystem dataset beside the running container's."""
+        pve.pvesh("create", f"/nodes/{self.node}/storage/{instance.DISK_STORAGE}/content", "--vmid", str(self.vmid),
+              "--filename", vol.split(":", 1)[1], "--size", f"{gib}G", "--format", "subvol")
+        self.log.line(f"{self.name}: new root filesystem {vol} ({gib} GiB)")
+
+    def extract(self, image_file, vol):
+        """The image into new root filesystem <vol>, on the node, as pct create does (EXTRACT)."""
+        launch.check_image(self.node, image_file)
+        archive = self.path_of(f"{config.STORAGE}:vztmpl/{image_file}")
+        try:
+            r = launch.node_run(self.node, ["/bin/bash", "-c", EXTRACT, "bash", archive, self.path_of(vol)], EXTRACT_WAIT)
+        except subprocess.TimeoutExpired:
+            raise instance.BuildFailed("refresh", "extract", f"{self.name}: {image_file} into {vol}: timed out") from None
+        if r.returncode != 0:
+            raise instance.BuildFailed("refresh", "extract", f"{self.name}: {image_file} into {vol}: exit {r.returncode}: "
+                              + common.tail(r.stderr or r.stdout, 3))
+        self.log.line(f"{self.name}: {image_file} extracted into {vol}")
+
+    def free(self, vol):
+        """Volume <vol> deleted on the node, if it's there."""
+        if vol not in self.volumes():
+            return
+        r = self.on_node(["pvesm", "free", vol], timeout=300)
+        if r.returncode != 0 or vol in self.volumes():
+            raise instance.BuildFailed("refresh", "free", f"{self.name}: {vol} not deleted: "
+                              + common.tail(r.stderr or r.stdout or f"exit {r.returncode}", 2))
+        self.log.line(f"{self.name}: {vol} deleted")
+
+    def swap(self, rootfs, gib, unused, note, config=None):
+        """Stopped: <rootfs> the root filesystem, the one it replaces as unused0 (setting unused0 replaces whatever
+        that line named), the description <note> (a refresh's carries no rollback line until the check passed), and
+        <config>, the template drift's lines (drift_config; mp1's mount path among them), in the
+        same call. Everything else in the config stays. Unlike qm for a VM's scsi0, pct doesn't add the replaced rootfs as an
+        unusedN by itself (seen on test and live refreshes), so unused0 is the
+        only line naming it; a duplicate would show as an unrecorded unusedN, which stops the next refresh before it
+        changes anything."""
+        pve.api_task(self.node, "set", self.api("/config"), "--rootfs", f"{rootfs},size={gib}G", "--unused0", unused,
+                 "--description", note, *configdrift.config_args(config or {}))
+
+    def swap_back(self, old, new, gib, image, log, config=None):
+        """A refresh that failed after the stop: the old root filesystem back, the new one kept as unused0 (recorded,
+        so the next refresh frees it before its own swap), running again. Errors are logged, not raised over the
+        original failure; the ❌ says what state it's in."""
+        try:
+            self.stop()
+            if self.disk() == new:   # its config (drift_config) went in with it: back as it was
+                self.swap(old, gib, new, launch.image_note(image, (new, self.node)), config)
+            else:   # the swap never happened: the new one is still only a volume
+                self.free(new)
+                # Its config lines put back anyway (they're the values it had, so it's idempotent): a Proxmox that
+                # applied some of the call's lines and not the root filesystem would otherwise start the old root
+                # filesystem with, say, the new mount path. Stopped, so applied at once.
+                # A failed set is logged and the start goes on: the old root filesystem starting matters more, and
+                # a mount path left wrong should fail closed (the guest's own check of its mount path).
+                if config:
+                    try:
+                        pve.api_task(self.node, "set", self.api("/config"), *configdrift.config_args(config))
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                        log.line(f"{self.name}: its config lines not set again ({type(e).__name__}): starting {old} "
+                                 "anyway")
+            self.start()
+        except Exception as e:
+            log.line(f"{self.name}: putting {old} back failed too: {type(e).__name__}: {e}")
+            raise instance.BuildFailed("refresh", "restore", f"{self.name} may be down: the new root filesystem failed and "
+                              f"putting {old} back failed too ({type(e).__name__}); see the journal") from None
+        if self.hooked:   # the new root filesystem's hook replaced the credentials the old one had: new ones for it
+            try:
+                self.launch_hook()
+            except Exception as e:   # logged; the refresh's own failure is what's raised
+                log.line(f"{self.name}: {old} runs again, but its launch hook failed ({type(e).__name__}: "
+                         f"{common.tail(str(getattr(e, 'detail', e)), 1)}); the next refresh runs it again")

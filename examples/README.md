@@ -1,0 +1,24 @@
+# Examples
+
+Small, complete trees to copy from. Each directory is a tree of its own (the layout `pvebakery check` expects), so
+you can point `tree:` at it to try it, or copy its files into your own tree.
+
+| Example | Kind | Refresh strategy | Shows |
+|---|---|---|---|
+| [hello](hello/) | VM | `two-slots`, then `same-identity` | The whole flow: a component, a recipe, a pipeline, a launch template; the same recipe on Ubuntu 24.04 too (its pipeline disabled) |
+| [hello-ct](hello-ct/) | Container | `same-identity` | The same for a container, plus a secret written into the guest; and its recipe on Ubuntu, disabled |
+| [github-actions-runner](github-actions-runner/) | VM | `template` and `same-identity` | A real workload: a resolved dependency, an ephemeral runner, a persistent one |
+
+[pvebakery.yaml](pvebakery.yaml) is a full site config with every default ([docs/config.md](../docs/config.md)), plus
+`runner.node: node1` (the defaults name no runner) and the `sources` the example trees resolve (whose default is none).
+
+`pvebakery --config examples/pvebakery.yaml --root examples/<name> check` validates each, and CI runs it on every
+example; tests/test_examples.py checks the conventions below. The same files, plus the cases the tests need, are the
+test tree in the repository's `tests/fixtures/tree/` (not in the release tarball); a test keeps the two identical.
+
+Conventions in every example: documentation addresses (`192.0.2.0/24`, `2001:db8::/32`), the documentation MAC block
+(`00:00:5E:00:53:XX`, upper case as `check` requires), node names `node1` and `node2`, VMIDs in the 9000s, bridge `vmbr0` with no VLAN, and host
+names under `example.com` and `example.net`.
+
+Each example's README ends with its minimum requirements: instance memory and cores, disks, free space and memory on
+the runner node, measured where it says so.

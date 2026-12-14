@@ -1,0 +1,403 @@
+# Design
+
+pvebakery reproduces EC2 Image Builder's model on a Proxmox VE cluster: a declarative tree of components, recipes and
+pipelines; a builder that makes and tests images; a distributor that puts them on every node; and a refresher that
+replaces running guests with them. This page says how it works and why. What it trusts and defends against is in
+[threat-model.md](threat-model.md); the site config is in [config.md](config.md); every key of the tree is in
+[tree.md](tree.md).
+
+## The parts
+
+```mermaid
+flowchart LR
+  T["tree (git)"] --> C["check"]
+  S["dependency sources"] --> D["daily run<br/>resolve, plan"]
+  C --> D
+  D -->|"due"| B["build<br/>(build instance)"]
+  B --> X["test<br/>(fresh instance from the export)"]
+  X -->|"passed"| P["publish<br/>image + manifest + baseline"]
+  P --> DI["distribute<br/>every node, keep newest N"]
+  DI --> R["refresh guests<br/>(launch templates)"]
+  D -->|"in its window"| R
+  B & X & R -.->|"info / alert"| N["notify"]
+```
+
+Everything runs on the cluster's own nodes, as root, from one Python 3 program (`pvebakery`) with PyYAML as its only
+dependency. There is no controller VM and no database: state lives in the cluster filesystem, so any node can do the
+work, and one at a time does (the **runner**, below). `install.sh` puts the same release on every node and writes
+the systemd units; the daily timer starts everything else.
+
+## The tree
+
+The tree is a directory, normally a git checkout, with one subdirectory per kind of document. Each key of each
+document is in [tree.md](tree.md); the examples in [examples/](../examples/) are complete, checked trees.
+
+```mermaid
+flowchart LR
+  CO["component<br/>name/x.y.z"] -->|"listed, with parameters"| RE["recipe<br/>name/x.y.z"]
+  RE -->|"one pipeline per recipe"| PI["pipeline"]
+  IN["infrastructure"] --> PI
+  DS["distribution"] --> PI
+  RE -->|"its newest image"| LT["launch template<br/>(a guest)"]
+  LH["launch hook"] -.-> LT
+```
+
+| Directory | Document | What it says |
+|---|---|---|
+| `components/<name>/<x.y.z>.yml` | Component | AWSTOE format: phases `build`, `validate` and `test`, `{{ param }}` placeholders, and an optional sibling directory `<x.y.z>/` of files uploaded into the build instance |
+| `recipes/<name>/<x.y.z>.yml` | Recipe | `kind: vm` or `lxc`, the parent, its components in order with their parameters, the root disk size and an optional `baselineSkip`. A parameter may be `{resolve: <source>}`, filled in at build time |
+| `infrastructure/<name>.yml` | Infrastructure | Where and how build and test instances run: the build node rule, cores, memory, the VMID range, the network, `terminateOnFailure` |
+| `distribution/<name>.yml` | Distribution | How many images every node keeps (`lifecycle.keep`) |
+| `pipelines/<name>.yml` | Pipeline | The recipe, infrastructure and distribution, when it's due (`schedule`), `enabled`, and test-only secrets |
+| `launch-templates/<guest>.yml` | Launch template | A guest: VMIDs, node, size, network, secrets and files, health check, HA, replication, refresh strategy and window |
+| `launch-hooks/<name>.sh` | Launch hook | A script run as root on the node for a same-identity container (below) |
+
+**Versions are immutable.** A component or recipe version, once built, is never edited: a change is a new version.
+This keeps every image's manifest true.
+
+**`pvebakery check`** validates the whole tree: every document against its schema (unknown keys are refused, naming
+the file), every cross-reference (a recipe's components and versions exist, a pipeline's recipe and configurations
+exist, each recipe has at most one pipeline, every guest VMID is unique and outside every build range), and the
+component scripts' parameters. Run it in your tree's CI; the commands that build or refresh run it first and stop on
+any error.
+
+## Dependency sources
+
+A source is somewhere a version is resolved from:
+
+- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS, and Ubuntu
+  24.04 LTS's (`ubuntu-24.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over HTTPS, cached as
+  a `.qcow2` named for its build (Ubuntu names the same qcow2 `.img` in every build's folder, and Proxmox's import
+  storage takes its format from the extension); for containers, Proxmox VE's `debian-13-standard` and
+  `ubuntu-24.04-standard` templates, from the node's own template index, which `pveam update` fetches and checks
+  Proxmox's signature on. Each parent is one
+  descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
+  file names and checksum algorithm, its security index, its CVE scanner, whether its images ship snapd). A later
+  parent is added there as a new name for a recipe's `parent`, with no site config to change. Each build's check of
+  the cached parent uses its upstream's algorithm (sha512 or sha256);
+- **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a
+  package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents, Ubuntu's
+  (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents. Each
+  pipeline is matched only against its own parent's index. The daily run reads the indexes its enabled pipelines'
+  parents use, and records and alerts on each under its own name, as it does sources; one no enabled pipeline uses
+  isn't read;
+- **apt index** (`type: apt`): a package's newest version in an apt `Packages` index;
+- **GitHub release** (`type: github-release`): a repository's latest release and an asset's sha256.
+
+The apt and GitHub sources are the site's, declared by name in the site config's `sources`
+([config.md](config.md#sources)), and a recipe names them. The daily run resolves every source; a recipe's
+`{resolve: ...}` parameters are filled from the result, and the image's manifest records each value. A source that
+can't be reached for longer than `warn.source_down_days` is a warning. pvebakery checks what it downloads itself (the
+parents); a component downloads a source's artifact, so checking it is the component's job: a `github-release` asset
+against the `sha256` field (the runner example does; `check` doesn't require it), an `apt` package by apt with the
+repository's key. A recipe can pin a version (`pin`): a newer release then fails the build until the pin is moved.
+
+## Build
+
+A pipeline is due when its recipe or a resolved dependency changed since its last build, when a security fix is out
+for a package in its image (`startCondition: dependency-updates-available`; with `expression-match-only` only the
+recipe counts), or when its newest image is older than `maxAgeDays`. Only enabled pipelines are considered.
+
+```mermaid
+sequenceDiagram
+  participant R as runner
+  participant N as build node
+  participant B as build instance
+  participant T as test instance
+  R->>N: parent cached? hashed against its index
+  R->>N: cloud-init user data (VMs)
+  R->>B: create from the parent (tagged, in the infrastructure's VMID range)
+  R->>B: apt full-upgrade (a container: restarted, ssl-cert purged), then each component's build and validate
+  R->>B: no in-place updates
+  R->>B: a container: its snakeoil pair removed and ssl-cert.service ordered early, where it makes each guest's (below)
+  R->>B: seal (machine ID, host keys, cloud-init state, /tmp)
+  R->>B: integrity baseline of the sealed system
+  R->>N: export (zvol to qcow2, or subvolume to tar.zst)
+  R->>T: create from the export, not the build instance
+  R->>T: test phases, health checks, CVE scan
+  T-->>R: passed
+  R->>R: publish image, manifest and baseline
+```
+
+A build runs on one node, the build node (the infrastructure's `preferredNode` when it's online and has room, else
+the runner), in a VMID range of its own, and every build and test instance carries the build tag. That tag is the
+only thing pvebakery ever destroys without a launch template naming it.
+
+**VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
+agent, and sshd's password login off, which stays in the image). Then `apt full-upgrade`, each component's `build` and
+`validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
+integrity baseline (below), and an export of the zvol to qcow2.
+
+**No in-place updates:** after the build phases and before the seal, nothing that would update the image by itself is
+left (`integrity.no_updates`), unless the recipe sets `keepAutoUpdates: true` ([tree.md](tree.md#recipes)):
+`unattended-upgrades` is purged if installed (Debian's genericcloud and Ubuntu's cloud images ship it, enabled);
+apt's timers (`apt-daily`, `apt-daily-upgrade`, `apt-listchanges`) are
+each disabled and masked on its own, so a unit the parent lacks doesn't keep the others on and a guest's first boot,
+which applies systemd's presets, can't enable them again (Proxmox's Debian 13 and Ubuntu 24.04 container templates both
+did); apt-daily's two services are masked. On an Ubuntu parent, the timers and services that fetch by themselves are
+masked the same way (`motd-news`, `update-notifier`'s download and motd timers, Ubuntu Pro's `ua-timer` and the ESM
+cache and apt news its apt hook starts, fwupd's metadata refresh); the login message's new-release check is off
+(`Prompt=never`), and snapd (in the cloud image; Proxmox's container template has none) is purged unless the recipe sets
+`keepSnapd: true` ([tree.md](tree.md#recipes)): it refreshes its snaps by itself, which no rebuild records. A purge that
+would remove any other package fails the build instead of removing it.
+
+**Container:** `pct create` from the cached template, the same phases through `pct exec`, a seal, the baseline, and an
+export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
+from the container's config at every start, the network file its distribution's (`/etc/network/interfaces` on
+Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu; `integrity.BASELINE_SKIP_LXC_NET`).
+The build container is restarted once after `apt full-upgrade`: Proxmox edits some files at every container start
+(the console tty in `container-getty@.service`), and a package the upgrade installed may have just replaced one, so
+the image would hold the package's copy and every guest Proxmox's. Then, before the components, ssl-cert is purged
+(`integrity.purge_ssl_cert()`), with its snakeoil certificate, key and hash link (and the `ssl-cert.service` drop-in
+below, where the parent image has it): Proxmox's `pct create` deletes that key and installs a unit that makes a new
+pair, named for the guest, at its first boot, so they'd differ in every guest. When the purge would remove another
+package (one that needs ssl-cert: a template's mail server, say), or a component installs it again, it stays, and the
+baseline skips the certificate and key (`integrity.BASELINE_SKIP_SNAKEOIL`, in the manifest's `baseline.skip`) and their
+hash link in `/etc/ssl/certs`. Where the kept ssl-cert has its own `ssl-cert.service`, enabled (Ubuntu's, which runs
+when the key is missing), the image loses the pair, its hash links and Proxmox's unit right before the seal
+(`integrity.STRIP_SNAKEOIL`): otherwise a guest's first boot ran both units, both took debconf's lock in
+`make-ssl-cert`, and Proxmox's failed, with the image's hash link left beside the guest's new one. With no key in the
+image, a guest's create installs no unit, `ssl-cert.service` makes the guest's pair alone, and such an image holds no
+private key. The image also gets a drop-in for that unit,
+`/etc/systemd/system/ssl-cert.service.d/<unit_prefix>-early.conf` (`integrity.SSL_CERT_EARLY`; `DefaultDependencies=no`,
+`After=sysinit.target`, `Before=basic.target shutdown.target`, `Conflicts=shutdown.target`; under `[Service]`,
+`TimeoutStartSec=2min`, as a hung `make-ssl-cert` would now hold up every service), so the guest's pair is made before
+any service with default dependencies starts: the package's unit is ordered only before `multi-user.target`, and a
+service that reads the pair without waiting for the network could start first and fail where it used to find the
+image's. After `sysinit.target`, not before it: `make-ssl-cert` writes its temporary files in `/tmp`, which
+`systemd-tmpfiles-setup` empties during `sysinit.target`. Another limit: ordered before `basic.target`, the drop-in
+covers every unit with default dependencies; a unit that sets `DefaultDependencies=no` itself and isn't ordered after
+`basic.target` isn't ordered after `ssl-cert.service` either, and if it reads the pair it must add
+`After=ssl-cert.service`. The baseline records the drop-in like any image file. Checked on a real Proxmox VE 9 node
+(2026-12-14), in an Ubuntu 24.04 container with nginx and postfix both serving the pair, at its first boot and again
+after a same-identity refresh: `ssl-cert.service` finished before `basic.target`, which waited for it, and nginx,
+postfix and sshd all started after it, with no failed unit. Without such a unit the pair stays and Proxmox's unit makes
+each guest's. Either way a created guest's pair and link differ from any image's. A same-identity refresh doesn't use
+`pct create` (it extracts the image into a new root filesystem), so Proxmox's unit never comes into it: with the pair
+removed, `ssl-cert.service` makes the refreshed guest's own at its boot, where before every refreshed guest booted with
+the image's pair. Known limit: an image that keeps the pair (no enabled `ssl-cert.service`) still gives a refreshed
+container the image's own pair, shared with every other guest refreshed from it, until something makes a new one. The
+snakeoil hash link's name is the certificate's subject hash, new in every guest, and a path pattern that matched it
+would hide every CA's hash link there too, so it's skipped by its target instead: a symlink directly in
+`/etc/ssl/certs`, named like a hash link (`????????.*`), whose target is exactly `ssl-cert-snakeoil.pem` or
+`/etc/ssl/certs/ssl-cert-snakeoil.pem` (`integrity.BASELINE_SKIP_LINKS_SNAKEOIL`). OpenSSL trusts a certificate there
+only through its hash link, so this is what lets root in a guest swap a CA of its own in for the snakeoil certificate
+unseen ([threat model](threat-model.md)); an image whose ssl-cert is purged skips none of it. The rules are in the
+manifest's `baseline.skipLinks` and in the baseline's `# skip-link:` header line, space-separated like `# skip:`, each
+`<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`) and
+whose target, the link's text as `find -printf %l` prints it, unresolved, is exactly `<target>`, and nothing that isn't
+a symlink. A baseline without the line (one recorded before it existed) has no link skips. Every other link, file and
+directory there stays audited.
+
+**The parent is hashed at every build** against its index's checksum (the algorithm the parent's descriptor names),
+whoever put the file in the storage. A mismatch
+is deleted and the build backs off, so the next run downloads it again.
+
+**Test instance:** a fresh instance from the *exported* artefact, not the build instance, runs each component's `test`
+phase (with `keepAutoUpdates: true`, after stopping and masking apt's timers in it and waiting for a run already
+started, so nothing installs updates under the tests; `integrity.TEST_HOLD_APT`), the health checks of the launch
+templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent's
+own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both Ubuntu parents,
+OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
+that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
+`security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
+with any notice evaluated as error or unknown, or missing from oscap's results, is recorded as unknown. `oscap` needs
+memory: it peaked at 980 MiB on the 55 MB OVAL file (measured 2026-12-11), so `check` refuses a VM pipeline on an Ubuntu
+parent whose infrastructure has `memoryMiB` under 2048, and warns (passing) for a container one, whose scan passed in a
+1024 MiB container (`schema.memory_short`). A refusal stops every command for the tree until the infrastructure is
+changed, not only that pipeline's builds. In a 1024 MiB VM the kernel killed it inside the guest agent's cgroup and
+systemd restarted the agent, which then answered "PID … does not exist": a scan killed like that, or exiting 137
+(SIGKILL), is recorded as failed, its error naming memory, and the agent is waited for again before the reset
+measurement. Any other agent error still fails the build. A parent with no scanner, a scan that can't run, or output the
+scanner's parser doesn't understand is recorded as unknown, never as zero vulnerabilities, and the build notification
+and the weekly summary say "CVEs unknown". Only an image whose tests and health checks pass is published.
+
+**Integrity baseline:** recorded on the build instance after the seal, before the export, so it describes exactly the
+system the image holds: sha256 and metadata of every file under `/usr`, `/etc`, `/boot` and `/opt`, minus a fixed
+skip list of what a first boot or a launch rewrites, and the recipe's own `baselineSkip` patterns. pvebakery records
+the baseline; comparing a running guest with it is an audit you run yourself. The lists come back through a file in
+the instance's `/run` (0600, removed afterwards), read in chunks of `AGENT_OUTPUT_CHUNK` (384 KiB, 512 KiB as base64)
+and checked against the file's size and sha256 (`instance.Instance.exec_large`): Proxmox VE 9 times out a single
+`exec-status` answer of a few MB (measured 2026-12-11, Proxmox VE 9), and an Ubuntu 24.04 image's baseline is about
+5.7 MB, about 15 reads. A read whose agent call fails is tried twice more (the reads are idempotent), and all the reads
+together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. A
+container's comes back the same way, through `pct exec`'s pipe, in one read.
+
+**`baselineSkip`** lists the files a recipe's guests write after the build, from its launch or its own services,
+so an audit doesn't report them as drift: `baselineSkip: [/etc/pvebakery/app/state/*]`. A pattern must be under
+`guest.config_dir` (`/etc/pvebakery` by default), the site's own directory. That's an allow-list: no list of the
+system's directories could name every one whose files root runs or loads. `config_dir` itself is already kept off
+those (`config.NEVER_SKIP`), and every build fails if a package in the image owns it or anything under it. The
+baseline already skips `<config_dir>` itself, `<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below. Only its
+file name may hold the wildcards `*` and `?`, which never match `/`, so a pattern names files in one directory,
+never a tree, and no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
+`lib64`, `libexec` and the like). `pvebakery check` refuses anything else. The baseline and the image's manifest
+record the skips it was taken with, so an audit skips exactly those, and a changed list takes effect from the next
+build.
+
+**Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips)
+go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's
+own sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
+it was checked against, and for a parent whose upstream publishes another algorithm the file is hashed once more, so
+the field keeps its name and meaning. Its `cves` is either the counts, `{fixable, high, remote, scanner}`
+(`scanner` a free string naming the scanner as run; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
+whose fixes are all in Ubuntu Pro, which `fixable` leaves out: an image without a Pro subscription can't take them;
+the split is per notice, so a notice with any free fix counts all its CVEs as fixable), or, when the scan couldn't
+tell, `{error, unknown, scanner}`:
+`unknown` says why (`no-scanner`, with no `scanner`; `failed`; `unparsed`) and `error` gives the detail. A manifest
+written before `unknown` existed has only `error`, read as `failed`.
+
+**A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances
+are destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is
+always destroyed. A failure that fixes itself (no free space, a parent download, an unreachable build node) isn't
+recorded but backed off for 6 hours.
+
+## Distribution and lifecycle
+
+Every published image, its manifest and its baseline are copied to every online node's storage (`storage.pve_id`)
+over the cluster's root SSH, with host keys pinned by the cluster's `ssh_known_hosts`, and the checksum is checked
+again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent; an image a guest
+is pinned to is never pruned. N is the smallest `lifecycle.keep` of all the distribution files, applied to every
+recipe and parent alike. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2.
+
+## Launch templates and guests
+
+A launch template describes a guest. The image says *what* runs; the template says *where and as whom*: VMIDs, node,
+cores, memory, disk, network (bridge, VLAN, MAC, address), secrets and files to write into it, a health check
+(`baked`, the image's own command, and/or `command`, run in the guest), HA, replication, a data volume that outlives
+the root disk, and when refreshes may happen (`refreshWindow`, in the site's `timezone`).
+
+**Secrets** are named, not stored in the tree: a launch template lists names, and pvebakery reads each value from the
+site's secrets directory (`secrets.dir`: root-only, in the cluster filesystem) and writes it into the guest under
+`<guest.config_dir>/secrets`, mode 0600. Images carry no secrets.
+
+**Before a guest is made or refreshed from an image,** pvebakery checks that the file on that node is the published
+one: its sha512 must be what the image's manifest records. A file it didn't publish (planted in the storage, a pin
+with no manifest, a damaged copy) is refused, and the guest keeps running what it runs.
+
+**A VM** can run a `launchCommand` after each start and read a key back from the guest (`readBack`, for a key a
+service generates on first boot); `hooks.after_readback` then hands it to whatever consumes it. **A same-identity
+container** can have a **launch hook**: a script from `launch-hooks/` run as root on its node, with its VMID, after
+every launch or refresh starts it and before its health check, for credentials only the cluster may hold.
+
+**A container made with `pct create`** (a launch, and the build's test container) gets the image's own `/etc/crontab`
+and `/etc/cron.d` files back before its first start: Proxmox's create randomises the minutes of root's entries in
+them, which would show as drift from the image's baseline. Only the files the image has, at those paths (not in
+`/etc/cron.d`'s subdirectories), extracted from the image file on the node as the container's mapped root, so they're
+root's with the image's modes (`instance.restore_cron`), and only into real directories (a symlink there is refused); a
+launch whose write-back fails is parked like any failed launch. A same-identity refresh extracts the image itself, with
+no create, so its files are already the image's. The trade-off: every guest from one image runs root's cron entries
+(`cron.hourly`, `cron.daily` and the rest) at the same minutes, the ones Proxmox picked for the build container, so the
+spread Proxmox gives the containers on one node is lost; an image is rebuilt often enough that they move with it.
+
+## Instance refresh
+
+When a newer image of a guest's recipe (or its `pin`) is on its node, the guest is due for refresh in its window.
+Four strategies:
+
+| Strategy | Kinds | How | Use for |
+|---|---|---|---|
+| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`) | Guests whose clients follow a name, not a MAC |
+| `same-identity` | VM, container | Swap the root disk (VM) or root filesystem (container) in place, keeping VMID, MAC, HA, replication and data volume. If the new root fails its health check, the old one is put back | Gateways and anything addressed by its identity |
+| `warm-pool` | VM | N disposable workers, each snapshotted `clean` after launch, handed out and rolled back by a dispatcher you run; refreshed one at a time so the pool never empties | Short-lived, untrusted jobs |
+| `template` | VM | A template VM on each node the launch template lists in `templates` (two VMIDs used in turn), for linked clones made by something else (a CI runner manager, say) | Ephemeral runners |
+
+```mermaid
+flowchart TD
+  A["due: a newer image in the window"] --> V{"image file is<br/>the published one?"}
+  V -->|no| H["refused, held<br/>guest keeps running"]
+  V -->|yes| M["marker written (same-identity)"]
+  M --> S["stop, new root disk or filesystem,<br/>start, launch steps"]
+  S --> HC{"health check"}
+  HC -->|pass| OK["new root kept;<br/>old one kept for rollback"]
+  HC -->|fail| PB["old root put back, started;<br/>held"]
+  S -->|"killed mid-swap"| RS["next run: put back<br/>from the marker first"]
+```
+
+How a refresh fails:
+
+- **Held.** A two-slots or same-identity refresh that fails its health check, data volume, launch command, launch
+  hook, handover or image check is held: not retried until a newer target image arrives, the launch template or its
+  hook script changes, or you run `pvebakery refresh <name>`.
+- **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
+  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running.
+- **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
+  at the next refresh, or now with `pvebakery refresh <name>`.
+
+## State and coordination
+
+```mermaid
+flowchart LR
+  subgraph cluster["cluster filesystem (/etc/pve/priv, root-only, needs quorum)"]
+    ST["state.dir: last build per pipeline,<br/>guests, holds, back-offs, run.json"]
+    RC["state.records: per-recipe records"]
+    SE["secrets.dir"]
+  end
+  subgraph node["each node: storage.dataset"]
+    STO["store: images, parents,<br/>cloud-init user data"]
+    LIB["lib: manifests, baselines,<br/>run.lock"]
+    LOG["log: build logs (the build node's)"]
+  end
+```
+
+State is JSON in the cluster filesystem: the same on every node, root-only, and written only with quorum, so a node
+cut off from the cluster changes nothing. Images, manifests and baselines are copied to every node's dataset, so any
+node can become the runner and know every published image. Build logs stay on the node that built.
+
+**Only one node runs at a time.** The runner is chosen by a rule in the site config: a fixed node (`runner.node`),
+or a command (`runner.check`) that answers "this node", "not this node" or "can't tell" (which counts as no, and
+alerts: so does a check program missing from the node). With neither, no node runs builds, distribution or
+refreshes. Each job also takes a lock on its node and writes a cluster-wide run record (`run.json`, ignored after 4
+hours), so a node that became the runner while the old one was still busy waits for it.
+
+## Schedules and notifications
+
+`install.sh` writes the units (`pvebakery units`): the daily timer at 02:15 and 03:00 (resolve sources, start due
+builds, warn on stale images and unreachable sources, refresh due guests), the weekly summary on Mondays at 09:00
+(each pipeline's image, its age and resolved versions), and a template unit per pipeline build plus one for the
+refresh run, which the daily run starts. Every node runs the timers; each node that isn't the runner exits quietly.
+
+Notifications go through one interface with two levels (`info` and `alert`) and a backend: `none` (the default: the
+journal only), `slack` (webhooks), or `command` (JSON on stdin, for anything else). The journal always has every
+event: errors, warnings and the summary lines a caller can grep start with `naming.log_prefix`.
+
+## Why not ...
+
+- **Packer.** Packer builds an image; pvebakery also tests it, distributes it, keeps a lifecycle and refreshes the
+  guests that run it. The comparison below, then where Packer is the better choice.
+- **Ansible against running guests.** That is patching in place, which is what drifts.
+- **A controller VM or a database.** One more thing to back up, secure and keep up. The cluster filesystem is
+  already replicated, quorate and root-only.
+
+### Packer and pvebakery
+
+Packer's Proxmox plugin has two builders: `proxmox-iso` installs a VM from an ISO, and `proxmox-clone` starts from
+an existing VM template. Either runs its provisioners in the VM and then converts it to a template (or not, with
+`skip_convert_to_template`); in the plugin's words, "it is up to you to use it or delete it". What each does,
+from the plugin's documentation and pvebakery's code:
+
+| | Packer (`proxmox-iso`, `proxmox-clone`) | pvebakery |
+|---|---|---|
+| Build | A VM from an ISO or a template, provisioners (shell, file, or a configuration-management tool), then a template | A VM or container from a Debian 13 or Ubuntu 24.04 parent, hashed against its index at every build; `apt full-upgrade`, each component's `build` and `validate` phases, a seal, an integrity baseline of the sealed system, then an export to a file |
+| Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
+| Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
+| Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
+| Lifecycle | Yours | Each node keeps the newest N images per recipe and of each parent; an image a guest is pinned to is never pruned |
+| Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
+| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
+| When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |
+| Provenance | The `manifest` post-processor lists the artifacts built | Each image's manifest: parent version and checksum, resolved source versions, components with their parameters and file checksums, package list, pvebakery's release (its `VERSION`) and the tree's git commit (from a `COMMIT` file at the tree's root, when there is one), CVE counts or unknown, baseline. A published image is never replaced |
+| Runs on | Any machine that reaches the Proxmox API, with a user's password or an API token | The nodes themselves, as root: Python 3 and PyYAML, systemd timers, state in the cluster filesystem. No controller, database or API token |
+| Build steps | HCL or JSON templates, with Packer's provisioners | Components in a subset of AWSTOE's format, as EC2 Image Builder uses |
+
+**Where Packer is the better choice:**
+
+- **More than Proxmox VE.** Packer builds "identical machine images for multiple platforms from a single source
+  configuration", through a plugin per platform. pvebakery builds for one Proxmox VE cluster, from Debian 13 or Ubuntu
+  24.04 LTS, amd64 only.
+- **Maturity and ecosystem.** Packer is long established and widely used, with many plugins and provisioners and
+  a large community. pvebakery is new and early.
+- **Where it runs.** Packer runs from any machine that reaches the Proxmox API, as a Proxmox user or API token
+  with the permissions you give it. pvebakery is installed on every node and runs there as root.
+
+If you only want a golden template to clone by hand or from Terraform, Packer is simpler.

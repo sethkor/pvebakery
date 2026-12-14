@@ -1,0 +1,875 @@
+"""pvebakery.pipeline: one pipeline's build: its phases run in a build instance, the
+image sealed, exported, tested and published; the state, back-offs and build logs
+(run_pipeline(), build()).
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import base64
+import datetime
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+
+from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
+                       parents, pve, schema, times, upstream)
+
+
+def component_entry(tree, c, resolved):
+    """A recipe's component in the manifest: name, version, parameters and, if it has files, each one's sha256 as
+    packed for the instance (so the manifest says exactly which bytes went in)."""
+    entry = {"name": c["name"], "version": str(c["version"]),
+             "parameters": instance.component_params(tree, c, resolved)}
+    b64 = tree.get("component_files", {}).get((c["name"], str(c["version"])))
+    if b64:
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as tar:
+            entry["files"] = {m.name: hashlib.sha256(tar.extractfile(m).read()).hexdigest()
+                              for m in tar.getmembers() if m.isfile()}
+    return entry
+
+
+def upload_files(inst, name, b64, log, step):
+    """A component's files into the instance at COMPONENT_DIR/<name>/, replacing what an earlier phase left there.
+
+    The base64 goes in COMPONENT_CHUNK pieces, each appended to a staging file beside the directory by its own call;
+    the last call decodes it, checks the archive's sha256, unpacks it into a new directory and
+    only then swaps that in. A mismatch, a failed unpack or an interrupted upload leaves COMPONENT_DIR/<name>/ as it
+    was (or absent) and the staging removed: never part of an archive."""
+    archive = base64.b64decode(b64)
+    sha = hashlib.sha256(archive).hexdigest()
+    end = "BAKE_FILES_" + sha[:16]   # base64 has no "_": a chunk can't hold it
+    d, stage = f"{config.COMPONENT_DIR}/{name}", f"{config.COMPONENT_DIR}/.{name}.upload"
+    chunks = [b64[i:i + config.COMPONENT_CHUNK] for i in range(0, len(b64), config.COMPONENT_CHUNK)]
+    for i, chunk in enumerate(chunks):
+        script = "set -euo pipefail\n"
+        if i == 0:
+            script += f"rm -rf '{stage}'\nmkdir -p '{stage}'\n"
+        script += f"cat >> '{stage}/b64' <<'{end}'\n{chunk}\n{end}\n"
+        if i == len(chunks) - 1:
+            script += (f"trap \"rm -rf '{stage}'\" EXIT\n"
+                       f"base64 -d '{stage}/b64' > '{stage}/files.tar.gz'\n"
+                       f"if ! echo '{sha}  {stage}/files.tar.gz' | sha256sum -c --status; then\n"
+                       f"  echo '{name} files: sha256 mismatch after {len(chunks)} chunk(s); nothing unpacked' >&2\n"
+                       "  exit 3\nfi\n"
+                       f"mkdir '{stage}/new'\ntar -xzf '{stage}/files.tar.gz' --no-same-owner -C '{stage}/new'\n"
+                       f"rm -rf '{d}'\nmv '{stage}/new' '{d}'\n")
+        code, out, err = inst.exec(script, 300 if i == len(chunks) - 1 else 60, step)
+        log.step(step, out, err)
+        if code != 0:
+            try:   # best effort: the next upload starts by removing it anyway, and the seal empties /tmp
+                inst.exec(f"rm -rf '{stage}'\n", 60, step)
+            except Exception as e:
+                log.line(f"{step}: staging not removed ({type(e).__name__})")
+            raise instance.BuildFailed(step.split("-", 1)[0], f"{name} files",
+                              ("timed out" if code is None else f"exit {code}")
+                              + f" at chunk {i + 1} of {len(chunks)}\n" + common.tail(err or out))
+    log.line(f"{step}: unpacked in {d} ({len(chunks)} chunk(s), sha256 {sha[:12]})")
+
+
+class Log:
+    """One directory per run (like AWSTOE's TOE_<date>_<id>): a file per step, and run.log for the summary."""
+
+    def __init__(self, path):
+        self.dir = path
+        os.makedirs(path, exist_ok=True)
+
+    def line(self, text):
+        at = times.stamp(times.utc_now(), "%H:%M:%S")
+        with open(os.path.join(self.dir, "run.log"), "a", encoding="utf-8") as f:
+            f.write(f"{at} {text}\n")
+        print(text, flush=True)
+
+    def step(self, name, out, err):
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        with open(os.path.join(self.dir, f"{safe}.log"), "a", encoding="utf-8") as f:
+            f.write(out or "")
+            if err:
+                f.write("\n--- stderr ---\n" + err)
+
+
+def run_phase(inst, tree, recipe, phase, resolved, log):
+    """One phase of every component, in recipe order. A step that fails (after maxAttempts) stops the build
+    unless its onFailure is Continue or Ignore. Raises BuildFailed."""
+    for c in recipe["components"]:
+        doc = tree["components"][c["name"]][str(c["version"])]
+        params = instance.component_params(tree, c, resolved)
+        for ph in doc["phases"]:
+            if ph["name"] != phase:
+                continue
+            files = tree.get("component_files", {}).get((c["name"], str(c["version"])))
+            if files and ph["steps"]:
+                upload_files(inst, c["name"], files, log, f"{phase}-{c['name']}-files")
+            for st in ph["steps"]:
+                name = f"{phase}-{c['name']}-{st['name']}"
+                if st["action"] == "Reboot":
+                    time.sleep(int((st.get("inputs") or {}).get("delaySeconds", 0)))
+                    inst.reboot()
+                    inst.log.line(f"{name}: rebooted")
+                    if files:   # /tmp may be a tmpfs: the later steps of this phase still find the files
+                        upload_files(inst, c["name"], files, log, f"{phase}-{c['name']}-files")
+                    continue
+                script = instance.step_script(st["action"], instance.substitute(st["inputs"], params))
+                timeout = st.get("timeoutSeconds", 7200)
+                timeout = 86400 if timeout == -1 else timeout
+                for attempt in range(1, st.get("maxAttempts", 1) + 1):
+                    code, out, err = inst.exec(script, timeout, name)
+                    log.step(name, out, err)
+                    if code == 0 or code is None:
+                        break
+                    log.line(f"{name}: attempt {attempt} exited {code}")
+                if code == 0:
+                    log.line(f"{name}: ok")
+                    continue
+                # A step that ran out of time may still be running inside: retrying or carrying on beside it could
+                # bake its later writes into the image, so a timeout always aborts, whatever onFailure says.
+                if code is None or st.get("onFailure", "Abort") == "Abort":
+                    raise instance.BuildFailed(phase, f"{c['name']} {st['name']}",
+                                               ("timed out" if code is None else f"exit {code}") + "\n"
+                                               + common.tail(err or out))
+                log.line(f"{name}: failed, {st['onFailure']}")
+
+
+SEAL = """set -eu
+apt-get clean
+rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+cloud-init clean --logs --machine-id
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+fstrim -a || true
+sync
+"""
+# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock;
+# wait for both rather than fail on a lock, since a failed build isn't retried with the same inputs.
+UPGRADE = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+cloud-init status --wait >/dev/null || true
+apt-get -o DPkg::Lock::Timeout=600 update
+apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
+"""
+
+
+def health_command(lt):
+    """A launch template's whole health check, as a launch or refresh runs it: its `baked` part
+    (what the image alone makes true, which the build's test stage runs too, baked_checks) and then its `command`
+    (what the launch adds: host key, secrets, files, data volume, launch hook, runner); both must pass."""
+    hc = lt["healthCheck"]
+    parts = [hc[k] for k in ("baked", "command") if hc.get(k)]
+    return parts[0] if len(parts) == 1 else " && ".join(f"{{ {p}\n}}" for p in parts)
+
+
+def baked_templates(tree, rn):
+    """The launch templates of recipe <rn> with a `baked` check, in the order baked_checks runs them: those without a
+    hostKey first (nothing of a launch's host-key layout written yet), then by name."""
+    return sorted((lt for lt in tree["launch-templates"].values()
+                   if lt.get("recipe") == rn and (lt.get("healthCheck") or {}).get("baked")),
+                  key=lambda lt: (bool(lt.get("hostKey")), lt["name"]))
+
+
+def baked_inputs(tree, rn):
+    """What the test stage's baked checks of recipe <rn> are, as one short hash: an input of a recorded failure
+    (record_failure, plan()), so a fixed `baked` check retries a build that failed on it."""
+    rows = [[lt["name"], lt["healthCheck"]["baked"], bool(lt.get("hostKey"))] for lt in baked_templates(tree, rn)]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]
+
+
+def baked_checks(tree, rn, inst, log):
+    """The test stage's part of the launch templates' health checks: the `baked` check of every launch template of
+    recipe <rn>, enabled or not, in the test instance, so a wrong assumption about a baked file (a second HostKey
+    line, say) fails the build rather than the swap in the refresh window. A template with a
+    hostKey first gets what its launch writes besides the key (push_identity: HOST_KEY_CONF, Proxmox's other host
+    keys gone); the ones without run before any of that."""
+    for lt in baked_templates(tree, rn):
+        n = lt["name"]
+        if lt.get("hostKey"):
+            d, f, conf = guest.HOST_KEY_CONF
+            code, out, err = inst.exec(f"set -eu\ncd /etc/ssh\nrm -f {' '.join(guest.OTHER_HOST_KEYS)}\n"
+                                       f"install -d -m 755 {d}\nprintf %s {shlex.quote(conf)} > {d}/{f}\n"
+                                       f"chmod 644 {d}/{f}\n", 60, f"test-{n}-host-key")
+            log.step(f"test-{n}-host-key", out, err)
+            if code != 0:
+                raise instance.BuildFailed("test", f"{n} host key layout",
+                                           ("timed out" if code is None else f"exit {code}")
+                                           + "\n" + common.tail(err or out))
+        code, out, err = inst.exec(lt["healthCheck"]["baked"], 60, f"test-{n}-baked")
+        log.step(f"test-{n}-baked", out, err)
+        if code != 0:
+            raise instance.BuildFailed("test", f"{n} baked health check", f"`{lt['healthCheck']['baked']}`: "
+                              + ("timed out" if code is None else f"exit {code}") + "\n" + common.tail(err or out))
+        log.line(f"test: launch template {n}'s baked health check passed")
+
+
+def next_build(rn, prev):
+    """The recipe's next build number: one counter per recipe across its versions, never reset and never one already
+    used by a manifest or a file in STORAGE's import or vztmpl, so an image name always means one set of bytes
+    (reverting a version bump makes a new number, not a second 1.0.0-1)."""
+    used = [prev.get("build", 0)]
+    mdir = os.path.join(config.LIB, "images", rn)
+    for f in os.listdir(mdir) if os.path.isdir(mdir) else []:
+        m = re.fullmatch(r"\d+\.\d+\.\d+-([1-9][0-9]*)\.json", f)
+        if m:
+            used.append(int(m.group(1)))
+    for d in (config.IMPORT_DIR, config.VZTMPL_DIR):
+        for f in os.listdir(d) if os.path.isdir(d) else []:
+            k = distribution.image_key(f)
+            if k and k[0] == rn:
+                used.append(k[2])
+    return max(used) + 1
+
+
+def build(tree, name, state, now, commit=""):
+    """Build, test and publish one image of pipeline <name>; updates <state> in place. Returns the manifest.
+    Raises BuildFailed (the instances are gone and nothing is published) or another error."""
+    p = tree["pipelines"][name]
+    rn, _, rv = p["recipe"].partition("/")
+    recipe = tree["recipes"][rn][rv]
+    infra = tree["infrastructure"][p["infrastructure"]]
+    node = runner = pve.here()
+    prev = state.get(name) or {}
+    n = next_build(rn, prev)
+    image = f"{config.IMAGE_PREFIX}-{rn}-{rv}-{n}"
+    # A failed attempt and the next one share a build number until one succeeds; the time (UTC; prune_logs goes by
+    # mtime, never by the name) keeps their logs apart.
+    log = Log(os.path.join(config.LOGS, name, f"{rv}-{n}-{times.stamp(now, '%Y%m%dT%H%M%S')}"))
+    # The tree's commit only when its COMMIT file names one (a tree that isn't a git checkout has none); pvebakery's
+    # own release always, so a run from an unpacked release says which it is
+    release = common.release()   # read once: the log and the manifest say the same
+    log.line(f"pipeline {name}: building {image} (recipe {p['recipe']}, pvebakery {release}"
+             + (f", commit {commit})" if commit else ")"))
+    started, durations = time.monotonic(), {}
+
+    # Sources, resolved now. Unreachable is transient: not recorded, so the next run tries again.
+    resolved = {}
+    for s in dryrun.recipe_sources(recipe):
+        try:
+            resolved[s] = upstream.resolve(s)
+        except Exception as e:
+            raise instance.BuildFailed("setup", s, f"source unreachable: {type(e).__name__}: {e}") from None
+    parent = resolved[recipe["parent"]]
+    versions = {s: v["version"] for s, v in resolved.items()}
+    # The security fixes waiting now are an input too: a failure records them, so a newer fix retries (plan()); a
+    # good build records those its image still lacks (securityTried). Unreadable: daily() alerts (when an enabled
+    # pipeline uses that index; a disabled one run by hand only logs it); build anyway.
+    feed = integrity.security_name(tree, name)   # its parent's security index: the only one its image is matched to
+    index, _ = integrity.try_security_index(feed)
+    fixes = integrity.fix_set(integrity.pending_security(tree, {feed: index}, state).get(name))
+    baked = baked_inputs(tree, rn)   # the launch templates' baked checks: an input too
+    # A pipeline this runner can't build fails once, recorded, before it downloads or checks anything here.
+    fit = None
+    if infra["node"] not in ("runner", node):
+        fit = instance.BuildFailed("setup", "node",
+                          f"infrastructure {p['infrastructure']} builds on {infra['node']}, not {node}")
+    elif stale := instance.stale_pins(recipe, resolved):
+        # A pinned source has a newer release: recorded, so it fails once per release, until the pin and its hash
+        # are bumped in a new recipe version.
+        s, pin, cur = stale[0]
+        fit = instance.BuildFailed("setup", s, f"{s} {cur} is out, recipe {p['recipe']} pins {pin}: bump the pin "
+                                   f"and its hash in a new recipe version")
+    if fit:
+        record_failure(state, name, p, versions, fixes, now, fit, log, baked=baked)
+        raise fit
+    need = config.MIN_FREE_GIB + 2 * recipe["rootDiskGiB"]
+    node = build_node(infra, runner, need, log)
+    # The export before it's published: beside IMPORT_DIR on the same dataset (…/store), so publishing is a rename,
+    # not a copy. On another build node its staging is the same path there, and the tested image comes back into
+    # this one's before it's published.
+    staging = os.path.join(os.path.dirname(config.IMPORT_DIR), "staging")
+    os.makedirs(staging, exist_ok=True)
+    # Staging leftovers of a run killed outright first (only one runs at a time: the lock), so the space they hold
+    # counts as free below.
+    for f in os.listdir(staging):
+        path = os.path.join(staging, f)
+        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
+        log.line(f"leftover staging file {f}: removed")
+    if node != runner:
+        try:
+            pve.run_on(node, ["bash", "-c", f"mkdir -p {shlex.quote(staging)} && "
+                          f"find {shlex.quote(staging)} -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +"], timeout=120)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:   # transient, like free space
+            raise instance.BuildFailed("setup", "staging",
+                                       f"{node}'s staging not emptied: {type(e).__name__}") from None
+    # The VM instances' cloud-init user data (instance.USER_DATA), written to the build node's storage each build
+    # (the runner's own included), replaced whole: pvebakery's own, so the site has nothing to install and a file
+    # changed by hand is put back before it's used.
+    if recipe["kind"] == "vm":
+        try:
+            d, q = shlex.quote(os.path.dirname(instance.SNIPPET_FILE)), shlex.quote(instance.SNIPPET_FILE)
+            out = pve.run_on(node, ["bash", "-c", f"install -d -m 755 {d} && cat > {q}.new && chmod 644 {q}.new && "
+                                f"{{ [ ! -e {q} ] || cmp -s {q}.new {q} || echo replaced; }} && mv -f {q}.new {q}"],
+                             timeout=60, input=instance.USER_DATA)
+            if "replaced" in out:   # a site's own file of that name, or one changed by hand: said, then replaced
+                log.line(f"setup: {instance.SNIPPET_FILE} on {node} differed from pvebakery's cloud-init user data; "
+                         "replaced (naming.snippet names a file pvebakery owns)")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            raise instance.BuildFailed("setup", "snippet", f"cloud-init user data not written on {node}: "
+                                       f"{type(e).__name__}") from None
+    # The export (staging) and STORAGE's import share the dataset's quota: room for the image twice over, plus the
+    # guard the cache keeps, before anything is written. Not recorded, but backed off (BACKOFF): the next run after
+    # the back-off tries again, once there may be room.
+    for n_, gib in dict.fromkeys(((node, need), (runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"]))):
+        free = pve.free_gib(n_)   # the runner, when it isn't the build node: room for the image it publishes
+        if free < gib:
+            raise instance.BuildFailed("setup", "free space", f"only {free:.1f} GiB free in {config.STORAGE} on {n_}; "
+                                       f"needs {gib} for this build")
+    # The parent on the build node: a download that fails (a mirror blip, one still running, a timeout) isn't
+    # recorded, but backed off like free space (BACKOFF).
+    vm = recipe["kind"] == "vm"
+    store, ext, kind = (("import", ".qcow2", instance.Instance) if vm
+                        else ("vztmpl", distribution.LXC_EXT, instance.Container))
+    if parent["file"] not in pve.cached_files(node, store):
+        try:
+            parents.cache_parent(recipe["parent"], parent, node, config.DOWNLOAD_TIMEOUT)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError) as e:
+            raise instance.BuildFailed("setup", "parent", f"{parent['file']} not cached: {type(e).__name__}: "
+                              f"{common.tail(str(getattr(e, 'stderr', None) or e), 3)}") from None
+    # The parent as cached must be the one the index names (a VM's: its upstream's checksum file, under the algorithm
+    # its descriptor names; a container's: Proxmox's signed index), whoever put the file there: a cached file is reused
+    # by name, so it's hashed at every build. A mismatch is deleted and backed off like a failed download, so the next
+    # run after the back-off fetches it again. The manifest's parent.sha512 is pvebakery's own sha512 of the checked
+    # file, whatever the upstream's algorithm: hashed again here only when that isn't sha512.
+    path = os.path.join(config.IMPORT_DIR if vm else config.VZTMPL_DIR, parent["file"])
+    algo = parentdefs.BUILTIN[recipe["parent"]].checksum
+    try:
+        got = parent_digest(node, runner, path, algo)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, IndexError, ValueError) as e:
+        raise instance.BuildFailed("setup", "parent", f"{parent['file']} on {node} not readable to check "
+                                   f"({type(e).__name__})") from None
+    if got != parent.get(algo):
+        try:
+            if not parentdefs.parent_of_file(parent["file"]):
+                raise OSError(f"{parent['file']} isn't a parent's name")   # deletes only what's ours
+            if node == runner:
+                os.remove(path)
+            else:
+                pve.run_on(node, ["rm", "-f", path], 60)
+            gone = "deleted, so the next run downloads it again"
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            gone = f"not deleted ({type(e).__name__}): delete it by hand"
+        raise instance.BuildFailed("setup", "parent", f"{parent['file']} on {node}: {algo} {got[:12]}… isn't the "
+                                   f"index's {str(parent.get(algo))[:12]}…; {gone}")
+    try:
+        parent_sha512 = got if algo == "sha512" else parent_digest(node, runner, path, "sha512")
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, IndexError, ValueError) as e:
+        raise instance.BuildFailed("setup", "parent", f"{parent['file']} on {node} not readable to hash "
+                                   f"({type(e).__name__})") from None
+    # The test stage's secrets (testSecrets: a credential a test phase needs), read now so a missing one stops the
+    # build before anything is created. Recorded: a missing file doesn't fix itself, so retrying and posting ❌ on
+    # every run would be noise. Which secrets were readable is an input of that failure (secrets_present, plan()), so
+    # adding the file (or fixing its permissions) starts a build at the next run. They only ever go into the test
+    # instance, on its tmpfs, never into the build instance or the image.
+    test_secrets = {}
+    for sec in p.get("testSecrets") or []:
+        try:
+            with open(os.path.join(guest.SECRETS_DIR, sec), encoding="utf-8") as f:
+                test_secrets[sec] = f.read()
+        except OSError as e:
+            missing = instance.BuildFailed("setup", "test secrets",
+                                           f"{sec} not readable in {guest.SECRETS_DIR} ({type(e).__name__}); "
+                                           "adding it or making it readable starts a build at the next run")
+            record_failure(state, name, p, versions, fixes, now, missing, log, unread=(sec,), baked=baked)
+            raise missing from None
+    out_file = os.path.join(staging, image + ext)
+    instances = []
+    stage = "setup"
+    try:
+        # Everything from here is recorded when it fails, so the next run doesn't start the same inputs again.
+        # (Sources, the pipeline's fit, free space and the parent download above are handled before.)
+        # Leftovers of a run killed outright: every VM or container tagged ours in the range is one (the lock).
+        # On the build node and on this one: a build may have run on either.
+        for n_ in dict.fromkeys((node, runner)):
+            for old in instance.our_instances(n_, infra):
+                log.line(f"leftover instance VM {old} on {n_}: destroying")
+                instance.destroy_vm(n_, old, log)
+            for old in instance.our_instances(n_, infra, "lxc"):
+                log.line(f"leftover instance CT {old} on {n_}: destroying")
+                instance.destroy_ct(n_, old, log)
+
+        # Build stage: build instance, upgrade, build + validate phases, packages, seal, export.
+        stage = "build"
+        t = time.monotonic()
+        b = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-build", log)
+        instances.append(b)
+        b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"])
+        code, out, err = b.exec(UPGRADE, instance.UPGRADE_TIMEOUT)
+        log.step("build-upgrade", out, err)
+        if code != 0:
+            raise instance.BuildFailed("build", "apt full-upgrade", ("timed out" if code is None else f"exit {code}")
+                              + "\n" + common.tail(err or out))
+        log.line("build-upgrade: ok")
+        if not vm:
+            # Proxmox edits some files at every container start (pve-container's pre-start hook: the tty in
+            # container-getty@.service), and the upgrade may have just replaced them with the package's own: started
+            # once more, so the image holds them as every guest's start will leave them, and the components run on
+            # the system as it will boot.
+            b.reboot()
+            log.line("build-restart: ok (after the upgrade)")
+            # Before the components: one that installs ssl-cert (or something needing it) keeps it, and the package
+            # list then says so (baseline_skip).
+            code, out, err = b.exec(integrity.purge_ssl_cert(), 600)
+            log.step("build-ssl-cert", out, err)
+            if code != 0:
+                raise instance.BuildFailed("build", "ssl-cert", common.tail(err or out))
+        run_phase(b, tree, recipe, "build", resolved, log)
+        run_phase(b, tree, recipe, "validate", resolved, log)
+        code, out, err = b.exec(integrity.no_updates(recipe["parent"], recipe), 600)   # rebuild, not patch
+        log.step("build-no-updates", out, err)
+        if code != 0:
+            raise instance.BuildFailed("build", "no in-place updates", common.tail(err or out))
+        code, pkgs, err = b.exec(integrity.PACKAGE_LIST, 120)
+        if code != 0:
+            raise instance.BuildFailed("build", "package list", common.tail(err))
+        integrity.check_config_dir_unowned(b, log)   # packages are final: the baseline will skip config_dir's files
+        # Before the seal empties apt's lists. Known limit: these are the lists as the build phases left them, not as
+        # the upgrade saw them; a component that runs its own `apt-get update` can let a mirror that caught up in
+        # between count a fix the upgrade never saw as tried. A window of minutes.
+        seen = integrity.apt_seen(b, [x for x in pkgs.split("\n") if x], index, log)
+        if not vm:   # after the components and with no restart before the seal: nothing makes the pair again
+            code, out, err = b.exec(integrity.strip_snakeoil(), 120)
+            log.step("build-snakeoil", out, err)
+            if code != 0:
+                raise instance.BuildFailed("build", "snakeoil", common.tail(err or out))
+        code, out, err = b.exec(SEAL if vm else instance.SEAL_LXC.replace("@SEAL_DROPIN@", config.SEAL_DROPIN), 600)
+        log.step("build-seal", out, err)
+        if code != 0:
+            raise instance.BuildFailed("build", "seal", common.tail(err or out))
+        skip = integrity.baseline_skip(recipe, vm, pkgs.split("\n"))
+        skip_links = integrity.baseline_skip_links(vm, pkgs.split("\n"))
+        # the sealed image's system files, for audits
+        baseline, nfiles = integrity.record_baseline(b, log, skip, skip_links)
+        b.shutdown()
+        b.export(out_file)
+        b.destroy()
+        instances.remove(b)
+        durations["build"] = round(time.monotonic() - t)
+        log.line(f"build stage: {image}{ext} exported ({pve.run_on(node, ['stat', '-c', '%s', out_file]).strip()} "
+                 f"bytes{'' if node == runner else ' on ' + node})")
+
+        # Test stage: a fresh instance from the new image, every component's test phase.
+        stage = "test"
+        t = time.monotonic()
+        tv = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-test", log)
+        instances.append(tv)
+        tv.create(out_file, infra, recipe["rootDiskGiB"], image=True)   # a container: the image's cron files back
+        if recipe.get("keepAutoUpdates"):   # apt's timers live in the image: held here, before any test runs
+            code, out, err = tv.exec(integrity.TEST_HOLD_APT, 1200, "test-hold-apt")
+            log.step("test-hold-apt", out, err)
+            if code != 0:
+                raise instance.BuildFailed("test", "apt's timers", ("timed out" if code is None else f"exit {code}")
+                                           + "\n" + common.tail(err or out))
+            log.line("test-hold-apt: ok")
+        for sec, content in test_secrets.items():
+            tv.write_file(f"{integrity.TEST_SECRETS}/{sec}", content, stage="test")
+            log.line(f"test: secret {sec} written to {integrity.TEST_SECRETS}")
+        run_phase(tv, tree, recipe, "test", resolved, log)
+        baked_checks(tree, rn, tv, log)
+        cves = integrity.cve_scan(tv, recipe["parent"], log)
+        reset = integrity.measure_reset(tv, log) if vm else None   # the warm pool's reset: VMs only
+        tv.destroy()
+        instances.remove(tv)
+        durations["test"] = round(time.monotonic() - t)
+
+        # Publish on this node (distribute() copies it to the others and applies the lifecycle).
+        stage = "publish"
+        if node != runner:
+            fetch_image(node, out_file, log)
+        digest = common.sha512(out_file)
+        final = os.path.join(config.IMPORT_DIR if vm else config.VZTMPL_DIR, image + ext)
+        if os.path.exists(final):   # next_build() makes this impossible unless files were moved by hand
+            raise instance.BuildFailed("publish", "exists",
+                                       f"{final} already exists; published images are never replaced")
+        components = [component_entry(tree, c, resolved) for c in recipe["components"]]   # before the move
+        os.makedirs(os.path.dirname(final), exist_ok=True)
+        shutil.move(out_file, final)
+        manifest = {
+            "image": image, "recipe": rn, "version": rv, "build": n, "kind": recipe["kind"], "file": image + ext,
+            "sha512": digest, "size": os.path.getsize(final), "created": times.stamp(now),
+            "commit": commit, "pvebakery": release, "pipeline": name, "node": node,
+            "rootDiskGiB": recipe["rootDiskGiB"],
+            "parent": {"source": recipe["parent"], "version": parent["version"], "file": parent["file"],
+                       "sha512": parent_sha512},
+            "resolved": versions,
+            "components": components,
+            "packages": sorted(pkgs.split("\n")) if pkgs else [],
+            "durations": durations, "logs": log.dir, "cves": cves,
+            "baseline": {"file": image + ".files.gz", "files": nfiles, "sha256": hashlib.sha256(baseline).hexdigest(),
+                         "paths": list(integrity.BASELINE_PATHS), "skip": list(skip), "format": 2,
+                         "metaSkip": list(integrity.BASELINE_META_SKIP), "skipLinks": list(skip_links)},
+        }
+        if reset is not None:
+            manifest["reset"] = reset
+        manifest["packages"] = [x for x in manifest["packages"] if x]
+        bdir = os.path.join(config.LIB, "baselines")
+        os.makedirs(bdir, exist_ok=True)
+        with open(os.path.join(bdir, image + ".files.gz"), "wb") as f:
+            f.write(baseline)
+        common.write_json(os.path.join(config.LIB, "images", rn, f"{rv}-{n}.json"), manifest)
+        state[name] = {"recipe": p["recipe"], "sources": versions, "built": manifest["created"], "build": n,
+                       "image": image,
+                       "securityTried": integrity.security_tried(manifest["packages"], index,
+                                                                 prev.get("securityTried"), seen)}
+        log.line(f"pipeline {name}: {image} built and tested in {round(time.monotonic() - started)} s, "
+                 f"{config.STORAGE}:{store}/{image}{ext} on {runner}"
+                 + (f", built on {node}" if node != runner else ""))
+        return manifest
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+            OSError) as e:
+        # A qm/pvesh/qemu-img command that failed, a file not written or unexpected JSON: a failure of this stage
+        # like any other (recorded, alerted once), never an error that starts the same build at every run. A
+        # TypeError or AttributeError is a bug here, not in the inputs: it propagates (❌), so the fixed code builds.
+        detail = getattr(e, "stderr", None) or getattr(e, "output", None) or str(e)
+        cmd = " ".join(map(str, e.cmd[:3])) if hasattr(e, "cmd") else type(e).__name__
+        failure = instance.BuildFailed(stage, cmd, common.tail(str(detail)))
+        if node_lost(node, runner):
+            raise lost_failure(node, failure, log) from None
+        record_failure(state, name, p, versions, fixes, now, failure, log, baked=baked)
+        raise failure from None
+    except instance.BuildFailed as e:
+        if e.stage != "stopped" and node_lost(node, runner):
+            raise lost_failure(node, e, log) from None
+        record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
+        raise
+    finally:
+        # A test instance that was given testSecrets holds them on its tmpfs: never kept, whatever the infrastructure.
+        for inst in instances:
+            if infra["terminateOnFailure"] or (test_secrets and inst.name.endswith("-test")):
+                try:
+                    inst.destroy()
+                except Exception as e:   # report, keep going: the next run's leftover sweep retries
+                    log.line(f"couldn't destroy {'VM' if vm else 'CT'} {inst.vmid}: {type(e).__name__}: {e}")
+        for f in (out_file, out_file + ".part", out_file + ".fetch"):
+            if os.path.exists(f):
+                os.remove(f)
+        if node != runner:
+            try:   # the next build there empties its staging anyway
+                pve.run_on(node, ["rm", "-f", out_file, out_file + ".part"], timeout=60)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                log.line(f"{node}: staging not emptied ({type(e).__name__}); its next build does it")
+
+
+def build_node(infra, runner, need, log):
+    """Where this build runs: the infrastructure's preferredNode when it's online in the cluster
+    with <need> GiB free in STORAGE, else this node (the runner). Read once: a build doesn't move."""
+    want = infra.get("preferredNode")
+    if not want or want == runner:
+        return runner
+    try:
+        online, _ = pve.online_nodes()
+        why = None if want in online else "offline or not in the cluster"
+        if not why:
+            free = pve.free_gib(want)
+            why = f"only {free:.1f} GiB free in {config.STORAGE}, needs {need}" if free < need else None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
+        why = f"not readable ({type(e).__name__})"
+    if why:
+        log.line(f"build node: {want} {why}; building on {runner}")
+        return runner
+    log.line(f"build node: {want} (the infrastructure's preferredNode)")
+    return want
+
+
+def node_lost(node, runner):
+    """The build node went away mid-build: another node that's no longer online (or can't be asked)."""
+    if node == runner:
+        return False
+    try:
+        return node not in pve.online_nodes()[0]
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError):
+        return True
+
+
+def lost_failure(node, e, log):
+    """A failure from losing the build node: transient like an unreachable source (not recorded), so the next run
+    builds again, here if that node is still down. Its instances stay on it until a build sweeps them there."""
+    log.line(f"build node {node} went away at {e.stage} ({e.step}): not recorded, the next run builds again")
+    return instance.BuildFailed(e.stage, e.step, f"{e.detail}\n{node}, the build node, went away mid-build: not "
+                                "recorded; the next run builds again (here while it's down); its instances are "
+                                "destroyed by the next build there")
+
+
+def parent_digest(node, runner, path, algo):
+    """The parent file <path>'s <algo> digest (parentdefs.CHECKSUMS), hashed where it is: here on the runner, else on
+    build node <node> with <algo>sum. Raises ValueError on output that isn't one such digest."""
+    if algo not in parentdefs.CHECKSUMS:
+        raise ValueError(f"{algo} isn't a checksum pvebakery knows")
+    got = common.digest(path, algo) if node == runner else pve.run_on(node, [f"{algo}sum", path], 600).split()[0]
+    if not re.fullmatch(rf"[0-9a-f]{{{parentdefs.CHECKSUMS[algo]}}}", got):
+        raise ValueError(f"{algo}sum printed no {algo}")
+    return got
+
+
+def fetch_image(node, out_file, log):
+    """The tested image from the build node's staging into this one's, checked by its sha512 there, then removed
+    there. Nothing is published unless the bytes here are the ones that were tested."""
+    want = pve.run_on(node, ["sha512sum", out_file], 1800).split()[0]
+    part = out_file + ".fetch"
+    cat = shlex.join(pve.node_ssh(node, f"root@{node}", shlex.join(["cat", out_file])))
+    pve.run(["bash", "-c", f"set -o pipefail; {cat} > {shlex.quote(part)}"], timeout=3600)   # streamed: gigabytes
+    got = common.sha512(part)
+    if got != want:
+        os.remove(part)
+        raise instance.BuildFailed("publish", "copy", f"{os.path.basename(out_file)} from {node}: sha512 "
+                                   f"{got[:12]}… isn't {want[:12]}…; not published")
+    pve.run_on(node, ["rm", "-f", out_file], 60)
+    os.replace(part, out_file)
+    log.line(f"publish: {os.path.basename(out_file)} copied from {node}, sha512 checked")
+
+
+def record_failure(state, name, p, versions, fixes, now, e, log, unread=(), baked=None):
+    """The inputs that failed (security: the fixes waiting, {pkg: version}; testSecrets: which of the pipeline's
+    secret files build() could read, {name: present}, as secrets_present says, a read that just failed counting as
+    absent), so the next run doesn't start the same build again (plan() says 'failed'). A back-off from an
+    earlier setup failure no longer applies."""
+    e.recorded = True
+    state.setdefault(name, {}).pop("backoff", None)
+    f = {"recipe": p["recipe"], "sources": versions, "security": fixes,
+         "at": times.stamp(now), "stage": f"{e.stage} {e.step}"}
+    if p.get("testSecrets"):
+        # unread: the secret whose read just failed is absent, whatever a second look says (one added in between
+        # would otherwise be recorded present and never start a build)
+        seen = secrets_present(p) or {}
+        f["testSecrets"] = {sec: seen.get(sec, False) and sec not in unread for sec in p["testSecrets"]}
+    if baked is not None:   # the launch templates' baked checks it ran, or would have
+        f["baked"] = baked
+    state.setdefault(name, {})["failed"] = f
+    log.line(f"pipeline {name}: FAILED at {e.stage} ({e.step}): {e.detail}")
+
+
+def secrets_dir_searchable():
+    """False only when SECRETS_DIR, or a directory above it, exists and refuses the caller (stat: PermissionError, or
+    no search permission): then nobody can say what's in it. Missing (FileNotFoundError) is searchable: empty."""
+    try:
+        os.stat(guest.SECRETS_DIR)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return os.access(guest.SECRETS_DIR, os.X_OK)
+
+
+def secrets_present(p):
+    """{name: present} for the pipeline's testSecrets: whether build() could read each file in SECRETS_DIR now, by the
+    same open() (opened and closed, never read: no content in the state). An input of a failed build (record_failure,
+    plan()): a file added, or one whose permissions or I/O are fixed, flips False → True and starts a build. None
+    when SECRETS_DIR exists but the caller can't search it (a dry run without root: /etc/pve/priv is root-only):
+    then plan() can't tell and counts the secrets as unchanged, as it does the fixes without a security index.
+    SECRETS_DIR missing altogether is a real answer, every secret absent."""
+    if p.get("testSecrets") and not secrets_dir_searchable():
+        return None
+    out = {}
+    for sec in p.get("testSecrets") or []:
+        try:
+            with open(os.path.join(guest.SECRETS_DIR, sec), encoding="utf-8"):
+                out[sec] = True
+        except OSError:
+            out[sec] = False
+    return out
+
+
+def stopped(signum, frame):
+    """systemd stopping the run (the unit's TimeoutStartSec, which is the run's overall limit, or `systemctl stop`):
+    raise into whatever runs now, so build()'s cleanup, record_failure() and the ❌ happen as for any failure. A
+    second signal during that cleanup is ignored; the unit's TimeoutStopSec gives it the time."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise instance.BuildFailed("stopped", f"signal {signum}",
+                      "systemd stopped the run (its time limit, or systemctl stop); instances destroyed")
+
+
+def run_pipeline(tree, name, now, commit="", state_path=None):
+    """`run <pipeline>`: the lock, the state, Slack and the metrics line around build(). Returns 0 or 1."""
+    previous = signal.signal(signal.SIGTERM, stopped)
+    try:
+        return run_pipeline_locked(tree, name, now, commit, state_path or config.STATE)
+    except instance.BuildFailed as e:   # a stop outside build()'s own handling: between the lock and build(), or
+        print(f"{config.LOG_PREFIX}: pipeline {name}: {e.detail}", file=sys.stderr)   # after it returned (the state, Slack)
+        common.slack(f":x: image pipeline {name}: systemd stopped the run on {pve.here()} outside the build "
+              f"steps (before the build, or while recording and posting its result: journalctl -u "
+              f"{config.UNIT_PREFIX}@{name}); a result it didn't record is built again, and an image it published is "
+              f"copied, by the next run", alert=True)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run_pipeline_locked(tree, name, now, commit, state_path):
+    p = tree["pipelines"][name]
+    if not p["enabled"]:
+        print(f"{config.LOG_PREFIX}: pipeline {name} is disabled", file=sys.stderr)
+        return 1
+    os.makedirs(config.LIB, exist_ok=True)
+    with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
+        # A build waits up to LOCK_WAIT for the lock (a refresh or another build may hold it: a caller may start them
+        # together); a refresh waits the same way. Only distribute gives way: a build distributes when it's done.
+        if jobs.take_lock(lock, f"build {name}", f"pipeline {name}"):
+            return 1
+        try:
+            return build_locked(tree, name, p, now, commit, state_path)
+        finally:
+            jobs.clear_job()
+
+
+def build_locked(tree, name, p, now, commit, state_path):
+    """run_pipeline_locked's body, with run.lock and run.json held."""
+    try:
+        state = load_state(state_path)
+    except (ValueError, OSError, config.Invalid) as e:   # truncated, not JSON, wrong shape: say so, build nothing
+        print(f"{config.LOG_PREFIX}: {state_path}: {type(e).__name__}: {e}", file=sys.stderr)
+        common.slack(f":x: image pipeline {name} not run: {state_path} unreadable ({type(e).__name__})", alert=True)
+        return 1
+    prune_logs(now)
+    t = time.monotonic()
+    result = {"event": "pipeline", "pipeline": name, "recipe": p["recipe"], "commit": commit,
+              "at": times.stamp(now)}
+    try:
+        m = build(tree, name, state, now, commit)
+    except instance.BuildFailed as e:
+        if e.recorded:
+            retry = "Retries when an input changes"
+        elif e.stage == "setup" and e.step in config.BACKOFF_STEPS:
+            state.setdefault(name, {})["backoff"] = {"at": times.stamp(now),
+                                                     "stage": f"{e.stage} {e.step}"}
+            retry = f"Retries from {times.stamp(now + config.BACKOFF, '%H:%M')} ({config.BACKOFF_H} h back-off)"
+        else:   # a source unreachable, the build node lost, a stop: nothing to wait out
+            retry = "Retries at the next run"
+        save_state(state_path, state, now)
+        result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
+        metrics(result)
+        common.slack(f":x: image pipeline {name} failed at {e.stage} ({e.step}) on {pve.here()}: "
+              f"nothing published, running guests unchanged. {retry}, or by hand: "
+              f"pvebakery run {name}\n```{common.tail(e.detail, 10).replace('```', '')}```", alert=True)
+        return 1
+    except Exception as e:   # anything else: still say so
+        result.update(result="error", error=f"{type(e).__name__}: {e}", duration=round(time.monotonic() - t))
+        metrics(result)
+        common.slack(f":x: image pipeline {name} errored on {pve.here()}: {type(e).__name__}: {e}",
+              alert=True)
+        raise
+    try:
+        save_state(state_path, state, now)
+    except OSError as e:   # /etc/pve/priv read-only without quorum: published, but the next run may build it again
+        common.slack(f":x: image pipeline {name}: {m['image']} published on {pve.here()}, "
+              f"{os.path.basename(getattr(e, 'filename', None) or 'state').removesuffix('.new')} not recorded "
+              f"({type(e).__name__}: {e}); the next run may build it again", alert=True)
+    # Distribute: every online node gets it; the lifecycle prunes old builds. A failure here leaves the image
+    # published on this node and is retried by the next `distribute`.
+    lines = []
+    run_log = Log(m["logs"]) if m.get("logs") else None   # the build's own run.log too
+
+    def dist_log(x):
+        lines.append(x)
+        try:
+            if run_log:
+                run_log.line(x)
+                return
+        except OSError:   # the log dataset full: the image is published, so never abort the build over its log
+            pass
+        print(x, flush=True)
+    try:
+        dist_fails = distribution.distribute(tree, log=dist_log)
+    except instance.BuildFailed as e:   # systemd stopped the run while copying: the image is published; say so
+        lines.append(f"distribute: stopped: {e.detail}: FAILED: the next run copies it")
+        dist_fails = 1
+    nodes_line = next((x for x in lines if x.startswith(f"{config.LOG_PREFIX}: {m['image']} on ")), "")
+    cves = m.get("cves") or {}
+    cve_text = integrity.cve_text(cves)
+    rs = m.get("reset") or {}
+    reset_text = ("" if "reset" not in m else   # a container image: no reset measured (VMs' warm pool only)
+                  f", reset {rs['median']} s (rollback to agent, worst {rs['worst']})" if "median" in rs
+                  else ", reset not measured")
+    result.update(result="ok", image=m["image"], parent=m["parent"]["version"], resolved=m["resolved"],
+                  durations=m["durations"], duration=round(time.monotonic() - t), cves=cves, reset=rs,
+                  distribution_failures=dist_fails)
+    metrics(result)
+    common.slack(f":white_check_mark: image {m['image']} built and tested "
+          f"(parent {m['parent']['source']} {m['parent']['version']}, {len(m['packages'])} packages, "
+          f"{cve_text}{reset_text}, {round((time.monotonic() - t) / 60)} min, commit {(commit or '?')[:7]}); "
+          f"{'on ' + nodes_line.split(' on ', 1)[1] if nodes_line else 'distribution: see the log'}", alert=False)
+    stopped_early = any(x.startswith("distribute: stopped") for x in lines)
+    try:   # guests made from this recipe move to the new image (two slots: no downtime)
+        mine = [g for g, lt in tree["launch-templates"].items() if lt["enabled"] and lt["recipe"] == m["recipe"]]
+        # (an empty list would mean "every guest" to refresh_all: no guest of this recipe, no refresh)
+        if mine and not stopped_early:   # systemd is stopping the run: leave the guests for the next refresh
+            # The time now, not when the run started: a long build mustn't swap a guest after its window closed.
+            launch.refresh_all(tree, times.utc_now(), mine, clock=times.utc_now)
+    except instance.BuildFailed:   # stopped mid-refresh: refresh_all has said so; the image is published either way
+        pass
+    if dist_fails:
+        failed = [x for x in lines if ": FAILED: " in x]
+        common.slack(f":x: image {m['image']} built but not copied to every node ({dist_fails} failed); the next "
+              f"run retries:\n```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
+    return 0
+
+
+LOG_DAYS = 90
+LOCK_WAIT = 1800   # seconds a build or a refresh waits for the lock
+
+
+def prune_logs(now):
+    """Run directories older than LOG_DAYS go; metrics.jsonl stays."""
+    cutoff = (now - datetime.timedelta(days=LOG_DAYS)).timestamp()
+    for pipeline in os.listdir(config.LOGS) if os.path.isdir(config.LOGS) else []:
+        pdir = os.path.join(config.LOGS, pipeline)
+        if not os.path.isdir(pdir):
+            continue
+        for run_dir in os.listdir(pdir):
+            path = os.path.join(pdir, run_dir)
+            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+
+
+def metrics(record):
+    os.makedirs(config.LOGS, exist_ok=True)
+    with open(os.path.join(config.LOGS, "metrics.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, sort_keys=True) + "\n")
+
+
+def backoff_path(state_path):
+    """Setup failures' back-offs ({pipeline: {at, stage}}, BACKOFF) beside state.json, not in it: a revert to code
+    that doesn't know them then just ignores the file, where an unknown key in state.json would stop every run."""
+    return os.path.join(os.path.dirname(state_path), "backoff.json")
+
+
+def load_state(path):
+    """state.json, checked, with each pipeline's back-off (if any) added as rec["backoff"]. An unreadable or malformed
+    backoff.json is ignored with a line on stderr: that fails open (builds go ahead as if nothing were backed off)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        state = {}
+    else:
+        schema.check_state(state, path)
+    bp = backoff_path(path)
+    try:
+        with open(bp, encoding="utf-8") as f:
+            backoffs = json.load(f)
+        for name, b in backoffs.items():
+            schema.keys(b, f"{bp}: {name}", ("at", "stage"), ())
+            schema.want(isinstance(b["stage"], str), f"{bp}: {name}", "stage a string")
+            schema.check_time(b["at"], f"{bp}: {name}", "at")
+    except FileNotFoundError:
+        return state
+    except (OSError, ValueError, AttributeError, config.Invalid) as e:
+        print(f"{config.LOG_PREFIX}: {bp} ignored ({type(e).__name__}: {e})", file=sys.stderr)
+        return state
+    for name, b in backoffs.items():
+        state.setdefault(name, {})["backoff"] = b
+    return state
+
+
+def save_state(path, state, now):
+    """state.json, then backoff.json, each from its part of <state> (load_state's shape); back-offs over by <now> are
+    dropped, so the file doesn't keep them. Raises OSError (its filename says which file)."""
+    backoffs = {n: rec["backoff"] for n, rec in state.items() if rec.get("backoff")
+                and times.as_utc(now) < times.read_time(rec["backoff"]["at"]) + config.BACKOFF}
+    common.write_json(path, {n: {k: v for k, v in rec.items() if k != "backoff"} for n, rec in state.items()
+                      if set(rec) - {"backoff"}})
+    common.write_json(backoff_path(path), backoffs)

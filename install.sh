@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Install this pvebakery release on a Proxmox VE node, as root, from the unpacked release tarball:
+#
+#   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh
+#
+# Run it on every node (the runner can move; every node runs the timers, and all but the runner exit quietly).
+# Running it again, or a newer release's, upgrades in place. What it does:
+#   1. Checks this is a Proxmox VE node with python3 3.11 or later, and installs Debian's python3-yaml if it's missing
+#      (pvebakery's only dependency).
+#   2. Copies the release to /usr/local/lib/pvebakery/<version>, then writes the systemd units from it (`pvebakery
+#      units`, named for the site config's naming.unit_prefix) into /etc/systemd/system; if they can't be written,
+#      it stops there with nothing switched. Then it points /usr/local/lib/pvebakery/current at the release and
+#      /usr/local/sbin/pvebakery at current/bin/pvebakery (a rename each, so a command never sees half of one).
+#   3. Reloads systemd. The daily and weekly-summary timers are enabled only once a site config exists
+#      ($PVEBAKERY_CONFIG, else /etc/pvebakery/pvebakery.yaml): before that there's no runner and nothing to do.
+#   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
+#      `pvebakery storage` on the runner.
+# It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases.
+#
+# DESTDIR=DIR installs under DIR instead of / and skips the package check and systemd (the tests use it).
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=${DESTDIR:-}
+die() { echo "install.sh: $*" >&2; exit 1; }
+
+version=$(cat "$here/VERSION" 2>/dev/null) || die "no VERSION beside install.sh: run it from the unpacked release"
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION says '$version', not X.Y.Z"
+[[ -f $here/bin/pvebakery && -d $here/lib/pvebakery ]] || die "no bin/pvebakery or lib/pvebakery beside install.sh"
+
+if [[ -z $root ]]; then
+  [[ $(id -u) == 0 ]] || die "run it as root"
+  [[ -x /usr/bin/pvesh ]] || die "no /usr/bin/pvesh: this isn't a Proxmox VE node"
+  # /usr/bin/python3, as the units run it, and -I: no yaml.py from the directory this was run in, as root
+  /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "/usr/bin/python3 is older than 3.11"
+  if ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null; then
+    echo "install.sh: installing python3-yaml"
+    apt-get install -y -q python3-yaml
+  fi
+fi
+
+lib=$root/usr/local/lib/pvebakery
+dest=$lib/$version
+install -d -m 755 "$lib" "$root/usr/local/sbin"
+rm -rf "$dest.new"
+install -d -m 755 "$dest.new"
+for f in bin lib VERSION LICENSE NOTICE README.md docs examples; do
+  [[ -e $here/$f ]] && cp -a "$here/$f" "$dest.new/"
+done
+find "$dest.new" -name __pycache__ -prune -exec rm -rf {} +
+[[ -n $root ]] || chown -R root:root "$dest.new"   # root runs it: root's, whoever unpacked the tarball
+chmod -R go-w "$dest.new"
+if [[ -d $dest ]] && diff -rq "$dest" "$dest.new" >/dev/null; then
+  rm -rf "$dest.new"   # this release again, unchanged: the live tree (a running job's) is left alone
+else
+  rm -rf "$dest.old"   # a run cut off between the renames left one
+  [[ ! -d $dest ]] || mv -T "$dest" "$dest.old"   # aside, not deleted under a running job, until the new one is in
+  mv -T "$dest.new" "$dest"
+  rm -rf "$dest.old"
+fi
+was=$(readlink "$lib/current" 2>/dev/null || true)   # what current pointed at (a rollback may have changed it)
+units=$root/etc/systemd/system
+# The releases pvebakery-written units run now (a versioned path, which a rollback by hand may have changed without
+# moving current): read before the units are rewritten, so the prune below keeps them
+live=$(grep -ho '/usr/local/lib/pvebakery/[0-9][0-9.]*/bin/pvebakery' "$units/"*.service 2>/dev/null |
+  sed -E 's#.*/pvebakery/([0-9.]+)/bin/.*#\1#' | sort -u | paste -sd' ' || true)
+
+# The units first: if they can't be written (a unit file of that name that pvebakery didn't write), nothing is
+# switched, and the node runs what it ran
+written=$(/usr/bin/python3 -I "$dest/bin/pvebakery" units "$units") ||
+  die "the systemd units weren't written (above): nothing switched, the node still runs ${was:-what it ran}"
+mapfile -t timers < <(grep -o '[^/]*\.timer$' <<<"$written")
+ln -sfn "$version" "$lib/current.new" && mv -T "$lib/current.new" "$lib/current"
+ln -sfn "../lib/pvebakery/current/bin/pvebakery" "$root/usr/local/sbin/pvebakery.new" &&
+  mv -T "$root/usr/local/sbin/pvebakery.new" "$root/usr/local/sbin/pvebakery"
+echo "install.sh: pvebakery $version in $dest"
+
+# The two newest releases stay (the one before is a rollback: README.md, "Install"), and so do the one current pointed
+# at and any the units ran until now (a job may run from it)
+mapfile -t old < <(find "$lib" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+\.[0-9]+\.[0-9]+' -printf '%f\n' |
+  sort -V | head -n -2)
+for v in "${old[@]}"; do
+  [[ $v == "$version" || $v == "$was" || " $live " == *" $v "* ]] ||
+    { rm -rf "${lib:?}/$v"; echo "install.sh: pvebakery $v removed"; }
+done
+
+# Units pvebakery wrote under another naming.unit_prefix (it was changed): their timers would run beside the new ones
+for t in "$units"/*-daily.timer; do
+  [[ -f $t && " ${timers[*]} " != *" ${t##*/} "* ]] || continue
+  name=${t##*/}
+  head -c 64 "$t" | grep -q '^# Written by .pvebakery units.' || continue
+  if [[ -z $root ]] && systemctl is-enabled --quiet "$name" 2>/dev/null; then
+    echo "install.sh: WARNING: $name is from another naming.unit_prefix and enabled: disable it and remove its" \
+      "units (${name%-daily.timer}*), or two daily runs start" >&2
+  else
+    echo "install.sh: ${name%-daily.timer}* units are from another naming.unit_prefix, not enabled: remove them"
+  fi
+done
+echo "install.sh: systemd units in $units: $(grep -o '[^/]*$' <<<"$written" | paste -sd' ')"
+conf=${PVEBAKERY_CONFIG:-/etc/pvebakery/pvebakery.yaml}   # the one `units` read
+if [[ -z $root ]]; then
+  systemctl daemon-reload
+  if [[ -f $conf ]]; then
+    systemctl enable --now "${timers[@]}"
+    echo "install.sh: ${timers[*]} enabled"
+  else
+    echo "install.sh: no $conf yet, so the timers aren't enabled: run install.sh again once it's there"
+  fi
+fi
+
+cat <<EOF
+
+Next, once per cluster unless it says otherwise (README.md, "Install"; docs/config.md):
+  - the site config, the same on every node: $conf (root's, 0644; $dest/examples/pvebakery.yaml is a full one)
+  - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
+  - on the runner: pvebakery storage (the datasets and the Proxmox storage, on every node)
+EOF

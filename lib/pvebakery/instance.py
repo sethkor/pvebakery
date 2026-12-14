@@ -1,0 +1,675 @@
+"""pvebakery.instance: a build instance: a VM (Instance) or a container (Container) driven through the
+guest agent or pct, the step scripts it runs, and the build instances' cleanup.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+
+from pvebakery import common, config, pve
+
+
+# ---- building and testing a VM image ----------------------------------------------------------------------
+# The build and test instances' cloud-init user data (SNIPPET), written to the build node's storage before each VM
+# build (pipeline.build): only the guest agent, which pvebakery drives them through. No keys or passwords: nobody
+# logs in. The cloud image's default user (debian, ubuntu) still exists (cloud-init makes it, locked, with no
+# credentials); launch templates add whatever access a guest gets. The build instance becomes the image, so what
+# cloud-init sets here stays in it: `ssh_pwauth: false` leaves sshd's PasswordAuthentication no in every VM image.
+USER_DATA = """#cloud-config
+# pvebakery's build and test instances: the guest agent only (pvebakery writes this file before each VM build)
+package_update: true
+packages:
+  - qemu-guest-agent
+runcmd:
+  - [systemctl, enable, --now, qemu-guest-agent]
+disable_root: true
+ssh_pwauth: false
+"""
+SNIPPET = config.STORAGE + ":snippets/" + config.CFG["naming.snippet"]
+SNIPPET_FILE = config.STORE + "/snippets/" + config.CFG["naming.snippet"]   # SNIPPET's path on a node
+TAG = config.CFG["naming.tags.build"]    # every build and test instance carries it; nothing else is ever destroyed
+DISK_STORAGE = config.CFG["storage.disk"]   # the instances' disks and cloud-init drives, on their node
+AGENT_WAIT = 900                  # seconds for a new instance's guest agent (first boot installs it)
+EXEC_POLL = 2
+# A guest agent refuses every command but a few ("Command guest-exec has been disabled") while the guest's filesystems
+# are frozen: Proxmox's replication and backups freeze them for their snapshot, a second or so, every
+# REPLICATE_SCHEDULE and at a new job's first run, which comes just after a refresh makes the job (a warm pool's
+# first read of a new dispatcher slot meets it). A refused start (guest-exec) never ran, and a refused
+# exec-status is only a read, so each API call is tried again for up to AGENT_FROZEN_WAIT seconds. `qm guest exec` is
+# both in one process: only its refused start is tried again; a refused status poll there comes after the command
+# started, so it fails and says the command may have run (a retry could run a registration twice).
+AGENT_FROZEN_WAIT = 60
+SHUTDOWN_TIMEOUT = 300
+# A same-identity put-back after a SIGTERM (restore_identity, then the runner): the shutdown and its wait, the start's
+# agent wait, the registration and GitHub seeing it, and 5 minutes for the config calls. The TimeoutStopSec of every
+# unit that runs a refresh or a build must be at least this, so systemd doesn't SIGKILL a put-back half done; a
+# SIGKILL anyway (a node reboot) is resume_swap's, or a container's resume_ct.
+PUT_BACK_WORST = 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT + 300 + 60 + 300   # 300 + 60: the registration
+UPGRADE_TIMEOUT = 1800
+READ_TIMEOUT = 120   # seconds for each read of exec_large's output, and its removal
+# The reads are idempotent (`tail -c +N | head -c n`), so a read whose agent call fails (qga's "got timeout" under
+# load, say) is tried again, READ_RETRIES more times; and all of one output's reads together get READ_DEADLINE, so a
+# slow or hostile guest can't hold the runner for READ_TIMEOUT x every read (171 of them at the 64 MiB cap). A soft
+# limit: each read's agent calls may still take their own few seconds (or AGENT_FROZEN_WAIT) past it.
+READ_RETRIES = 2
+READ_DEADLINE = 1800
+
+
+class BuildFailed(Exception):
+    def __init__(self, stage, step, detail):
+        super().__init__(f"{stage}: {step}: {detail}")
+        self.stage, self.step, self.detail = stage, step, detail
+        self.recorded = False   # record_failure() sets it: the same inputs aren't built again (plan() says 'failed')
+
+
+class OutputCut(Exception):
+    """exec_large's output didn't arrive whole, or can't be taken: over its limit, a read short, cut, not base64 or
+    past READ_DEADLINE, a sha256 that doesn't match, or not UTF-8. Never half of it."""
+
+
+class AgentError(subprocess.CalledProcessError):
+    """A failed guest-agent call, handled as the CalledProcessError it was; its stderr names the VM and the step."""
+
+    def __str__(self):
+        return self.stderr
+
+
+def agent_refused(e):
+    """The agent refused a command (guest-exec or guest-exec-status) while frozen (AGENT_FROZEN_WAIT)."""
+    return isinstance(e, subprocess.CalledProcessError) and "has been disabled" in f"{e.stderr or ''}{e.output or ''}"
+
+
+def start_refused(e):
+    """The agent refused to start the command (guest-exec, not guest-exec-status): nothing ran."""
+    return (isinstance(e, subprocess.CalledProcessError)
+            and "Command guest-exec has been disabled" in f"{e.stderr or ''}{e.output or ''}")
+
+
+def refused_why(e):
+    """What a failed `qm guest exec` tells about a frozen agent, for an error that never shows the exception text."""
+    if start_refused(e):
+        return f", start still refused after {AGENT_FROZEN_WAIT} s, nothing ran"
+    return ", its status poll refused: it may have run" if agent_refused(e) else ""
+
+
+def substitute(value, params):
+    """{{ name }} → the parameter's value, in strings anywhere inside a step's inputs."""
+    if isinstance(value, str):
+        return config.PLACEHOLDER.sub(lambda m: params.get(m.group(1), m.group(0)), value)
+    if isinstance(value, list):
+        return [substitute(v, params) for v in value]
+    if isinstance(value, dict):
+        return {k: substitute(v, params) for k, v in value.items()}
+    return value
+
+
+def component_params(tree, c, resolved):
+    """A recipe's component entry → {parameter: value}: the recipe's values, resolved sources (the field asked for,
+    the version by default; a pinned one's pin, which build() has checked is the source's version), then defaults."""
+    declared = {}
+    for p in tree["components"][c["name"]][str(c["version"])].get("parameters") or []:
+        (k, spec), = p.items()
+        declared[k] = spec
+    out = {k: spec["default"] for k, spec in declared.items() if "default" in spec}
+    for k, v in (c.get("parameters") or {}).items():
+        out[k] = (v["pin"] if "pin" in v else resolved[v["resolve"]][v.get("field", "version")]) \
+            if isinstance(v, dict) else v
+    return out
+
+
+def stale_pins(recipe, resolved):
+    """[(source, pinned, current)] for each {resolve: …, pin: …} parameter whose source has moved on."""
+    out = []
+    for c in recipe["components"]:
+        for v in (c.get("parameters") or {}).values():
+            if isinstance(v, dict) and "pin" in v and resolved[v["resolve"]]["version"] != v["pin"]:
+                out.append((v["resolve"], v["pin"], resolved[v["resolve"]]["version"]))
+    return sorted(set(out))
+
+
+def step_script(action, inputs):
+    """The bash a step runs inside the instance. ExecuteBash: its commands, stopping at the first that fails (as
+    AWSTOE does) and saying where on stderr: its line in the step's `commands`, from 1 (one per command, unless a
+    command spans lines). Only the line's number, never its text: a silent check (`test`, `grep -q`) otherwise fails
+    with an empty log, and stderr's tail goes to Slack. The file actions:
+    mkdir/chmod/chown/a quoted write."""
+    q = lambda x: "'" + str(x).replace("'", "'\\''") + "'"
+    if action == "ExecuteBash":
+        # Line 1 is set, line 2 the trap, so the commands' line n is the script's n + 2. The trap runs where set -e
+        # stops the script, and only there (not in an if, a || or a $(…)). No set -E: it would also fire inside a
+        # $(…) whose failure the step handles, a false line; so a failure inside a function a step defines (none
+        # does today) still stops it without the line. Its stderr always has the line, so the ❌ post's tail
+        # (BuildFailed's tail(err or out)) is stderr's: stdout stays in the step's log only.
+        return ("set -euo pipefail\n"
+                "trap 'echo \"step: failed at line $((LINENO - 2)) of its commands (exit $?)\" >&2' ERR\n"
+                + "\n".join(inputs["commands"]) + "\n")
+    lines = ["set -euo pipefail"]
+    for i in inputs:
+        path = q(i["path"])
+        if action == "CreateFolder":
+            lines.append(f"mkdir -p {path}")
+        elif action == "CreateFile":
+            if i.get("overwrite") is False:
+                lines.append(f"[ -e {path} ] || printf %s {q(i.get('content', ''))} > {path}")
+            else:
+                lines.append(f"printf %s {q(i.get('content', ''))} > {path}")
+        elif action == "SetFilePermissions" and i.get("recursive"):
+            lines.append(f"chmod -R {q(i['permissions'])} {path}")
+        if action in ("CreateFolder", "CreateFile", "SetFilePermissions"):
+            if "permissions" in i and not (action == "SetFilePermissions" and i.get("recursive")):
+                lines.append(f"chmod {q(i['permissions'])} {path}")
+            if "owner" in i or "group" in i:
+                lines.append(f"chown {q(i.get('owner', ''))}:{q(i.get('group', ''))} {path}")
+    return "\n".join(lines) + "\n"
+
+
+class Instance:
+    """A build or test VM on <node> (this one, or the infrastructure's preferredNode), driven through its guest agent
+    (no SSH keys, no address needed); its qm commands run on that node."""
+
+    def __init__(self, node, vmid, name, log):
+        self.node, self.vmid, self.name, self.log = node, vmid, name, log
+
+    def run(self, argv, timeout=300, input=None):
+        return pve.run_on(self.node, argv, timeout, input)
+
+    def config(self):
+        return pve.pvesh_json("get", f"/nodes/{self.node}/qemu/{self.vmid}/config")
+
+    def create(self, source, infra, disk_gib_want, image=False):
+        """<image>: ignored for a VM (Container.create's)."""
+        self.run([pve.QM, "create", str(self.vmid), "--name", self.name, "--tags", TAG,
+             "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]), "--cpu", "host",
+             "--ostype", "l26", "--scsihw", "virtio-scsi-single",
+             "--scsi0", f"{DISK_STORAGE}:0,import-from={source},discard=on",
+             "--ide2", f"{DISK_STORAGE}:cloudinit", "--boot", "order=scsi0",
+             "--serial0", "socket", "--vga", "serial0", "--agent", "enabled=1",
+             "--net0", "virtio,bridge=" + infra["network"]["bridge"]
+             + (f",tag={infra['network']['vlan']}" if infra["network"]["vlan"] else ""),
+             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0"], timeout=900)
+        # Grow to the recipe's size; a test instance from our own export is already that size, and qm refuses a
+        # resize to the size a disk has.
+        if disk_gib(self.config()["scsi0"]) < disk_gib_want:
+            self.run([pve.QM, "disk", "resize", str(self.vmid), "scsi0", f"{disk_gib_want}G"])
+        self.run([pve.QM, "start", str(self.vmid)], timeout=120)
+        self.log.line(f"{self.name}: VM {self.vmid} created from {source}, started")
+        self.wait_agent()
+
+    def wait_agent(self):
+        end = time.monotonic() + AGENT_WAIT
+        while True:
+            try:
+                self.run([pve.QM, "agent", str(self.vmid), "ping"], timeout=30)
+                break
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if time.monotonic() > end:
+                    raise BuildFailed("boot", self.name, f"guest agent not answering after {AGENT_WAIT} s")
+                time.sleep(5)
+        self.log.line(f"{self.name}: guest agent up")
+
+    def agent(self, step, method, sub, *args):
+        """One call to /agent/<sub> (exec, exec-status), tried again while the agent refuses it (AGENT_FROZEN_WAIT).
+        Raises AgentError naming the VM, its node and <step>."""
+        end = time.monotonic() + AGENT_FROZEN_WAIT
+        while True:
+            try:
+                return pve.pvesh_json(method, f"/nodes/{self.node}/qemu/{self.vmid}/agent/{sub}", *args)
+            except subprocess.CalledProcessError as e:
+                if agent_refused(e) and time.monotonic() < end:
+                    time.sleep(EXEC_POLL)
+                    continue
+                refused = f" (still refused after {AGENT_FROZEN_WAIT} s)" if agent_refused(e) else ""
+                raise AgentError(e.returncode, e.cmd[:3], e.output,
+                                 f"VM {self.vmid} ({self.name}) on {self.node}, {step}: agent {sub}{refused}: "
+                                 f"{' '.join(str(e.stderr or '').split())}") from None
+
+    def agent_stdin(self, argv, input, timeout):
+        """`qm guest exec --pass-stdin` (<argv>, here or over SSH) fed <input>; its stdout. Tried again only while the
+        agent refuses its start (AGENT_FROZEN_WAIT), never after a refused status poll: by then the command runs.
+        Raises as subprocess.run does, which never carries <input>."""
+        end = time.monotonic() + AGENT_FROZEN_WAIT
+        while True:
+            try:
+                return subprocess.run(argv, input=input, capture_output=True, text=True, timeout=timeout,
+                                      check=True).stdout
+            except subprocess.CalledProcessError as e:
+                if not (start_refused(e) and time.monotonic() < end):
+                    raise
+                time.sleep(EXEC_POLL)
+
+    def exec(self, script, timeout, step="exec"):
+        """Run a bash script as root inside; returns (exit code or None if it ran out of time, stdout, stderr).
+        <step> names it in an agent error. Out of time, the script is left running (the agent has no kill): the
+        build fails, and with terminateOnFailure (default.yml) the instance is destroyed with it; kept for a look
+        (false), it may still be running.
+
+        The agent hands input-data to bash on stdin, so a command in the script that reads stdin would eat the rest
+        of it. The script goes into a file first (a heredoc with a random delimiter) and runs from there with stdin
+        from /dev/null. Proxmox's agent code refuses input-data that isn't ASCII, so a script that isn't is refused
+        here, with where, before anything runs (containers' pct exec takes any bytes on stdin)."""
+        delim = "BAKE_EOF_" + os.urandom(8).hex()
+        while delim in script:
+            delim = "BAKE_EOF_" + os.urandom(8).hex()
+        wrapped = (f"f=$(mktemp)\ncat > \"$f\" <<'{delim}'\n{script}\n{delim}\n"
+                   'bash "$f" </dev/null\nrc=$?\nrm -f "$f"\nexit $rc\n')
+        if len(wrapped.encode()) > config.AGENT_INPUT_MAX:   # Proxmox would refuse it; say why, before anything runs
+            raise BuildFailed(step.split("-", 1)[0], step, f"{len(wrapped.encode())} bytes of input-data, over "
+                              f"the agent's {config.AGENT_INPUT_MAX}")
+        bad = config.non_ascii(script)   # Proxmox refuses it ("Wide character in subroutine entry"); say where, first
+        if bad:
+            raise BuildFailed(step.split("-", 1)[0], step, f"non-ASCII character U+{ord(bad[0]):04X} on line {bad[1]} "
+                              "of the script: the guest agent takes ASCII input-data only")
+        start = self.agent(step, "create", "exec", "--command", "bash", "--input-data", wrapped)
+        pid = start["pid"]
+        end = time.monotonic() + timeout
+        while True:
+            st = self.agent(step, "get", "exec-status", "--pid", str(pid))
+            if st.get("exited"):
+                code = st.get("exitcode")
+                return (code if code is not None else -1), st.get("out-data", ""), st.get("err-data", "")
+            if time.monotonic() > end:
+                return None, st.get("out-data", ""), st.get("err-data", "")
+            time.sleep(EXEC_POLL)
+
+    def read_chunk(self):
+        """Bytes of a file exec_large reads back per call: what one exec-status answer carries safely."""
+        return config.AGENT_OUTPUT_CHUNK
+
+    def exec_large(self, script, timeout, step="exec", limit=None):
+        """exec() for a script whose stdout may be more than one exec-status answer carries (config.AGENT_OUTPUT_CHUNK).
+        Its stdout goes to a file in the instance's /run (a tmpfs on every parent here, all systemd ones, so never in
+        the image; 0600, a new random name), which reports only its size and sha256; the file is read back
+        read_chunk() bytes per call (as base64), checked against both, and removed, whatever happened (a failing
+        script, a bad read, an agent error). Returns (exit code or None if it ran out of time, stdout, stderr) as exec
+        does; <timeout> is the script's, each read gets READ_TIMEOUT more (a read whose agent call fails is tried
+        READ_RETRIES more times), and all the reads together READ_DEADLINE. A failing or timed-out script returns no
+        stdout (its stderr still comes back). Output over <limit> bytes (common.OUTPUT_MAX by default), a chunk short,
+        cut or not base64, reads past READ_DEADLINE, a sha256 that doesn't match, or output that isn't UTF-8 raises
+        OutputCut: the output arrives whole or not at all. An agent error that outlasts the retries is raised as it
+        is."""
+        limit = common.OUTPUT_MAX if limit is None else limit
+        out_file = f"/run/{config.UNIT_PREFIX}-out-{os.urandom(8).hex()}"   # GUEST_PATH-safe: inside single quotes
+        delim = "BAKE_EOF_" + os.urandom(8).hex()
+        while delim in script:
+            delim = "BAKE_EOF_" + os.urandom(8).hex()
+        wrapped = (f"umask 077\no='{out_file}'\ns=$(mktemp)\ncat > \"$s\" <<'{delim}'\n{script}\n{delim}\n"
+                   # set -C: the script never writes into a regular file already there (left alone, the script not
+                   # run; set -C's O_EXCL still opens a FIFO or device there, or a link to one, which a random name in
+                   # root's /run won't be). Exit 97, which only stderr tells from the script's own 97.
+                   '( set -C; : > "$o" ) || { echo "exec_large: $o is already there" >&2; rm -f "$s"; exit 97; }\n'
+                   'bash "$s" >> "$o" </dev/null\nrc=$?\nrm -f "$s"\n'
+                   'if [ "$rc" -ne 0 ]; then rm -f "$o"; exit "$rc"; fi\n'
+                   'echo "$(stat -c %s "$o") $(sha256sum < "$o" | cut -c1-64)"\n')
+        try:
+            code, out, err = self.exec(wrapped, timeout, step)
+            if code != 0:   # the file is removed below (a timed-out script still writing keeps only its open file)
+                return code, "", err
+            m = re.fullmatch(r"([0-9]{1,15}) ([0-9a-f]{64})\n?", out or "")
+            if not m:
+                raise OutputCut("no size and sha256 for the output")
+            size, want = int(m.group(1)), m.group(2)
+            if size > limit:
+                raise OutputCut(f"{size} bytes of output, over {limit}")
+            data, chunk = bytearray(), self.read_chunk()
+            end = time.monotonic() + READ_DEADLINE
+            while len(data) < size:
+                n = min(chunk, size - len(data))
+                for attempt in range(READ_RETRIES + 1):
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise OutputCut(f"the reads took over {READ_DEADLINE} s (stopped at byte {len(data)})")
+                    try:
+                        c, o, _ = self.exec(f"tail -c +{len(data) + 1} '{out_file}' | head -c {n} | base64 -w0\n",
+                                            max(1, min(READ_TIMEOUT, int(left))), step)
+                        break
+                    except AgentError as e:
+                        if attempt == READ_RETRIES:
+                            raise
+                        self.log.line(f"{self.name}: the read at byte {len(data)} failed ({e}): trying it again")
+                if c is None and time.monotonic() >= end:
+                    raise OutputCut(f"the reads took over {READ_DEADLINE} s (stopped at byte {len(data)})")
+                if c != 0:
+                    raise OutputCut(f"the read at byte {len(data)} " + ("timed out" if c is None else f"exited {c}"))
+                try:
+                    part = base64.b64decode((o or "").strip(), validate=True)
+                except ValueError:
+                    raise OutputCut(f"the read at byte {len(data)} isn't base64") from None
+                if len(part) != n:
+                    raise OutputCut(f"the read at byte {len(data)} gave {len(part)} bytes of {n}")
+                data += part
+            if hashlib.sha256(data).hexdigest() != want:
+                raise OutputCut(f"{size} bytes that don't match their sha256")
+        finally:
+            # The instance's own tmpfs: a removal that fails leaves it for the shutdown. Not BuildFailed: this fixed
+            # script can't be refused, so one here is systemd stopping the run, which must go on up.
+            try:
+                self.exec(f"rm -f '{out_file}'\n", READ_TIMEOUT, step)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                pass
+        try:
+            return code, data.decode("utf-8"), err
+        except UnicodeDecodeError:
+            raise OutputCut(f"{size} bytes that aren't UTF-8") from None
+
+    def disk(self):
+        return self.config()["scsi0"].split(",", 1)[0]
+
+    def write_file(self, path, content, stage="refresh", public=False):
+        """A secret into the guest without it ever being a command-line argument (readable in /proc by any local
+        user) or in an error message: `qm guest exec --pass-stdin` on the guest's node (over the nodes' pinned
+        root SSH when that isn't this one), the content on stdin, the guest writing it 0600 itself. `public`: a
+        file anyone in the guest may read (a template's `files`), 0644, swapped in by a rename so a reader never
+        sees half of it. Paths are GUEST_PATH (checked), safe inside the single quotes."""
+        local = pve.here()
+        tmp = path + config.TEMP_SUFFIX
+        write = (f"umask 022 && mkdir -p {os.path.dirname(path)} && cat > {tmp} && "
+                 f"chmod 644 {tmp} && mv -f {tmp} {path}" if public else
+                 f"umask 077 && mkdir -p {os.path.dirname(path)} && cat > {path}")
+        qm = (f"{pve.QM if self.node == local else 'qm'} guest exec {self.vmid} --pass-stdin 1 --timeout 60 -- "
+              f"/bin/sh -c '{write}'")
+        argv = shlex.split(qm) if self.node == local else pve.node_ssh(self.node, f"root@{self.node}", qm)
+        try:
+            out = self.agent_stdin(argv, content, 120)
+            code = json.loads(out).get("exitcode")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, AttributeError) as e:
+            # Never the exception's text: a CalledProcessError's would be fine, but keep one rule for secrets.
+            raise BuildFailed(stage, "secrets", f"VM {self.vmid} on {self.node}: {os.path.basename(path)} not written "
+                              f"({type(e).__name__}{refused_why(e)})") from None
+        if code != 0:
+            raise BuildFailed(stage, "secrets", f"VM {self.vmid} on {self.node}: {os.path.basename(path)} not written "
+                              f"(exit {code})")
+
+    def reboot(self):
+        self.run([pve.QM, "reboot", str(self.vmid), "--timeout", str(SHUTDOWN_TIMEOUT)], timeout=SHUTDOWN_TIMEOUT + 60)
+        self.wait_agent()   # the next step needs the agent back
+
+    def shutdown(self):
+        self.run([pve.QM, "shutdown", str(self.vmid), "--timeout", str(SHUTDOWN_TIMEOUT)],
+                 timeout=SHUTDOWN_TIMEOUT + 60)
+        st = pve.pvesh_json("get", f"/nodes/{self.node}/qemu/{self.vmid}/status/current")
+        if st.get("status") != "stopped":
+            raise BuildFailed("build", "shutdown", f"{self.name} still {st.get('status')} after shutdown")
+
+    def export(self, out_file):
+        """The stopped instance's disk as a qcow2 at <out_file>."""
+        # DISK_STORAGE must be a zfspool: a zvol's device stays while the volume exists, also with the VM stopped
+        # (an LVM-thin volume would be deactivated at shutdown). Checked, not assumed.
+        if pve.pvesh_json("get", f"/nodes/{self.node}/storage/{DISK_STORAGE}/status").get("type") != "zfspool":
+            raise BuildFailed("build", "export", f"{DISK_STORAGE} isn't a zfspool; the export reads the zvol directly")
+        src = self.run([pve.PVESM, "path", self.disk()]).strip()
+        try:
+            self.run(["test", "-e", src])
+        except subprocess.CalledProcessError:
+            raise BuildFailed("build", "export", f"{src} not there after shutdown") from None
+        # -f raw: never let qemu-img guess the format of bytes the guest wrote (a qcow2 header there could name a
+        # backing file on this node).
+        self.run([pve.QEMU_IMG, "convert", "-f", "raw", "-O", "qcow2", src, out_file + ".part"], timeout=1800)
+        self.run(["mv", "-f", out_file + ".part", out_file])
+
+    def destroy(self):
+        destroy_vm(self.node, self.vmid, self.log)
+
+
+# An LXC build: the same stages with a container, driven by `pct exec` instead of the guest agent, exported as a
+# root-filesystem tarball.
+ID_MAP = ("-m", "u:0:100000:65536", "-m", "g:0:100000:65536")   # an unprivileged container's: host 100000 is its root
+CT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+READY_WAIT = 300   # seconds for a new container's boot and its DHCP lease
+# systemd says when boot is done (networking.service waits for the lease); the route check covers a degraded boot.
+CT_READY = f"""set -eu
+timeout {READY_WAIT} systemctl is-system-running --wait >/dev/null 2>&1 || true
+for i in $(seq 1 60); do
+  ip -4 route show default | grep -q . && exit 0
+  sleep 1
+done
+echo "no default route" >&2
+exit 1
+"""
+# The container's seal (no cloud-init): an empty machine-id makes systemd write a new one at first boot; the host keys
+# come from `pct create` or the launch template. The shutdown that follows writes nothing under /var/log (the node
+# never deletes inside the container's tree): from here the journal lives in /run only (a runtime drop-in, gone with
+# the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go.
+SEAL_LXC = """set -eu
+mkdir -p /run/systemd/journald.conf.d
+printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
+systemctl restart systemd-journald
+systemctl stop systemd-update-utmp.service 2>/dev/null || true
+apt-get clean
+rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+: > /etc/machine-id
+rm -f /var/lib/dbus/machine-id
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+find /var/log -type f -delete
+sync
+"""
+
+# Proxmox's `pct create` randomises the minutes of root's entries in /etc/crontab and every file in /etc/cron.d
+# (pve-container's Setup/Base.pm, randomize_crontab), so a container made from an image would differ from its
+# baseline there. Run as root on the container's node before its first start: the image's own copies of exactly those
+# files (/etc/crontab and the entries directly in /etc/cron.d, only those the image has) extracted from the image
+# over what the create wrote, as the container's mapped root (so they come out root's, with the image's modes, as
+# `pct create` extracts them), by name, nothing else, and only into real directories (exit 3: refused). Names as the
+# export packs them (`tar -C <root> ... .`: each starts ./), listed literally; a name with a backslash is left out
+# (one with a newline, which no cron file has, fails the step). @ZSTD@ and @USERNS@: the tools as the node runs them.
+CRON_RESTORE = r"""set -euo pipefail
+archive=$1 root=$2
+names=$(cat -- "$archive" | @ZSTD@ -q -dc | @USERNS@ tar --quoting-style=literal -tf -)
+want=()
+while IFS= read -r n; do
+  case $n in
+    *\\*) ;;
+    ./etc/crontab) want+=("$n") ;;
+    ./etc/cron.d/*/*) ;;
+    ./etc/cron.d/?*) want+=("$n") ;;
+  esac
+done <<<"$names"
+if [ ${#want[@]} -eq 0 ]; then exit 0; fi
+# The container's tree is its mapped root's, and GNU tar follows a symlink already in the destination for a
+# directory: each directory written into must be a real one, never a link (as the refresh's EXTRACT and ROOTFS check).
+dirs=("$root" "$root/etc")
+case " ${want[*]}" in *" ./etc/cron.d/"*) dirs+=("$root/etc/cron.d") ;; esac
+for d in "${dirs[@]}"; do
+  if [ -L "$d" ] || [ ! -d "$d" ]; then
+    echo "${d#"$root"}: a symlink or not a directory in the container's tree; nothing written" >&2
+    exit 3
+  fi
+done
+cat -- "$archive" | @ZSTD@ -q -dc | @USERNS@ tar -xpf - -C "$root" --numeric-owner --xattrs \
+  --xattrs-include='user.*' --xattrs-include='security.capability' --acls --no-recursion --no-wildcards -- "${want[@]}"
+echo "${want[*]}"
+"""
+CRON_RESTORE_WAIT = 900   # seconds: the image is read twice
+
+
+def restore_cron(node, archive, root, who, stage, log):
+    """CRON_RESTORE on <node> for the stopped container <who> (its name, for messages): <archive>, the image file it
+    was made from (a path on that node), over its root filesystem <root>. BuildFailed (<stage>) if it fails."""
+    userns = shlex.join([pve.tool(node, pve.LXC_USERNSEXEC), *ID_MAP, "--"])
+    script = CRON_RESTORE.replace("@ZSTD@", shlex.quote(pve.tool(node, pve.ZSTD))).replace("@USERNS@", userns)
+    try:
+        out = pve.run_on(node, ["bash", "-c", script, "bash", archive, root], CRON_RESTORE_WAIT)
+    except subprocess.CalledProcessError as e:
+        raise BuildFailed(stage, "cron", f"{who}: the image's cron files not written back: exit {e.returncode}: "
+                          + common.tail(e.stderr or e.stdout or "", 3)) from None
+    except subprocess.TimeoutExpired:
+        raise BuildFailed(stage, "cron", f"{who}: the image's cron files not written back: timed out") from None
+    log.line(f"{who}: the image's cron files written back over pct create's ({out.strip()})" if out.strip() else
+             f"{who}: no cron files in the image to write back")
+
+
+def ct_exec_args(vmid):
+    """`pct exec`'s arguments for Container.exec and CtGuest.exec: a script on stdin into a file, run from there with
+    stdin from /dev/null, in pct exec's empty environment with PATH and HOME set."""
+    wrapper = 'f=$(mktemp) && cat > "$f" && bash "$f" </dev/null; rc=$?; rm -f "$f"; exit $rc'
+    return ["exec", str(vmid), "--", "/usr/bin/env", f"PATH={CT_PATH}", "HOME=/root", "LANG=C.UTF-8", "/bin/bash",
+            "-c", wrapper]
+
+
+class Container(Instance):
+    """A build or test container on <node>, driven by `pct exec` (the container's guest agent: no SSH, no address).
+    Unprivileged with nesting; no HA, replication or backup."""
+
+    def config(self):
+        return pve.pvesh_json("get", f"/nodes/{self.node}/lxc/{self.vmid}/config")
+
+    def create(self, source, infra, disk_gib_want, image=False):
+        """<image>: <source> is our image, a path on the node (the test container), whose cron files are written
+        back over pct create's before the first start (restore_cron)."""
+        net = infra["network"]
+        self.run([pve.PCT, "create", str(self.vmid), source, "--hostname", self.name, "--tags", TAG,
+             "--unprivileged", "1", "--features", "nesting=1",
+             "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]),
+             "--rootfs", f"{DISK_STORAGE}:{disk_gib_want}",
+             "--net0", f"name=eth0,bridge={net['bridge']},ip=dhcp" + (f",tag={net['vlan']}" if net["vlan"] else ""),
+             "--onboot", "0"], timeout=900)
+        if image:
+            restore_cron(self.node, source, self.run([pve.PVESM, "path", self.disk()]).strip(), self.name, "test",
+                         self.log)
+        self.run([pve.PCT, "start", str(self.vmid)], timeout=120)
+        self.log.line(f"{self.name}: CT {self.vmid} created from {source}, started")
+        self.wait_ready()
+
+    def wait_ready(self):
+        code, out, err = self.exec(CT_READY, READY_WAIT + 120)
+        if code != 0:
+            raise BuildFailed("boot", self.name, "not up with a default route: "
+                              + ("timed out" if code is None else common.tail(err or out, 3)))
+        self.log.line(f"{self.name}: up")
+
+    def exec(self, script, timeout, step="exec"):
+        """Run a bash script as root inside; returns (exit code or None if it ran out of time, stdout, stderr).
+        Out of time, pct exec is killed here but the script may go on inside, as Instance.exec says.
+        The script goes in on stdin into a file and runs from there with stdin from /dev/null, as through the agent.
+        pct exec starts with an empty environment: PATH and HOME are set here."""
+        argv = [pve.PCT, *ct_exec_args(self.vmid)]
+        if self.node != pve.here():
+            argv = pve.node_ssh(self.node, f"root@{self.node}", shlex.join(["pct", *argv[1:]]))
+        try:
+            p = common.run_capped(argv, script, timeout)   # the container's output: bounded
+        except subprocess.TimeoutExpired as e:
+            dec = lambda x: x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "")
+            return None, dec(e.stdout), dec(e.stderr)
+        return p.returncode, p.stdout, p.stderr
+
+    def read_chunk(self):
+        """pct exec's stdout is a pipe, bounded only by common.run_capped: half of OUTPUT_MAX per call (two thirds as
+        base64), so a container's exec_large output (at most OUTPUT_MAX) comes back in one or two calls."""
+        return common.OUTPUT_MAX // 2
+
+    def disk(self):
+        return self.config()["rootfs"].split(",", 1)[0]
+
+    def write_file(self, path, content, stage="refresh", public=False):
+        """A test secret into the running container, on stdin (never an argument), written 0600 by the container.
+        Paths are GUEST_PATH (checked), safe inside the single quotes."""
+        write = f"umask 077 && mkdir -p '{os.path.dirname(path)}' && cat > '{path}'"
+        try:
+            self.run([pve.PCT, "exec", str(self.vmid), "--", "/bin/sh", "-c", write], timeout=120, input=content)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            raise BuildFailed(stage, "secrets", f"{os.path.basename(path)} not written ({type(e).__name__})") \
+                from None
+
+    def reboot(self):
+        self.run([pve.PCT, "reboot", str(self.vmid), "--timeout", str(SHUTDOWN_TIMEOUT)], timeout=SHUTDOWN_TIMEOUT + 60)
+        self.wait_ready()
+
+    def shutdown(self):
+        self.run([pve.PCT, "shutdown", str(self.vmid), "--timeout", str(SHUTDOWN_TIMEOUT)],
+                 timeout=SHUTDOWN_TIMEOUT + 60)
+        st = pve.pvesh_json("get", f"/nodes/{self.node}/lxc/{self.vmid}/status/current")
+        if st.get("status") != "stopped":
+            raise BuildFailed("build", "shutdown", f"{self.name} still {st.get('status')} after shutdown")
+
+    def export(self, out_file):
+        """The stopped container's root filesystem as a .tar.zst at <out_file>, read as its mapped root so the
+        host's 100000 is 0 in the tarball, as in Proxmox's own templates. Sockets are skipped by tar (recreated at
+        start). Nothing in the container's tree is changed from the node: the seal kept the shutdown from logging. A
+        /var or /var/log that isn't a plain directory isn't what the seal left, so the export refuses it; tar itself
+        never follows a symlink (no -h)."""
+        if pve.pvesh_json("get", f"/nodes/{self.node}/storage/{DISK_STORAGE}/status").get("type") != "zfspool":
+            raise BuildFailed("build", "export",
+                              f"{DISK_STORAGE} isn't a zfspool; the export reads the subvol directly")
+        root = self.run([pve.PVESM, "path", self.disk()]).strip()
+        try:   # on the container's node; -m as os.path.realpath: the path needn't exist
+            self.run(["test", "-d", root])
+            real, log_dir = self.run(["realpath", "-m", root, root + "/var/log"]).split("\n")[:2]
+        except (subprocess.CalledProcessError, ValueError):
+            raise BuildFailed("build", "export", f"{root} not there after shutdown") from None
+        if log_dir != real + "/var/log":
+            raise BuildFailed("build", "export", "/var/log in the container isn't a directory of its own (a symlink "
+                              "out of its tree?); not exported")
+        mapped = [pve.tool(self.node, pve.LXC_USERNSEXEC), *ID_MAP, "--"]
+        tar = mapped + ["tar", "-C", root, "--one-file-system", "--numeric-owner", "--xattrs", "--acls",
+                        "-cpf", "-", "."]
+        zstd = [pve.tool(self.node, pve.ZSTD), "-19", "-T0", "-q", "-c"]
+        self.run(["bash", "-c", f"set -o pipefail; {shlex.join(tar)} | {shlex.join(zstd)}"
+                  f" > {shlex.quote(out_file + '.part')}"], timeout=1800)
+        self.run(["mv", "-f", out_file + ".part", out_file])
+
+    def destroy(self):
+        destroy_ct(self.node, self.vmid, self.log)
+
+
+def disk_gib(spec):
+    """size=<n><K|M|G|T> from a disk's config line, in GiB (0 if it has none)."""
+    m = re.search(r"(?:^|,)size=([0-9.]+)([KMGT])", spec)
+    return float(m.group(1)) * {"K": 2**-20, "M": 2**-10, "G": 1, "T": 1024}[m.group(2)] if m else 0
+
+
+def destroy_vm(node, vmid, log):
+    """Stop and destroy one of our instances: only a VM tagged TAG (checked here, not assumed)."""
+    cfg = pve.pvesh_json("get", f"/nodes/{node}/qemu/{vmid}/config")
+    if TAG not in str(cfg.get("tags", "")).split(";"):
+        raise RuntimeError(f"VM {vmid} isn't tagged {TAG}; not destroying it")
+    try:
+        pve.run_on(node, [pve.QM, "stop", str(vmid), "--skiplock", "1"], timeout=120)
+    except subprocess.CalledProcessError:
+        pass   # already stopped
+    pve.run_on(node, [pve.QM, "destroy", str(vmid), "--purge", "1", "--destroy-unreferenced-disks", "1",
+                      "--skiplock", "1"], timeout=300)   # a leftover killed mid-import can still hold its lock
+    log.line(f"VM {vmid} destroyed")
+
+
+def destroy_ct(node, vmid, log):
+    """Stop and destroy one of our containers: only one tagged TAG (checked here, not assumed)."""
+    cfg = pve.pvesh_json("get", f"/nodes/{node}/lxc/{vmid}/config")
+    if TAG not in str(cfg.get("tags", "")).split(";"):
+        raise RuntimeError(f"CT {vmid} isn't tagged {TAG}; not destroying it")
+    for argv in ([pve.PCT, "stop", str(vmid), "--skiplock", "1"],   # already stopped: fine
+                 [pve.PCT, "unlock", str(vmid)]):   # pct destroy has no --skiplock: a create cut off leaves its lock
+        try:
+            pve.run_on(node, argv, timeout=120)
+        except subprocess.CalledProcessError:
+            pass
+    pve.run_on(node, [pve.PCT, "destroy", str(vmid), "--purge", "1", "--destroy-unreferenced-disks", "1"], timeout=300)
+    log.line(f"CT {vmid} destroyed")
+
+
+def our_instances(node, infra, kind="qemu"):
+    """VMIDs in the build range on <node> that carry TAG (VMs, or containers with kind lxc): leftovers of a run
+    that was cut off."""
+    a, b = infra["vmidRange"]
+    out = []
+    for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm"):
+        if g.get("type") == kind and g.get("node") == node and a <= int(g.get("vmid", 0)) <= b \
+                and TAG in str(g.get("tags", "")).split(";"):
+            out.append(int(g["vmid"]))
+    return sorted(out)
+
+
+def free_vmid(infra):
+    a, b = infra["vmidRange"]
+    used = {int(g["vmid"]) for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm") if "vmid" in g}
+    for v in range(a, b + 1):
+        if v not in used:
+            return v
+    raise BuildFailed("setup", "vmid", f"no free VMID in {a}-{b}")

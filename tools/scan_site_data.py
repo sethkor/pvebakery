@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Scan a tree (and optionally its git history) for site data before it is published.
+
+Finds addresses, MACs, key material and tokens that must never reach a public repo, plus the site's own
+patterns from a denylist file kept OUTSIDE the repo (a denylist names the site, so it is site data itself).
+Exits 1 on any finding, 2 on a usage error, 0 when clean. Python 3 standard library only.
+
+Run it through tools/scan-site-data.sh; `--help` lists the options.
+"""
+
+import argparse
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+
+# Addresses that are fine to publish: documentation ranges (RFC 5737, RFC 3849), loopback, unspecified,
+# netmasks, and the documentation MAC block (RFC 7042).
+DOC_V4 = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24")]
+DOC_V6 = [ipaddress.ip_network("2001:db8::/32")]
+GLOBAL_UNICAST_V6 = ipaddress.ip_network((0x2000 << 112, 3))   # global unicast, built from numbers so this file holds no address
+SHARED_V4 = ipaddress.ip_network((0x64400000, 10))   # RFC 6598 carrier-grade NAT, 100.64/10
+ALLOWED_V4_TEXT = {"0.0.0.0", "255.255.255.255"}
+DOC_MAC = re.compile(r"^00[:-]00[:-]5e[:-]00[:-]53[:-][0-9a-f]{2}$", re.IGNORECASE)
+
+IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w]|\.\d)")
+IPV6 = re.compile(r"(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])")
+MAC = re.compile(r"(?<![\w:-])([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![\w:-])")
+
+# (category, regex, redact): redact=True prints only the first characters, so a CI log never repeats a secret.
+PATTERNS = [
+    ("pem-block", re.compile(r"-----BEGIN [A-Z0-9 ]+-----"), False),
+    ("ssh-public-key", re.compile(
+        r"(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp\d+|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)"
+        r"(?:-cert-v01@openssh\.com)? AAAA[0-9A-Za-z+/]{16,}"), True),
+    ("slack-token", re.compile(r"xox[abposr]-[0-9A-Za-z-]{10,}"), True),
+    ("slack-app-token", re.compile(r"xapp-\d-[0-9A-Za-z-]{10,}"), True),
+    ("slack-webhook", re.compile(r"hooks\.slack\.com/services/T[0-9A-Z]{6,}/B[0-9A-Z]{6,}/[0-9A-Za-z]{16,}"), True),
+    ("github-token", re.compile(r"gh[pousr]_[0-9A-Za-z]{30,}"), True),
+    ("github-pat", re.compile(r"github_pat_[0-9A-Za-z_]{20,}"), True),
+    # A token starts a word: not "ops_" inside an identifier (a test named ..._stops_the_build_...)
+    ("1password-token", re.compile(r"(?<![0-9A-Za-z_])ops_[0-9A-Za-z_-]{20,}"), True),
+    ("aws-access-key", re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"), True),
+    ("proxmox-token", re.compile(r"[\w.-]+@[\w.-]+![\w.-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+     True),
+    ("jwt", re.compile(r"eyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}"), True),
+]
+
+
+def ipv4_finding(text):
+    try:
+        ip = ipaddress.IPv4Address(text)
+    except ValueError:
+        return None   # 999.1.1.1 and the like: not an address
+    if text in ALLOWED_V4_TEXT or ip.is_loopback or any(ip in n for n in DOC_V4):
+        return None
+    if text.startswith("255."):   # netmasks
+        return None
+    if ip.is_private or ip.is_link_local or ip in SHARED_V4:
+        return "private-ipv4"
+    return "ipv4"   # a public address (a WAN address is site data too)
+
+
+def ipv6_finding(text):
+    if text.count(":") < 2 or "::" not in text and text.count(":") != 7:
+        return None
+    try:
+        ip = ipaddress.IPv6Address(text)
+    except ValueError:
+        return None
+    if ip.is_loopback or ip.is_unspecified or any(ip in n for n in DOC_V6):
+        return None
+    if ip.is_private or ip.is_link_local:
+        return "private-ipv6"
+    if ip in GLOBAL_UNICAST_V6 and ip.is_global:
+        return "ipv6"
+    return None   # reserved ranges: what a slice like a[1::2] parses as
+
+
+def mac_finding(text):
+    low = text.lower().replace("-", ":")
+    if DOC_MAC.match(low) or low in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+        return None
+    return "mac"
+
+
+def scan_line(line, site, allow):
+    """Yield (category, match, redact) for one line."""
+    found = []
+    for m in IPV4.finditer(line):
+        cat = ipv4_finding(m.group(1))
+        if cat:
+            found.append((cat, m.group(1), False))
+    for m in IPV6.finditer(line):
+        cat = ipv6_finding(m.group(1))
+        if cat:
+            found.append((cat, m.group(1), False))
+    for m in MAC.finditer(line):
+        cat = mac_finding(m.group(1))
+        if cat:
+            found.append((cat, m.group(1), False))
+    for cat, rx, redact in PATTERNS:
+        for m in rx.finditer(line):
+            found.append((cat, m.group(0), redact))
+    for rx in site:
+        for m in rx.finditer(line):
+            found.append(("site-pattern", m.group(0), False))
+    for cat, text, redact in found:
+        if not any(a.search(text) for a in allow):
+            yield cat, text, redact
+
+
+def show(text, redact):
+    return text[:6] + "…(redacted)" if redact else text
+
+
+def load_patterns(paths, what):
+    out = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as f:
+                for n, raw in enumerate(f, 1):
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    try:
+                        out.append(re.compile(line, re.IGNORECASE))
+                    except re.error as e:
+                        sys.exit(f"scan-site-data: {what} {p}:{n}: bad regex: {e}")
+        except OSError as e:
+            sys.exit(f"scan-site-data: can't read {what} {p}: {e.strerror}")
+    return out
+
+
+def is_git(root):
+    r = subprocess.run(["git", "-C", root, "rev-parse", "--is-inside-work-tree"],
+                       check=False, capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def tree_files(root):
+    if is_git(root):
+        r = subprocess.run(["git", "-C", root, "ls-files", "-z", "-co", "--exclude-standard"],
+                           capture_output=True, check=True)
+        return [os.path.join(root, p) for p in r.stdout.decode().split("\0") if p]
+    files = []
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        files += [os.path.join(d, n) for n in names]
+    return files
+
+
+def scan_tree(root, site, allow, skip):
+    hits = 0
+    for path in sorted(tree_files(root)):
+        if os.path.realpath(path) in skip or not os.path.isfile(path) or os.path.islink(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            print(f"{path}: can't read: {e.strerror}", file=sys.stderr)
+            hits += 1
+            continue
+        if b"\0" in data[:8192]:
+            continue   # binary
+        rel = os.path.relpath(path, root)
+        for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+            for cat, text, redact in scan_line(line, site, allow):
+                print(f"{rel}:{n}: {cat}: {show(text, redact)}")
+                hits += 1
+    return hits
+
+
+def scan_history(root, site, allow):
+    """Every commit on every ref: author, committer, message and the whole patch (removed lines too)."""
+    if not is_git(root):
+        sys.exit(f"scan-site-data: --history: {root} isn't a git work tree")
+    cmd = ["git", "-C", root, "log", "--all", "-p", "--no-color", "--no-ext-diff", "--no-textconv",
+           "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+    hits, commit = 0, "?"
+    for raw in proc.stdout:
+        line = raw.decode("utf-8", "replace").rstrip("\n")
+        if line.startswith("@@scan-commit "):
+            commit = line.split()[1][:12]
+            continue
+        for cat, text, redact in scan_line(line, site, allow):
+            print(f"history {commit}: {cat}: {show(text, redact)}")
+            hits += 1
+    if proc.wait() != 0:
+        sys.exit("scan-site-data: git log failed")
+    return hits
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="scan-site-data.sh",
+        description="Scan a tree for site data: private and public IPv4/IPv6 addresses (documentation ranges "
+                    "allowed), MACs, PEM and SSH key material, tokens, and the site's own patterns.")
+    ap.add_argument("path", nargs="?", default=".", help="tree to scan (default: .); a git work tree scans its "
+                    "tracked and untracked, not-ignored files")
+    ap.add_argument("--history", action="store_true", help="also scan every commit on every ref (git log --all -p)")
+    ap.add_argument("--denylist", action="append", default=[], metavar="FILE",
+                    help="site patterns, one case-insensitive Python regex per line (# comments); keep this file "
+                         "outside the repo. Repeatable; also $PVEBAKERY_SCAN_DENYLIST")
+    ap.add_argument("--allow", action="append", default=[], metavar="FILE",
+                    help="regexes; a finding whose matched text matches one is ignored. Repeatable")
+    a = ap.parse_args()
+    if not os.path.isdir(a.path):
+        ap.error(f"not a directory: {a.path}")
+    env = os.environ.get("PVEBAKERY_SCAN_DENYLIST")
+    deny = a.denylist + ([env] if env else [])
+    site = load_patterns(deny, "denylist")
+    allow = load_patterns(a.allow, "allowlist")
+    skip = {os.path.realpath(p) for p in deny}   # a denylist inside the tree would match itself
+    hits = scan_tree(a.path, site, allow, skip)
+    if a.history:
+        hits += scan_history(a.path, site, allow)
+    where = a.path + (" and its history" if a.history else "")
+    if hits:
+        print(f"scan-site-data: {hits} finding(s) in {where}", file=sys.stderr)
+        return 1
+    print(f"scan-site-data: clean: {where} ({len(site)} site pattern(s))", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

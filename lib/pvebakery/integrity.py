@@ -1,0 +1,1002 @@
+"""pvebakery.integrity: security fixes trigger a rebuild (each parent's own security index), and the
+integrity baseline, CVE scan and reset measurement of a build.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import base64
+import gzip
+import json
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+
+from pvebakery import common, config, distribution, instance, parentdefs, pve, upstream
+
+
+# ---- security fixes trigger a rebuild; the integrity baseline -----------------------------------------------------
+# VMs built here take no updates in place (rebuild, not patch): an image stays exactly what was tested, and an audit
+# of running guests can compare a guest's system files to the image's baseline. Instead, when its parent's security
+# index (parentdefs.SECURITY) holds a newer version of any package in a pipeline's newest image, that pipeline is due.
+# Each pipeline is matched against its own parent's index only: a package's version in one distribution's archive
+# says nothing about another's.
+
+# System paths whose every entry is the baseline: each regular file's sha256, and every entry's type, mode, owner,
+# group and symlink target (v2: a setuid bit, a unit symlinked from /var, a chown are drift too). Less what first boot
+# and a refresh write by design, matched with match_skip(): `*` never matches `/`, so a pattern names files in one
+# directory, never a tree (`/etc/cloud/*` would hide /etc/cloud/cloud.cfg.d/, where a `bootcmd` runs as root on every
+# boot). Measured by comparing an image file against guests started from it and their clean snapshots, read as the
+# audit reads them: first boot writes machine-id, hostname, hosts, cloud-init's netplan file, the host keys and
+# /etc/shadow- (rewritten unchanged); a launch or refresh writes guest.config_dir/* and guest.secrets_dir/*, and makes
+# guest.config_dir itself, which an image usually doesn't have: its own entry is skipped too, as launch state like its
+# contents (the launch sets its mode), rather than shipped in every image. Nothing else: not
+# passwd, shadow, group, gshadow or their other backups, subuid/subgid or sudoers.d, nor anything under /etc/cloud.
+# Those two directories can't be, or be under, one the baseline must never skip: config.NEVER_SKIP.
+# /var, /home, /srv and the data volume change by design and aren't in it.
+BASELINE_PATHS = ("/usr", "/etc", "/boot", "/opt")
+BASELINE_SKIP = ("/etc/machine-id", "/etc/hostname", "/etc/hosts", "/etc/netplan/50-cloud-init.yaml",
+                 "/etc/ssh/ssh_host_*", config.GUEST_CONFIG_DIR, config.GUEST_CONFIG_DIR + "/*",
+                 config.CFG["guest.secrets_dir"] + "/*", "/etc/shadow-")
+# The EFI system partition is FAT: its modes and owners come from mount options (the guest's fstab at build, the
+# audit appliance's defaults), not the files, so only its entries' type and content count.
+BASELINE_META_SKIP = ("/boot/efi",)
+# A container's too: what Proxmox writes from the container's config at every start (pve-container's
+# PVE/LXC/Setup/Debian.pm and Ubuntu.pm: the network, resolv.conf, and the timezone when one is set), beside the
+# hostname and hosts above. The network file is the distribution's (BASELINE_SKIP_LXC_NET). And the sshd drop-in a
+# launch or refresh writes with the host key (HOST_KEY_CONF), which an audit of running containers checks exactly,
+# with guest.config_dir and its secrets directory. /etc/fstab, /etc/adjtime, /etc/ld.so.cache and /etc/.pwd.lock are
+# not skipped: none of them is what Proxmox writes at a start, and a skipped ld.so.cache or fstab could point root's
+# code anywhere unseen.
+BASELINE_SKIP_LXC = ("/etc/timezone", "/etc/resolv.conf", "/etc/ssh/sshd_config.d/" + config.HOST_KEY_DROPIN)
+# Where Proxmox writes a container's network, by distribution: ifupdown's file on Debian; on Ubuntu (17.10 and
+# later) systemd-networkd's, one file per interface named for it, and a container here has only eth0 (checked
+# against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11). Its systemd preset (00-pve.preset) and console
+# getty link are the same at every start, so they're no drift and not skipped.
+BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/etc/systemd/network/eth0.network",)}
+# A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
+# certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
+# Ubuntu's too: snakeoil_fixup) deletes the key and installs a first-boot unit that makes a new pair, named for the
+# guest's hostname; or holds none (STRIP_SNAKEOIL removed them), and the package's own ssl-cert.service makes the
+# guest's. Per-guest key material, skipped by name. Its subject-hash link in /etc/ssl/certs changes with it,
+# and its name is the hash (`<8 hex>.<n>`): a path pattern narrow enough for it, `/etc/ssl/certs/????????.?`, would
+# also hide every CA's hash link there, so it's skipped by its target instead (BASELINE_SKIP_LINKS_SNAKEOIL): a symlink
+# directly in /etc/ssl/certs, named like a hash link (`????????.*`), whose target is exactly the snakeoil certificate,
+# relative or absolute. OpenSSL trusts a certificate in that directory only through its hash link, so this skip is what
+# lets root in a guest put a CA of its own in the snakeoil certificate's place unseen by an audit
+# (docs/threat-model.md).
+BASELINE_SKIP_SNAKEOIL = ("/etc/ssl/certs/ssl-cert-snakeoil.pem", "/etc/ssl/private/ssl-cert-snakeoil.key")
+BASELINE_SKIP_LINKS_SNAKEOIL = ("/etc/ssl/certs/????????.*->ssl-cert-snakeoil.pem",
+                                "/etc/ssl/certs/????????.*->/etc/ssl/certs/ssl-cert-snakeoil.pem")
+# A link skip is `<pattern>-><target>`: a symlink whose path matches <pattern> (match_skip's rule) and whose target is
+# exactly <target>. Built-in only; a recipe's baselineSkip names paths. Recorded in the baseline (`# skip-link:`) and
+# the manifest (`baseline.skipLinks`), as the path skips are, so an audit applies exactly the same ones.
+# A recipe adds its own with `baselineSkip:`, what its launch or the guest's service writes after the build (checked
+# by config.skip_pattern_problem). A baseline records the skips it was taken with (`# skip:`), so an audit uses those.
+
+
+def keeps_ssl_cert(vm, packages):
+    """A container image whose package list (<packages>, "name version" lines) still holds ssl-cert: its snakeoil
+    pair, and their hash link, differ in every guest."""
+    return not vm and any(x.split(" ", 1)[0] == "ssl-cert" for x in packages)
+
+
+def baseline_skip(recipe, vm, packages=()):
+    """The baseline's skip list for <recipe> (its document): a VM's or a container's built-in skips (a container's
+    network file its parent's distribution's, and the snakeoil pair when <packages>, the image's "name version"
+    lines, still hold ssl-cert), then the recipe's own baselineSkip patterns."""
+    lxc = () if vm else BASELINE_SKIP_LXC_NET[parentdefs.BUILTIN[recipe["parent"]].distro] + BASELINE_SKIP_LXC
+    if keeps_ssl_cert(vm, packages):
+        lxc += BASELINE_SKIP_SNAKEOIL
+    return BASELINE_SKIP + lxc + tuple(recipe.get("baselineSkip") or ())
+
+
+def baseline_skip_links(vm, packages=()):
+    """The baseline's link skips (`<pattern>-><target>`): the snakeoil certificate's hash link in a container image
+    that keeps ssl-cert (keeps_ssl_cert), else none."""
+    return BASELINE_SKIP_LINKS_SNAKEOIL if keeps_ssl_cert(vm, packages) else ()
+
+
+def _order(c):
+    """dpkg's character order: ~ sorts before everything, letters before non-letters."""
+    if c == "~":
+        return -1
+    if c.isdigit():
+        return 0
+    if c.isalpha():
+        return ord(c)
+    return ord(c) + 256
+
+
+def _cmp_part(a, b):
+    """dpkg's comparison of an upstream version or a revision."""
+    i = j = 0
+    while i < len(a) or j < len(b):
+        while (i < len(a) and not a[i].isdigit()) or (j < len(b) and not b[j].isdigit()):
+            ca = _order(a[i]) if i < len(a) and not a[i].isdigit() else 0
+            cb = _order(b[j]) if j < len(b) and not b[j].isdigit() else 0
+            if ca != cb:
+                return -1 if ca < cb else 1
+            i += 1
+            j += 1
+        da = ""
+        while i < len(a) and a[i].isdigit():
+            da += a[i]
+            i += 1
+        db = ""
+        while j < len(b) and b[j].isdigit():
+            db += b[j]
+            j += 1
+        if int(da or 0) != int(db or 0):
+            return -1 if int(da or 0) < int(db or 0) else 1
+    return 0
+
+
+def deb_split(v):
+    """(epoch, upstream, revision) the way dpkg splits a version: the epoch ends at the first ':', the revision starts
+    after the last '-'. ValueError for a version dpkg wouldn't take."""
+    epoch, _, rest = v.partition(":") if ":" in v else ("0", "", v)
+    up, _, rev = rest.rpartition("-") if "-" in rest else (rest, "", "")
+    if not (re.fullmatch(r"[0-9]*", epoch) and re.fullmatch(r"[0-9][A-Za-z0-9.+~:-]*", up)
+            and re.fullmatch(r"[A-Za-z0-9.+~]*", rev)):
+        raise ValueError(f"not a Debian version: {v!r}")
+    return int(epoch or 0), up, rev
+
+
+def deb_cmp(a, b):
+    """-1, 0 or 1 like `dpkg --compare-versions a lt|eq|gt b`. ValueError for a version dpkg wouldn't take."""
+    ea, ua, ra = deb_split(a)
+    eb, ub, rb = deb_split(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    return _cmp_part(ua, ub) or _cmp_part(ra, rb)
+
+
+def parse_packages(text, name="security index"):
+    """{package: newest version} from a Packages index (<name>, for the log)."""
+    out = {}
+    for d in upstream.parse_stanzas(text):
+        p, v = d.get("package"), d.get("version")
+        if not (p and v):
+            continue
+        try:
+            if p not in out and deb_split(v) or p in out and deb_cmp(v, out[p]) > 0:
+                out[p] = v
+        except ValueError:   # one stanza dpkg wouldn't take: the rest of the index still counts
+            print(f"{config.LOG_PREFIX}: {name}: {p} {v!r} isn't a Debian version; skipped", file=sys.stderr)
+    return out
+
+
+def security_index(name):
+    """Security index <name>'s packages ({package: newest version}), read from each of its urls (one per archive
+    component) as one index. Raises when any of them can't be read or parsed: daily() alerts on that, the other callers
+    treat it as no index (nothing is due for it), so a component that can't be read never counts as "no fixes"."""
+    if config.SOURCES_FIXTURE:
+        with open(config.SOURCES_FIXTURE, encoding="utf-8") as f:
+            return json.load(f).get(name)
+    import lzma
+    feed = parentdefs.SECURITY[name]
+    index = {}
+    for url in feed.urls:
+        req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
+        with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
+            part = parse_packages(lzma.decompress(r.read()).decode("utf-8", "replace"), name)
+        if len(part) < feed.minimum:   # a security archive lists hundreds: an empty parse is a format change
+            raise ValueError(f"{url} parsed to {len(part)} packages")
+        for p, v in part.items():
+            if p not in index or deb_cmp(v, index[p]) > 0:
+                index[p] = v
+    return index
+
+
+def transient(e):
+    """An unreachable archive (it comes back), not one that answers with something this code can't read."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout))
+
+
+def try_security_index(name):
+    """security_index(<name>), or None and the error (printed for the caller's log) when it can't be had."""
+    try:
+        return security_index(name), None
+    except Exception as e:   # unreachable or unreadable: say so, build nothing for it
+        print(f"{config.LOG_PREFIX}: {name} unreadable ({type(e).__name__}: {e})", file=sys.stderr)
+        return None, e
+
+
+def security_name(tree, name):
+    """The name of the security index pipeline <name> is matched against: its recipe's parent's."""
+    rn, _, rv = tree["pipelines"][name]["recipe"].partition("/")
+    return parentdefs.security_of(tree["recipes"][rn][rv]["parent"]).name
+
+
+def security_names(tree, pipelines):
+    """The security indexes <pipelines> (names in <tree>) are matched against, sorted."""
+    return sorted({security_name(tree, n) for n in pipelines})
+
+
+def security_fixes(manifest, index, tried=None):
+    """The packages in <manifest>'s image with a newer version in the security archive: [(pkg, have, fixed)].
+    <tried> is {pkg: version} a build already tried and couldn't take (security_tried): left out, so a fix the image
+    can't have (a component's pin, a package that isn't installed) doesn't rebuild it on every apply. A version that
+    doesn't parse is skipped with a line, never an exception: `run --due` must always finish."""
+    out = []
+    for line in manifest.get("packages") or []:
+        p, _, have = line.partition(" ")
+        fixed = (index or {}).get(p)
+        if not fixed or not have or (tried or {}).get(p) == fixed:
+            continue
+        try:
+            if deb_cmp(fixed, have) > 0:
+                out.append((p, have, fixed))
+        except ValueError as e:
+            print(f"{config.LOG_PREFIX}: {manifest.get('image')}: {p}: {e}; skipped", file=sys.stderr)
+    return out
+
+
+def pending_security(tree, indexes, state=None):
+    """{pipeline: [(pkg, have, fixed)]} for every pipeline whose newest image has a security fix waiting in its own
+    parent's security index that no build tried yet. <indexes> is {index name: {package: version}, or None when it
+    couldn't be read}. A pipeline whose index is missing or None maps to None: plan() can't tell whether its failed
+    build's fixes are still the same, and nothing is due for that index."""
+    manifests = distribution.newest_manifests(tree)
+    out = {}
+    for name, p in tree["pipelines"].items():
+        index = (indexes or {}).get(security_name(tree, name))
+        if not index:
+            out[name] = None
+            continue
+        ms = manifests.get(p["recipe"].split("/")[0]) or []
+        fixes = security_fixes(ms[0], index, ((state or {}).get(name) or {}).get("securityTried")) if ms else []
+        if fixes:
+            out[name] = fixes
+    return out
+
+
+def fix_set(fixes):
+    """[(pkg, have, fixed)] as the {pkg: fixed} a state record keeps."""
+    return {p: fx for p, _, fx in fixes or []}
+
+
+def security_tried(pkgs, index, before, seen=None):
+    """After a good build: the fixes its image still lacks (the image couldn't take them), kept in its state record
+    so they don't make it due again; a newer fix for the same package does. Without an index: what was kept before.
+    <seen> is {pkg: {versions}} the build instance's apt offered (apt_seen): a fix it didn't offer (a mirror behind
+    the index we read) wasn't tried, so it's left out and the next run builds for it again.
+    None (apt couldn't be asked): every fix still lacking counts as tried, as before."""
+    if index is None:
+        return before or {}
+    lacking = fix_set(security_fixes({"packages": pkgs}, index))
+    if seen is None:
+        return lacking
+    return {p: fx for p, fx in lacking.items() if fx in seen.get(p, ())}
+
+
+DEB_NAME = re.compile(r"[a-z0-9][a-z0-9+.-]+")   # Debian policy 5.6.1: what a package name may hold
+
+
+def apt_seen(b, pkgs, index, log):
+    """{pkg: {versions}} that the build instance's own apt knows for each package whose security fix the image still
+    lacks: `apt-cache madison`, after the upgrade and before the seal. {} when nothing is lacking; None when apt
+    couldn't be asked (security_tried then keeps its old rule). A name that fails DEB_NAME isn't asked and counts as
+    seen, so as tried."""
+    if not index:
+        return None
+    lacking = fix_set(security_fixes({"packages": pkgs}, index))
+    names = sorted(p for p in lacking if DEB_NAME.fullmatch(p))
+    # A name Debian couldn't have issued never reaches apt's command line; it counts as tried (as before this check),
+    # so it can't make the pipeline due on every run.
+    odd = {p: lacking[p] for p in lacking if p not in names}
+    if odd:
+        log.line(f"build: {', '.join(sorted(odd))}: not a Debian package name; not asked of apt, counted as tried")
+    if not names:
+        return {p: {v} for p, v in odd.items()}
+    code, out, err = b.exec("set -e\napt-cache madison " + " ".join(names) + "\n", 120)
+    if code != 0:
+        log.line(f"build: apt-cache madison failed ({common.tail(err or out, 2)}); the fixes the image lacks count as tried")
+        return None
+    seen = {p: {v} for p, v in odd.items()}
+    for line in (out or "").splitlines():   # "  bash | 5.2.37-2+deb13u1 | http://… trixie-security/main amd64 Packages"
+        parts = [x.strip() for x in line.split("|")]
+        if len(parts) >= 2 and parts[0] in names:
+            seen.setdefault(parts[0], set()).add(parts[1])
+    missed = [f"{p} {v}" for p, v in lacking.items() if p in names and v not in seen.get(p, ())]
+    if missed:
+        log.line(f"build: apt here doesn't offer {', '.join(missed)} yet (a mirror behind the security index): "
+                 f"not recorded as tried, so the next run builds for it")
+    return seen
+
+
+def baseline_script():
+    """Two base64 lines: the gzip'd `sha256sum` of every regular file, then every entry's metadata, NUL-separated
+    (`<type> <mode> <uid> <gid>`, path, symlink target). Skips are applied afterwards (record_baseline), with the
+    audit's own matching rule, not find's -path (whose `*` matches `/`)."""
+    paths = " ".join(BASELINE_PATHS)
+    return ("set -euo pipefail\n"   # a find or sha256sum failing partway fails the step: never a partial baseline
+            # No -xdev: the audit's libguestfs mounts every filesystem in the guest's fstab, the EFI system partition
+            # at /boot/efi included, so the baseline covers the same files (and the ESP, a classic place to hide).
+            f"sums=$(find {paths} -type f -print0 | sort -z | xargs -0 -r sha256sum | gzip -9 | base64 -w0)\n"
+            f"meta=$(find {paths} -printf '%y %m %U %G\\0%p\\0%l\\0' | gzip -9 | base64 -w0)\n"
+            'printf \'%s\\n%s\\n\' "$sums" "$meta"\n')
+
+
+def match_skip(path, patterns):
+    """<path> matches one of <patterns>: fnmatch's `*` and `?`, except that neither matches `/`.
+    An audit of running guests must match a v2 baseline's skips exactly the same way."""
+    for p in patterns:
+        rx = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in p)
+        if re.fullmatch(rx, path, re.S):
+            return True
+    return False
+
+
+def match_skip_link(path, target, rules):
+    """Symlink <path> with target <target> matches one of <rules> (`<pattern>-><target>`): its path matches the
+    pattern (match_skip) and its target is exactly the rule's. An audit must apply a baseline's `# skip-link:` rules
+    the same way, to symlinks only."""
+    for r in rules:
+        pat, _, want = r.partition("->")
+        if target == want and match_skip(path, (pat,)):
+            return True
+    return False
+
+
+def sum_name(line):
+    """The file name in one `sha256sum` line (bytes): unescaped when the line starts with a backslash."""
+    name = line.partition(b"  ")[2]
+    if line.startswith(b"\\"):
+        name = re.sub(rb"\\(.)", lambda m: b"\n" if m.group(1) == b"n" else m.group(1), name)
+    return name.decode("utf-8", "surrogateescape")
+
+
+def meta_records(data):
+    """[(head, path, target)] from find's NUL-separated `<type> <mode> <uid> <gid>`, path, target triples."""
+    parts = data.split(b"\0")
+    if parts[-1] != b"" or (len(parts) - 1) % 3:
+        raise ValueError("metadata records that don't come in threes")
+    out = []
+    for i in range(0, len(parts) - 1, 3):
+        head = parts[i].decode()
+        if not re.fullmatch(r"[fdlcbps] [0-7]{1,4} [0-9]+ [0-9]+", head):
+            raise ValueError(f"a metadata record that doesn't parse: {head[:40]!r}")
+        out.append((head, parts[i + 1], parts[i + 2]))
+    return out
+
+
+# guest.config_dir, and so its secrets subdirectory, is skipped by the baseline one level deep: it must be the site's
+# own, never a directory a package in the image owns or ships files in (its files would go unaudited). Checked in the
+# build instance once its packages are final, before the baseline: dpkg -S on the directory and on its secrets, then
+# on anything under it (dpkg's pattern `*` matches `/`). dpkg -S exits 0 when found (stdout: "<pkg>[, …]: <path>" or
+# "diversion by <pkg> …" lines; warnings on stderr), 1 when not, 2 on an error (an unreadable database). The script's
+# exit 0: no package; 5: owned (stdout: the owner lines); 3: no dpkg here; 4: dpkg failed (its stderr passes
+# through); anything else, the exec wrapper's own failures included: can't tell. Every parent is of the deb family
+# (Debian, Ubuntu), so a missing dpkg fails closed too.
+OWNED_CHECK = """set -u
+command -v dpkg >/dev/null || { echo "no dpkg in the image" >&2; exit 3; }
+dir=@DIR@
+for p in "$dir" "$dir/secrets" "$dir/*"; do
+  rc=0
+  out=$(dpkg -S "$p") || rc=$?
+  if [ $rc -gt 1 ]; then exit 4; fi
+  out=$(printf '%s\n' "$out" | grep -v '^local diversion' | head -n 3)
+  if [ $rc -eq 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; exit 5; fi
+done
+exit 0
+"""
+
+
+def check_config_dir_unowned(inst, log, cfg_dir=None):
+    """Raises BuildFailed if a package in <inst> owns guest.config_dir (or its secrets, or anything under it), or if
+    that can't be told. The baseline would skip that package's files there."""
+    d = cfg_dir or config.GUEST_CONFIG_DIR
+    code, out, err = inst.exec(OWNED_CHECK.replace("@DIR@", shlex.quote(d)), 120, "config dir")
+    if code == 0:
+        log.line(f"build-config-dir: no package owns {d}")
+        return
+    if code == 5:
+        lines = [x for x in out.strip().split("\n") if x]
+        first = lines[0] if lines else "?"
+        pkg = first.split()[2] if first.startswith("diversion by ") else first.partition(":")[0]
+        raise instance.BuildFailed("build", "config dir", f"guest.config_dir {d} belongs to package {pkg} in the image "
+                                   f"({'; '.join(lines)}): the baseline would skip its files there; set "
+                                   f"guest.config_dir to a directory of the site's own, then run this pipeline "
+                                   f"again by hand with pvebakery run (a config change alone doesn't start a build)")
+    why = {3: "no dpkg in the image", 4: "dpkg -S failed", None: "timed out"}.get(code, f"exit {code}")
+    raise instance.BuildFailed("build", "config dir", f"can't tell whether a package owns guest.config_dir {d} ({why}"
+                               f"{': ' + common.tail(err, 2) if err and code not in (None, 3) else ''})")
+
+
+# The image's packages, "name version" per line. Installed ones only (status i: ii, or hi for one on hold): one in the
+# config-files state (rc) lists its old version, and a security fix for it could never reach the image (a rebuild on
+# every apply). Status-Abbrev is three characters (wanted, status, error flag), then the format's space.
+PACKAGE_LIST = ("set -o pipefail\n"
+                "dpkg-query -W -f '${db:Status-Abbrev} ${Package} ${Version}\\n' | sed -n 's/^.i. //p'\n")
+
+# Rebuild, not patch: nothing in an image updates itself, unless the recipe sets keepAutoUpdates: true (no_updates).
+# unattended-upgrades (if the parent has it) is purged; apt's timers are each disabled and masked, one at a time (one
+# `systemctl disable` naming a unit that isn't there disables none), with any wants link left removed by hand, and
+# their services masked. Masked, not only disabled: a launched guest's first boot (its machine-id is empty) applies
+# systemd's presets, which re-enabled the disabled timers on both Proxmox's Ubuntu 24.04 template (24.04-2, seen
+# 2026-12-11) and its Debian 13 template (13.6-1, seen 2026-12-14); a masked unit is never preset. apt-listchanges'
+# timer runs its service hourly until it has made its database, which then disables the timer: a change to /etc on
+# every guest an hour after it starts. Debian's archive keys stay, so a build's own apt full-upgrade still works.
+NO_UPDATES = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+if dpkg-query -W -f '${Status}' unattended-upgrades 2>/dev/null | grep -q installed; then
+  apt-get -o DPkg::Lock::Timeout=600 purge -y -q unattended-upgrades
+fi
+for u in apt-daily.timer apt-daily-upgrade.timer apt-listchanges.timer; do
+  systemctl disable --now "$u" 2>/dev/null || true
+  systemctl mask "$u"
+  rm -f /etc/systemd/system/*.wants/"$u"
+done
+systemctl mask apt-daily.service apt-daily-upgrade.service
+"""
+# What an Ubuntu parent (both: the cloud image and Proxmox's container template) adds beyond apt's (NO_UPDATES,
+# which also purges unattended-upgrades: its cloud image has it, enabled through 20auto-upgrades, which the purge
+# removes). The units in its cloud image (24.04, checked 2026-12-11) that fetch from the network by themselves and write
+# on every guest: base-files' motd-news, update-notifier-common's download and motd timers, ubuntu-pro-client's timer
+# and the services its apt hook starts (the ESM cache, apt news), and fwupd's metadata refresh; and the login message's
+# check for a new release (ubuntu-release-upgrader-core), off through its own setting. Masked, not purged: ubuntu-server
+# depends on update-notifier-common and motd-news-config, and a purge would take it with them. The container template
+# lacks some of these units (update-notifier, fwupd), and one `systemctl disable` naming a unit that isn't there
+# disables none of them: so one unit at a time, and `mask` takes a unit that isn't there. The timers are masked too,
+# as apt's are (NO_UPDATES), so a launched guest's first boot can't preset them on again; a wants link disable couldn't
+# remove is removed by hand.
+NO_UPDATES_UBUNTU = """for u in motd-news.timer \\
+    update-notifier-download.timer update-notifier-motd.timer ua-timer.timer fwupd-refresh.timer; do
+  systemctl disable --now "$u" 2>/dev/null || true
+  systemctl mask "$u"
+  rm -f /etc/systemd/system/*.wants/"$u"
+done
+systemctl mask motd-news.service update-notifier-download.service update-notifier-motd.service ua-timer.service \\
+  esm-cache.service apt-news.service fwupd-refresh.service
+if [ -f /etc/update-manager/release-upgrades ]; then
+  sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades
+fi
+"""
+# snapd refreshes its snaps by itself, which no rebuild records, and drifts the baseline: purged unless the recipe sets
+# keepSnapd: true. A purge that would take any other package with it fails the build instead, so it never removes
+# something a component installed: keep snapd (keepSnapd: true) or drop what needs it.
+PURGE_SNAPD = """export DEBIAN_FRONTEND=noninteractive
+if dpkg-query -W -f '${Status}' snapd 2>/dev/null | grep -qx 'install ok installed'; then
+  sim=$(apt-get -s -o Debug::NoLocking=1 purge snapd)   # a failed simulation stops the step (set -e)
+  others=$(printf '%s\\n' "$sim" | awk '($1 == "Purg" || $1 == "Remv") && $2 != "snapd" {print $2}')
+  if [ -n "$others" ]; then
+    echo "purging snapd would also remove: $(echo $others); set keepSnapd: true in the recipe or drop what needs it" >&2
+    exit 1
+  fi
+  apt-get -o DPkg::Lock::Timeout=600 purge -y -q snapd
+  rm -rf /snap /var/snap /var/lib/snapd /var/cache/snapd /root/snap
+  rm -f /etc/systemd/system/cloud-final.service.wants/snapd.seeded.service   # cloud-final's want of it, if left
+fi
+"""
+NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU}
+
+
+KEEP_AUTO_UPDATES = "set -eu\necho 'automatic updates kept as the parent has them (keepAutoUpdates: true)'\n"
+
+# The test instance of a recipe with keepAutoUpdates: true boots with apt's timers live, so apt-daily or
+# apt-daily-upgrade (which runs unattended-upgrades) could hold the dpkg lock, or change packages, while the test
+# phases and the CVE scan run. Its timers are stopped and masked, one at a time (a missing unit doesn't stop the
+# rest): masked, not only stopped, so a component's `Reboot` step in its test phase doesn't start them again. Only in
+# the test instance, a copy of the image already exported and thrown away afterwards: the image keeps them. A run
+# already started or queued is waited for rather than stopped, since a stop mid-dpkg can leave packages
+# half-configured; one still going after 15 minutes fails the test stage, as its tests would run beside it. Without
+# the flag the image has them masked already, so this step runs only with it.
+TEST_HOLD_APT = """set -u
+for u in apt-daily.timer apt-daily-upgrade.timer apt-listchanges.timer; do
+  systemctl stop "$u" 2>/dev/null || true
+  systemctl mask "$u" >/dev/null 2>&1 || echo "couldn't mask $u (a unit file of its own in /etc?): stopped only"
+done
+waited=0
+while :; do
+  busy=
+  for s in apt-daily.service apt-daily-upgrade.service; do
+    state=$(systemctl show -p ActiveState --value "$s" 2>/dev/null || true)
+    case "$state" in activating|active|deactivating|reloading) busy="$busy $s"; continue ;; esac
+    if systemctl list-jobs --no-legend 2>/dev/null | grep -q " $s "; then busy="$busy $s"; fi
+  done
+  [ -z "$busy" ] && break
+  if [ "$waited" -ge 900 ]; then
+    echo "apt's own run still going after 15 minutes:$busy" >&2
+    exit 1
+  fi
+  [ "$waited" -eq 0 ] && echo "waiting for apt's own run to finish:$busy"
+  sleep 5
+  waited=$((waited + 5))
+done
+echo "apt's timers stopped and masked in the test instance; the image keeps them"
+"""
+
+
+def no_updates(parent, recipe):
+    """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: NO_UPDATES, then what its
+    distribution adds, then the snapd purge for a parent whose images ship snapd, unless the recipe keeps it. A Debian
+    parent's is NO_UPDATES alone. A recipe with keepAutoUpdates: true keeps the parent's own updates
+    (unattended-upgrades, apt's timers and, on Ubuntu, its fetchers and release prompt): its step only says so, then
+    purges snapd as above."""
+    p = parentdefs.BUILTIN[parent]
+    purge = PURGE_SNAPD if p.snapd and not recipe.get("keepSnapd") else ""
+    if recipe.get("keepAutoUpdates"):
+        return KEEP_AUTO_UPDATES + purge
+    return NO_UPDATES + NO_UPDATES_DISTRO[p.distro] + purge
+
+
+# A container's snakeoil certificate: Proxmox's create (snakeoil_fixup, when the key is there) deletes the template's
+# key and installs a unit that makes a new pair at the first boot, so the image's certificate, key and subject-hash
+# link would differ in every guest. A container build purges ssl-cert, which makes them, right after the upgrade and
+# before the components (one that installs ssl-cert, or something needing it, keeps it), when nothing else needs it:
+# simulated first, as PURGE_SNAPD, and kept (said, not failed) when the purge would take another package with it (a
+# template's mail server, say); the baseline then skips the pair instead (BASELINE_SKIP_SNAKEOIL). Purged, the pair,
+# its hash link and Proxmox's unit (left by the build container's own create) go too: with no key in the image, a
+# guest's create installs no unit. So does the ssl-cert.service drop-in a parent image built here holds
+# (SSL_CERT_EARLY, as <unit_prefix>-early.conf: purge_ssl_cert()), now for a unit that no longer exists, with its
+# directory when nothing else is in it.
+# A parent without ssl-cert: nothing to do.
+PURGE_SSL_CERT = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+dpkg-query -W -f '${Status}' ssl-cert 2>/dev/null | grep -qx 'install ok installed' || exit 0
+sim=$(apt-get -s -o Debug::NoLocking=1 purge ssl-cert)   # a failed simulation stops the step (set -e)
+others=$(printf '%s\\n' "$sim" | awk '($1 == "Purg" || $1 == "Remv") && $2 != "ssl-cert" {print $2}')
+if [ -n "$others" ]; then
+  echo "ssl-cert kept: purging it would also remove $(printf '%s' "$others" | tr '\\n' ' '); the baseline skips"
+  echo "its snakeoil pair"
+  exit 0
+fi
+apt-get -o DPkg::Lock::Timeout=600 purge -y -q ssl-cert
+if [ -d /etc/ssl/certs ]; then
+  find /etc/ssl/certs -maxdepth 1 -type l -lname '*ssl-cert-snakeoil.pem' -delete
+fi
+rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key \\
+  /etc/systemd/system/first-boot-complete.target.wants/proxmox-regenerate-snakeoil.service \\
+  /etc/systemd/system/proxmox-regenerate-snakeoil.service \\
+  /etc/systemd/system/ssl-cert.service.d/@SSL_CERT_DROPIN@
+rmdir /etc/systemd/system/first-boot-complete.target.wants 2>/dev/null || true
+rmdir /etc/systemd/system/ssl-cert.service.d 2>/dev/null || true
+echo "ssl-cert purged"
+"""
+
+
+def purge_ssl_cert():
+    """PURGE_SSL_CERT with the drop-in it removes named <unit_prefix>-early.conf (config.UNIT_PREFIX, read at each
+    call), as strip_snakeoil() writes it."""
+    return PURGE_SSL_CERT.replace("@SSL_CERT_DROPIN@", config.UNIT_PREFIX + "-early.conf")
+
+
+# A container image that keeps ssl-cert (PURGE_SSL_CERT kept it) holds the snakeoil pair the build container's first
+# boot made, its hash link, and Proxmox's first-boot unit (left by the build container's `pct create`). Where the
+# package has its own ssl-cert.service, enabled (Ubuntu's: it runs when the key is missing), every guest's first boot
+# then ran both units, Proxmox's (installed by the guest's create, which found the key) and ssl-cert's (started by the
+# key the create deleted): both run make-ssl-cert, which takes debconf's lock, so one failed, and the image's hash
+# link was left beside the guest's new one. So, right before the seal (after the components: nothing reboots in
+# between to make the pair again), the image loses the pair, its hash links and Proxmox's unit: no key for a guest's
+# create to find, so no Proxmox unit, and ssl-cert.service makes the guest's own pair alone at its first boot; and no
+# image holds a private key. Without such a unit, Proxmox's is the only one that makes a guest's pair: kept as it is.
+# Where the pair goes, a drop-in goes in (SSL_CERT_EARLY, as <unit_prefix>-early.conf: strip_snakeoil()), so the
+# guest's pair is there before any ordinary service starts: the package's unit has only the default dependencies
+# (after sysinit.target, before multi-user.target), so a service that reads the pair and doesn't wait for the
+# network could start before it and fail. With it, ssl-cert.service runs between sysinit.target and basic.target,
+# which every service with default dependencies (socket- and timer-started ones too) waits for. After
+# sysinit.target, not before it: make-ssl-cert writes its temporary files in /tmp, which systemd-tmpfiles-setup
+# empties at boot during sysinit.target, and it needs /etc, /usr and debconf's /var/cache/debconf mounted and
+# writable. DefaultDependencies=no, or the default After=basic.target would make a cycle; Conflicts= and Before=
+# shutdown.target give back what that drops, as systemd's own early units do. A oneshot has no start timeout of its
+# own, and a hung make-ssl-cert would now hold up every service (sshd too), not only multi-user.target:
+# TimeoutStartSec, under [Service] (systemd ignores it under [Unit]), ends the wait (it runs in well under a second).
+# The drop-in is part of the image: the baseline records it.
+SSL_CERT_EARLY = """[Unit]
+DefaultDependencies=no
+After=sysinit.target
+Before=basic.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+TimeoutStartSec=2min
+"""
+STRIP_SNAKEOIL = """set -eu
+dpkg-query -W -f '${Status}' ssl-cert 2>/dev/null | grep -qx 'install ok installed' || exit 0
+if [ "$(systemctl is-enabled ssl-cert.service 2>/dev/null || true)" != enabled ]; then
+  echo "snakeoil pair kept: no enabled ssl-cert.service, so Proxmox's first-boot unit makes each guest's"
+  exit 0
+fi
+if [ -d /etc/ssl/certs ]; then
+  find /etc/ssl/certs -maxdepth 1 -type l \\
+    \\( -lname ssl-cert-snakeoil.pem -o -lname /etc/ssl/certs/ssl-cert-snakeoil.pem \\) -delete
+fi
+rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.key \\
+  /etc/systemd/system/first-boot-complete.target.wants/proxmox-regenerate-snakeoil.service \\
+  /etc/systemd/system/proxmox-regenerate-snakeoil.service
+rmdir /etc/systemd/system/first-boot-complete.target.wants 2>/dev/null || true
+echo "snakeoil pair removed from the image: ssl-cert.service makes each guest's at its first boot"
+mkdir -p /etc/systemd/system/ssl-cert.service.d
+chmod 0755 /etc/systemd/system/ssl-cert.service.d
+printf '%s' '@SSL_CERT_EARLY@' > /etc/systemd/system/ssl-cert.service.d/@SSL_CERT_DROPIN@
+chmod 0644 /etc/systemd/system/ssl-cert.service.d/@SSL_CERT_DROPIN@
+echo "ssl-cert.service.d/@SSL_CERT_DROPIN@ written: ssl-cert.service runs before basic.target"
+"""
+
+
+def strip_snakeoil():
+    """STRIP_SNAKEOIL with its drop-in: SSL_CERT_EARLY, named <unit_prefix>-early.conf (config.UNIT_PREFIX, read at
+    each call)."""
+    return (STRIP_SNAKEOIL.replace("@SSL_CERT_EARLY@", SSL_CERT_EARLY)
+            .replace("@SSL_CERT_DROPIN@", config.UNIT_PREFIX + "-early.conf"))
+
+
+BASELINE_MAX = 512 << 20   # bytes a baseline's file list or metadata may decompress to
+
+
+def gunzip_capped(data, limit=BASELINE_MAX):
+    """gzip.decompress(<data>), refusing (ValueError) output over <limit> bytes: the instance made <data>, and a small
+    gzip can decompress to gigabytes. A cut stream raises EOFError, as gzip.decompress does."""
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        out = d.decompress(data, limit + 1)
+    except zlib.error as e:   # a bad header or CRC: what gzip.decompress raised as BadGzipFile, an OSError
+        raise OSError(f"not a whole gzip stream ({e})") from None
+    if len(out) > limit or d.unconsumed_tail:
+        raise ValueError(f"over {limit} bytes decompressed")
+    if not d.eof:
+        raise EOFError("the gzip stream is cut short")
+    if d.unused_data:
+        raise ValueError("data after the gzip stream")
+    return out
+
+
+def record_baseline(inst, log, skip=BASELINE_SKIP, skip_links=()):
+    """The image's system files, read in the build instance just before it's shut down, through the same exec wrapper
+    as every step (a container's too: paths and content as it sees them, as a read of the mapped root would):
+    each regular file's sha256 and every entry's metadata, less <skip> and the symlinks <skip_links> matches.
+    Returns the baseline (v2, gzip'd) and its file count. The two lines are 5.7 MB for an Ubuntu 24.04 image, more
+    than one agent answer carries, so they come back through a file in the instance, in chunks checked against its
+    size and sha256 (Instance.exec_large). Output short, cut or that doesn't decode fails the build rather than
+    recording half a baseline.
+
+    v2 layout: `#` header lines (version, paths, skip, meta-skip, skip-link), the `sha256sum` lines, `# meta`, then the
+    metadata records as find printed them (NUL-separated, so any file name passes)."""
+    try:
+        code, out, err = inst.exec_large(baseline_script(), 600, "build-baseline")
+    except instance.OutputCut as e:
+        raise instance.BuildFailed("build", "baseline", f"the file list didn't arrive whole ({e})") from None
+    if code != 0:
+        raise instance.BuildFailed("build", "baseline", ("timed out" if code is None else f"exit {code}") + ": "
+                          + common.tail(err, 3))
+    try:
+        lines = out.strip().split("\n")
+        if len(lines) != 2:
+            raise ValueError("not two lines")
+        sums, meta = (gunzip_capped(base64.b64decode(x, validate=True)) for x in lines)
+        records = meta_records(meta)
+    except (ValueError, OSError, EOFError) as e:   # binascii.Error is a ValueError; a cut gzip is EOFError/OSError
+        raise instance.BuildFailed("build", "baseline", f"the file list didn't arrive whole ({type(e).__name__})") from None
+    kept = [x for x in sums.split(b"\n") if x and not match_skip(sum_name(x), skip)]
+    def kept_entry(head, path, target):
+        p = path.decode("utf-8", "surrogateescape")
+        return not match_skip(p, skip) and not (
+            head.startswith("l ") and match_skip_link(p, target.decode("utf-8", "surrogateescape"), skip_links))
+    entries = [r for r in records if kept_entry(*r)]
+    log.line(f"build-baseline: {len(kept)} files, {len(entries)} entries")
+    # The rules travel with the list, so an audit reads exactly the paths and skips this build used.
+    header = (f"# {config.BASELINE_HEADER} baseline v2\n# paths: {' '.join(BASELINE_PATHS)}\n# skip: {' '.join(skip)}\n"
+              f"# meta-skip: {' '.join(BASELINE_META_SKIP)}\n# skip-link: {' '.join(skip_links)}\n").encode()
+    body = b"\n".join(kept) + b"\n# meta\n" + b"".join(b"%s\0%s\0%s\0" % (h.encode(), p, t) for h, p, t in entries)
+    return gzip.compress(header + body, mtime=0), len(kept)
+
+
+# ---- the CVE scan: each parent's own scanner (parentdefs.SCANNERS), never zero when it can't tell ----------------
+# debsecan: the test instance's first boot runs cloud-init's own apt-get update: wait for it, as UPGRADE does, or the
+# scan's update fails on the lists lock (exit 100). The suite is the parent's release.
+CVE_SCAN = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+cloud-init status --wait >/dev/null || true
+apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 update >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends debsecan >/dev/null
+debsecan --suite "$(. /etc/os-release && echo "$VERSION_CODENAME")" --format summary --only-fixed
+"""
+# debsecan's summary format: one line per vulnerability, "<CVE-… or TEMP-…> <package>", then its flags in brackets
+# if it has any. Any other non-blank line means the format isn't the one these counts assume.
+DEBSECAN_LINE = re.compile(r"(CVE-\d{4}-\d+|TEMP-\d+-[0-9A-Fa-f]+) \S+( \(.*\))?")
+
+
+def parse_debsecan(out):
+    """debsecan's summary as counts ({fixable, high, remote}); ValueError on a line that isn't a summary line, so
+    output in another format is never counted as zero. No lines at all is zero: debsecan found nothing fixable."""
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    bad = next((x for x in lines if not DEBSECAN_LINE.fullmatch(x)), None)
+    if bad is not None:
+        raise ValueError(f"not a debsecan summary line: {bad[:200]}")
+    return {"fixable": len(lines), "high": sum("high urgency" in x for x in lines),
+            "remote": sum("remotely exploitable" in x for x in lines)}
+
+
+# ubuntu-oval: Canonical's USN OVAL (one definition per Ubuntu security notice, each true when the image lacks that
+# notice's fixed versions), evaluated with oscap, which the test instance installs from Ubuntu's universe. The file
+# comes from security-metadata.canonical.com over HTTPS only: Canonical publishes no signature or checksum for it. A
+# tampered file can only misreport the counts (the instance is thrown away), and the extract below refuses one that
+# isn't this release's, is older than OVAL_MAX_AGE_DAYS, or leaves any notice evaluated as error or unknown. oscap exits
+# 0 whatever it found, so the true notices are read from its results file, against the notices' metadata in the OVAL
+# file (OVAL_EXTRACT, run with the image's own python3), and printed one per line for parse_oval.
+OVAL_URL = "https://security-metadata.canonical.com/oval/com.ubuntu.{codename}.usn.oval.xml.bz2"
+OVAL_MAX_AGE_DAYS = 14
+# argv: the OVAL file, oscap's results, the release's codename, the oldest the file may be (days). Prints
+# `oval <timestamp> <codename> <notices> <true>`, then for each true notice `usn <USN-…|-> <free|pro> <cves>` (cves
+# `<CVE-…>:<priority>:<CVSS attack vector N, A, L, P or ->`, comma-separated, or -), then `end <true>`. Exits 3, the
+# reason on stderr, when it can't tell (an XML file it can't read included).
+OVAL_EXTRACT = r"""
+import datetime, re, sys
+import xml.etree.ElementTree as ET
+D = "{http://oval.mitre.org/XMLSchema/oval-definitions-5}"
+C = "{http://oval.mitre.org/XMLSchema/oval-common-5}"
+R = "{http://oval.mitre.org/XMLSchema/oval-results-5}"
+
+
+def fail(why):
+    print(f"oval: {why}", file=sys.stderr)
+    sys.exit(3)
+
+
+def parse(path):
+    try:
+        yield from ET.iterparse(path)
+    except (ET.ParseError, OSError) as e:
+        fail(f"can't read {path}: {e}")
+
+
+oval, results, codename, max_age = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+prefix = f"oval:com.ubuntu.{codename}:def:"
+stamp, notices = None, {}
+for _, el in parse(oval):
+    if el.tag == C + "timestamp" and stamp is None:
+        stamp = (el.text or "").strip()
+    elif el.tag == D + "definition":
+        if el.get("class") == "patch":
+            if not (el.get("id") or "").startswith(prefix):
+                fail(f"definition {el.get('id')!r} isn't one of {codename}'s")
+            md = el.find(D + "metadata")
+            if md is None:
+                fail(f"definition {el.get('id')} has no metadata")
+            usn = next((r.get("ref_id") for r in md.iter(D + "reference") if r.get("source") == "USN"), None) or "-"
+            desc = md.findtext(D + "description") or ""
+            # A notice is free if any of its fixes needs no subscription (decided per notice, not per package);
+            # Livepatch notices (LSN-..., no USN) are a Pro service
+            pro = (usn == "-" or "Available with Ubuntu Pro" in desc) and "No subscription required" not in desc
+            cves = []
+            for c in md.iter(D + "cve"):
+                av = re.search(r"/AV:([NALP])(/|$)", c.get("cvss_vector") or "")
+                cves.append(f"{(c.text or '').strip()}:{c.get('priority') or '-'}:{av.group(1) if av else '-'}")
+            notices[el.get("id")] = (usn, pro, cves)
+        el.clear()
+    elif not el.tag.startswith((D, C)):   # tests, objects and states: not needed here
+        el.clear()
+if not stamp:
+    fail("no generator timestamp")
+try:
+    made = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+except ValueError:
+    fail(f"generator timestamp {stamp!r} isn't a time")
+if made.tzinfo is None:
+    made = made.replace(tzinfo=datetime.timezone.utc)
+if datetime.datetime.now(datetime.timezone.utc) - made > datetime.timedelta(days=max_age):
+    fail(f"the OVAL file is from {stamp}, older than {max_age} days")
+got = {}
+for _, el in parse(results):
+    if el.tag == R + "definition" and el.get("definition_id") in notices:
+        got[el.get("definition_id")] = el.get("result")
+    el.clear()
+missing = [d for d in notices if d not in got]
+if missing:
+    fail(f"{len(missing)} notice(s) not in oscap's results, e.g. {missing[0]}")
+odd = sorted(d for d, r in got.items() if r not in ("true", "false"))
+if odd:
+    fail(f"{len(odd)} notice(s) evaluated as {got[odd[0]]}, e.g. {odd[0]}")
+true = [d for d in notices if got[d] == "true"]
+print(f"oval {stamp} {codename} {len(notices)} {len(true)}")
+for d in true:
+    usn, pro, cves = notices[d]
+    print(f"usn {usn} {'pro' if pro else 'free'} {','.join(cves) or '-'}")
+print(f"end {len(true)}")
+"""
+# The codename is the image's own (os-release), checked to be letters before it goes into the URL.
+OVAL_SCAN = f"""set -eu
+export DEBIAN_FRONTEND=noninteractive
+cloud-init status --wait >/dev/null || true
+apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 update >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends openscap-scanner curl bzip2 python3 >/dev/null
+codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+case "$codename" in ''|*[!a-z]*) echo "not a release codename: $codename" >&2; exit 3;; esac
+d=$(mktemp -d)
+curl -fsS --proto '=https' --tlsv1.2 --retry 2 --max-time 120 -o "$d/oval.xml.bz2" \\
+  "{OVAL_URL.replace('{codename}', '$codename')}"
+bunzip2 "$d/oval.xml.bz2"
+oscap oval eval --without-syschar --results "$d/results.xml" "$d/oval.xml" >/dev/null
+cat > "$d/extract.py" <<'PVEBAKERY_OVAL_EOF'
+{OVAL_EXTRACT}PVEBAKERY_OVAL_EOF
+python3 -I "$d/extract.py" "$d/oval.xml" "$d/results.xml" "$codename" {OVAL_MAX_AGE_DAYS}
+rm -rf "$d"
+"""
+OVAL_HEADER = re.compile(r"oval (\S+) ([a-z]+) (\d+) (\d+)")
+OVAL_CVE = r"CVE-\d{4}-\d+:(?:[a-z]+|-):[NALP-]"
+OVAL_LINE = re.compile(rf"usn (USN-\d+-\d+|-) (free|pro) (-|{OVAL_CVE}(?:,{OVAL_CVE})*)")
+OVAL_MIN_NOTICES = 100   # a release's USN OVAL lists hundreds: fewer is a format change, not a clean image
+
+
+def parse_oval(out):
+    """OVAL_SCAN's output as counts, {fixable, high, remote, pro}. fixable: the distinct CVEs of the true notices whose
+    fix needs no subscription (as debsecan --only-fixed counts what the archive can fix); high: those of priority high
+    or critical; remote: those whose CVSS attack vector is the network; pro: the further CVEs whose only fix is in
+    Ubuntu Pro (ESM) or Livepatch. The split is per notice: a notice with any fix that needs no subscription counts
+    as free, all its CVEs with it. ValueError on anything else (no summary, a line that isn't a notice, counts that
+    don't agree, fewer notices than OVAL_MIN_NOTICES), so output in another format is never counted as zero."""
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    if len(lines) < 2:
+        raise ValueError("no OVAL summary")
+    head, end = OVAL_HEADER.fullmatch(lines[0]), re.fullmatch(r"end (\d+)", lines[-1])
+    if not head or not end:
+        raise ValueError(f"not an OVAL summary: {lines[0][:200]!r} … {lines[-1][:200]!r}")
+    body = lines[1:-1]
+    bad = next((x for x in body if not OVAL_LINE.fullmatch(x)), None)
+    if bad is not None:
+        raise ValueError(f"not an OVAL notice line: {bad[:200]}")
+    notices, true = int(head.group(3)), int(head.group(4))
+    if not true == int(end.group(1)) == len(body):
+        raise ValueError(f"{len(body)} notice lines, but the summary says {true} and {end.group(1)}")
+    if notices < OVAL_MIN_NOTICES:
+        raise ValueError(f"only {notices} notices evaluated (fewer than {OVAL_MIN_NOTICES})")
+    free, pro = {}, {}
+    for x in body:
+        _, _, sub, cves = x.split(" ")
+        for c in [] if cves == "-" else cves.split(","):
+            cve, prio, av = c.split(":")
+            (pro if sub == "pro" else free)[cve] = (prio, av)
+    pro = {c: v for c, v in pro.items() if c not in free}
+    return {"fixable": len(free), "high": sum(p in ("high", "critical") for p, _ in free.values()),
+            "remote": sum(av == "N" for _, av in free.values()), "pro": len(pro)}
+
+
+# Each scanner's implementation, by its name in parentdefs.SCANNERS: (script, parser, the manifest's `scanner`). A
+# parser returns {fixable, high, remote} (and may add counts of its own: ubuntu-oval's pro) and raises ValueError on
+# output it doesn't understand: cve_scan catches only that (recorded as unparsed), so any other exception would fail
+# the build.
+CVE_SCANS = {"debsecan": (CVE_SCAN, parse_debsecan, "debsecan --only-fixed"),
+             "ubuntu-oval": (OVAL_SCAN, parse_oval, "oscap oval eval, Canonical USN OVAL")}
+
+# What `unknown` records, and how a notification says it. A manifest from before `unknown` has only `error`.
+UNKNOWN = {"no-scanner": "no scanner for its parent", "failed": "scan didn't run",
+           "unparsed": "scanner output not understood"}
+
+
+# A scan killed out of memory: SIGKILL's exit (128 + 9) from the script (the agent or pct exec still there), or, in a
+# VM, the guest agent answering exec-status with "PID <n> does not exist": the OOM kill took the agent's cgroup, systemd
+# restarted it, and the new agent never had the scan's PID.
+OOM_EXIT = (137,)
+
+
+def killed_why(sc):
+    """What a scan by scanner <sc> killed out of memory records."""
+    need = f"memoryMiB of at least {sc.memory}" if sc.memory else "more memoryMiB"
+    return f"the scan was killed, likely out of memory: the test instance needs {need}"
+
+
+def agent_lost_pid(e):
+    """<e> (an AgentError) is the agent answering that it has no such PID: it lost the command it started."""
+    return re.search(r"\bPID [0-9]+ does not exist", str(e)) is not None
+
+
+def cve_scan(inst, parent, log):
+    """Parent <parent>'s CVE scanner in the test instance (it's thrown away, so installing the scanner there doesn't
+    touch the image): the vulnerabilities with a fix in the archive, {fixable, high, remote, scanner} (ubuntu-oval
+    adds pro). When it can't
+    tell (the parent has no scanner, the scan can't run, or its output doesn't parse) the result is unknown,
+    {error, unknown[, scanner]}, never zero, and it's recorded, not a build failure: the scan never blocks. That
+    includes the scan killed out of memory (killed_why): its exit 137, or, in a VM, the guest agent losing it (the
+    kernel's OOM kill takes the agent's cgroup with it, and systemd restarts the agent): the agent is waited for
+    again, so the rest of the test stage can use it."""
+    sc = parentdefs.scanner_of(parent)
+    if sc is None or sc.name not in CVE_SCANS:
+        why = f"no CVE scanner for parent {parent}" if sc is None else f"CVE scanner {sc.name} has no implementation"
+        log.line(f"test-cve-scan: {why}: CVEs recorded as unknown")
+        return {"error": why, "unknown": "no-scanner"}
+    script, parse, label = CVE_SCANS[sc.name]
+    try:
+        code, out, err = inst.exec(script, 900, "test-cve-scan")
+    except instance.BuildFailed as e:
+        # Refused before it ran (not ASCII, or over the agent's input-data limit): unknown, not a build failure. An
+        # agent error, or an agent call that hangs past its own timeout, isn't caught here and still fails the build
+        # (fail closed), except the agent losing the scan's PID; the scan running out of its 900 s is recorded as
+        # unknown below.
+        if e.stage == "stopped":   # systemd stopping the run: the run ends here
+            raise
+        log.line(f"test-cve-scan: couldn't run: {e.detail}")
+        return {"error": e.detail, "unknown": "failed", "scanner": label}
+    except instance.AgentError as e:
+        if not agent_lost_pid(e):
+            raise
+        why = killed_why(sc)
+        log.line(f"test-cve-scan: the guest agent lost the scan ({' '.join(str(e).split())[-200:]}): {why}")
+        try:
+            inst.wait_agent()   # restarted by systemd; measure_reset and the destroy come next
+        except instance.BuildFailed as w:
+            if w.stage == "stopped":   # systemd stopping the run while it waits: the run ends here
+                raise
+            log.line(f"test-cve-scan: {w.detail}")
+        return {"error": f"the guest agent lost the scan: {why}", "unknown": "failed", "scanner": label}
+    log.step("test-cve-scan", out, err)
+    if code in OOM_EXIT:
+        log.line(f"test-cve-scan: killed (exit {code}): {killed_why(sc)}")
+        return {"error": f"exit {code}: {killed_why(sc)}", "unknown": "failed", "scanner": label}
+    if code != 0:
+        log.line(f"test-cve-scan: couldn't run ({'timed out' if code is None else f'exit {code}'}): "
+                 f"{' '.join(common.tail(err or out, 3).split())[-300:]}")
+        return {"error": common.tail(err or out, 3) or f"exit {code}", "unknown": "failed", "scanner": label}
+    try:
+        result = {**parse(out), "scanner": label}
+    except ValueError as e:
+        log.line(f"test-cve-scan: {sc.name}'s output not understood ({e}): CVEs recorded as unknown")
+        return {"error": str(e), "unknown": "unparsed", "scanner": label}
+    log.line(f"test-cve-scan: {result['fixable']} with a fix ({result['high']} high)")
+    return result
+
+
+def cve_text(cves):
+    """A manifest's `cves` as a notification shows it: its counts, or "CVEs unknown (<why>)" when the scan couldn't
+    tell, so an image is never shown as clean because nothing was counted."""
+    cves = cves if isinstance(cves, dict) else {}
+    if "fixable" in cves:
+        return f"{cves['fixable']} CVEs with a fix ({cves['high']} high)"
+    return f"CVEs unknown ({UNKNOWN.get(cves.get('unknown'), UNKNOWN['failed'])})"
+
+
+# ---- test secrets and the reset measurement ------------------------------------------------------------------------
+TEST_SECRETS = config.CFG["guest.test_secrets_dir"]   # testSecrets in the test instance: tmpfs, gone with it
+RESET_ROUNDS = 3
+
+
+def measure_reset(inst, log):
+    """What resetting a guest of this image costs, the way a warm pool resets a worker after every job: a clean
+    shutdown and a snapshot `clean` of the quiet disk, a start, then RESET_ROUNDS rounds of rollback (it stops the
+    VM), start, and the guest agent answering (polled every second). Seconds per round in the manifest, the median in
+    the ✅. Run with qm on this node, so it leaves out any SSH or API hop a pool's dispatcher adds (about a second). A
+    measurement that can't run is recorded, not a build failure: the image passed its tests, and the test instance is
+    destroyed either way."""
+    rounds = []
+    try:
+        inst.shutdown()
+        inst.run([pve.QM, "snapshot", str(inst.vmid), "clean"], timeout=300)
+        inst.run([pve.QM, "start", str(inst.vmid)], timeout=120)
+        inst.wait_agent()
+        for _ in range(RESET_ROUNDS):
+            t0 = time.monotonic()
+            inst.run([pve.QM, "rollback", str(inst.vmid), "clean"], timeout=300)
+            t1 = time.monotonic()
+            inst.run([pve.QM, "start", str(inst.vmid)], timeout=120)
+            t2 = time.monotonic()
+            while True:
+                try:
+                    inst.run([pve.QM, "agent", str(inst.vmid), "ping"], timeout=5)
+                    break
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    if time.monotonic() - t2 > instance.AGENT_WAIT:
+                        raise instance.BuildFailed("test", "reset", f"guest agent not answering {instance.AGENT_WAIT} s after a start") \
+                            from None
+                    time.sleep(1)
+            t3 = time.monotonic()
+            rounds.append({"rollback": round(t1 - t0, 1), "start": round(t2 - t1, 1), "ready": round(t3 - t0, 1)})
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, instance.BuildFailed, RuntimeError, ValueError,
+            KeyError) as e:   # the same set build() treats as a stage failure: here only a missing measurement
+        if isinstance(e, instance.BuildFailed) and e.stage == "stopped":   # systemd stopping the run: it ends here
+            raise
+        detail = getattr(e, "detail", None) or common.tail(str(getattr(e, "stderr", None) or e), 3)
+        log.line(f"test-reset: couldn't measure: {' '.join(str(detail).split())[-300:]}")
+        return {"error": str(detail)[-300:], "rounds": rounds}
+    ready = sorted(r["ready"] for r in rounds)
+    out = {"rounds": rounds, "median": ready[len(ready) // 2], "worst": ready[-1]}
+    log.line(f"test-reset: rollback to guest agent {out['median']} s median, {out['worst']} s worst "
+             f"({RESET_ROUNDS} rounds)")
+    return out

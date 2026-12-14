@@ -1,0 +1,8 @@
+# Fixture: the site config the tests run with ($PVEBAKERY_CONFIG, set by tests/bakery.py): every default but the
+# sources the fixture tree resolves, as examples/pvebakery.yaml declares them.
+sources:
+  github-runner:
+    type: github-release
+    repo: actions/runner
+    asset: actions-runner-linux-x64-{version}.tar.gz
+    notes_sha: linux-x64

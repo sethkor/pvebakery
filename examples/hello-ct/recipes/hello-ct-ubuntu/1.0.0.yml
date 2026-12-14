@@ -1,0 +1,13 @@
+# The container recipe on Ubuntu 24.04 LTS: the same component, Proxmox VE's Ubuntu 24.04 standard template as
+# parent (no snapd in it, so nothing to purge).
+name: hello-ct-ubuntu
+version: 1.0.0
+description: Ubuntu 24.04 container serving the hello page
+kind: lxc
+parent: ubuntu-24.04-standard
+components:
+  - name: hello-ct
+    version: 1.0.0
+    parameters:
+      greeting: hello from pvebakery, in an Ubuntu container
+rootDiskGiB: 4

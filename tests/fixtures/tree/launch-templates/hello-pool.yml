@@ -1,0 +1,33 @@
+# Fixture: a warm pool of two workers made from the dispatcher's recipe, each snapshotted `clean` after launch and
+# rolled back after every job; the dispatcher's active slot holds the pool's key.
+name: hello-pool
+guestName: hello-worker
+description: Two disposable workers
+recipe: hello-files
+refresh: warm-pool
+dispatcher: hello-dispatcher
+workers:
+  - {vmid: 9041, node: node1, mac: "00:00:5E:00:53:41", address: 192.0.2.41}
+  - {vmid: 9042, node: node2, mac: "00:00:5E:00:53:42", address: 192.0.2.42}
+cores: 2
+memoryMiB: 2048
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+authorizedKey:
+  from: /etc/hello/pool-key.pub
+  to: /etc/ssh/authorized_keys.d/pool
+  fromAddresses: [192.0.2.51, 192.0.2.52]
+pool:
+  file: /etc/hello/workers
+  state: /var/lib/hello/pool-state
+acl:
+  user: hello-pool@pve
+  role: PVEVMUser
+files:
+  - path: /etc/hello/worker.conf
+    content: "role = worker\n"
+healthCheck:
+  baked: /usr/local/bin/hello-check
+enabled: true

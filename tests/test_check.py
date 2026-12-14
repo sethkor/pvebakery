@@ -1,0 +1,753 @@
+"""`pvebakery check`'s schema: every rule check_all holds a tree to, one broken file at a time in a copy of the fixture
+tree (bakery.TreeCase); infrastructure's preferredNode; a component version's own files (components/<name>/<x.y.z>/),
+packed the same way every time."""
+import base64
+import io
+import os
+import subprocess
+import sys
+import tarfile
+from unittest import mock
+
+import bakery
+import yaml
+from bakery import pk
+
+
+class Check(bakery.TreeCase):
+    def test_repo_files_pass(self):
+        t = pk.check_all(bakery.TREE)
+        self.assertIn("hello", t["pipelines"])
+
+    def test_health_check_parts(self):
+        """baked and/or command, each a shell command; nothing else."""
+        lt = "launch-templates/hello-same.yml"
+        for bad, msg in (({}, "and/or command"), ({"baked": ""}, "and/or command"), ({"command": 1}, "and/or command"),
+                         ({"baked": "true", "test": "true"}, "unknown key test")):
+            self.setUp()
+            self.edit(lt, lambda d, b=bad: d.update(healthCheck=b))
+            self.fails(msg)
+        for good in ({"baked": "true"}, {"command": "true"}, {"baked": "true", "command": "true"}):
+            self.setUp()
+            self.edit(lt, lambda d, g=good: d.update(healthCheck=g))
+            pk.check_all(self.root)
+
+    def test_nothing_names_local(self):
+        # The fixture tree passes (test_repo_files_pass). A file in the tree's directories naming `local` fails.
+        for text in ("STORAGE = \"local\"\n", "  vm: local:import\n", "storage: local\n",
+                     "cp x /var/lib/vz/import/\n", "x  # ok\ncp y /var/lib/vz/template/cache/\n"):
+            with open(os.path.join(self.root, "launch-hooks", "extra.sh"), "w", encoding="utf-8") as f:
+                f.write(text)
+            self.fails("names `local` as a storage or /var/lib/vz")
+        # Comments, Markdown, and files outside the tree's definition directories may
+        with open(os.path.join(self.root, "launch-hooks", "extra.sh"), "w", encoding="utf-8") as f:
+            f.write("# never on local:import or /var/lib/vz\nif node == local:\n")
+        with open(os.path.join(self.root, "launch-hooks", "README.md"), "w", encoding="utf-8") as f:
+            f.write("not on local:import\n")
+        with open(os.path.join(self.root, "on-node.sh"), "w", encoding="utf-8") as f:
+            f.write("cp x /var/lib/vz/import/\n")
+        pk.check_all(self.root)
+
+    def test_an_ubuntu_oval_vm_needs_2048_mib_and_a_container_is_warned(self):
+        """A VM pipeline whose parent's CVE scanner is ubuntu-oval refuses infrastructure under 2048 MiB: oscap was
+        killed out of memory in a 1024 MiB VM, taking the guest agent with it. A container pipeline on the same
+        parent passes, with a warning from `check` (its scan passed in a 1024 MiB container). A Debian parent's
+        debsecan has no minimum: hello-files is on preferred's 1024 MiB in the fixture tree, which passes quietly."""
+        self.assertEqual(pk.SCANNERS["ubuntu-oval"].memory, 2048)
+        t = pk.check_all(self.root)
+        self.assertEqual(t["infrastructure"]["preferred"]["memoryMiB"], 1024)
+        self.assertEqual(pk.memory_warnings(t), [])
+        self.edit("pipelines/hello-ubuntu.yml", lambda d: d.update(infrastructure="preferred"))
+        self.fails("pipelines/hello-ubuntu.yml: infrastructure/preferred.yml's memoryMiB 1024 is under 2048, the "
+                   "least for parent ubuntu-24.04-server-cloudimg")
+        self.edit("infrastructure/preferred.yml", lambda d: d.update(memoryMiB=2048))
+        self.assertEqual(pk.memory_warnings(pk.check_all(self.root)), [])
+        self.setUp()
+        self.edit("pipelines/hello-ct-ubuntu.yml", lambda d: d.update(infrastructure="preferred"))
+        warned = pk.memory_warnings(pk.check_all(self.root))
+        self.assertEqual(len(warned), 1, warned)
+        self.assertTrue(warned[0].startswith("pipelines/hello-ct-ubuntu.yml: infrastructure/preferred.yml's "
+                                             "memoryMiB 1024 is under 2048, the least for parent "
+                                             "ubuntu-24.04-standard"), warned)
+        self.assertIn("its CVEs are recorded as unknown", warned[0])
+        env = {k: v for k, v in os.environ.items() if k != "PVEBAKERY_CONFIG"}
+        p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", bakery.SITE_CONFIG, "--root", self.root,
+                            "check"], capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(0, p.returncode, p.stderr)
+        self.assertIn(f"warning: {warned[0]}\n", p.stderr, "`check` passes and says so")
+
+    def test_component_refuses_actions_outside_the_subset(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(action="S3Download"))
+        self.fails("action 'S3Download' not supported")
+
+    def test_component_phase_names_and_order(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0].update(name="install"))
+        self.fails("phase must be one of build, validate, test")
+
+    def bash_step(self, d):
+        """hello's first ExecuteBash step (its build phase's Enable)."""
+        return next(st for st in d["phases"][0]["steps"] if st["action"] == "ExecuteBash")
+
+    def test_a_vm_recipes_steps_are_ascii(self):
+        """The guest agent takes ASCII only (Instance.exec): check refuses a VM recipe's step that isn't, with its
+        parameters filled in, before any instance exists; the commands' line as the build's ERR trap counts it."""
+        comp = "components/hello/1.0.0.yml"
+        self.edit(comp, lambda d: self.bash_step(d)["inputs"]["commands"].append("echo done \u2026"))
+        with self.assertRaisesRegex(pk.Invalid, r"recipes/hello/1\.0\.0\.yml: component hello/1\.0\.0: phase build: "
+                                                r"step \w+: non-ASCII character U\+2026 on line \d+ of its commands"):
+            pk.check_all(self.root)
+        # A recipe's value filled into a file action's content
+        self.setUp()
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(greeting="h\u00e9llo"))
+        self.fails("step Page: non-ASCII character U+00E9 on line 1 of content of its CreateFile entry 1")
+        # A default filled in, and a path
+        self.setUp()
+        self.edit(comp, lambda d: d["parameters"][1]["port"].update(default="80\u2009"))
+        self.fails("U+2009 on line 6 of content of its CreateFile entry 1")
+        self.setUp()
+        self.edit(comp, lambda d: d["phases"][0]["steps"][0]["inputs"][0].update(path="/var/www/h\u00e9llo"))
+        self.fails("step PageDirectory: non-ASCII character U+00E9 on line 1 of path of its CreateFolder entry 1")
+        # A key step_script never writes into the script doesn't reach the guest
+        self.setUp()
+        self.edit(comp, lambda d: d["phases"][0]["steps"][0]["inputs"][0].update(note="caf\u00e9"))
+        pk.check_all(self.root)
+        # An unpinned resolve: replaces the default at build time, so the default isn't checked in its place
+        self.setUp()
+        self.edit(comp, lambda d: d["parameters"][0]["greeting"].update(default="h\u00e9llo"))
+        self.edit("recipes/hello-files/1.0.0.yml",   # the one other recipe that leaves greeting to its default
+                  lambda d: d["components"][0].update(parameters={"greeting": "hi"}))
+        self.edit("recipes/hello/1.0.0.yml",
+                  lambda d: d["components"][0]["parameters"].update(greeting={"resolve": "github-runner"}))
+        pk.check_all(self.root)
+
+    def test_a_container_recipes_steps_may_be_any_text(self):
+        # pct exec takes any bytes on stdin
+        self.edit("components/hello-ct/1.0.0.yml",
+                  lambda d: d["phases"][0]["steps"][0]["inputs"]["commands"].append("echo done \u2026"))
+        pk.check_all(self.root)
+        # A VM component's parameter that no step uses is never filled in
+        self.setUp()
+        self.edit("components/hello/1.0.0.yml",
+                  lambda d: d["parameters"].append({"unused": {"type": "string", "default": "\u2026"}}))
+        pk.check_all(self.root)
+
+    def test_a_vm_launch_templates_commands_are_ascii(self):
+        for rel, edit, msg in (
+                ("launch-templates/hello-same.yml", lambda d: d["healthCheck"].update(baked="true \u2014 x"),
+                 "hello-same.yml: healthCheck baked: non-ASCII character U+2014 on line 1"),
+                ("launch-templates/hello-same.yml", lambda d: d["healthCheck"].update(command="true\n\u00e9"),
+                 "healthCheck command: non-ASCII character U+00E9 on line 2"),
+                ("launch-templates/hello-dispatcher.yml", lambda d: d.update(launchCommand="echo \u2026"),
+                 "hello-dispatcher.yml: launchCommand: non-ASCII character U+2026"),
+                ("launch-templates/hello-dispatcher.yml", lambda d: d["handoverCheck"].update(command="echo \u2026"),
+                 "hello-dispatcher.yml: handoverCheck command: non-ASCII character U+2026"),
+                ("launch-templates/hello-pool.yml", lambda d: d.update(launchCommand="echo \u2026"),
+                 "hello-pool.yml: launchCommand: non-ASCII character U+2026"),
+                ("launch-templates/hello-pool.yml", lambda d: d["healthCheck"].update(baked="echo \u2026"),
+                 "hello-pool.yml: healthCheck baked: non-ASCII character U+2026")):
+            with self.subTest(msg):
+                self.setUp()
+                self.edit(rel, edit)
+                self.fails(msg)
+        # A container's run through pct exec: any text
+        self.setUp()
+        self.edit("launch-templates/hello-ct.yml",
+                  lambda d: d.update(launchCommand="echo \u2026", healthCheck={"baked": "true \u2014 x"}))
+        pk.check_all(self.root)
+
+    def test_component_undeclared_placeholder(self):
+        self.edit("components/hello/1.0.0.yml",
+                  lambda d: self.bash_step(d)["inputs"]["commands"].append("echo {{ nope }}"))
+        self.fails("{{ nope }} is not a declared parameter")
+
+    def test_component_unknown_key_is_a_typo(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(timeoutSecs=5))
+        self.fails("unknown key timeoutSecs")
+
+    def test_file_name_is_the_version(self):
+        os.rename(os.path.join(self.root, "components/hello/1.0.0.yml"),
+                  os.path.join(self.root, "components/hello/1.0.yml"))
+        self.fails("file name must be <x.y.z>.yml")
+
+    def test_step_names_have_no_spaces(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(name="Write it"))
+        self.fails("step names: letters, digits, _ and - (no spaces)")
+
+    def test_execute_bash_inputs(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: self.bash_step(d).update(inputs={"command": ["true"]}))
+        self.fails("missing commands")
+        self.edit("components/hello/1.0.0.yml", lambda d: self.bash_step(d).update(inputs={"commands": "true"}))
+        self.fails("ExecuteBash commands: a non-empty list of strings")
+
+    def test_file_action_inputs_need_a_path(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(
+            action="CreateFolder", inputs=[{"permissions": "0755"}]))
+        self.fails("CreateFolder inputs: each entry has an absolute path")
+
+    def test_set_file_permissions_needs_permissions(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(
+            action="SetFilePermissions", inputs=[{"path": "/etc/x"}]))
+        self.fails("SetFilePermissions inputs: each entry has permissions")
+
+    def test_name_matches_directory(self):
+        self.edit("components/hello/1.0.0.yml", lambda d: d.update(name="bye"))
+        self.fails("name must be 'hello'")
+
+    def test_recipe_needs_an_existing_component_version(self):
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0].update(version="1.1.0"))
+        self.fails("no such component version")
+
+    def test_recipe_parameter_must_be_declared(self):
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(colour="red"))
+        self.fails("parameter colour is not declared")
+
+    def test_recipe_baseline_skip_names_files_under_the_config_dir_only(self):
+        """baselineSkip: what a launch or the guest's own service writes after the build, left out of the baseline.
+        An allow-list: only under guest.config_dir (the site's own directory, which no package may own), wildcards
+        only in the file name, never in a directory below it named like a directory of code."""
+        c = pk.GUEST_CONFIG_DIR
+        ok = [f"{c}/app/*", f"{c}/app/state/*.json", f"{c}/app/run/pid?", f"{c}/token", f"{c}/app/library/x"]
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(baselineSkip=ok))
+        self.assertEqual(ok, pk.check_all(self.root)["recipes"]["hello"]["1.0.0"]["baselineSkip"])
+        for bad, msg in ((f"{c[1:]}/app/*", "an absolute path"),
+                         (f"{c}/a*/x", "an absolute path"),             # a wildcard directory
+                         (f"{c}/.hidden/x", "an absolute path"),
+                         (f"{c}/app/x y", "an absolute path"),          # a baseline's skips are space-separated
+                         (f"{c}/app/..", "can't be . or .."),
+                         ("/etc/app/*", "not under guest.config_dir"),  # any other /etc/<dir>: NEVER_SKIP can't be
+                         ("/etc/kubernetes/manifests/*", "not under guest.config_dir"),   # complete
+                         ("/etc/ssh/*", "not under guest.config_dir"),
+                         ("/usr/bin/*", "not under guest.config_dir"),
+                         ("/opt/app/run/*", "not under guest.config_dir"),
+                         ("/etc/*", "not under guest.config_dir"),
+                         (f"{c}x/y", "not under guest.config_dir"),     # a sibling that starts the same
+                         (f"{c}/../ssh/x", "an absolute path"),
+                         (f"{c}/app/bin/*", "bin is named like a directory of code"),
+                         (f"{c}/app/x/lib64/y", "lib64 is named like a directory of code"),
+                         (f"{c}/libexec/x", "libexec is named like a directory of code"),
+                         (f"{c}/app/Bin/x", "Bin is named like a directory of code")):
+            self.edit("recipes/hello/1.0.0.yml", lambda d, b=bad: d.update(baselineSkip=[b]))
+            self.fails(msg)
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(baselineSkip=f"{c}/app/*"))
+        self.fails("baselineSkip must be a list of path patterns")
+
+    def test_recipe_keep_snapd_only_on_a_parent_with_snapd(self):
+        """keepSnapd: true or false, and only where the parent's images ship snapd (the Ubuntu cloud image)."""
+        self.edit("recipes/hello-ubuntu/1.0.0.yml", lambda d: d.update(keepSnapd=True))
+        self.assertIs(pk.check_all(self.root)["recipes"]["hello-ubuntu"]["1.0.0"]["keepSnapd"], True)
+        self.edit("recipes/hello-ubuntu/1.0.0.yml", lambda d: d.update(keepSnapd="yes"))
+        self.fails("keepSnapd must be true or false")
+        self.edit("recipes/hello-ubuntu/1.0.0.yml", lambda d: d.pop("keepSnapd"))
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(keepSnapd=False))
+        self.fails("keepSnapd: parent debian-13-genericcloud has no snapd to keep")
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.pop("keepSnapd"))
+        self.edit("recipes/hello-ct-ubuntu/1.0.0.yml", lambda d: d.update(keepSnapd=True))
+        self.fails("keepSnapd: parent ubuntu-24.04-standard has no snapd to keep")   # Proxmox's template has none
+
+    def test_recipe_keep_auto_updates_is_a_boolean(self):
+        """keepAutoUpdates: true or false, on any parent."""
+        for r in ("hello", "hello-ubuntu", "hello-ct", "hello-ct-ubuntu"):
+            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepAutoUpdates=True))
+            self.assertIs(pk.check_all(self.root)["recipes"][r]["1.0.0"]["keepAutoUpdates"], True, r)
+            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepAutoUpdates"))
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(keepAutoUpdates="no"))
+        self.fails("keepAutoUpdates must be true or false")
+
+    def test_recipe_parent_matches_kind(self):
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(parent="debian-13-standard"))
+        self.fails("parent must be a vm parent")
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(parent="ubuntu-24.04-standard"))
+        self.fails("parent must be a vm parent")
+
+    def test_recipe_resolve_only_known_sources(self):
+        self.edit("recipes/hello/1.0.0.yml",
+                  lambda d: d["components"][0]["parameters"].update(greeting={"resolve": "latest"}))
+        # tests/fixtures/pvebakery.yaml's
+        self.fails("resolve: 'latest' isn't one of pvebakery.yaml's sources (github-runner)")
+        with mock.patch.object(pk, "RESOLVABLE", {}):
+            self.fails("isn't one of pvebakery.yaml's sources (it declares none)")
+
+    def test_recipe_pin_is_a_string_and_nothing_else_beside_resolve(self):
+        """{resolve: <source>, pin: <version>} or {resolve: <source>, field: <field>}, nothing else."""
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(
+            greeting={"resolve": "github-runner", "pin": 2}))
+        self.fails("pin must be a string")
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(
+            greeting={"resolve": "github-runner", "version": "2.338.2"}))
+        self.fails("unknown key version")
+
+    def test_recipe_field_is_one_the_source_has(self):
+        """A github-release has a sha256 field, an apt source only its version; no pin with a field."""
+        apt = {"example-apt": {"type": "apt", "index": "https://apt.example.org/Packages", "package": "hello"}}
+        with mock.patch.object(pk, "RESOLVABLE", {**pk.RESOLVABLE, "example-apt": pk.SOURCE_TYPES["apt"][2]}), \
+                mock.patch.object(pk, "SOURCES", {**pk.SOURCES, **apt}):
+            self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(
+                greeting={"resolve": "example-apt", "field": "sha256"}))
+            self.fails("field must be one of version for example-apt")
+            self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(
+                greeting={"resolve": "example-apt"}))
+            pk.check_all(self.root)
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(
+            greeting={"resolve": "github-runner", "field": "sha256", "pin": "2.338.2"}))
+        self.fails("pin and field don't go together")
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0]["parameters"].update(
+            greeting={"resolve": "github-runner", "field": "sha256"}))
+        pk.check_all(self.root)
+
+    def test_required_parameter_needs_a_value(self):
+        def drop_default(d):
+            del d["parameters"][0]["greeting"]["default"]
+        self.edit("components/hello/1.0.0.yml", drop_default)
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0].pop("parameters"))
+        self.fails("parameter greeting has no default and no value")
+
+    def test_pipeline_recipe_version_must_exist(self):
+        self.edit("pipelines/hello.yml", lambda d: d.update(recipe="hello/2.0.0"))
+        self.fails("recipe hello/2.0.0 doesn't exist")
+
+    def test_a_build_instance_name_fits_a_vm_name(self):
+        bakery.patch(self, "INSTANCE_PREFIX", "k" * 31)   # k…k-github-actions-runner-9999-build: 64 characters
+        self.fails("pipelines/github-actions-runner.yml: its build instances' names")
+        bakery.patch(self, "INSTANCE_PREFIX", "k" * 30)
+        pk.check_all(self.root)
+
+    def test_at_least_monthly(self):
+        self.edit("pipelines/hello.yml", lambda d: d["schedule"].update(maxAgeDays=45))
+        self.fails("maxAgeDays: 1 to 30")
+
+    def test_lifecycle_keeps_the_previous_version(self):
+        self.edit("distribution/every-node.yml", lambda d: d["lifecycle"].update(keep=1))
+        self.fails("lifecycle keep ≥ 2")
+
+    def test_removed_keys_are_refused_by_name(self):
+        """Keys an earlier pvebakery checked but never used: a tree that still has one fails, naming it."""
+        for path, change, key in (
+                ("infrastructure/default.yml", lambda d: d.update(logDir="/var/log/x"), "logDir"),
+                ("infrastructure/default.yml", lambda d: d["network"].update(egress=["deb.debian.org"]), "egress"),
+                ("distribution/every-node.yml", lambda d: d.update(nodes="all"), "nodes"),
+                ("distribution/every-node.yml", lambda d: d.update(storage={"vm": "pvebakery:import"}), "storage"),
+                ("pipelines/hello.yml", lambda d: d["schedule"].update(expression="daily"), "expression")):
+            with self.subTest(key=key):
+                with open(os.path.join(self.root, path), encoding="utf-8") as f:
+                    before = f.read()
+                self.edit(path, change)
+                self.fails(f"{key} is no longer a key")
+                with open(os.path.join(self.root, path), "w", encoding="utf-8") as f:
+                    f.write(before)
+                pk.check_all(self.root)
+
+    def test_two_slots_need_two_vmids(self):
+        self.edit("launch-templates/hello.yml", lambda d: d.update(vmids=[9001]))
+        self.fails("vmids: 2 VMID(s) for two-slots")
+
+    def test_vmids_are_unique_and_outside_build_ranges(self):
+        with open(os.path.join(bakery.TREE, "launch-templates/hello.yml"), encoding="utf-8") as f:
+            self.put("launch-templates/other.yml", {**yaml.safe_load(f), "name": "other", "vmids": [9002, 9003]})
+        self.fails("VMID 9002 is also hello's")
+        self.edit("launch-templates/other.yml", lambda d: d.update(vmids=[9800, 9003]))
+        self.fails("VMID 9800 is in a build instance range")
+        self.edit("launch-templates/other.yml", lambda d: d.update(vmids=[9999, 9003]))
+        self.fails("VMID 9999 is in a build instance range")
+
+    def test_a_template_kind_has_nothing_a_running_guest_needs(self):
+        lt = "launch-templates/runner-ephemeral.yml"
+        for bad, msg in (({"templates": [{"node": "node1", "vmids": [9021]}]}, "templates vmids: 2 VMIDs per node"),
+                         ({"templates": [{"node": "node1", "vmids": [9021, 9021]}]}, "templates vmids: 2 VMIDs"),
+                         ({"templates": [{"node": "node1", "vmids": [9021, 9800]}]}, "VMID 9800 is in a build"),
+                         ({"templates": [{"node": "node1", "vmids": [9021, 9001]}]}, "VMID 9001 is also"),
+                         ({"templates": [{"node": "node1", "vmids": [9021, 9022]},
+                                         {"node": "node3", "vmids": [9022, 9023]}]}, "VMID 9022 is also"),
+                         ({"templates": [{"node": "node1", "vmids": [9021, 9022]},
+                                         {"node": "node1", "vmids": [9023, 9024]}]}, "one row each"),
+                         ({"templates": []}, "templates: one row per node"),
+                         ({"vmids": [9021, 9022]}, "unknown key"), ({"node": "node1"}, "unknown key"),
+                         ({"network": {"bridge": "vmbr0", "vlan": None, "address": "dhcp",
+                                       "mac": "00:00:5E:00:53:20"}}, "unknown key"),
+                         ({"network": {"bridge": "vmbr0", "vlan": None, "address": "192.0.2.9/24"}}, "address: dhcp"),
+                         ({"secrets": ["x"]}, "unknown key"), ({"ha": True, "replicate": True}, "unknown key"),
+                         ({"healthCheck": {"command": "true"}}, "unknown key"),
+                         ({"pin": "img-hello-1.0.0-1.qcow2"}, "pin: an image file of recipe github-actions-runner"),
+                         ({"rootDiskGiB": 0}, "rootDiskGiB")):
+            self.setUp()
+            self.edit(lt, lambda d, b=bad: d.update(b))
+            with self.assertRaisesRegex(pk.Invalid, msg):
+                pk.check_all(self.root)
+        self.setUp()
+        self.edit(lt, lambda d: d.update(pin="img-github-actions-runner-1.0.0-1.qcow2"))
+        pk.check_all(self.root)
+
+    def test_lxc_launch_templates_same_identity_only(self):
+        """An LXC recipe's guest is a container, same identity only (a two-slots container would be made once and
+        never refreshed); a warm pool and a template stay VM-only; its pin is a .tar.zst; hostKey and swapMiB are a
+        container's; no readBack."""
+        lt = "launch-templates/hello-ct.yml"
+
+        def two_slots(d):
+            d.pop("hostname")   # a same-identity container's only
+            d.update(refresh="two-slots", vmids=[9011, 9013], dataVolume=None,
+                     network={"bridge": "vmbr0", "vlan": None, "address": "dhcp",
+                              "macs": ["00:00:5E:00:53:13", "00:00:5E:00:53:14"]})
+        self.edit(lt, two_slots)
+        self.fails("same-identity for a container")
+        self.setUp()
+        self.edit(lt, lambda d: d.update(pin="img-hello-ct-1.0.0-2.tar.zst"))
+        pk.check_all(self.root)
+        for swap in (0, 512):
+            self.setUp()
+            self.edit(lt, lambda d, s=swap: d.update(swapMiB=s))
+            pk.check_all(self.root)
+        for rel, bad, msg in (
+                (lt, {"pin": "img-hello-ct-1.0.0-2.qcow2"}, r"pin: .*img-hello-ct-<x.y.z>-<n>\.tar\.zst"),
+                (lt, {"pin": "img-hello-1.0.0-1.tar.zst"}, "pin: an image file of recipe hello-ct"),
+                (lt, {"hostKey": "hello-ct-ssh-host-ed25519.pub"}, "hostKey"),
+                (lt, {"hostKey": "../ssh-host"}, "hostKey"),
+                (lt, {"readBack": [{"from": "/var/lib/x/k.pub", "to": "k-active.pub"}]},
+                 "readBack: not for a container"),
+                (lt, {"refresh": "warm-pool"}, "unknown key|missing"),
+                ("launch-templates/hello-same.yml", {"hostKey": "x"}, "hostKey: an LXC launch template's"),
+                ("launch-templates/hello-same.yml", {"swapMiB": 0}, "swapMiB: an LXC launch template's"),
+                (lt, {"swapMiB": -1}, "swapMiB: an LXC launch template's, an integer"),
+                (lt, {"swapMiB": True}, "swapMiB: an LXC launch template's, an integer"),
+                ("launch-templates/hello-pool.yml", {"recipe": "hello-ct"}, "recipe: a vm recipe"),
+                ("launch-templates/runner-ephemeral.yml", {"recipe": "hello-ct"}, "recipe: a vm recipe")):
+            self.setUp()
+            self.edit(rel, lambda d, b=bad: d.update(b))
+            with self.assertRaisesRegex(pk.Invalid, msg):
+                pk.check_all(self.root)
+
+    def test_runner_keys(self):
+        """replaces, githubRunner, haRule: a VM's same identity only (haRule a container's or a two-slots one's too);
+        the registration's argv can't carry a shell; the helper is a name, not a path."""
+        lt = "launch-templates/hello-same.yml"
+        ok = {"replaces": "ct:100", "haRule": "node1-first", "ha": True, "replicate": True,
+              "githubRunner": {"app": "github-app", "register": ["/usr/bin/env", "S=/x", "/x/register.sh"]}}
+        self.edit(lt, lambda d: d.update(ok))
+        pk.check_all(self.root)
+        for rel, bad, msg in (
+                (lt, {"replaces": "ct:9003"}, "replaces: ct:<vmid> or vm:<vmid>, another guest's"),
+                (lt, {"replaces": "lxc:100"}, "replaces: ct:<vmid>"),
+                (lt, {"haRule": "node1-first", "ha": False, "replicate": False}, "haRule: an HA rule's name, with ha"),
+                (lt, {"githubRunner": {"app": "x", "register": ["register.sh"]}}, "githubRunner register"),
+                (lt, {"githubRunner": {"app": "x", "register": ["/r.sh", "a b"]}}, "githubRunner register"),
+                (lt, {"githubRunner": {"app": "x", "register": ["/r.sh", "$(id)"]}}, "githubRunner register"),
+                (lt, {"githubRunner": {"app": "x", "register": []}}, "githubRunner register"),
+                (lt, {"githubRunner": {"app": "../x", "register": ["/r.sh"]}}, "githubRunner app"),
+                (lt, {"githubRunner": {"app": "x"}}, "missing|githubRunner"),
+                ("launch-templates/hello.yml", {"replaces": "ct:100"}, "a VM's same-identity launch template only"),
+                ("launch-templates/hello.yml", {"replaces": "ct:100", "haRule": "node1-first"},
+                 "a VM's same-identity launch template only"),
+                ("launch-templates/hello-ct.yml", {"replaces": "ct:100"},
+                 "a VM's same-identity launch template only"),
+                ("launch-templates/hello-ct.yml", {"githubRunner": {"app": "x", "register": ["/r.sh"]}},
+                 "a VM's same-identity launch template only")):
+            self.setUp()
+            self.edit(rel, lambda d, b=bad: d.update(b))
+            with self.assertRaisesRegex(pk.Invalid, msg):
+                pk.check_all(self.root)
+        self.setUp()   # a container's haRule is fine (hello-ct-hook has ha)
+        self.edit("launch-templates/hello-ct-hook.yml", lambda d: d.update(haRule="node2-first"))
+        pk.check_all(self.root)
+        self.setUp()   # so is a two-slots template's
+        self.edit("launch-templates/hello.yml", lambda d: d.update(haRule="hello-prefer-node2", ha=True,
+                                                                   replicate=True))
+        pk.check_all(self.root)
+
+    def test_launch_hook(self):
+        """launchHook: a same-identity container's, naming a script in launch-hooks/."""
+        self.edit("launch-templates/hello-ct.yml", lambda d: d.update(launchHook="hello-hook"))
+        pk.check_all(self.root)
+        for rel, bad in (("launch-templates/hello-ct.yml", {"launchHook": "nope"}),
+                         ("launch-templates/hello-ct.yml", {"launchHook": "../hello-hook"}),
+                         ("launch-templates/hello-ct.yml", {"launchHook": "hello-hook.sh"}),
+                         ("launch-templates/hello-same.yml", {"launchHook": "hello-hook"}),
+                         ("launch-templates/hello.yml", {"launchHook": "hello-hook"})):
+            self.setUp()
+            self.edit(rel, lambda d, b=bad: d.update(b))
+            self.fails("launchHook: a same-identity container's")
+
+    def test_a_pin_is_a_vm_image(self):
+        self.edit("launch-templates/hello.yml", lambda d: d.update(pin="img-hello-1.0.0-1.tar.zst"))
+        self.fails("pin: an image file of recipe hello")
+
+    def test_launch_template_needs_a_pipeline(self):
+        self.edit("launch-templates/hello.yml", lambda d: d.update(recipe="nobody-builds-this"))
+        self.fails("no pipeline builds recipe nobody-builds-this")
+
+    def test_launch_extras(self):
+        lt = "launch-templates/hello.yml"
+        self.edit(lt, lambda d: d.update(secrets=[{"from": "deploy-keys/o/r/worker", "as": "deploy-key.r"}],
+                                         files=[{"path": "/etc/pvebakery/role", "content": "x\n"}],
+                                         readBack=[{"from": "/var/lib/x/k.pub", "to": "k-active.pub"}],
+                                         handoverCheck={"command": "true"}, launchCommand="true", rootDiskGiB=10))
+        pk.check_all(self.root)
+        for bad, msg in (({"secrets": [{"from": "../../etc/shadow", "as": "x"}]}, "secrets"),
+                         ({"secrets": [{"from": "a/.hidden", "as": "x"}]}, "secrets"),
+                         ({"secrets": [{"from": "a", "as": "x/y"}]}, "secrets"),
+                         ({"secrets": ["a", {"from": "b", "as": "a"}]}, "each name in the guest once"),
+                         ({"files": [{"path": "/etc/pvebakery/secrets/x", "content": "y"}]}, "files"),
+                         ({"files": [{"path": "/etc/x'; rm -rf /", "content": "y"}]}, "files"),
+                         ({"files": [{"path": "/etc/x", "knownHost": "h.example.com", "from": "k"}]}, ".pub"),
+                         ({"files": [{"path": "/etc/x", "content": "y", "from": "k.pub"}]}, "content"),
+                         ({"readBack": [{"from": "relative", "to": "k-active.pub"}]}, "readBack"),
+                         ({"readBack": [{"from": "/var/lib/x/k.pub", "to": "api-token"}]}, "active.pub"),
+                         ({"rootDiskGiB": 0}, "rootDiskGiB")):
+            self.setUp()
+            self.edit(lt, lambda d, b=bad: d.update(b))
+            with self.assertRaisesRegex(pk.Invalid, msg):
+                pk.check_all(self.root)
+
+    def test_two_slots_have_a_mac_each(self):
+        lt = "launch-templates/hello.yml"
+        self.edit(lt, lambda d: d["network"].update(macs=["00:00:5E:00:53:05", "00:00:5E:00:53:06"]))
+        pk.check_all(self.root)
+        for net, msg in (({"mac": "00:00:5E:00:53:05"}, "mac"), ({"macs": ["00:00:5E:00:53:05"] * 2}, "macs"),
+                         ({"macs": ["00:00:5E:00:53:05"]}, "macs"),
+                         ({"macs": [["00:00:5E:00:53:05"], "00:00:5E:00:53:06"]}, "macs"),
+                         ({"address": "192.0.2.9/24"}, "address: dhcp for two-slots")):
+            self.setUp()
+            self.edit(lt, lambda d, n=net: d["network"].update(n))
+            with self.assertRaisesRegex(pk.Invalid, msg):
+                pk.check_all(self.root)
+        self.setUp()
+        self.edit("launch-templates/hello-same.yml",
+                  lambda d: d.update(readBack=[{"from": "/k.pub", "to": "k-active.pub"}]))
+        with self.assertRaisesRegex(pk.Invalid, "two-slots only"):
+            pk.check_all(self.root)
+
+    def test_handover_check_goes_with_read_back(self):
+        lt = "launch-templates/hello-dispatcher.yml"
+        for edit in (lambda d: d.pop("handoverCheck"), lambda d: d.update(handoverCheck={"command": ""}),
+                     lambda d: d.update(handoverCheck={"command": "x", "y": 1})):
+            self.setUp()
+            self.edit(lt, edit)
+            with self.assertRaisesRegex(pk.Invalid, "handoverCheck|unknown key"):
+                pk.check_all(self.root)
+        self.setUp()
+        self.edit("launch-templates/hello.yml", lambda d: d.update(handoverCheck={"command": "true"}))
+        with self.assertRaisesRegex(pk.Invalid, "handoverCheck: with readBack"):
+            pk.check_all(self.root)
+
+    def test_warm_pool_rows(self):
+        lt = "launch-templates/hello-pool.yml"
+        for edit, msg in ((lambda d: d["workers"][1].update(mac=d["workers"][0]["mac"]), "one each"),
+                          (lambda d: d["workers"][1].update(vmid=9051), "VMID 9051 is also"),
+                          (lambda d: d["workers"][0].update(vmid=9810), "build instance range"),
+                          (lambda d: d.pop("acl"), "acl"),
+                          (lambda d: d.update(dispatcher="hello-same"), "dispatcher: a two-slots"),
+                          (lambda d: d.update(ha=True), "ha"),
+                          (lambda d: d["network"].update(address="192.0.2.53/24"), "address: dhcp"),
+                          (lambda d: d.update(recipe="hello-ct"), "recipe: a vm recipe")):
+            self.setUp()
+            self.edit(lt, edit)
+            with self.assertRaisesRegex(pk.Invalid, msg):
+                pk.check_all(self.root)
+
+    def test_guest_name_is_a_hostname(self):
+        for lt in ("launch-templates/hello.yml", "launch-templates/hello-pool.yml"):
+            self.setUp()
+            self.edit(lt, lambda d: d.update(guestName="pool-worker"))
+            pk.check_all(self.root)
+            for bad in ("Worker", "pool_worker", "-x", "x-", "x", "a" * 43, 7):
+                self.setUp()
+                self.edit(lt, lambda d, b=bad: d.update(guestName=b))
+                with self.assertRaisesRegex(pk.Invalid, "guestName", msg=repr(bad)):
+                    pk.check_all(self.root)
+
+    def test_hostname_is_a_same_identity_containers_only(self):
+        # A one-of-a-kind container launches as its own name (hello-ct), not <guestName>-<vmid>
+        self.edit("launch-templates/hello-ct.yml", lambda d: d.update(hostname="hello-two"))
+        pk.check_all(self.root)
+        for bad in ("Hello", "hello_ct", "-x", "x-", "x", "a" * 43, 7):
+            self.setUp()
+            self.edit("launch-templates/hello-ct.yml", lambda d, b=bad: d.update(hostname=b))
+            with self.assertRaisesRegex(pk.Invalid, "hostname", msg=repr(bad)):
+                pk.check_all(self.root)
+        self.setUp()
+        self.edit("launch-templates/hello-ct-hook.yml", lambda d: d.update(hostname="hello-ct"))
+        with self.assertRaisesRegex(pk.Invalid, "hostname: hello-ct is also hello-ct-hook's"):
+            pk.check_all(self.root)
+        for vm in ("launch-templates/hello.yml", "launch-templates/hello-dispatcher.yml"):
+            self.setUp()
+            self.edit(vm, lambda d: d.update(hostname="x1"))
+            with self.assertRaisesRegex(pk.Invalid, "hostname", msg=vm):
+                pk.check_all(self.root)
+
+    def test_secrets_are_names_not_values(self):
+        self.edit("launch-templates/hello.yml", lambda d: d.update(secrets=["webhook https://x"]))
+        self.fails("secrets: names of files")
+
+
+class Strict(bakery.TreeCase):
+    """What check refuses so a tree never means something other than it says (the pre-release docs audit)."""
+    COMP = "components/hello/1.0.0.yml"
+
+    def raw(self, rel, text):
+        with open(os.path.join(self.root, rel), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_a_key_twice_or_an_alias_is_refused(self):
+        self.raw("distribution/every-node.yml", "name: every-node\nname: other\nlifecycle: {keep: 3}\n")
+        self.fails("key 'name' twice")
+        self.setUp()
+        self.raw("distribution/every-node.yml", "name: &n every-node\ndescription: *n\nlifecycle: {keep: 3}\n")
+        self.fails("aliases aren't allowed")
+        self.setUp()
+        self.raw("distribution/every-node.yml", "name: every-node\n<<: {description: x}\nlifecycle: {keep: 3}\n")
+        self.fails("merge keys (<<) aren't allowed")
+
+    def test_a_recipes_data_volume_is_refused_by_name(self):
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(dataVolume={"sizeGiB": 1, "mountPoint": "/srv/x"}))
+        self.fails("dataVolume is no longer a key (a recipe's never made one")
+
+    def test_a_parameter_default_is_a_string(self):
+        self.edit(self.COMP, lambda d: d["parameters"][1]["port"].update(default=8080))
+        self.fails("default must be a string")
+
+    def test_a_dotted_placeholder_is_refused(self):
+        self.edit(self.COMP, lambda d: d["phases"][0]["steps"][1]["inputs"][0].update(
+            content="{{ build.Page.outputs }}"))
+        self.fails("no AWSTOE built-in variables")
+
+    def test_a_go_template_in_a_command_is_left_alone(self):
+        self.edit(self.COMP, lambda d: d["phases"][0]["steps"].append(
+            {"name": "Ps", "action": "ExecuteBash",
+             "inputs": {"commands": ["docker ps --format '{{.Names}}'", "podman inspect -f '{{ .State.Status }}' x"]}}))
+        pk.check_all(self.root)
+
+    def test_a_reboot_takes_no_step_options(self):
+        self.edit(self.COMP, lambda d: d["phases"][0]["steps"].append(
+            {"name": "Again", "action": "Reboot", "inputs": {}, "maxAttempts": 2}))
+        self.fails("a Reboot step takes no onFailure")
+
+    def test_a_container_is_same_identity(self):
+        self.edit("launch-templates/hello-ct.yml", lambda d: d.update(refresh="two-slots", vmids=[9011, 9012]))
+        self.fails("same-identity for a container")
+
+    def test_addresses_are_real_ones(self):
+        for rel, change, msg in (
+                ("launch-templates/hello-same.yml", lambda d: d["network"].update(address="192.0.2.300/24"),
+                 "address:"),
+                ("launch-templates/hello-same.yml", lambda d: d["network"].update(address="192.0.2.13/33"), "address:"),
+                ("launch-templates/hello-same.yml", lambda d: d["network"].update(address="192.0.2.013/24"),
+                 "address:"),
+                ("launch-templates/hello-same.yml", lambda d: d["network"].update(address="192.0.2.\u0661/24"),
+                 "address:"),
+                ("launch-templates/hello-same.yml", lambda d: d.update(node="node 2"), "node: the guest's home node"),
+                ("launch-templates/hello-same.yml", lambda d: d["network"].update(gateway="192.0.2.256"), "gateway:"),
+                ("launch-templates/hello.yml", lambda d: d["network"].update(gateway="192.0.2.1"),
+                 "gateway: only with a static address")):
+            with self.subTest(msg=msg):
+                self.setUp()
+                self.edit(rel, change)
+                self.fails(msg)
+
+    def test_the_build_node_is_a_node_name(self):
+        self.edit("infrastructure/default.yml", lambda d: d.update(node="node 1; rm"))
+        self.fails("node: a node name, or runner")
+        self.setUp()
+        self.edit("infrastructure/default.yml", lambda d: d.update(node="Node1"))   # as the site config allows
+        pk.check_all(self.root)
+
+    def test_not_utf8_says_so(self):
+        with open(os.path.join(self.root, "distribution/every-node.yml"), "wb") as f:
+            f.write(b"name: every-node\ndescription: \xff\nlifecycle: {keep: 3}\n")
+        self.fails("not UTF-8 text")
+
+    def test_an_odd_tag_is_not_yaml_not_a_crash(self):
+        for odd in ("!!map x", "{keep: !!int x}", "{keep: !!bool x}", "{keep: !!timestamp x}"):
+            with self.subTest(odd=odd):
+                self.setUp()
+                self.raw("distribution/every-node.yml", f"name: every-node\nlifecycle: {odd}\n")
+                self.fails("not YAML")
+
+
+class PreferredNode(bakery.TreeCase):
+    """infrastructure preferredNode: a node name, only beside node: runner (the fallback)."""
+
+    def test_the_fixture_prefers_node2(self):
+        self.assertEqual(pk.check_all(self.root)["infrastructure"]["preferred"].get("preferredNode"), "node2")
+        self.assertNotIn("preferredNode", pk.check_all(self.root)["infrastructure"]["default"])
+
+    def test_only_with_the_runner_as_fallback(self):
+        self.edit("infrastructure/preferred.yml", lambda d: d.update(node="node3"))
+        self.fails("preferredNode: a node name, only with node: runner")
+
+    def test_a_node_name(self):
+        self.edit("infrastructure/preferred.yml", lambda d: d.update(preferredNode="node 2; rm"))
+        self.fails("preferredNode: a node name")
+
+
+class ComponentFiles(bakery.TreeCase):
+    """components/<name>/<x.y.z>/: a version's own files."""
+
+    def files(self, version="1.0.0", **content):
+        d = os.path.join(self.root, "components", "hello", version)
+        os.makedirs(d, exist_ok=True)
+        for name, text in content.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        return d
+
+    def test_a_version_directory_is_packed(self):
+        self.files(run_me="#!/bin/sh\necho hi\n", data="x\n")
+        os.chmod(os.path.join(self.root, "components", "hello", "1.0.0", "run_me"), 0o700)
+        b64 = pk.check_all(self.root)["component_files"][("hello", "1.0.0")]
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as t:
+            members = {m.name: (m.mode, m.uid, m.mtime) for m in t.getmembers()}
+        self.assertEqual(members, {"data": (0o644, 0, 0), "run_me": (0o755, 0, 0)}, "sorted, root, time 0, 644/755")
+
+    def test_the_fixtures_files_are_packed_with_their_subdirectory(self):
+        b64 = pk.check_all(self.root)["component_files"][("hello-files", "1.0.0")]
+        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(b64)), mode="r:gz") as t:
+            self.assertEqual(sorted(m.name for m in t.getmembers()), ["bin/hello-check", "hello.conf"])
+
+    def test_the_same_files_give_the_same_archive(self):
+        d = self.files(a="1\n")
+        first = pk.check_all(self.root)["component_files"]
+        os.utime(os.path.join(d, "a"), (1, 1))
+        self.assertEqual(pk.check_all(self.root)["component_files"], first)
+
+    def test_no_files_no_entry(self):
+        self.assertNotIn(("hello", "1.0.0"), pk.check_all(self.root)["component_files"])
+
+    def test_files_need_their_version(self):
+        self.files("9.9.9", a="1\n")
+        self.fails("files for a version with no 9.9.9.yml")
+
+    def test_no_symlinks(self):
+        d = self.files(a="1\n")
+        os.symlink("/etc/passwd", os.path.join(d, "b"))
+        self.fails("plain files only")
+
+    def test_a_chunk_leaves_room_in_one_agent_call(self):
+        self.assertEqual(pk.AGENT_INPUT_MAX, 64 * 1024, "Proxmox's input-data maxLength")
+        self.assertLessEqual(pk.COMPONENT_CHUNK + 8 * 1024, pk.AGENT_INPUT_MAX, "8 KiB for the script and wrapper")
+
+    def test_over_one_agent_call_is_fine(self):
+        # More than one call's worth is uploaded in chunks
+        self.files(a=os.urandom(50 * 1024).hex())   # 100 KiB of hex: about 55 KiB gzip'd, 73 KiB as base64
+        b64 = pk.check_all(self.root)["component_files"][("hello", "1.0.0")]
+        self.assertGreater(len(b64), 64 * 1024)
+
+    def test_too_big_to_upload(self):
+        self.files(a=os.urandom(2 * 1024).hex())
+        bakery.patch(self, "COMPONENT_FILES_MAX", 1024)
+        self.fails("too many guest-agent calls to upload")
+
+    def test_no_symlinked_version_directory(self):
+        os.symlink(os.path.join(self.root, "recipes"), os.path.join(self.root, "components", "hello", "1.0.0"))
+        self.fails("plain files only")
+
+    def test_test_secrets_cant_be_dot_names(self):
+        for bad in (".", "..", ".hidden"):
+            self.edit("pipelines/hello.yml", lambda d, b=bad: d.update(testSecrets=[b]))
+            self.fails("testSecrets: names of files")
+
+    def test_no_symlinked_directories(self):
+        d = self.files(a="1\n")
+        os.symlink("/etc", os.path.join(d, "etc"))
+        self.fails("plain files only")
+
+    def test_test_secrets_are_names_not_values(self):
+        self.edit("pipelines/hello.yml", lambda d: d.update(testSecrets=["a b"]))
+        self.fails("testSecrets: names of files")

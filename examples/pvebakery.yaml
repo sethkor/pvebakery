@@ -1,0 +1,97 @@
+# /etc/pvebakery/pvebakery.yaml: the site config, the same on every node (root-owned, 0644). Every setting is shown
+# with its default, except runner.node (the defaults name no runner) and sources, which has none built in; delete what
+# you don't change. What each setting does:
+# docs/config.md. CI loads this file (tests/test_config.py) and checks it against the loader's defaults.
+
+# Where the declarative tree lives: components/, recipes/, pipelines/, infrastructure/, distribution/,
+# launch-templates/, launch-hooks/. Normally a git checkout. `pvebakery --root DIR` overrides it.
+tree: /etc/pvebakery/tree
+
+storage:
+  dataset: rpool/pvebakery          # a ZFS dataset on every node: store, lib and log beneath it
+  base: null                        # its mountpoint; null: / + dataset (ZFS's default)
+  quota: 50G
+  pve_id: pvebakery                 # the dir storage pvebakery adds cluster-wide (images, templates, snippets)
+  disk: local-zfs                   # zfspool storage for build instances' and guests' disks
+
+state:
+  dir: /etc/pve/priv/pvebakery/lib  # in the cluster filesystem, root-only: state, guests, holds, the run record
+  records: /etc/pve/priv/pvebakery  # per-recipe records `distribute` writes
+
+secrets:
+  dir: /etc/pve/priv/pvebakery/secrets # one file per secret a launch template or testSecrets names
+
+naming:
+  image_prefix: img                 # images: img-<recipe>-<x.y.z>-<build>.qcow2 / .tar.zst
+  note_prefix: pvebakery            # guest notes: "pvebakery-image: …", "pvebakery-rollback: …"
+  tags:
+    build: pvebakery-build          # build and test instances (the only guests destroyed without a launch template)
+    guest: pvebakery-guest          # guests made from launch templates
+    template: pvebakery-template    # per-node templates (refresh strategy `template`)
+  snippet: pvebakery-user.yml       # the build instances' cloud-init user data, in the storage's snippets/
+  component_dir: /tmp/pvebakery-components # where a component's files are unpacked in a build instance
+  user_agent: pvebakery             # the HTTP User-Agent for dependency sources
+  # Fixed names pvebakery writes, for a site that already has its own (each one word, shell-safe):
+  temp_suffix: .pvebakery-new       # a file written in a guest goes to <path><temp_suffix>, then is renamed
+  host_key_dropin: pvebakery-host-key.conf # a container's sshd drop-in naming its host key (*-host-key.conf)
+  seal_dropin: zz-pvebakery-seal.conf # the build container's runtime journald drop-in (zz-*.conf: sorts last)
+  data_label: pvebakery-data        # a VM's data volume's ext4 label (at most 16 characters)
+  created_marker: .pvebakery-created # at a data volume's root: when it was made
+  baseline_header: pvebakery        # a baseline's first line: "# pvebakery baseline v2"
+  unit_prefix: pvebakery            # units: pvebakery@<pipeline>.service, pvebakery-refresh.service, pvebakery-handover-…
+                                    # and ssl-cert.service.d/pvebakery-early.conf (the drop-in an image may get)
+  instance_prefix: bake             # build and test instances: bake-<pipeline>-<n>-build / -test
+  log_prefix: pvebakery             # errors, warnings, summaries: "pvebakery: …"; HA, replication, snapshot comments
+
+guest:                              # inside guests
+  config_dir: /etc/pvebakery        # /etc/<name>: config files by convention, secrets in <dir>/secrets; both skipped
+  test_secrets_dir: /run/pvebakery/secrets # a test instance's testSecrets: under /run, a tmpfs
+
+timezone: null                      # refreshWindow is read in this IANA zone; null: the node's own
+
+refresh:
+  replicate_schedule: "*/15"        # Proxmox replication schedule for guests with replicate: true
+
+warn:
+  source_down_days: 2               # a source unreachable this long is a warning
+  image_max_days: 35                # an image older than this (its pipeline enabled) is a warning
+
+runner:                             # which node builds, caches, distributes and refreshes: node or check, not both
+  node: node1                       # no default: with neither set, no node runs those jobs (they refuse and say so)
+  check: null                       # or a command: exit 0 = this node, 1 = not this node, anything else = can't tell
+  no_line: null                     # with check: the one stderr line that makes exit 1 a plain "no" (two groups)
+
+notify:
+  backend: none                     # none | slack | command; the journal always has every event
+  slack:
+    dir: /etc/pvebakery
+    webhook_file: slack-webhook     # holds the incoming-webhook URL for routine events
+    alerts_webhook_file: slack-webhook-alerts   # for alerts (falls back to webhook_file)
+  command: null                     # e.g. [/usr/local/bin/notify]: JSON {level, text} on stdin
+
+hooks:                              # all optional: a command (argv list, absolute path first) or null
+  after_readback: null              # after a refresh reads a key back from a guest; exit 75 = busy, retried for 30 min
+  export_journal: null              # before a guest's old disk is deleted; {vol} {guest} {image} substituted
+  prune_journals: null              # the lifecycle's prune of those exports, on each node
+
+hints:                              # what messages tell an operator to run
+  refresh: "pvebakery refresh {name}"
+  redeploy: "run hooks.after_readback again"
+  ha_stop: "ha-manager set vm:{vmid} --state stopped"
+
+# The dependency sources recipes resolve ({resolve: <name>[, field: <field>]}), by name; the default is none. The
+# parent images are built in. A new version from a source makes a pipeline that resolves it due. Types:
+#   github-release: repo's latest release: its tag ([v]<x.y.z>) as `version`, and the sha256 GitHub records for the
+#     asset named `asset` ({version} filled in) as `sha256`. notes_sha (optional): the release notes' own
+#     "<!-- BEGIN SHA <notes_sha> -->" line, if there is one, must agree.
+#   apt: the newest `version` of `package` in an apt Packages index (`index`, https).
+sources:
+  github-runner:                    # GitHub's Actions runner, for examples/github-actions-runner
+    type: github-release
+    repo: actions/runner
+    asset: actions-runner-linux-x64-{version}.tar.gz
+    notes_sha: linux-x64
+  # claude-code-stable:             # Claude Code's stable apt channel; the component installs it with apt and the
+  #   type: apt                     # repository's own signing key
+  #   index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
+  #   package: claude-code

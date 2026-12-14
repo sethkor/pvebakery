@@ -1,0 +1,22 @@
+# A site denylist for tools/scan-site-data.sh: one case-insensitive Python regex per line, # for comments.
+# Copy it OUTSIDE the repo (e.g. ~/.config/pvebakery/denylist, where tools/pre-push-site-data.sh looks for it) and
+# fill in your own site: the real list names your domain, nodes, hosts and people, so it is site data and must never
+# be committed here.
+#
+#   tools/scan-site-data.sh --history --denylist ~/.config/pvebakery/denylist .
+#
+# Your domain(s), with or without subdomains
+example\.net
+# Proxmox VE node names and guest host names, as whole words
+\b(node[0-9]+|gw-api|gw-ops)\b
+# Storage IDs, ZFS datasets and bridges named after your site
+\btank-fast\b
+# Guest IDs you'd recognise (VM/CT numbers), only where they appear as IDs
+\b(ct|vm|vmid)[ =:]?(900|901)\b
+# VLAN IDs you use
+\bvlan[ :=]*(42)\b
+# Secret-store vault names and chat channels
+op://my-vault\b
+\#my-alerts\b
+# People's names and handles, other than the public account the repo belongs to
+\balex example\b

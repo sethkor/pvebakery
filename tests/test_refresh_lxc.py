@@ -1,0 +1,1034 @@
+"""A same-identity container launch template on the stub cluster: hello-ct's CT 9011 on node2, made from the image in
+pvebakery:vztmpl through the cluster API, its host key and secret written into the stopped root filesystem as its mapped
+root (the stub's lxc-usernsexec really runs the writer on a temporary tree), driven by pct exec over the nodes' SSH,
+HA and replication last; then each new image swapped in as a new root filesystem with the same identity, the old one
+kept for rollback, and put back when the new one fails; and a swap cut off at each point, put right by the next run."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from contextlib import redirect_stdout
+from unittest import mock
+
+import bakery
+from _lxc import Lxc
+from bakery import LOCAL, NOW, OTHER, pk
+
+
+class RefreshLxc(Lxc, bakery.RefreshBase):
+
+    def setUp(self):
+        super().setUp()
+        self.lxc_setUp()
+        self.node(nodes={LOCAL: "online", OTHER: "online", "node3": "online"})
+        keygen = shutil.which("ssh-keygen")   # a container's host key is made with it, as on a node
+        self.assertIsNotNone(keygen, "ssh-keygen isn't on PATH (Debian: openssh-client); these tests need it")
+        self.patch("SSH_KEYGEN", keygen)
+        self.patch("TREE", bakery.TREE)   # launch hooks: the fixture tree's launch-hooks/
+        self.tree["launch-templates"]["hello-ct"].update(ha=True, replicate=True)
+        # Proxmox's default hostname, <name>-<vmid>: the stub then fails a guest's scripts by its VMID ("9011|…")
+        self.tree["launch-templates"]["hello-ct"].pop("hostname")
+        self.enable("hello-ct")
+
+    def ct(self, v=9011):
+        return self.node()["cts"].get(str(v))
+
+    def rootfs(self, *rel, v=9011):
+        return os.path.join(self.d, f"disk-subvol-{v}-disk-0", *rel)
+
+    def refresh(self, force=False):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            fails = pk.refresh_all(self.tree, NOW, ("hello-ct",) if force else (), force=force)
+        return fails, out.getvalue()
+
+    def killed_at(self, at=lambda argv, data: False, on_write=lambda state: False, sigterm=False):
+        """refresh_all in a forked child that dies like SIGKILL (os._exit: no except, no finally) just before the
+        first call <at>(argv, stdin) matches, or before guests.json is written with <on_write>(state) true."""
+        pid = os.fork()
+        if pid == 0:   # the child: never returns into the test runner
+            try:
+                real_run, real_write = pk.subprocess.run, pk.write_json
+
+                def run(argv, *a, **kw):
+                    data = kw.get("input") or ""
+                    if at(" ".join(map(str, argv)), data if isinstance(data, str) else data.decode("utf-8", "replace")):
+                        os._exit(137)
+                    return real_run(argv, *a, **kw)
+
+                def write(path, state):
+                    if path == pk.guests_path() and on_write(state):
+                        os._exit(137)
+                    return real_write(path, state)
+                pk.subprocess.run = run
+                real_capped = pk.run_capped
+
+                def capped(argv, input, timeout, limit=pk.OUTPUT_MAX):   # pct exec's output, bounded: same kill point
+                    if at(" ".join(map(str, argv)), input or ""):
+                        os._exit(137)
+                    return real_capped(argv, input, timeout, limit)
+                pk.run_capped = capped
+                pk.write_json = write
+                if sigterm:
+                    signal.signal(signal.SIGTERM, pk.stopped)
+                with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
+                    pk.refresh_all(self.tree, NOW)
+            except BaseException:   # noqa: BLE001 (the child ends below, whatever happened)
+                pass
+            os._exit(0)   # the run ended without reaching the kill
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 137, "killed where planted")
+
+    def resume(self):
+        """The next run after a cut-off: returns (failures, output, the calls it made)."""
+        before = len(self.calls())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            fails = pk.refresh_all(self.tree, NOW)
+        return fails, out.getvalue(), self.calls()[before:]
+
+    def failing(self, match, times=1):
+        """pvebakery's subprocess.run fails (exit 255, as pvesh does) the next <times> calls whose argv has <match>."""
+        real = pk.subprocess.run
+        left = [times]
+
+        def run(argv, *a, **kw):
+            if left[0] and match in " ".join(map(str, argv)):
+                left[0] -= 1
+                err = "unable to apply: planted failure"
+                if kw.get("check"):
+                    raise subprocess.CalledProcessError(255, argv, "", err)
+                return subprocess.CompletedProcess(argv, 255, "" if kw.get("text") else b"",
+                                                   err if kw.get("text") else err.encode())
+            return real(argv, *a, **kw)
+        p = mock.patch.object(pk.subprocess, "run", run)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_template_drift_on_a_container_leaves_its_hostname_and_extra_settings_alone(self):
+        # a container keeps the hostname it was given and settings the template doesn't name (firewall=1)
+        self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        c = st["cts"]["9011"]["cfg"]
+        c.update(hostname="hello-ct", net0=c["net0"] + ",firewall=1,type=veth")
+        self.node(st)
+        posts = len(self.posts)
+        fails, out = self.refresh()
+        self.assertEqual((fails, len(self.posts)), (0, posts), out)
+        self.assertNotIn("drift", out)
+        self.tree["launch-templates"]["hello-ct"].update(memoryMiB=1024)
+        self.tree["launch-templates"]["hello-ct"]["network"] = dict(
+            self.tree["launch-templates"]["hello-ct"]["network"], vlan=200)
+        fails, out = self.refresh()
+        self.assertIn("hello-ct: up to date on img-hello-ct-1.0.0-1.tar.zst; template drift: memoryMiB 512 → 1024, "
+                      "network.vlan none → 200", out)
+        self.assertIn(":warning: guest hello-ct: CT 9011 is on its target image", self.posts[-1][1])
+        self.assertIn("`pvebakery refresh hello-ct` applies them now with a swap onto the same image",
+                      self.posts[-1][1])
+        st = self.node()
+        del st["cts"]["9011"]["cfg"]["cores"]   # no cores line: every host core, not 1
+        self.node(st)
+        self.assertIn("template drift: cores none → 1, memoryMiB", self.refresh()[1])
+        self.assertEqual(self.ct()["cfg"]["memory"], 512, "nothing changed by itself")
+
+    def test_a_forced_refresh_swaps_a_drifted_container_keeping_its_other_settings(self):
+        self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        c = st["cts"]["9011"]["cfg"]
+        c["net0"] += ",firewall=1,type=veth"
+        self.node(st)
+        disk = self.ct()["cfg"]["rootfs"].split(",")[0]
+        lt = self.tree["launch-templates"]["hello-ct"]
+        lt.update(memoryMiB=1024)
+        lt["network"] = dict(lt["network"], vlan=200)
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 0, out)
+        self.assertIn("swapped onto the same image to apply them", out)
+        cfg = self.ct()["cfg"]
+        self.assertEqual((cfg["memory"], cfg["net0"]),
+                         ("1024", "name=eth0,bridge=vmbr0,hwaddr=00:00:5E:00:53:11,ip=dhcp,firewall=1,type=veth,tag=200"))
+        self.assertEqual(cfg["hostname"], "hello-ct-9011", "never touched")
+        self.assertNotEqual(cfg["rootfs"].split(",")[0], disk, "a new root filesystem from the same image")
+        self.assertEqual(cfg["unused0"].split(",")[0], disk, "the old one kept for rollback")
+        self.assertIn("memoryMiB 512 → 1024, network.vlan none → 200 applied", self.posts[-1][1])
+
+    def test_a_forced_container_swap_that_fails_puts_its_config_back(self):
+        self.assertEqual(self.run_it()[0], 0)
+        self.tree["launch-templates"]["hello-ct"].update(memoryMiB=1024)
+        self.node(fail=["9011|ssh-keygen -yf"])
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 1, out)
+        cfg = self.ct()["cfg"]
+        self.assertEqual((str(cfg["memory"]), self.ct()["status"]), ("512", "running"), "back as it was")
+        self.assertNotIn("hello-ct", pk.load_json(pk.holds_path()), "never held")
+
+    def set_with_rootfs(self, disk):
+        """The one config call that swapped in root filesystem <disk>, as its arguments."""
+        line, = [x for x in self.calls().splitlines() if f"--rootfs local-zfs:subvol-9011-disk-{disk}," in x]
+        return line
+
+    def test_a_data_volumes_mount_path_is_drift_and_moves_with_the_root_filesystem(self):
+        # a data volume's mount path changed in the template, as when an image moves its state
+        self.assertEqual(self.run_it()[0], 0)
+        self.tree["launch-templates"]["hello-ct"]["dataVolume"]["mountPoint"] = "/srv/state"
+        fails, out = self.refresh()
+        self.assertIn("template drift: dataVolume.mountPoint /srv/data → /srv/state", out)
+        self.assertEqual(self.ct()["cfg"]["mp1"], "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G",
+                         "nothing changed by itself")
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.ct()["cfg"]["mp1"], "local-zfs:subvol-9011-disk-1,mp=/srv/state,backup=0,size=1G",
+                         "the same volume and settings, only its path")
+        self.assertIn("--mp1 local-zfs:subvol-9011-disk-1,mp=/srv/state,backup=0,size=1G", self.set_with_rootfs(2),
+                      "set in the same config call as the root filesystem swap")
+        self.assertTrue(any("mountpoint -q '/srv/state'" in sc for _, sc in self.node()["scripts"]),
+                        "the new path checked before the hook and health check")
+        self.assertEqual(self.node()["vols"][OTHER].count("subvol-9011-disk-1"), 1, "no new volume")
+        self.assertIn("dataVolume.mountPoint /srv/data → /srv/state applied", self.posts[-1][1])
+        self.assertNotIn("drift", self.refresh()[1], "applied: no drift left")
+
+    def test_a_new_image_moves_the_mount_path_with_it_and_a_failed_check_puts_both_back(self):
+        self.assertEqual(self.run_it()[0], 0)
+        self.tree["launch-templates"]["hello-ct"]["dataVolume"]["mountPoint"] = "/srv/state"
+        self.node(fail=["9011|ssh-keygen -yf"])   # the new root filesystem's health check fails
+        rc, out = self.run_it()   # build 2 refreshes onto it, the path with it
+        self.assertEqual(rc, 0, "the image is published either way")
+        self.assertIn("guest hello-ct not refreshed (health check)", self.posts[-1][1])
+        cfg = self.ct()["cfg"]
+        self.assertEqual((cfg["rootfs"].split(",")[0], cfg["mp1"], self.ct()["status"]),
+                         ("local-zfs:subvol-9011-disk-0",
+                          "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G", "running"),
+                         "the old root filesystem and the old path, together")
+        self.assertIn("--mp1 local-zfs:subvol-9011-disk-1,mp=/srv/state,", self.set_with_rootfs(2))
+        self.assertIn("--mp1 local-zfs:subvol-9011-disk-1,mp=/srv/data,", self.set_with_rootfs(0),
+                      "put back in the same call as the old root filesystem")
+        self.node(fail=[])
+        fails, out = self.refresh(force=True)   # held since: asked for by name, it tries again
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.ct()["cfg"]["mp1"], "local-zfs:subvol-9011-disk-1,mp=/srv/state,backup=0,size=1G")
+
+    def test_a_stray_unused_line_naming_mp1s_volume_is_never_offered_for_freeing(self):
+        # if Proxmox ever left the old mp1 line's volume as an unusedN after a path change
+        self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["unused1"] = "local-zfs:subvol-9011-disk-1"
+        self.node(st)
+        self.assertEqual(self.run_it()[0], 0, "the image is published either way")
+        text = self.posts[-1][1]
+        self.assertIn("unused1 local-zfs:subvol-9011-disk-1 (also its mp1): a volume it still uses", text)
+        self.assertIn("Never free it", text)
+        self.assertNotIn("Free or keep it by hand", text)
+        self.assertEqual(self.ct()["cfg"]["rootfs"], "local-zfs:subvol-9011-disk-0,size=4G", "nothing swapped")
+        self.assertIn("subvol-9011-disk-1", self.node()["vols"][OTHER], "nothing freed")
+
+    def test_a_new_image_swap_whose_config_cant_be_read_again_isnt_stopped_with_a_data_volume(self):
+        # without the drift the mount path wouldn't move, and the check would put it back
+        self.assertEqual(self.run_it()[0], 0)
+        before = len(self.calls())
+        with mock.patch.object(pk, "drift_config", side_effect=ValueError("bad")):   # only the swap's read
+            self.assertEqual(self.run_it()[0], 0, "the image is published either way")
+        self.assertNotIn("/lxc/9011/status/shutdown", self.calls()[before:], "not stopped")
+        self.assertIn("guest hello-ct not refreshed (drift)", self.posts[-1][1])
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["status"]),
+                         ("local-zfs:subvol-9011-disk-0,size=4G", "running"), "it runs as before")
+        self.assertNotIn("subvol-9011-disk-2", self.node()["vols"][OTHER], "nothing made")
+
+    def test_mount_path_drift_reads_only_a_containers_mp1(self):
+        lt = self.tree["launch-templates"]["hello-ct"]
+        lt.pop("swapMiB")   # no swap line in cfg below: only the mount path is compared
+        g = pk.CtGuest(lt, 9011, None)
+        cfg = {"cores": lt["cores"], "memory": lt["memoryMiB"], "net0": g.net(),
+               "mp1": "local-zfs:subvol-9011-disk-1,backup=0,mp=/srv/old,size=1G"}
+        self.assertEqual(pk.template_drift(lt, g, cfg, True), [("dataVolume.mountPoint", "/srv/old", "/srv/data")])
+        new, old, _ = pk.drift_config(lt, g, cfg, True)
+        self.assertEqual((new, old), ({"mp1": "local-zfs:subvol-9011-disk-1,backup=0,mp=/srv/data,size=1G"},
+                                      {"mp1": cfg["mp1"]}), "only mp= changes, in place; the old line to put back")
+        self.assertEqual(pk.template_drift(lt, g, dict(cfg, mp1=cfg["mp1"].replace("/srv/old", "/srv/data")), True), [])
+        self.assertEqual(pk.template_drift(lt, g, {k: v for k, v in cfg.items() if k != "mp1"}, True), [],
+                         "no mp1 to compare: nothing to drift")
+        self.assertEqual(pk.template_drift(dict(lt, dataVolume=None), g, cfg, True), [], "no dataVolume: nothing")
+        self.assertEqual(pk.moved_mp("local-zfs:subvol-1-disk-1,backup=0", "/x"),
+                         "local-zfs:subvol-1-disk-1,mp=/x,backup=0", "no mp= yet: added after the volume")
+
+    def test_a_containers_swap_is_its_templates_and_drifts_only_when_set(self):
+        # swapMiB left out: Proxmox's default and never a drift
+        self.tree["launch-templates"]["hello-ct"].pop("swapMiB")
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertNotIn("--swap", self.calls(), "no swapMiB: Proxmox's default")
+        self.assertNotIn("swap", self.ct()["cfg"])
+        self.assertNotIn("drift", self.refresh()[1])
+        self.tree["launch-templates"]["hello-ct"]["swapMiB"] = 0
+        fails, out = self.refresh()
+        self.assertIn("template drift: swapMiB 512 → 0", out, "no swap line is Proxmox's 512")
+        self.assertNotIn("swap", self.ct()["cfg"], "nothing changed by itself")
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 0, out)
+        self.assertIn("swapped onto the same image to apply them", out)
+        self.assertEqual(self.ct()["cfg"]["swap"], "0")
+        self.assertIn("swapMiB 512 → 0 applied", self.posts[-1][1])
+        self.assertNotIn("drift", self.refresh()[1], "applied: no drift left")
+
+    def test_a_container_with_swapmib_is_launched_with_it(self):
+        self.tree["launch-templates"]["hello-ct"]["swapMiB"] = 0
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.calls(), r"pvesh create /nodes/node2/lxc --vmid 9011 .*--memory \d+ --swap 0 ")
+        self.assertEqual(self.ct()["cfg"]["swap"], 0)
+        self.assertNotIn("drift", self.refresh()[1])
+
+    def test_a_container_with_a_hostname_is_launched_under_it(self):
+        self.tree["launch-templates"]["hello-ct"]["hostname"] = "hello"
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.ct()["status"], self.ct()["cfg"]["hostname"]), ("running", "hello"),
+                         f"the template's hostname, not hello-ct-9011\n{out}")
+
+    def test_a_container_is_launched_with_its_identity_then_ha_and_replication(self):
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        c = self.ct()
+        self.assertEqual((c["status"], c["node"], c["image"]),
+                         ("running", OTHER, "pvebakery:vztmpl/img-hello-ct-1.0.0-1.tar.zst"))
+        cfg = c["cfg"]
+        self.assertEqual((cfg["tags"], cfg["hostname"], cfg["onboot"]),
+                         ("pvebakery-guest;lt-hello-ct", "hello-ct-9011", "1"))
+        self.assertEqual(cfg["net0"], "name=eth0,bridge=vmbr0,hwaddr=00:00:5E:00:53:11,ip=dhcp", "its fixed MAC")
+        self.assertEqual(cfg["mp1"], "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G",
+                         "the data volume, out of vzdump")
+        self.assertEqual(cfg["rootfs"], "local-zfs:subvol-9011-disk-0,size=4G", "the recipe's rootDiskGiB")
+        self.assertEqual(cfg["description"], "pvebakery-image: img-hello-ct-1.0.0-1")
+        calls = self.calls()
+        self.assertRegex(calls, r"pvesh create /nodes/node2/lxc --vmid 9011 .*--unprivileged 1 --features nesting=1 "
+                                r".*--onboot 0 --start 0")
+        # the host key: made once in the secrets directory, the only one in the container, root-only
+        with open(os.path.join(self.secrets, "hello-ct-ssh-host-ed25519")) as f:
+            key = f.read()
+        with open(os.path.join(self.secrets, "hello-ct-ssh-host-ed25519.pub")) as f:
+            pub = f.read().split()[:2]
+        with open(self.rootfs("etc", "ssh", "ssh_host_ed25519_key")) as f:
+            self.assertEqual(f.read(), key)
+        with open(self.rootfs("etc", "ssh", "ssh_host_ed25519_key.pub")) as f:
+            self.assertEqual(f.read().split(), pub + ["root@hello-ct-9011"])
+        self.assertEqual(sorted(os.listdir(self.rootfs("etc", "ssh"))),
+                         ["ssh_host_ed25519_key", "ssh_host_ed25519_key.pub", "sshd_config.d"],
+                         "Proxmox's rsa and ecdsa keys gone")
+        with open(self.rootfs("etc", "ssh", "sshd_config.d", "pvebakery-host-key.conf")) as f:   # the only one
+            self.assertEqual(f.read(), "HostKey /etc/ssh/ssh_host_ed25519_key\n")
+        mode = lambda *rel: oct(os.stat(self.rootfs(*rel)).st_mode & 0o777)
+        self.assertEqual((mode("etc", "ssh", "ssh_host_ed25519_key"), mode("etc", "ssh", "ssh_host_ed25519_key.pub")),
+                         ("0o600", "0o644"))
+        with open(self.rootfs("etc", "pvebakery", "secrets", "hello-ct-test-secret")) as f:
+            self.assertEqual(f.read(), "s3cr3t-test-value\n")
+        self.assertEqual((mode("etc", "pvebakery", "secrets"),
+                          mode("etc", "pvebakery", "secrets", "hello-ct-test-secret")), ("0o700", "0o600"))
+        # written as the mapped root, on node2, before the first start; the secret and key only ever on stdin
+        lines = calls.splitlines()
+        first_write = next(i for i, x in enumerate(lines) if x.startswith("lxc-usernsexec"))
+        start = next(i for i, x in enumerate(lines) if "/lxc/9011/status/start" in x)
+        self.assertLess(first_write, start, "the identity goes in before the first start")
+        # the image's cron files back over the ones pct create randomised, into its root filesystem, before then too
+        self.assertIn([self.rootfs(), ["./etc/crontab", "./etc/cron.d/e2scrub_all"]], self.node()["cron_restored"])
+        cron = next(i for i, x in enumerate(lines) if "--no-recursion" in x and self.rootfs() in x)
+        self.assertLess(cron, start)
+        self.assertIn("root@node2 <script>\nlxc-usernsexec -m u:0:100000:65536 -m g:0:100000:65536 -- /bin/sh -c "
+                      "<script> sh " + self.rootfs() + " /etc/pvebakery/secrets write hello-ct-test-secret 600", calls)
+        for secret in ("s3cr3t-test-value", key.splitlines()[1]):
+            self.assertNotIn(secret, calls)
+            self.assertNotIn(secret, out)
+            self.assertFalse(any(secret in t for _, t in self.posts))
+        # started, data volume, health check, all through pct exec on node2; then HA and replication
+        self.assertIn("root@node2 pct exec 9011 -- /usr/bin/env", calls)
+        scripts = [sc for n, sc in self.node()["scripts"] if n == "hello-ct-9011"]
+        self.assertIn("systemctl is-system-running --wait", scripts[0])
+        self.assertIn("mountpoint -q '/srv/data'", scripts[1])
+        self.assertIn("date -u +%Y-%m-%dT%H:%M:%SZ > '/srv/data/.pvebakery-created'", scripts[1], "written once, UTC")
+        self.assertIn("ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key", scripts[2], "the health check")
+        self.assertEqual(self.node()["ha"], {"ct:9011": "started"})
+        self.assertEqual(sorted(j["target"] for j in self.node()["repl"]), sorted([LOCAL, "node3"]),
+                         "to both other nodes")
+        self.assertLess(start, next(i for i, x in enumerate(lines) if "/cluster/ha/resources --sid ct:9011" in x))
+        self.assertEqual(self.guests()["hello-ct"]["active"], 9011)
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+        self.assertIn("hello-ct created: CT 9011 runs img-hello-ct-1.0.0-1.tar.zst", self.posts[-1][1])
+        self.assertFalse(self.posts[-1][0])
+
+    def key(self, v=9011, disk=0):
+        with open(os.path.join(self.d, f"disk-subvol-{v}-disk-{disk}", "etc", "ssh", "ssh_host_ed25519_key")) as f:
+            return f.read()
+
+    def assert_swapped(self, disk, unused, image, on=OTHER):
+        cfg = self.ct()["cfg"]
+        self.assertEqual(self.ct()["status"], "running")
+        self.assertEqual((cfg["rootfs"], cfg.get("unused0")),
+                         (f"local-zfs:subvol-9011-disk-{disk},size=4G", f"local-zfs:subvol-9011-disk-{unused}"))
+        self.assertEqual(cfg["description"], f"pvebakery-image: {image}\npvebakery-rollback: "
+                                             f"local-zfs:subvol-9011-disk-{unused} on {on}")
+        self.assertEqual((cfg["net0"], cfg["mp1"], cfg["hostname"], cfg["tags"]),
+                         ("name=eth0,bridge=vmbr0,hwaddr=00:00:5E:00:53:11,ip=dhcp",
+                          "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G", "hello-ct-9011",
+                          "pvebakery-guest;lt-hello-ct"), "the same identity and data volume")
+        self.assertEqual(self.node()["ha"], {"ct:9011": "started"})
+        self.assertEqual(len(self.node()["repl"]), 2, "the same replication jobs")
+        new = os.path.join(self.d, f"disk-subvol-9011-disk-{disk}")
+        with open(os.path.join(new, "etc", "stubpve-image")) as f:
+            self.assertEqual(f.read(), image + ".tar.zst", "extracted from the new image")
+        with open(os.path.join(new, "etc", "ssh", "sshd_config.d", "pvebakery-host-key.conf")) as f:
+            self.assertEqual(f.read(), "HostKey /etc/ssh/ssh_host_ed25519_key\n")
+        with open(os.path.join(new, "etc", "pvebakery", "secrets", "hello-ct-test-secret")) as f:
+            self.assertEqual(f.read(), "s3cr3t-test-value\n")
+
+    def test_a_new_image_swaps_the_root_filesystem_with_the_same_identity(self):
+        self.run_it()
+        key = self.key()
+        self.assertEqual(self.run_it()[0], 0)   # build 2 refreshes its recipe's guest: the swap
+        self.assert_swapped(2, 0, "img-hello-ct-1.0.0-2")
+        self.assertEqual(self.key(disk=2), key, "the same host key")
+        self.assertEqual(self.calls().count("pvesh create /nodes/node2/lxc --vmid"), 1, "never recreated")
+        self.assertEqual(self.node()["allocs"], [[OTHER, "subvol-9011-disk-2", "4G"]])
+        self.assertEqual(self.node()["extracted"],
+                         [[OTHER, "img-hello-ct-1.0.0-2.tar.zst", "disk-subvol-9011-disk-2"]])
+        self.assertEqual([r for r, _ in self.node()["cron_restored"] if "subvol-9011-" in r], [self.rootfs()],
+                         "only at its create: a swap extracts the image itself, so nothing to write back")
+        # everything written while the old one still ran; the swap only once it was down
+        lines = self.calls().splitlines()
+        down = max(i for i, x in enumerate(lines) if "/lxc/9011/status/shutdown" in x)
+        self.assertLess(max(i for i, x in enumerate(lines)
+                            if "disk-subvol-9011-disk-2 /etc/pvebakery/secrets write" in x),
+                        down)
+        self.assertLess(down, next(i for i, x in enumerate(lines) if "--rootfs local-zfs:subvol-9011-disk-2" in x))
+        g = self.guests()["hello-ct"]
+        self.assertEqual((g["image"], g["previous"]),
+                         ("img-hello-ct-1.0.0-2.tar.zst",
+                          {"vmid": 9011, "image": "img-hello-ct-1.0.0-1.tar.zst",
+                           "disk": "local-zfs:subvol-9011-disk-0", "node": OTHER}))
+        alert, text = self.posts[-1]
+        self.assertFalse(alert)
+        self.assertRegex(text, r"hello-ct refreshed: CT 9011 runs img-hello-ct-1\.0\.0-2\.tar\.zst \(was "
+                               r"img-hello-ct-1\.0\.0-1\.tar\.zst\), \d+ s down \(\d+ s of it the shutdown\); "
+                               r"local-zfs:subvol-9011-disk-0 kept as unused0 for rollback$")
+        for secret in ("s3cr3t-test-value", key.splitlines()[1]):
+            self.assertNotIn(secret, self.calls())
+        # build 3: the rollback build 2 parked (disk-0) is freed before its own swap; one rollback at a time
+        self.assertEqual(self.run_it()[0], 0)
+        self.assert_swapped(3, 2, "img-hello-ct-1.0.0-3")
+        self.assertEqual(self.key(disk=3), key)
+        self.assertEqual(self.node()["vols"][OTHER], ["subvol-9011-disk-1", "subvol-9011-disk-2", "subvol-9011-disk-3"],
+                         "mp1, the rollback and the root filesystem: nothing else left")
+        self.assertFalse(os.path.exists(os.path.join(self.d, "disk-subvol-9011-disk-0")))
+        self.assertEqual(self.node()["freed"], [[OTHER, "local-zfs:subvol-9011-disk-0"]])
+        self.assertNotIn("--delete", self.calls(), "its line replaced by the swap, never deleted while it runs")
+        lines = self.calls().splitlines()
+        self.assertLess(next(i for i, x in enumerate(lines) if "pvesm free local-zfs:subvol-9011-disk-0" in x),
+                        max(i for i, x in enumerate(lines) if "/lxc/9011/status/shutdown" in x), "before the stop")
+        # its journal first, named by the image guests.json recorded for it, not by the guest's note
+        exports = [j[1:] for j in self.node().get("journals", []) if j[0] == "--export-journal"]
+        self.assertEqual(exports, [["local-zfs:subvol-9011-disk-0", "hello-ct", "img-hello-ct-1.0.0-1"]])
+        self.assertLess(next(i for i, x in enumerate(lines) if "--export-journal local-zfs:subvol-9011-disk-0" in x),
+                        next(i for i, x in enumerate(lines) if "pvesm free local-zfs:subvol-9011-disk-0" in x))
+
+    def test_a_failed_journal_export_is_posted_once_and_the_refresh_goes_on(self):
+        self.run_it()
+        self.run_it()
+        self.node(journal_fail="pvebakery-vm-audit: export-journal: RuntimeError: no /var/log/journal in "
+                               "local-zfs:subvol-9011-disk-0")
+        self.assertEqual(self.run_it()[0], 0)
+        self.assert_swapped(3, 2, "img-hello-ct-1.0.0-3")
+        self.assertEqual(self.node()["freed"], [[OTHER, "local-zfs:subvol-9011-disk-0"]], "freed all the same")
+        alerts = [t for a, t in self.posts if a]
+        self.assertEqual(alerts, [":warning: hello-ct: the journal of CT 9011's local-zfs:subvol-9011-disk-0 "
+                                  "(img-hello-ct-1.0.0-1) on node2 wasn't exported before its old root filesystem "
+                                  "was freed: pvebakery-vm-audit: export-journal: RuntimeError: no /var/log/journal in "
+                                  "local-zfs:subvol-9011-disk-0. The refresh went ahead without it."])
+        self.assertIn("hello-ct refreshed: CT 9011 runs img-hello-ct-1.0.0-3.tar.zst", self.posts[-1][1])
+
+    def test_a_refused_image_changes_nothing_and_leaves_no_swap_marker(self):
+        """Checked where the container runs, before its swap marker and the new root filesystem, as a VM's swap is."""
+        self.run_it()
+        calls = []
+
+        def check(node, image):   # a container's one check: where it runs, before its marker
+            calls.append(node)
+            raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+        self.patch("check_image", check)
+        rootfs = self.ct()["cfg"]["rootfs"]
+        self.assertEqual(self.run_it()[0], 0, "the image is published either way")
+        self.assertIn("guest hello-ct not refreshed (image check)", self.posts[-1][1])
+        self.assertEqual(len(calls), 1, "no up-front check for a container: refresh_ct's comes first")
+        self.assertEqual((self.ct()["status"], self.ct()["cfg"]["rootfs"]), ("running", rootfs))
+        self.assertNotIn("swap", self.guests()["hello-ct"])
+
+    def test_a_failed_health_check_puts_the_old_root_filesystem_back_by_itself(self):
+        self.run_it()
+        self.node(fail=["9011|ssh-keygen -yf"])   # planted: the new root filesystem's check fails
+        self.assertEqual(self.run_it()[0], 0, "the image is published either way")
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest hello-ct not refreshed (health check)", text)
+        self.assertIn("The guest that ran before still runs.", text)
+        cfg = self.ct()["cfg"]
+        self.assertEqual(self.ct()["status"], "running")
+        self.assertEqual((cfg["rootfs"], cfg["unused0"]),
+                         ("local-zfs:subvol-9011-disk-0,size=4G", "local-zfs:subvol-9011-disk-2"),
+                         "the old one back, the failed one kept for a look")
+        self.assertEqual(cfg["description"], "pvebakery-image: img-hello-ct-1.0.0-1\npvebakery-rollback: "
+                                             "local-zfs:subvol-9011-disk-2 on node2", "recorded, so it's freed next")
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+        self.assertEqual(self.node()["ha"], {"ct:9011": "started"})
+        self.node(fail=[])
+        fails, out = self.refresh(force=True)   # held since: asked for by name, it frees the failed one, swaps
+        self.assertEqual(fails, 0, out)
+        self.assert_swapped(3, 0, "img-hello-ct-1.0.0-2")
+        self.assertEqual(self.node()["vols"][OTHER], ["subvol-9011-disk-0", "subvol-9011-disk-1", "subvol-9011-disk-3"])
+
+    def hook_order(self):
+        """The guest's pct exec scripts and the hook runs, in order: (kind, text)."""
+        return [("hook", sc) if n.endswith(":hook") else ("exec", sc) for n, sc in self.node()["scripts"]
+                if n in ("hello-ct-9011", "node2:hook")]
+
+    def test_a_launch_hook_runs_on_the_containers_node_after_the_start_and_before_the_check(self):
+        self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(bakery.TREE, "launch-hooks", "hello-hook.sh")) as f:
+            script = f.read()
+        self.assertEqual(self.node()["hooks"], [[OTHER, "hello-hook.sh", "9011", script]],
+                         "the file, on CT 9011's node")
+        order = self.hook_order()
+        kinds = [k for k, _ in order]
+        self.assertEqual(kinds.count("hook"), 1)
+        self.assertIn("systemctl is-system-running --wait", order[kinds.index("hook") - 2][1], "after the boot")
+        self.assertIn("ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key", order[kinds.index("hook") + 1][1],
+                      "before the health check")
+        self.assertIn("hello-ct-9011: launch hook ran for CT 9011", out)
+        self.assertEqual(self.ct()["status"], "running")
+        self.run_it()   # a refresh runs it again, for the new root filesystem
+        self.assertEqual([h[:3] for h in self.node()["hooks"]], [[OTHER, "hello-hook.sh", "9011"]] * 2)
+
+    def test_cron_files_that_cant_be_written_back_park_the_launch(self):
+        self.node(cron_fail="subvol-9011-")   # the guest's, not the build's test container
+        self.run_it()
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("hello-ct-9011: the image's cron files not written back: exit 2", text)
+        self.assertIn("CT 9011 is left stopped, out of HA", text)
+        self.assertEqual(self.ct()["status"], "stopped", "parked, as any failed launch")
+        self.assertEqual(self.node().get("ha", {}), {})
+
+    def test_a_symlinked_cron_directory_is_refused_and_nothing_is_written_through_it(self):
+        outside = os.path.join(self.d, "outside")
+        os.makedirs(outside)
+        self.node(plant={"etc/cron.d": outside})   # in the guest's new tree only (the API create)
+        self.run_it()
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("/etc/cron.d: a symlink or not a directory in the container's tree; nothing written", text)
+        self.assertNotIn(self.rootfs(), [r for r, _ in self.node().get("cron_restored", [])], "no extract at all")
+        self.assertEqual(os.listdir(outside), [])
+        self.assertEqual(self.ct()["status"], "stopped", "parked")
+
+    def test_a_failed_launch_hook_fails_the_launch(self):
+        self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"
+        self.node(hook_fail="hello-hook launch hook: failed at line 9: pveum user token add")
+        self.run_it()
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("launch hook", text)
+        self.assertIn("hello-hook: exit 1: hello-hook launch hook: failed at line 9", text)
+        self.assertEqual(self.ct()["status"], "stopped", "parked, as any failed launch")
+        self.assertEqual(self.node()["ha"], {})
+
+    def test_a_refresh_put_back_runs_the_hook_again_for_the_old_root_filesystem(self):
+        self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"
+        self.run_it()
+        self.node(fail=["9011|ssh-keygen -yf"])   # the new root filesystem's health check fails, after its hook ran
+        self.run_it()
+        self.assertIn("The guest that ran before still runs.", self.posts[-1][1])
+        self.assertEqual(self.ct()["cfg"]["rootfs"], "local-zfs:subvol-9011-disk-0,size=4G")
+        self.assertEqual(len(self.node()["hooks"]), 3, "the launch, the new root filesystem, the old one again")
+        kinds = [k for k, _ in self.hook_order()]
+        self.assertEqual(kinds[-1], "hook", "last: the old one's credentials made again once it runs")
+
+    def test_a_put_back_whose_hook_fails_still_says_what_runs(self):
+        self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"
+        self.run_it()
+        self.node(fail=["9011|ssh-keygen -yf"], hook_fail="hello-hook launch hook: no quorum")
+        rc, out = self.run_it()
+        self.assertIn("The guest that ran before still runs.", self.posts[-1][1])
+        self.assertIn("its launch hook failed (BuildFailed: hello-ct-9011: hello-hook: exit 1: "
+                      "hello-hook launch hook: no quorum)"
+                      "; the next refresh runs it again", out)
+        self.assertEqual(self.ct()["status"], "running")
+
+    def test_a_stop_after_the_swap_puts_the_old_one_back_and_ends_the_run(self):
+        self.run_it()
+        self.node(sigterm_on="\n} && { mountpoint -q /srv/data")   # the guest's check, not the test stage's
+        self.run_it()
+        self.assertIn("guest refresh stopped at hello-ct", self.posts[-1][1])
+        self.assertEqual(self.ct()["cfg"]["rootfs"], "local-zfs:subvol-9011-disk-0,size=4G")
+        self.assertEqual(self.ct()["status"], "running")
+
+    def test_a_failure_before_the_stop_deletes_the_new_volume_and_changes_nothing(self):
+        self.run_it()
+        before = self.ct()
+        self.node(extract_fail=True)
+        self.run_it()
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest hello-ct not refreshed (extract)", text)
+        self.assertIn("No space left on device", text)
+        self.assertEqual(self.ct(), before)
+        self.assertEqual(self.node()["vols"][OTHER], ["subvol-9011-disk-0", "subvol-9011-disk-1"],
+                         "the new one deleted")
+        self.assertEqual(self.node()["freed"], [[OTHER, "local-zfs:subvol-9011-disk-2"]])
+        self.assertEqual(self.calls().count("/lxc/9011/status/shutdown"), 0, "never stopped")
+
+    def test_an_unused_volume_no_refresh_recorded_ends_it_before_anything_changes(self):
+        self.run_it()
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["unused0"] = "local-zfs:subvol-9011-disk-7"   # hand work, say
+        self.node(st)
+        before = self.ct()
+        self.run_it()
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("(unused): CT 9011 has unused0 local-zfs:subvol-9011-disk-7, which no refresh recorded", text)
+        self.assertEqual(self.ct(), before)
+        self.assertNotIn("allocs", self.node())
+
+    def test_a_recorded_rollback_that_is_in_use_is_never_freed(self):
+        self.run_it()
+        self.run_it()
+        st = self.node()   # note and unused0 edited by hand to name the data volume
+        c = st["cts"]["9011"]["cfg"]
+        c["unused0"] = "local-zfs:subvol-9011-disk-1"
+        c["description"] = ("pvebakery-image: img-hello-ct-1.0.0-2\n"
+                            "pvebakery-rollback: local-zfs:subvol-9011-disk-1 on node2")
+        self.node(st)
+        before = self.ct()
+        self.run_it()
+        self.assertIn("(unused): CT 9011's unused0 local-zfs:subvol-9011-disk-1 is also its mp1", self.posts[-1][1])
+        self.assertEqual(self.ct(), before)
+        self.assertIn("subvol-9011-disk-1", self.node()["vols"][OTHER], "the data volume kept")
+
+    def ha_move(self, replicas):
+        self.run_it()
+        self.run_it()   # refreshed on node2: unused0 is disk-0
+        st = self.node()
+        st["cts"]["9011"]["node"] = "node3"   # HA moved it, onto the replicas
+        st["vols"]["node3"] = replicas
+        for j in st["repl"]:   # as Proxmox: the job to the node it moved to now points back at the one it left
+            j["target"] = OTHER if j["target"] == "node3" else j["target"]
+        self.node(st)
+        self.assertEqual(self.run_it()[0], 0)
+        self.assert_swapped(3, 2, "img-hello-ct-1.0.0-3", on="node3")
+        self.assertEqual(self.node()["allocs"][-1], ["node3", "subvol-9011-disk-3", "4G"])
+        self.assertIn("root@node3 pct exec 9011", self.calls())
+
+    def test_after_an_ha_move_the_replicated_rollback_is_freed_on_the_new_node(self):
+        # Replication copies unused volumes too: disk-0 came along
+        self.ha_move(["subvol-9011-disk-0", "subvol-9011-disk-1", "subvol-9011-disk-2"])
+        self.assertEqual(self.node()["freed"], [["node3", "local-zfs:subvol-9011-disk-0"]])
+        self.assertEqual(self.node()["vols"]["node3"],
+                         ["subvol-9011-disk-1", "subvol-9011-disk-2", "subvol-9011-disk-3"])
+        self.assertNotIn("left on", self.posts[-1][1])
+
+    def test_after_an_ha_move_before_replication_the_rollback_is_left_and_named(self):
+        self.ha_move(["subvol-9011-disk-1", "subvol-9011-disk-2"])   # moved before disk-0 was replicated
+        self.assertNotIn("freed", self.node(), "nothing freed: disk-0 isn't on node3")
+        self.assertIn("; local-zfs:subvol-9011-disk-0 (the rollback before) wasn't on node3 and is left on node2, "
+                      "where HA moved it from", self.posts[-1][1])
+
+    def test_a_lost_state_entry_means_a_full_swap_never_a_skipped_check(self):
+        self.run_it()
+        self.run_it()   # on 1.0.0-2, its note naming it
+        st = self.guests()
+        st.pop("hello-ct")
+        pk.write_json(pk.GUESTS, st)
+        fails, out = self.refresh()
+        self.assertEqual(fails, 0, out)
+        self.assert_swapped(3, 2, "img-hello-ct-1.0.0-2")   # swapped and checked again (the known limit)
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-2.tar.zst")
+
+    def test_a_put_back_that_didnt_finish_is_never_recorded_as_up_to_date(self):
+        self.run_it()
+        self.node(fail=["9011|ssh-keygen -yf"])
+        restore = pk.BuildFailed("refresh", "restore", "hello-ct-9011 may be down")
+        with mock.patch.object(pk.CtGuest, "swap_back", side_effect=restore):
+            self.run_it()   # the check failed and the put-back gave up: the new rootfs in, never passed
+        cfg = self.ct()["cfg"]
+        self.assertEqual(cfg["description"], "pvebakery-image: img-hello-ct-1.0.0-2", "no rollback line")
+        self.assertEqual(cfg["rootfs"], "local-zfs:subvol-9011-disk-2,size=4G")
+        self.assertIn("may be down. The refresh had failed first: hello-ct-9011: `{ systemctl is-active",
+                      self.posts[-1][1])
+        self.assertIn("swap", self.guests()["hello-ct"], "the marker stays")
+        self.node(fail=[])
+        fails, out = self.refresh()   # the marker: the old one put back, never taken as up to date
+        self.assertEqual(fails, 1, out)
+        self.assertNotIn("recorded, not swapped", out)
+        self.assertIn("(resume): a refresh of CT 9011 onto img-hello-ct-1.0.0-2.tar.zst", self.posts[-1][1])
+        self.assertEqual(self.ct()["cfg"]["rootfs"], "local-zfs:subvol-9011-disk-0,size=4G")
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+        self.assertEqual(self.refresh()[0], 0, "then swapped again")
+        self.assert_swapped(3, 0, "img-hello-ct-1.0.0-2")
+
+    def test_a_parked_launch_started_by_hand_still_gets_a_full_swap_and_check(self):
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.run_it()   # the launch's check fails: parked, the note names the target, no guests.json entry
+        self.assertEqual(self.ct()["status"], "stopped")
+        st = self.node()
+        st["cts"]["9011"]["status"] = "running"   # started by hand, still failing its check
+        self.node(st)
+        fails, out = self.refresh()
+        self.assertEqual(fails, 1, out)
+        self.assertNotIn("recorded, not swapped", out)
+        self.assertIn("guest hello-ct not refreshed (health check)", self.posts[-1][1])
+        self.assertNotIn("hello-ct", self.guests() if os.path.exists(pk.GUESTS) else {}, "never recorded as up to date")
+
+    def test_the_swap_is_recorded_even_if_ha_and_replication_fail_after_it(self):
+        self.run_it()
+        real = pk.CtGuest.activate
+        with mock.patch.object(pk.CtGuest, "activate", side_effect=RuntimeError("no such ha rule")):
+            self.run_it()
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-2.tar.zst")
+        self.assertIn("hello-ct refreshed", self.posts[-1][1])
+        self.assertTrue(self.posts[-1][1].endswith("; HA/replication not done (RuntimeError): the next run tries "
+                                                   "again"), self.posts[-1][1])
+        n = len(self.node()["allocs"])
+        with mock.patch.object(pk.CtGuest, "activate", real):
+            self.assertEqual(self.refresh()[0], 0)
+        self.assertEqual(len(self.node()["allocs"]), n, "no second swap onto the same image")
+
+    # ---- a same-identity container swap cut off (as a same-identity VM's) ------------------------------------------
+    OLD, NEW = "local-zfs:subvol-9011-disk-2", "local-zfs:subvol-9011-disk-3"
+
+    def pinned_back(self):
+        """CT 9011 on image 2 (disk-2, disk-0 its rollback), pinned back to 1: the next refresh_all swaps onto
+        disk-3."""
+        self.run_it()
+        self.run_it()
+        self.tree["launch-templates"]["hello-ct"]["pin"] = "img-hello-ct-1.0.0-1.tar.zst"
+
+    def assert_resumed(self, fails, out, how):
+        self.assertEqual(fails, 1, out)
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["status"]), (self.OLD + ",size=4G", "running"),
+                         "image 2's root filesystem back, running")
+        self.assertNotIn("swap", self.guests()["hello-ct"], "the marker cleared")
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-2.tar.zst", "not up to date")
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest hello-ct not refreshed (resume): a refresh of CT 9011 onto "
+                      "img-hello-ct-1.0.0-1.tar.zst", text)
+        self.assertIn(how, text)
+        self.assertIn("the next refresh tries the new image again", text)
+        self.assertNotIn("The guest that ran before still runs", text)
+
+    def assert_no_new_volume(self):
+        self.assertNotIn("subvol-9011-disk-3", self.node()["vols"][OTHER], "the new volume freed")
+        self.assertNotIn(self.NEW, json.dumps(self.ct()["cfg"]))
+
+    def test_a_ct_killed_before_its_new_volume_is_made_is_left_running(self):
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: "--filename subvol-9011-disk-3" in argv)
+        sw = self.guests()["hello-ct"]["swap"]
+        self.assertEqual((sw["rootfs"], sw["new"], sw["node"]), (self.OLD, self.NEW, OTHER), "written first")
+        fails, out, c = self.resume()
+        self.assertNotIn("/lxc/9011/status/shutdown", c, "running on its own root filesystem: not stopped")
+        self.assertNotIn("--filename", c, "never swapped again in the same run")
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place")
+        self.assert_no_new_volume()
+
+    def test_a_ct_killed_after_its_identity_is_written_frees_the_orphaned_volume(self):
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: "pvesm free local-zfs:subvol-9011-disk-0" in argv)
+        self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER], "made, referenced by nothing")
+        fails, out, c = self.resume()
+        self.assertNotIn("/lxc/9011/status/shutdown", c)
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place")
+        self.assertIn([OTHER, self.NEW], self.node()["freed"])
+        self.assert_no_new_volume()
+
+    def test_a_ct_killed_after_the_stop_is_started_again_with_an_alert(self):
+        # never taken for "stopped by hand" and left down without an alert
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: f"--rootfs {self.NEW}" in argv)
+        self.assertEqual(self.ct()["status"], "stopped")
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place (stopped): started again")
+        self.assert_no_new_volume()
+
+    def test_a_ct_killed_at_its_swap_gets_the_old_mount_path_back_even_if_only_that_line_went_in(self):
+        # should Proxmox ever apply the mp1 line and not the root filesystem, the old
+        # root filesystem must not start with the new mount path (no state, no live marker)
+        self.pinned_back()
+        self.tree["launch-templates"]["hello-ct"]["dataVolume"]["mountPoint"] = "/srv/state"
+        self.killed_at(at=lambda argv, data: f"--rootfs {self.NEW}" in argv)
+        self.assertEqual(self.guests()["hello-ct"]["swap"]["config"],
+                         {"mp1": "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G"}, "the old line kept")
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["mp1"] = "local-zfs:subvol-9011-disk-1,mp=/srv/state,backup=0,size=1G"   # half
+        self.node(st)
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place (stopped): started again")
+        self.assertEqual(self.ct()["cfg"]["mp1"], "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G")
+
+    def test_a_put_back_that_never_swapped_sets_the_old_config_lines_again(self):
+        """swap_back when the new root filesystem never went in: its config lines (the old values) set again before
+        the start, in case a call applied some lines and not the root filesystem."""
+        g = pk.CtGuest(self.tree["launch-templates"]["hello-ct"], 9011, None)
+        g.node = OTHER
+        order = mock.Mock()
+        old_line = "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup=0,size=1G"
+        with contextlib.ExitStack() as patched:
+            for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
+                patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
+            patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", mock.Mock(),
+                        {"mp1": old_line})
+        names = [c[0] for c in order.mock_calls]
+        self.assertEqual(names, ["stop", "free", "api_task", "start"])
+        self.assertEqual(order.api_task.call_args[0][1:], ("set", g.api("/config"), "--mp1", old_line))
+        order.reset_mock()
+        with contextlib.ExitStack() as patched:
+            for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
+                patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
+            patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", mock.Mock(), {})
+        self.assertEqual([c[0] for c in order.mock_calls], ["stop", "free", "start"], "no config: no set")
+        order.reset_mock()
+        order.api_task.side_effect = subprocess.CalledProcessError(255, "pvesh")
+        log = mock.Mock()
+        with contextlib.ExitStack() as patched:
+            for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
+                patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
+            patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", log,
+                        {"mp1": old_line})
+        self.assertEqual([c[0] for c in order.mock_calls], ["stop", "free", "api_task", "start"],
+                         "a failed set is logged and it still starts")
+        self.assertIn("its config lines not set again (CalledProcessError)", log.line.call_args[0][0])
+
+    def test_a_ct_killed_after_the_swap_gets_its_old_root_filesystem_back(self):
+        # never taken for hand work ("unused … which no refresh recorded") with the untested one left running
+        self.pinned_back()
+        was = str(self.ct()["cfg"]["memory"])
+        self.tree["launch-templates"]["hello-ct"]["memoryMiB"] = 2048   # a field the swap sets
+        self.killed_at(at=lambda argv, data: "/lxc/9011/status/start" in argv)
+        cfg = self.ct()["cfg"]
+        self.assertEqual((cfg["rootfs"], cfg["unused0"], cfg["memory"]),
+                         (self.NEW + ",size=4G", self.OLD, "2048"), "swapped, its config with it")
+        fails, out, c = self.resume()
+        self.assert_resumed(fails, out, f"the new root filesystem {self.NEW} was in, so {self.OLD} is back")
+        cfg = self.ct()["cfg"]
+        self.assertEqual((cfg["unused0"], cfg["memory"]), (self.NEW, was), "kept for a look, its config back")
+        self.assertEqual(cfg["description"], f"pvebakery-image: img-hello-ct-1.0.0-2\npvebakery-rollback: "
+                                             f"{self.NEW} on node2", "recorded, so the next refresh frees it")
+        self.assertNotIn("--filename", c)
+        fails, out, _ = self.resume()   # the run after swaps once, freeing the cut-off one
+        self.assertEqual(fails, 0, out)
+        self.assertIn([OTHER, self.NEW], self.node()["freed"])
+        self.assert_swapped(4, 2, "img-hello-ct-1.0.0-1")
+
+    def test_a_ct_killed_during_the_health_check_gets_its_old_root_filesystem_back(self):
+        self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: "ssh-keygen -yf" in argv + data and "9011" in argv)
+        self.assertEqual(self.ct()["status"], "running", "up on the untested one")
+        hooks = len(self.node()["hooks"])
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} is back")
+        self.assertEqual(len(self.node()["hooks"]), hooks + 1, "the old one's credentials made again")
+
+    def test_a_ct_killed_after_the_check_before_the_record_gets_its_old_root_filesystem_back(self):
+        self.pinned_back()
+        self.killed_at(on_write=lambda st: "swap" not in st.get("hello-ct", {"swap": 1}))
+        self.assertIn("swap", self.guests()["hello-ct"], "nothing recorded the success")
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} is back")
+
+    def test_a_ct_killed_mid_put_back_before_its_start_is_started_by_the_next_run(self):
+        self.pinned_back()
+        self.node(sigterm_on="ssh-keygen -yf")
+        starts = []
+        self.killed_at(at=lambda argv, data: "/lxc/9011/status/start" in argv
+                       and (starts.append(1) or len(starts) == 2),
+                       sigterm=True)   # the put-back's start: swapped back already, stopped
+        self.node(sigterm_on="")
+        cfg = self.ct()["cfg"]
+        self.assertEqual((cfg["rootfs"], cfg["unused0"], self.ct()["status"]),
+                         (self.OLD + ",size=4G", self.NEW, "stopped"))
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place (stopped): started again, {self.NEW} kept "
+                                        "as unused0")
+        self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER], "recorded as the rollback, not freed")
+
+    def test_a_ct_stop_whose_put_back_fails_says_both_and_ends_the_run(self):
+        self.pinned_back()
+        self.node(sigterm_on="ssh-keygen -yf")
+        self.failing(f"--rootfs {self.OLD}", times=-1)
+        previous = signal.signal(signal.SIGTERM, pk.stopped)
+        try:
+            with redirect_stdout(io.StringIO()), self.assertRaises(pk.BuildFailed) as cm:
+                pk.refresh_all(self.tree, NOW)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertEqual(cm.exception.stage, "stopped")
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest refresh stopped at hello-ct: systemd stopped the run", text)
+        self.assertIn(f"may be down: the new root filesystem failed and putting {self.OLD} back failed too", text)
+        self.assertIn("swap", self.guests()["hello-ct"], "the marker stays: the next run puts it back")
+
+    def test_a_ct_marker_that_cant_be_written_changes_nothing(self):
+        self.pinned_back()
+        real = pk.write_json
+
+        def write(path, state):
+            if path == pk.guests_path():
+                raise OSError(30, "Read-only file system")
+            return real(path, state)
+        before, n = self.ct(), len(self.node()["allocs"])
+        with mock.patch.object(pk, "write_json", write):
+            fails, out = self.refresh()
+        self.assertEqual(fails, 1, out)
+        self.assertIn("(state): CT 9011 not refreshed: guests.json not writable (OSError)", self.posts[-1][1])
+        self.assertEqual((self.ct(), len(self.node()["allocs"])), (before, n), "nothing made, never stopped")
+
+    def test_a_ct_note_that_fails_after_a_good_swap_warns_and_is_written_next(self):
+        self.pinned_back()
+        self.failing("lxc/9011/config --description")
+        fails, out = self.refresh()
+        self.assertEqual(fails, 0, out)
+        alert, text = self.posts[-1]
+        self.assertFalse(alert, "a ✅, not a ❌ that put a healthy container back")
+        self.assertIn("hello-ct refreshed: CT 9011 runs img-hello-ct-1.0.0-1.tar.zst", text)
+        self.assertIn("its rollback note not done", text)
+        self.assertEqual(self.ct()["cfg"]["description"], "pvebakery-image: img-hello-ct-1.0.0-1")
+        n = len(self.node()["allocs"])
+        self.assertEqual(self.refresh()[0], 0)   # up to date: the rollback line from guests.json, no second swap
+        self.assertEqual(len(self.node()["allocs"]), n)
+        self.assertEqual(self.ct()["cfg"]["description"], f"pvebakery-image: img-hello-ct-1.0.0-1\n"
+                                                          f"pvebakery-rollback: {self.OLD} on node2")
+
+    def test_a_ct_note_that_failed_doesnt_stop_the_next_images_swap(self):
+        self.pinned_back()
+        self.failing("lxc/9011/config --description")
+        self.refresh()
+        self.tree["launch-templates"]["hello-ct"].pop("pin")   # image 2 again: a swap, not the up-to-date pass
+        fails, out = self.refresh()
+        self.assertEqual(fails, 0, out)
+        self.assertIn([OTHER, self.OLD], self.node()["freed"], "guests.json's record of unused0 taken")
+        self.assert_swapped(4, 3, "img-hello-ct-1.0.0-2")
+
+    def test_a_stopped_container_is_left_alone(self):
+        self.run_it()
+        st = self.node()
+        st["cts"]["9011"]["status"] = "stopped"
+        self.node(st)
+        before = self.ct()
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.ct(), before)
+        self.assertFalse(self.posts[-1][0] and "hello-ct" in self.posts[-1][1], self.posts[-1])
+
+    def test_a_pin_rolls_back_through_a_refresh(self):
+        self.run_it()
+        self.run_it()
+        self.tree["launch-templates"]["hello-ct"]["pin"] = "img-hello-ct-1.0.0-1.tar.zst"
+        self.assertEqual(self.refresh()[0], 0)
+        self.assert_swapped(3, 2, "img-hello-ct-1.0.0-1")
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+
+    def test_an_up_to_date_container_follows_its_templates_ha_and_replication(self):
+        self.run_it()
+        self.tree["launch-templates"]["hello-ct"].update(ha=False, replicate=False)
+        self.assertEqual(self.refresh()[0], 0)
+        self.assertEqual((self.node()["ha"], self.node()["repl"]), ({}, []))
+        self.assertEqual(self.ct()["status"], "running")
+
+    def test_a_symlink_in_the_tree_is_refused_and_nothing_is_written_outside(self):
+        outside = os.path.join(self.d, "outside")
+        for rel, msg in (("etc/pvebakery", "/etc/pvebakery/secrets: a symlink in the container's tree"),
+                         ("etc/ssh/ssh_host_ed25519_key.pub", "ssh_host_ed25519_key.pub is a symlink")):
+            self.setUp()
+            outside = os.path.join(self.d, "outside")
+            os.makedirs(outside)
+            self.node(plant={rel: outside if rel == "etc/pvebakery" else os.path.join(outside, "k.pub")})
+            rc, out = self.run_it()
+            self.assertEqual(rc, 0, "the image is published either way")
+            self.assertEqual(os.listdir(outside), [], f"{rel}: nothing written through the link")
+            alert, text = self.posts[-1]
+            self.assertTrue(alert)
+            self.assertIn("guest hello-ct not refreshed (launch)", text)
+            self.assertIn(msg, text)
+            self.assertIn("CT 9011 is left stopped, out of HA and not started at boot", text)
+            self.assertNotIn("still runs", text)
+            c = self.ct()
+            self.assertEqual((c["status"], c["cfg"]["onboot"]), ("stopped", "0"))
+            self.assertEqual((self.node().get("ha", {}), self.node().get("repl", [])), ({}, []))
+            self.assertNotIn("/lxc/9011/status/start", self.calls(), "never started")
+            self.assertNotIn("hello-ct", self.guests() if os.path.exists(pk.GUESTS) else {})
+
+    def test_a_failed_health_check_leaves_it_stopped_out_of_ha_and_alone_after(self):
+        self.node(fail=["9011|ssh-keygen -yf /etc/ssh"])
+        self.run_it()
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("(launch): hello-ct-9011: `{ systemctl is-active -q hello.service", text)
+        self.assertIn("didn't pass in 2 tries. CT 9011 is left stopped, out of HA", text)
+        c = self.ct()
+        self.assertEqual((c["status"], c["cfg"]["onboot"]), ("stopped", "0"))
+        self.assertEqual((self.node().get("ha", {}), self.node().get("repl", [])), ({}, []))
+        self.assertIn("cfg", c, "kept for a look, with its data volume")
+        self.assertIn("mp1", c["cfg"])
+        n = len(self.posts)
+        self.node(fail=[])
+        fails, out = self.refresh()   # the next run: left alone, not recreated, no second alert
+        self.assertEqual((fails, len(self.posts)), (0, n))
+        self.assertIn("CT 9011 is stopped (a launch that failed parks it; or stopped by hand): not refreshed", out)
+        self.assertEqual(self.ct()["status"], "stopped")
+        self.assertEqual(self.calls().count("pvesh create /nodes/node2/lxc --vmid"), 1)
+
+    def test_a_stop_during_the_launch_parks_it_and_ends_the_run(self):
+        self.node(sigterm_on="\n} && { mountpoint -q /srv/data")   # the guest's check, not the test stage's
+        self.run_it()
+        self.assertEqual(self.ct()["status"], "stopped")
+        self.assertEqual(self.node().get("ha", {}), {})
+        self.assertIn("guest refresh stopped at hello-ct", self.posts[-1][1])
+
+    def test_a_pin_launches_the_pinned_image(self):
+        self.tree["launch-templates"]["hello-ct"]["enabled"] = False
+        self.run_it()
+        self.run_it()
+        self.enable("hello-ct")
+        self.tree["launch-templates"]["hello-ct"]["pin"] = "img-hello-ct-1.0.0-1.tar.zst"
+        self.assertEqual(self.refresh()[0], 0)
+        self.assertEqual(self.ct()["image"], "pvebakery:vztmpl/img-hello-ct-1.0.0-1.tar.zst")
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+
+    def test_a_vmid_that_isnt_ours_is_never_touched(self):
+        self.node(others=[{"type": "lxc", "vmid": 9011, "node": OTHER, "tags": "something-else", "name": "x",
+                           "status": "running"}])
+        self.run_it()
+        self.assertIn("CT 9011 isn't tagged pvebakery-guest;lt-hello-ct; not touching it", self.posts[-1][1])
+        self.assertNotIn("/nodes/node2/lxc --vmid", self.calls())
+
+    def test_an_image_not_on_its_node_yet_waits(self):
+        self.node(unreachable=[OTHER])   # distribution can't reach node2
+        self.run_it()
+        self.assertTrue(any("img-hello-ct-1.0.0-1.tar.zst isn't in pvebakery:vztmpl on node2 yet" in t
+                            for _, t in self.posts), self.posts)
+        self.assertIsNone(self.ct())
+
+    def test_a_host_key_that_doesnt_match_its_pub_is_refused(self):
+        key = os.path.join(self.secrets, "hello-ct-ssh-host-ed25519")
+        for k in (key, os.path.join(self.secrets, "other")):
+            pk.run([pk.SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", k])
+        shutil.copy(os.path.join(self.secrets, "other.pub"), key + ".pub")
+        self.run_it()
+        self.assertIn("hello-ct-ssh-host-ed25519.pub isn't hello-ct-ssh-host-ed25519's public key", self.posts[-1][1])
+        self.assertEqual(self.ct()["status"], "stopped")
+        self.assertEqual(sorted(os.listdir(self.rootfs("etc", "ssh")))[0], "ssh_host_ecdsa_key", "nothing written")
+

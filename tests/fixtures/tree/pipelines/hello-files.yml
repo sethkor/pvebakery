@@ -1,0 +1,10 @@
+# Fixture: the non-default infrastructure and distribution, expression-match-only, a short maximum age, disabled.
+name: hello-files
+description: The fixture pipeline with every non-default choice
+recipe: hello-files/1.0.0
+infrastructure: preferred
+distribution: keep-two
+schedule:
+  startCondition: expression-match-only
+  maxAgeDays: 7
+enabled: false

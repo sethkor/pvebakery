@@ -1,0 +1,12 @@
+# Image pipeline for the container. testSecrets: secrets written into the test instance only (never into the image),
+# by name from the secrets directory, so the component's test phase can check how a secret arrives.
+name: hello-ct
+description: The container example
+recipe: hello-ct/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+testSecrets: [hello-ct-test-secret]
+enabled: true

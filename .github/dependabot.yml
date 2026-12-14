@@ -1,0 +1,20 @@
+# Keeps the pinned versions current: the workflows' actions (pinned by commit SHA; Dependabot updates the SHA and
+# its version comment together) and the CI-only lint tool. Each waits a week after a release before proposing it
+# (cooldown), so a compromised release is more likely caught first.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

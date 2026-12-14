@@ -1,0 +1,163 @@
+"""pvebakery.parentdefs: the built-in parent images, one descriptor each (BUILTIN), the security indexes their builds
+are matched against (SECURITY), the CVE scanners their test instances run (SCANNERS), and the questions the rest of
+pvebakery asks about them: which recipe kind a parent is for, how its newest build is found and checked, which security
+index its images take fixes from, which scanner reports their vulnerabilities, and which file names in the storage are
+a parent's (so only those are pruned or deleted).
+
+Parents are built in, never site config: a new parent is a new entry here, and a new name for recipes' `parent:`.
+Standard library only (config imports it).
+"""
+import re
+from dataclasses import dataclass
+
+# The checksum algorithms a parent's upstream may publish, each with its digest's length in hex digits.
+CHECKSUMS = {"sha512": 128, "sha256": 64}
+
+
+@dataclass(frozen=True)
+class SecurityIndex:
+    """One built-in security index: the archive whose newer versions of an image's packages make its pipeline due.
+
+    name      its key: in the daily run's record and alert (`source:<name>`), in a --sources-file (tests), and kept
+              from site config sources (config checks that)
+    family    the package family it lists (deb: an apt Packages index); a parent's family must match it
+    urls      the index itself: one xz-compressed Packages file per archive component (Debian's main; Ubuntu's main
+              and universe), read as one index, a package's newest version across them winning
+    title     how an alert names it
+    minimum   fewer packages than this parsed from any one of its urls is a format change, not "no fixes": refused
+    """
+    name: str
+    family: str
+    urls: tuple
+    title: str
+    minimum: int = 100
+
+
+SECURITY = {s.name: s for s in (
+    SecurityIndex(name="debian-security", family="deb", title="Debian's security index",
+                  urls=("https://deb.debian.org/debian-security/dists/trixie-security/main/binary-amd64/Packages.xz",)),
+    # main and universe: the cloud image's packages come from both, and universe's fixes are published here too
+    SecurityIndex(name="ubuntu-security", family="deb", title="Ubuntu's security index",
+                  urls=tuple(f"https://security.ubuntu.com/ubuntu/dists/noble-security/{c}/binary-amd64/Packages.xz"
+                             for c in ("main", "universe"))),
+)}
+
+
+@dataclass(frozen=True)
+class CveScanner:
+    """One built-in CVE scanner: what a test instance runs to count the vulnerabilities with a fix in its image.
+
+    name      its key: a parent's `scanner`, and the implementation integrity.CVE_SCANS runs (script and parser)
+    family    the package family it reads (deb: dpkg's status, against the distribution's tracker); a parent's family
+              must match it
+    title     how the docs and a log line name it
+    memory    the least memoryMiB a test instance running it needs (with less, `check` refuses a VM pipeline and
+              warns for a container one: schema.memory_short), and why, for its message; 0 for no minimum
+    """
+    name: str
+    family: str
+    title: str
+    memory: int = 0
+    memory_why: str = ""
+
+
+SCANNERS = {s.name: s for s in (
+    CveScanner(name="debsecan", family="deb", title="debsecan (Debian's security tracker)"),
+    # oscap evaluating the USN OVAL peaks near 1 GiB RSS: in a 1024 MiB VM the kernel killed it, taking the guest
+    # agent's cgroup with it
+    CveScanner(name="ubuntu-oval", family="deb", title="oscap with Canonical's USN OVAL (Ubuntu security notices)",
+               memory=2048, memory_why="its CVE scan (oscap evaluating the USN OVAL) peaks near 1 GiB and is killed "
+                                       "out of memory with less"),
+)}
+
+
+@dataclass(frozen=True)
+class Parent:
+    """One built-in parent image.
+
+    name      the recipes' `parent:`, and its source name (resolve, the dry run's `resolved`, parents.json)
+    kind      the recipe kind it's for: vm (a disk image into <storage>:import) or lxc (a template into :vztmpl)
+    family    the package family its builds, seals and scans assume: deb (apt and dpkg), the only one today; its
+              security index lists the same family, and its CVE scanner reads it
+    distro    the distribution: debian or ubuntu. Picks what the seal's no-updates step adds to NO_UPDATES
+              (integrity.no_updates, NO_UPDATES_DISTRO)
+    snapd     whether its images ship snapd: the seal then purges it unless the recipe sets `keepSnapd: true`
+    security  the name of its security index (SECURITY): its pipelines are due when that index holds a newer version
+              of a package in their newest image, and only that index's fixes count for them
+    scanner   the name of its CVE scanner (SCANNERS), run in each test instance; "" for none: its images' CVEs are
+              then recorded as unknown, never as zero
+    source    how its newest build is found:
+              cloud-index: a directory index over HTTPS with one folder per build (`folder`, {build} substituted, the
+                build `build_re`, a pattern with no capturing group, its newest the highest version as upstream.vkey
+                orders them), holding the image (`remote`, {build} substituted; "" when it's `file`) and a checksum
+                file (`sums`, `checksum`'s algorithm) that names it; the image is cached as `file` ({build}
+                substituted), so each build has its own name, with the extension Proxmox reads its format from;
+              pve-template: the node's own Proxmox VE template index (pveam's, signature-checked), the newest amd64
+                build of `package`, with the sha512 the index records
+    file_re   a cached build's file name, its version the first group: what's pruned and what may be deleted
+    checksum  the algorithm the upstream publishes, the download is checked with and each build checks the cached
+              file with (CHECKSUMS); a pve-template parent's is sha512, the only digest pveam's index records
+    """
+    name: str
+    kind: str
+    family: str
+    distro: str
+    source: str
+    file_re: re.Pattern
+    security: str
+    scanner: str = ""
+    snapd: bool = False
+    checksum: str = "sha512"
+    index: str = ""
+    folder: str = "{build}"
+    build_re: str = ""
+    remote: str = ""
+    file: str = ""
+    sums: str = ""
+    package: str = ""
+
+
+BUILTIN = {p.name: p for p in (
+    Parent(name="debian-13-genericcloud", kind="vm", family="deb", distro="debian", source="cloud-index",
+           # Debian's dated build folders (never daily/ or latest/: a dated build is the one its SHA512SUMS covers)
+           index="https://cloud.debian.org/images/cloud/trixie/", build_re=r"\d{8}-\d{4}",
+           file="debian-13-genericcloud-amd64-{build}.qcow2", sums="SHA512SUMS", checksum="sha512",
+           file_re=re.compile(r"debian-13-genericcloud-amd64-(\d{8}-\d{4})\.qcow2"), security="debian-security",
+           scanner="debsecan"),
+    # Proxmox's template, in <storage>:vztmpl (never its copy in local:vztmpl: not ours)
+    Parent(name="debian-13-standard", kind="lxc", family="deb", distro="debian", source="pve-template",
+           package="debian-13-standard",
+           checksum="sha512", file_re=re.compile(r"debian-13-standard_(\d+\.\d+-\d+)_amd64\.tar\.zst"),
+           security="debian-security", scanner="debsecan"),
+    Parent(name="ubuntu-24.04-server-cloudimg", kind="vm", family="deb", distro="ubuntu", source="cloud-index",
+           # Ubuntu's dated build folders, release-YYYYMMDD with an occasional .N point release (never release/,
+           # which mirrors the newest). Each holds the same file name, a qcow2 named .img, which Proxmox's import
+           # storage refuses: cached as .qcow2 under its build's name
+           index="https://cloud-images.ubuntu.com/releases/noble/", folder="release-{build}",
+           build_re=r"\d{8}(?:\.\d+)?", remote="ubuntu-24.04-server-cloudimg-amd64.img",
+           file="ubuntu-24.04-server-cloudimg-amd64-{build}.qcow2", sums="SHA256SUMS", checksum="sha256",
+           file_re=re.compile(r"ubuntu-24\.04-server-cloudimg-amd64-(\d{8}(?:\.\d+)?)\.qcow2"),
+           security="ubuntu-security", scanner="ubuntu-oval", snapd=True),
+    # Proxmox's Ubuntu 24.04 template, from the same signed index as Debian's (versions 24.04-<build>, checked
+    # 2026-12-11: 24.04-2). No snapd, cloud-init or unattended-upgrades in it
+    Parent(name="ubuntu-24.04-standard", kind="lxc", family="deb", distro="ubuntu", source="pve-template",
+           package="ubuntu-24.04-standard",
+           checksum="sha512", file_re=re.compile(r"ubuntu-24\.04-standard_(24\.04-\d+(?:\.\d+)?)_amd64\.tar\.zst"),
+           security="ubuntu-security", scanner="ubuntu-oval"),
+)}
+
+
+def parent_of_file(name):
+    """The built-in parent whose cached build <name> (a bare file name) is, or None: only these are a parent's files."""
+    return next((p for p in BUILTIN.values() if p.file_re.fullmatch(name)), None)
+
+
+def security_of(parent):
+    """The security index (SECURITY) built-in parent <parent>'s images take fixes from."""
+    return SECURITY[BUILTIN[parent].security]
+
+
+def scanner_of(parent):
+    """The CVE scanner (SCANNERS) built-in parent <parent>'s test instances run, or None: it has none."""
+    name = BUILTIN[parent].scanner
+    return SCANNERS[name] if name else None

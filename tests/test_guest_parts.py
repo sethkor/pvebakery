@@ -1,0 +1,180 @@
+"""Two parts of a launch template's guest: a container's data volume marker (CtGuest.mount_data), and the health check
+in two parts, `baked` (the build's test stage runs it too: baked_checks) and `command` (only a launch makes it true;
+a launch or refresh runs both: health_command)."""
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import bakery
+from bakery import pk
+
+
+class MountData(unittest.TestCase):
+    """.pvebakery-created on a data volume a service owns: written and read by the container's root, never through a
+    link or FIFO planted there. Runs mount_data's script with mountpoint stubbed (GNU dd: Linux only, as the suites
+    run)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.mp = os.path.join(self.d, "mp")
+        os.mkdir(self.mp)
+
+    def run_it(self):
+        g = mock.Mock(lt={"dataVolume": {"mountPoint": self.mp}})
+        g.name = "t"
+
+        def ex(script, timeout):
+            p = subprocess.run(["sh", "-c", script.replace("mountpoint -q", "true")], capture_output=True, text=True,
+                               timeout=timeout)
+            return p.returncode, p.stdout, p.stderr
+        g.exec = ex
+        pk.CtGuest.mount_data(g)
+
+    def test_written_once(self):
+        f = os.path.join(self.mp, ".pvebakery-created")
+        self.run_it()
+        with open(f, encoding="utf-8") as fh:
+            first = fh.read()
+        self.run_it()
+        with open(f, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), first)
+
+    def test_a_planted_link_is_never_followed(self):
+        target = os.path.join(self.d, "elsewhere")
+        os.symlink(target, os.path.join(self.mp, ".pvebakery-created"))   # dangling: a write would create it
+        with self.assertRaises(pk.BuildFailed):
+            self.run_it()
+        self.assertFalse(os.path.exists(target))
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("secret\n")   # now it exists: a read through the link would print it
+        with self.assertRaises(pk.BuildFailed) as e:
+            self.run_it()
+        self.assertNotIn("secret", str(e.exception.detail))
+
+    def test_a_fifo_doesnt_hang_it(self):
+        os.mkfifo(os.path.join(self.mp, ".pvebakery-created"))   # nonblock: no writer reads as empty, at once
+        self.run_it()
+        self.assertTrue(stat.S_ISFIFO(os.lstat(os.path.join(self.mp, ".pvebakery-created")).st_mode), "not replaced")
+
+
+class VmDataLabel(unittest.TestCase):
+    """A VM's data volume is mounted by its label (naming.data_label). One made under another label (the name changed
+    since) isn't mounted, and the refresh fails saying which label it has and what to do. Runs mount_data's script with
+    blkid, mount and mountpoint stubbed and the fstab a temporary file."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.bin = os.path.join(self.d, "bin")
+        os.mkdir(self.bin)
+        for name, body in (("blkid", 'case "$1" in -p) exit 0 ;; *) echo "$LABEL_NOW" ;; esac'),
+                           ("mount", "exit 0"), ("mountpoint", "exit 1")):
+            with open(os.path.join(self.bin, name), "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(os.path.join(self.bin, name), 0o755)
+
+    def fails_with(self, label_now):
+        g = mock.Mock(lt={"dataVolume": {"mountPoint": os.path.join(self.d, "mp")}})
+        g.name = "t"
+        fstab = os.path.join(self.d, "fstab")
+
+        def ex(script, timeout, step):
+            env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], LABEL_NOW=label_now)
+            p = subprocess.run(["sh", "-c", script.replace("/etc/fstab", fstab)], capture_output=True, text=True,
+                               timeout=timeout, env=env)
+            return p.returncode, p.stdout, p.stderr
+        g.exec = ex
+        with self.assertRaises(pk.BuildFailed) as e:
+            pk.Guest.mount_data(g)
+        return str(e.exception.detail)
+
+    def test_a_volume_made_under_another_label_says_so(self):
+        msg = self.fails_with("old-data")
+        self.assertIn("labelled 'old-data', not naming.data_label 'pvebakery-data'", msg)
+        self.assertIn("e2label", msg)
+        self.assertIn("change LABEL=old-data to LABEL=pvebakery-data in the running guest's", msg)
+
+    def test_a_volume_with_the_label_that_isnt_mounted_says_that(self):
+        self.assertIn("LABEL=pvebakery-data isn't mounted at", self.fails_with("pvebakery-data"))
+
+
+class HealthCheckParts(unittest.TestCase):
+    """A launch template's healthCheck in two parts, `baked` (the build's test stage runs it too) and `command` (only
+    a launch makes it true); a launch or refresh runs both."""
+
+    class Inst:
+        def __init__(self, fail=()):
+            self.scripts, self.fail = [], fail
+
+        def exec(self, script, timeout, step="exec"):
+            self.scripts.append((step, script))
+            return (1, "", "boom") if any(x in script for x in self.fail) else (0, "", "")
+
+    class Log:
+        def __init__(self):
+            self.lines = []
+
+        def line(self, text):
+            self.lines.append(text)
+
+        def step(self, name, out, err):
+            pass
+
+    def run_both(self, baked, command):
+        cmd = pk.health_command({"healthCheck": {"baked": baked, "command": command}})
+        return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=False).returncode
+
+    def test_a_launch_runs_both_parts_and_needs_both(self):
+        self.assertEqual(self.run_both("true", "true"), 0)
+        self.assertNotEqual(self.run_both("false", "true"), 0, "the baked part counts at a launch too")
+        self.assertNotEqual(self.run_both("true", "false"), 0)
+        self.assertNotEqual(self.run_both("true && false", "true"), 0, "each part a unit, not spliced")
+        self.assertEqual(self.run_both("true # a comment", "true"), 0, "a part ending in a comment still ends")
+        for one in ({"command": "test -s /x"}, {"baked": "test -s /x"}):
+            self.assertEqual(pk.health_command({"healthCheck": one}), "test -s /x", "one part runs as written")
+
+    def test_every_host_key_template_proves_its_host_key_at_build(self):
+        """A container with a hostKey checks its host key in the baked part: the launch still runs it (in
+        health_command), and the test stage does too."""
+        tree = bakery.tree()
+        with_key = [name for name, lt in tree["launch-templates"].items() if lt.get("hostKey")]
+        self.assertTrue(with_key, "the fixture tree has a template with a hostKey")
+        for name in with_key:
+            lt = tree["launch-templates"][name]
+            self.assertIn("/etc/ssh/ssh_host_ed25519_key", lt["healthCheck"]["baked"], name)
+            self.assertIn(lt["healthCheck"]["baked"], pk.health_command(lt), name)
+
+    def test_the_test_stage_runs_its_recipes_baked_checks(self):
+        tree = {"launch-templates": {
+            "b": {"name": "b", "recipe": "r", "hostKey": "b-key", "healthCheck": {"baked": "check-b"}},
+            "a": {"name": "a", "recipe": "r", "healthCheck": {"baked": "check-a", "command": "launch-only"}},
+            "c": {"name": "c", "recipe": "r", "healthCheck": {"command": "no-baked-part"}},
+            "o": {"name": "o", "recipe": "other", "healthCheck": {"baked": "check-o"}},
+            "t": {"name": "t", "recipe": "r", "refresh": "template"}}}
+        inst, log = self.Inst(), self.Log()
+        pk.baked_checks(tree, "r", inst, log)
+        steps = [st for st, _ in inst.scripts]
+        self.assertEqual(steps, ["test-a-baked", "test-b-host-key", "test-b-baked"],
+                         "the one without a hostKey first, before any drop-in; never another recipe's or a command")
+        self.assertEqual([sc for _, sc in inst.scripts][0::2], ["check-a", "check-b"])
+        self.assertNotIn("launch-only", "".join(sc for _, sc in inst.scripts))
+        self.assertIn("test: launch template b's baked health check passed", log.lines)
+        pk.baked_checks(tree, "none", inst, log)
+        self.assertEqual(len(inst.scripts), 3, "a recipe no launch template uses: nothing to run")
+
+    def test_a_failing_baked_check_fails_the_test_stage(self):
+        tree = {"launch-templates": {"a": {"name": "a", "recipe": "r", "healthCheck": {"baked": "check-a"}}}}
+        with self.assertRaises(pk.BuildFailed) as e:
+            pk.baked_checks(tree, "r", self.Inst(fail=("check-a",)), self.Log())
+        self.assertEqual((e.exception.stage, e.exception.step), ("test", "a baked health check"))
+        self.assertIn("`check-a`: exit 1", e.exception.detail)
+        self.assertIn("boom", e.exception.detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

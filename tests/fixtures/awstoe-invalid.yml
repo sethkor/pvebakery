@@ -1,0 +1,11 @@
+# Must be refused by `awstoe validate`, so a pass on the example components means the validator checked something.
+# Its one step names no step type. The CI check expects awstoe's refusal to name that missing key, so this file never
+# spells the key itself, in a key, a value or a comment.
+name: invalid
+schemaVersion: 1.0
+phases:
+  - name: build
+    steps:
+      - name: NoType
+        inputs:
+          commands: ["true"]

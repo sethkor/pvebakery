@@ -1,0 +1,42 @@
+# Fixture: a two-slots guest with everything a two-slots template may have: a MAC per slot, a pin, files (literal
+# content and a known_hosts line from a public key in the secrets directory), a secret under another name, a key read
+# back from the new slot with a handover check, a launch command, HA with a node-affinity rule, and a refresh window.
+name: hello-dispatcher
+guestName: hello-disp
+description: Two slots that hand a warm pool its work
+recipe: hello-files
+refresh: two-slots
+vmids: [9051, 9052]
+node: node2
+cores: 2
+memoryMiB: 2048
+rootDiskGiB: 8
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  macs: ["00:00:5E:00:53:51", "00:00:5E:00:53:52"]
+pin: img-hello-files-1.0.0-1.qcow2
+files:
+  - path: /etc/hello/dispatcher.conf
+    content: |
+      pool = /etc/pvebakery/pool/workers
+  - path: /etc/ssh/ssh_known_hosts
+    knownHost: git.example.com
+    from: git-example-com.pub
+secrets:
+  - hello-dispatcher-token
+  - {from: pool/dispatcher-key, as: pool-key}
+readBack:
+  - {from: /etc/hello/pool-key.pub, to: hello-pool-active.pub}
+handoverCheck:
+  command: test -s /etc/hello/pool-key.pub
+launchCommand: systemctl restart hello.service
+healthCheck:
+  baked: /usr/local/bin/hello-check
+  command: systemctl is-active -q hello.service
+ha: true
+replicate: true
+haRule: hello-prefer-node2
+refreshWindow: "22:30-01:30"
+enabled: true

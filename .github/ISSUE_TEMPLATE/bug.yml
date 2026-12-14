@@ -1,0 +1,76 @@
+name: Bug report
+description: pvebakery does something wrong (for questions, use Discussions; for vulnerabilities, see SECURITY.md)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Only the **latest release** is supported. **Redact everything you paste**:
+        addresses, host and node names, MACs, VMIDs, storage names, keys, tokens and anything else about your
+        cluster. This issue is public.
+  - type: input
+    id: version
+    attributes:
+      label: pvebakery version
+      description: "`pvebakery --version` on a node"
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: pve
+    attributes:
+      label: Proxmox VE version
+      description: "`pveversion` on the node that ran it"
+      placeholder: pve-manager/9.x
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where it went wrong
+      options:
+        - check (validating the tree)
+        - resolving sources or caching a parent
+        - building a VM image
+        - building a container image
+        - distributing images to nodes
+        - launching or refreshing a guest
+        - schedules and notifications
+        - install or upgrade
+        - other
+    validations:
+      required: true
+  - type: dropdown
+    id: strategy
+    attributes:
+      label: Refresh strategy (if a guest was involved)
+      options:
+        - not applicable
+        - two-slots
+        - same-identity
+        - warm-pool
+        - template
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The command you ran (redacted), what it did and what it should have done. The component, recipe or launch template involved, if you can share it.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output (redacted)
+      description: The command's output, and the journal around it (`journalctl -t pvebakery --since -1h` on the node that ran it)
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Redaction
+      options:
+        - label: I've removed addresses, host and node names, MACs, keys and tokens from everything above
+          required: true

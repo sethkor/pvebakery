@@ -1,0 +1,46 @@
+name: Component or recipe request
+description: Ask for an example component or recipe, a new parent image, or a new dependency source
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Examples and parents land one at a time, each tested and documented before the next, so a request may wait.
+        Sponsoring doesn't change the order. Don't paste credentials, addresses or anything else from your cluster.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What you're asking for
+      options:
+        - An example component (software installed into an image)
+        - An example recipe or pipeline
+        - A parent image (another distribution or release)
+        - A dependency source (a new place versions are resolved from)
+        - A refresh strategy or launch template feature
+    validations:
+      required: true
+  - type: input
+    id: what
+    attributes:
+      label: Software, distribution or feature
+      placeholder: "Name and version, and a link to its project or docs"
+    validations:
+      required: true
+  - type: input
+    id: verify
+    attributes:
+      label: How a download is verified
+      description: Where its checksums or signatures are published (a component checks what it downloads against a resolved checksum, or apt checks it with the repository's key)
+  - type: textarea
+    id: why
+    attributes:
+      label: What you'd use it for
+      description: VM or container, how often it's rebuilt, and how guests from it are refreshed
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Testing
+      options:
+        - label: I run Proxmox VE and can test a pre-release build of it

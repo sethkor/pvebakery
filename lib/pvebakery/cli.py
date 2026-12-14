@@ -1,0 +1,280 @@
+"""pvebakery: an image pipeline for Proxmox VE, on EC2 Image Builder's model.
+
+    pvebakery check [--root DIR]                 validate every file of the tree and their references
+    pvebakery sources [--root DIR]               resolve every dependency source now (network), as JSON
+    pvebakery run --dry-run [PIPELINE ...]       what each pipeline would build and why; builds nothing
+          [--root DIR] [--state FILE] [--sources-file FILE] [--now YYYY-MM-DDTHH:MM[Z]]
+    pvebakery storage                            root on the runner node: the pipeline's dataset and storage on every
+                                                 online node
+    pvebakery cache [--parents FILE]             root on the runner node: every recipe's parent image, newest build, on
+                                                 every online node
+    pvebakery distribute                         root on the runner node: every published image (the newest per
+                                                 recipe, as its distribution keeps) on every online node; old builds
+                                                 pruned
+    pvebakery refresh [GUEST ...]                root on the runner node: each enabled launch template's guest onto its
+                                                 target image (newest build, or its pin)
+    pvebakery daily                              root on the runner node (its timer): sources, due builds, stale-image
+                                                 and unreachable-source warnings, refreshes
+    pvebakery summary                            the weekly summary (its timer)
+    pvebakery run --due                          root: the enabled pipelines due a build, one per line
+    pvebakery run PIPELINE                       root on the runner node: build and test one image now
+    pvebakery units DIR                          the systemd units (named for naming.unit_prefix) into DIR
+    pvebakery --config FILE <command> ...        the site config (default: $PVEBAKERY_CONFIG, else
+                                                 /etc/pvebakery/pvebakery.yaml if it's there, else every default)
+    pvebakery --version                          the release (the VERSION file beside lib/)
+
+The tree is --root, else the site config's `tree`. Only the runner node (runner.node or runner.check in the site
+config) builds, caches, distributes and refreshes. Needs python3-yaml.
+"""
+import argparse
+import fcntl
+import json
+import os
+import signal
+import sys
+
+from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, parents, pipeline, pve,
+                       schedule, schema, storage, times, units)
+
+
+def version():
+    """The release this copy is (common.release)."""
+    return common.release()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="pvebakery", description=__doc__.split("\n\n")[0],
+                                 epilog="\n\n".join(__doc__.split("\n\n")[1:]),
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"pvebakery {version()}")
+    ap.add_argument("--config", help=f"the site config, read at start, so only as the first argument (default: "
+                                     f"$PVEBAKERY_CONFIG, else {config.CONFIG_DEFAULT} if it's there, else every "
+                                     "default)")
+    ap.add_argument("--root", default=config.TREE, help="the tree (default: the site config's tree)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check")
+    sub.add_parser("sources")
+    r = sub.add_parser("run")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--due", action="store_true", help="print the enabled pipelines due a build, one per line")
+    r.add_argument("--state", default=config.STATE)
+    r.add_argument("--sources-file", help="JSON of resolved sources instead of the network (tests)")
+    r.add_argument("--now", help="YYYY-MM-DDTHH:MMZ, or without the Z the node's local time (tests)")
+    r.add_argument("pipelines", nargs="*")
+    sub.add_parser("distribute")
+    sub.add_parser("daily")
+    sub.add_parser("summary")
+    rf = sub.add_parser("refresh")
+    rf.add_argument("guests", nargs="*", help="launch templates (default: every enabled one)")
+    sub.add_parser("storage")
+    c = sub.add_parser("cache")
+    c.add_argument("--parents", default=config.PARENTS_RECORD, help="the record of cached parent images")
+    u = sub.add_parser("units", help="write the systemd units, named for naming.unit_prefix")
+    u.add_argument("dir", help="where (install.sh: /etc/systemd/system)")
+    a = ap.parse_args(argv)
+    if a.config is not None and a.config != config.CONFIG_FILE:   # given after another argument, or to main() (tests)
+        print(f"{config.LOG_PREFIX}: --config must be the first argument (read at start: {config.CONFIG_FILE or 'none'})",
+              file=sys.stderr)
+        return 2
+    if a.cmd == "units":   # before the tree: install.sh runs it before there's one
+        return units.write(a.dir)
+    config.TREE = os.path.abspath(a.root)   # launch hooks too come from this tree
+
+    # A build of one pipeline or a refresh (what a unit starts) posts an alert when the tree it read doesn't pass,
+    # rather than only saying so on stderr; so does the runner's daily run or summary (a timer's: nothing else would
+    # say the day built and refreshed nothing). Another node's timer stays quiet, as it does with a good tree.
+    unit_job = (a.cmd == "refresh" or a.cmd == "run" and not a.dry_run and not a.due and len(a.pipelines) == 1)
+    try:
+        tree = schema.check_all(a.root)
+    # TypeError and the rest: wrong shapes the checks didn't name
+    except (config.Invalid, TypeError, KeyError, AttributeError, ValueError) as e:
+        why = str(e) if isinstance(e, config.Invalid) else f"malformed file: {type(e).__name__}: {e}"
+        print(f"{config.LOG_PREFIX}: {why}", file=sys.stderr)
+        if unit_job:
+            what = "guest refresh" if a.cmd == "refresh" else f"image pipeline {a.pipelines[0]}"
+            common.slack(f":x: {what} not started on {pve.here()}: the tree doesn't pass its checks ({why[:300]})",
+                  alert=True)
+        elif a.cmd in jobs.TIMER_RUNS and not jobs.not_runner(a.cmd):
+            common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} didn't run: the tree doesn't "
+                         f"pass its checks ({why[:300]})", alert=True)
+        return 1
+    if a.cmd == "check":
+        n = {k: sum(map(len, d.values())) if k in ("components", "recipes") else len(d) for k, d in tree.items()}
+        print("ok: " + ", ".join(f"{n[k]} {k}" for k in tree))
+        for line in schema.memory_warnings(tree):
+            print(f"warning: {line}", file=sys.stderr)
+        return 0
+    if a.cmd == "sources":
+        print(json.dumps(dryrun.resolve_all(sorted(set(config.PARENTS) | set(config.RESOLVABLE))), indent=1,
+                         sort_keys=True))
+        return 0
+    if a.cmd == "storage" and jobs.not_runner(a.cmd):
+        return 1
+    if a.cmd == "storage":   # 3: this node is set up, something else failed (the caller carries on); else it stops
+        fails, ready = storage.setup_storage()
+        if fails:
+            print(f"{config.LOG_PREFIX}: storage: {fails} failure(s)", file=sys.stderr)
+        return 0 if not fails else 3 if ready else 2
+    # The timers first: a node that isn't the runner exits 0 quietly whatever its storage (not_runner alerts from
+    # the daily run if it can't tell), so a storage problem below is the runner's own.
+    if a.cmd in ("daily", "summary") and jobs.not_runner(a.cmd):
+        return 0
+    # Everything else below reads or writes this node's pipeline data: only on its own datasets (fails closed). A dry
+    # run given another --state (tests, CI) reads nothing else here.
+    if a.cmd != "run" or not a.dry_run or a.state == config.STATE:
+        why = storage.storage_ready()
+        if why:
+            print(f"{config.LOG_PREFIX}: {why}; not running", file=sys.stderr)
+            if a.cmd in jobs.TIMER_RUNS:   # the runner's stale-image warning and summary must never stop silently
+                common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} didn't run: {why}",
+                      alert=True)
+            return 1
+    if a.cmd in ("refresh", "distribute", "cache") and jobs.not_runner(a.cmd):
+        return 1
+    if a.cmd in ("daily", "summary"):   # stopped by systemd (its TimeoutStartSec, a shutdown): said, not silent
+        def stopped(signum, frame):
+            why = f"{jobs.TIMER_RUNS[a.cmd]} on {pve.here()} was stopped (signal {signum}) before it finished"
+            print(f"{config.LOG_PREFIX}: {why}", file=sys.stderr)   # the journal has it whatever notify does
+            common.slack(f":x: image pipeline's {why}", alert=True)
+            raise SystemExit(1)
+        signal.signal(signal.SIGTERM, stopped)
+    if a.cmd == "daily":
+        try:
+            schedule.daily(tree, times.utc_now())
+        except Exception as e:   # anything: the daily run failing silently is how images go stale unseen
+            print(f"{config.LOG_PREFIX}: daily: {type(e).__name__}: {e}", file=sys.stderr)
+            common.slack(f":x: image pipeline's daily run failed: {type(e).__name__}: {e}", alert=True)
+            return 1
+        return 0
+    if a.cmd == "summary":
+        try:
+            print(schedule.summary(tree, times.utc_now()))
+        except Exception as e:   # anything, as daily: a bad manifest mustn't end in a journal traceback nobody reads
+            print(f"{config.LOG_PREFIX}: summary: {type(e).__name__}: {e}", file=sys.stderr)
+            common.slack(f":x: image pipeline's weekly summary failed: {type(e).__name__}: {e}", alert=True)
+            return 1
+        return 0
+    if a.cmd == "refresh":
+        unknown = [g for g in a.guests if g not in tree["launch-templates"]]
+        if unknown:
+            print(f"{config.LOG_PREFIX}: no launch template {', '.join(unknown)}", file=sys.stderr)
+            return 1
+        os.makedirs(config.LIB, exist_ok=True)
+        # From the lock wait on: a stop there is "not started".
+        previous = signal.signal(signal.SIGTERM, pipeline.stopped)
+        try:
+            with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
+                # Wait for a build (it refreshes only its own recipe's guests, from the tree it loaded): a pin or
+                # another guest's change mustn't wait for the next run.
+                if jobs.take_lock(lock, "refresh", "refresh"):
+                    return 1
+                try:
+                    fails = launch.refresh_all(tree, times.utc_now(), a.guests, force=bool(a.guests),
+                                               clock=times.utc_now)
+                    # `distribute` gives way to whoever holds run.lock; a build distributes when it's done, and so
+                    # does a refresh, still holding it, so images a `distribute` skipped during a long refresh aren't
+                    # left uncopied until the next one.
+                    try:
+                        dist = distribution.distribute(tree)
+                    except instance.BuildFailed:   # stopped by systemd while copying: the next run copies the rest
+                        print(f"{config.LOG_PREFIX}: refresh: distribution stopped; the next run copies the rest",
+                              file=sys.stderr)
+                        dist = 1
+                    if dist:
+                        print(f"{config.LOG_PREFIX}: refresh: distribute: {dist} node(s) failed", file=sys.stderr)
+                    fails += 1 if dist else 0
+                finally:
+                    jobs.clear_job()
+        except instance.BuildFailed as e:   # stopped by systemd: refresh_each posts one at a guest; anywhere else, here
+            if not getattr(e, "posted", False):
+                common.slack(f":x: guest refresh on {pve.here()} stopped by systemd outside a guest's refresh; "
+                      f"guests not reached keep their image", alert=True)
+            return 1
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        return 1 if fails else 0
+    if a.cmd == "distribute":
+        os.makedirs(config.LIB, exist_ok=True)
+        with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:   # a build or a refresh runs: each distributes when it's done
+                print(f"{config.LOG_PREFIX}: a build or refresh is running; it distributes when done")
+                return 0
+            other = jobs.other_job()
+            if other:
+                print(f"{config.LOG_PREFIX}: an image job runs on {other}; distribution waits for the next run")
+                return 0
+            try:
+                jobs.mark_job("distribute")
+            except OSError as e:
+                print(f"{config.LOG_PREFIX}: {config.CLUSTER_LIB}/run.json not written ({e}); "
+                      "distribution waits for the next run")
+                return 0
+            try:
+                fails = distribution.distribute(tree)
+            finally:
+                jobs.clear_job()
+        if fails:
+            print(f"{config.LOG_PREFIX}: distribute: {fails} node(s) failed", file=sys.stderr)
+        return 1 if fails else 0
+    if a.cmd == "cache":
+        fails = parents.cache(tree, a.parents, times.utc_now())
+        if fails:
+            print(f"{config.LOG_PREFIX}: cache: {fails} failure(s)", file=sys.stderr)
+        return 1 if fails else 0
+    unknown = [p for p in a.pipelines if p not in tree["pipelines"]]
+    if unknown:
+        print(f"{config.LOG_PREFIX}: no pipeline {', '.join(unknown)}", file=sys.stderr)
+        return 1
+    if not a.dry_run and not a.due:
+        if len(a.pipelines) != 1:
+            print(f"{config.LOG_PREFIX}: run takes one pipeline (or --dry-run / --due)", file=sys.stderr)
+            return 2
+        if jobs.not_runner("run"):
+            return 1
+        try:
+            commit = open(os.path.join(a.root, "COMMIT"), encoding="utf-8").read().strip()
+        except OSError:
+            commit = ""
+        now = times.read_time(a.now) if a.now else times.utc_now()
+        try:
+            return pipeline.run_pipeline(tree, a.pipelines[0], now, commit, a.state)
+        except config.Invalid as e:
+            print(f"{config.LOG_PREFIX}: {e}", file=sys.stderr)
+            return 1
+    try:   # with backoff.json's back-offs (load_state), so `run --due` and the dry run honour them
+        state = pipeline.load_state(a.state)
+    except config.Invalid as e:
+        print(f"{config.LOG_PREFIX}: {e}", file=sys.stderr)
+        return 1
+    except (ValueError, OSError) as e:   # truncated, not JSON, not UTF-8 (all ValueErrors), unreadable
+        print(f"{config.LOG_PREFIX}: {a.state}: can't read it: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    now = times.read_time(a.now) if a.now else times.utc_now()
+    wanted = sorted({s for name, p in tree["pipelines"].items() if not a.pipelines or name in a.pipelines
+                     for s in dryrun.recipe_sources(
+                         tree["recipes"][p["recipe"].split("/")[0]][p["recipe"].split("/")[1]])})
+    if a.sources_file:
+        with open(a.sources_file, encoding="utf-8") as f:
+            sources = json.load(f)
+    else:
+        sources = dryrun.resolve_all(wanted)
+    for s in wanted:
+        cur = sources.get(s, {})
+        print(f"source {s}: {cur.get('version') or 'unreachable (' + str(cur.get('error')) + ')'}",
+              file=sys.stderr if a.due else sys.stdout)
+    # A --sources-file (tests) carries the security indexes too, each under its name, as {package: version}.
+    names = integrity.security_names(tree, [n for n in tree["pipelines"] if not a.pipelines or n in a.pipelines])
+    indexes = {s: sources.get(s) if a.sources_file else integrity.try_security_index(s)[0] for s in names}
+    results = dryrun.plan(tree, state, sources, now, a.pipelines, integrity.pending_security(tree, indexes, state))
+    if a.due:   # stdout: names only (the caller starts each); the reasons go to stderr for the caller's log
+        for name, decision, reasons in results:
+            if decision == "build":
+                print(name)
+                print(f"{config.LOG_PREFIX}: {name} due: {'; '.join(reasons)}", file=sys.stderr)
+        return 0
+    for name, decision, reasons in results:
+        print(f"pipeline {name}: {decision}: {'; '.join(reasons)}")
+    print("dry run: nothing built")
+    return 0

@@ -1,0 +1,34 @@
+"""pvebakery: an image pipeline for Proxmox VE, on EC2 Image Builder's model (components, recipes, pipelines,
+distribution, launch templates).
+
+The entry, bin/pvebakery, puts lib/ on sys.path and runs cli.main(); cli's docstring is the usage. Standard library
+and PyYAML only. The modules, lowest first:
+
+    parentdefs    the built-in parent images, one descriptor each, and their security indexes
+    config        the site config (pvebakery.yaml) and the constants made from it
+    times         the times the pipeline writes and reads (UTC with a Z)
+    common        notifications, JSON state files, small helpers
+    pve           the cluster's commands: pvesh and its tasks, nodes, storage, root SSH to another node
+    schema        the tree loaded and checked
+    upstream      the dependency sources a recipe resolves
+    parents       the parent image cache on every node
+    instance      a build instance (a VM or a container) and the scripts it runs
+    pipeline      one pipeline's build: build, test, publish; the state and back-offs
+    integrity     security fixes, the integrity baseline, the CVE scan, the reset measurement
+    distribution  every published image on every node, and the lifecycle
+    storage       the pipeline's own datasets and Proxmox storage on every node
+    jobs          the runner, the run lock, a job's record in the cluster
+    guest         a launch template's guest: made, health-checked, swapped, rolled back
+    configdrift   a guest's config against its launch template's
+    containers    a same-identity container's refresh and an LXC template's first launch
+    recovery      a same-identity swap that failed or was cut short
+    twoslots      a two-slots swap's handover
+    pool          a warm pool's refresh
+    launch        launch templates' refreshes
+    schedule      the timers' runs: daily and the weekly summary
+    dryrun        what each pipeline would build and why
+    cli           the commands
+"""
+# The entry's sys.argv when it runs as a program, set before any other module is imported: config reads --config from
+# it at import, and exits 2 on a bad config. None when the modules are imported (the tests): config raises instead.
+ARGV = None

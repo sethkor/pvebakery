@@ -1,0 +1,263 @@
+# Configuration
+
+pvebakery has two kinds of configuration:
+
+- **The tree**: components, recipes, pipelines, infrastructure, distribution, launch templates and launch hooks.
+  It says *what* to build and run. See [design.md](design.md#the-tree).
+- **The site config**, `pvebakery.yaml`: where things live on *this* cluster, which node does the work, and how it
+  tells you. This page is about this file.
+
+The same file goes on every node: root-owned, mode 0644. pvebakery reads `--config FILE` or `--config=FILE` (only as
+the first argument), else `$PVEBAKERY_CONFIG` (empty counts as unset), else `/etc/pvebakery/pvebakery.yaml` if it
+exists; with none, every setting is its default. A file named by `--config` or `$PVEBAKERY_CONFIG` must exist: a
+missing one is an error, not the defaults. It is loaded strictly: one YAML document, no aliases, no key twice, at most
+64 KiB, and **an unknown key or a bad value fails closed**, naming the file (and the line, for a single key's value),
+so a typo never silently falls back to a default. Its hooks run as root: keep it where only root can write.
+
+`$PVEBAKERY_CONFIG` is the only environment variable for operators. The others pvebakery reads (`PVEBAKERY_ROOT`,
+`PVEBAKERY_BASE`, `PVEBAKERY_NODE`, `PVEBAKERY_MOUNTS` and more) are hooks for its test suite: they override the
+config without its checks, and some switch safety checks off. Never set them on a node.
+
+Every setting has a default, but the defaults name no runner: set `runner.node` or `runner.check`
+([`runner`](#runner)). A full example with each default is
+[examples/pvebakery.yaml](../examples/pvebakery.yaml), and CI checks that it loads and says the loader's defaults (its
+`sources`, whose default is none, declare what the example trees resolve).
+
+## `tree`
+
+Path to the tree. Default `/etc/pvebakery/tree`. Normally a git checkout. `pvebakery --root DIR` overrides it for one
+command; launch hooks (`launch-hooks/`) come from the same tree as everything else. A path that doesn't exist reads as
+an empty tree (`check` says `ok: 0 components, …`), so check the count after changing it.
+
+## `storage`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dataset` | `rpool/pvebakery` | A ZFS dataset on every node, `<pool>/<name>` (below the pool, never the pool itself): `store`, `lib` and `log` beneath it. Its pool must be imported on every node; `pvebakery storage` creates the datasets |
+| `base` | null | Where the dataset is mounted; null: `/` + `dataset`, ZFS's default. pvebakery doesn't set the mountpoint: `storage` fails unless the dataset and its children are mounted there |
+| `quota` | `50G` | ZFS quota on `dataset` (store, lib and log together): a whole number with an optional `K`, `M`, `G` or `T` |
+| `pve_id` | `pvebakery` | The Proxmox VE `dir` storage pvebakery adds, cluster-wide, on `<base>/store`: images (`import`), container templates (`vztmpl`) and cloud-init snippets. Every image goes to `<pve_id>:import` (VMs) or `<pve_id>:vztmpl` (containers) |
+| `disk` | `local-zfs` | A `zfspool` storage for build instances' and guests' disks: export reads the zvol or subvolume directly, and replication needs ZFS |
+
+## `state`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dir` | `/etc/pve/priv/pvebakery/lib` | The cluster's state, in the cluster filesystem (root-only, the same on every node, needs quorum to write): the last build per pipeline, guests, holds, back-offs, the run record |
+| `records` | `/etc/pve/priv/pvebakery` | The per-recipe records `distribute` writes |
+
+## `secrets`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dir` | `/etc/pve/priv/pvebakery/secrets` | One file per secret, named as a launch template's `secrets` or a pipeline's `testSecrets` names it. Images never hold secrets: they are written into a guest when it is launched or refreshed |
+
+## `naming`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `image_prefix` | `img` | Image file names: `<image_prefix>-<recipe>-<x.y.z>-<build>.qcow2` or `.tar.zst` |
+| `note_prefix` | `pvebakery` | A guest's notes say `<note_prefix>-image: <image>` (and `<note_prefix>-rollback: …` for a container's parked root filesystem) |
+| `tags.build` | `pvebakery-build` | Tag on build and test instances. pvebakery destroys only guests with this tag, or guests a launch template names |
+| `tags.guest` | `pvebakery-guest` | Tag on guests made from launch templates (with `lt-<launch template>`) |
+| `tags.template` | `pvebakery-template` | Tag on per-node templates (refresh strategy `template`) |
+| `snippet` | `pvebakery-user.yml` | The file name of the build instances' cloud-init user data in the storage's `snippets/`. pvebakery writes it before each VM build: the QEMU guest agent, and sshd's password login off (`ssh_pwauth: false`, which stays in every VM image). Nothing for you to install; a file of that name you wrote before is replaced, and the build log says so |
+| `component_dir` | `/tmp/pvebakery-components` | Inside a build instance: where a component's own files are unpacked before each of its phases. Under `/tmp/` or `/var/tmp/`, which the seal empties before export, so they don't stay in the image |
+| `user_agent` | `pvebakery` | The HTTP `User-Agent` of every request pvebakery makes itself (dependency sources, the security indexes) |
+
+Changing `image_prefix`, `note_prefix` or a tag on a cluster that already has images or guests makes pvebakery treat
+them as foreign: set those once. `snippet`, `component_dir` and `user_agent` are safe to change.
+
+### Fixed names
+
+These are `naming` keys too: the names pvebakery writes into images, guests and the node. Each is one word that goes
+into shell commands, unit and file names as it is, so each is checked: no spaces, quotes, `$`, `;` or `/`. A site that
+had its own names before it moved to pvebakery sets them here, so its images and guests see no change.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `temp_suffix` | `.pvebakery-new` | A file written into a guest (a template's `files`, a container's secrets and host key) goes to `<path><temp_suffix>` first, then is renamed over `<path>`. A `.` and then letters, digits, `_`, `-` |
+| `host_key_dropin` | `pvebakery-host-key.conf` | The sshd drop-in in a container's `/etc/ssh/sshd_config.d` naming its host key (and in the baseline's skips). Ends `-host-key.conf`, so it can't take the name of a drop-in a package or the image ships (pvebakery overwrites it in each container and the baseline doesn't look at it) |
+| `seal_dropin` | `zz-pvebakery-seal.conf` | The runtime journald drop-in a build container's seal writes (`/run/systemd/journald.conf.d`). Starts `zz-` and ends `.conf`: journald reads drop-ins from `/etc`, `/run` and `/usr/lib` together in file name order, and the last to set a key wins, so the seal must sort after the image's own (usually `<NN>-<name>.conf`). An image drop-in that sorts after it anyway (`zzz-…`), or one in `/etc/systemd/journald.conf.d` with the same name, still overrides it: don't ship one |
+| `data_label` | `pvebakery-data` | A VM's data volume's ext4 label, and its line in the guest's `/etc/fstab`. At most 16 characters (ext4's limit) |
+| `created_marker` | `.pvebakery-created` | The file at a data volume's root that holds when it was made |
+| `baseline_header` | `pvebakery` | An integrity baseline's first line: `# <baseline_header> baseline v2` |
+| `unit_prefix` | `pvebakery` | The systemd units: `<unit_prefix>@<pipeline>.service` (runs `pvebakery run <pipeline>`) and `<unit_prefix>-refresh.service` (runs `pvebakery refresh`), which the daily run starts and `install.sh` writes (`pvebakery units`), and the transient `<unit_prefix>-handover-<pid>` and `<unit_prefix>-reapply-<pid>-<n>` a refresh starts for `hooks.after_readback`, the file a build instance's large output (its baseline) goes through, `/run/<unit_prefix>-out-<random>`, and the `ssl-cert.service` drop-in a container image gets where the snakeoil pair is removed (one keeping ssl-cert with its own `ssl-cert.service` enabled, as Ubuntu's), `/etc/systemd/system/ssl-cert.service.d/<unit_prefix>-early.conf`; a build that purges ssl-cert removes the one a parent image holds ([design](design.md#build)). Lower case, digits and `-` |
+| `instance_prefix` | `bake` | Build and test instances: `<instance_prefix>-<pipeline>-<n>-build` and `-test`. Lower case, digits and `-` |
+| `log_prefix` | `pvebakery` | Most of pvebakery's errors and warnings start `<log_prefix>: `, and so do the summary lines a caller can grep (a parent cached or an image distributed, and on which nodes; a pipeline due or started; distribution put off). A config error comes before the config is read, so it says `pvebakery:`; a few lines keep their own word (`slack:`, `notify:`, `storage: <node>:`). HA and replication entries' comments say `<guest> (<log_prefix> refresh)`, and a [warm pool](design.md#launch-templates-and-guests) worker's `clean` snapshot `<log_prefix>: <image>, …`. Comments pvebakery wrote before a change keep the old word |
+
+Set these once too. A change doesn't make anything foreign, but what was written under the old name stays as it was: for
+example the systemd units: after changing `unit_prefix`, run `install.sh` again and remove the old units it lists. A
+container refreshed onto an image built before a `host_key_dropin` change gets the drop-in under the new name while that
+image's baseline skips only the old one, so an audit of running containers reports it as drift until the images are
+rebuilt. `data_label` needs care: a VM's data volume keeps the label it was made with, so after a change every same-
+identity refresh of a VM with a data volume fails closed (the volume isn't mounted, and the refresh says which label it
+has) until the label and the name agree again. Either set the name back, or relabel each volume (`e2label <device> <new
+label>` in the guest) and, at the same time, change `LABEL=<old>` to `LABEL=<new>` in that guest's `/etc/fstab`: with
+only the relabel, a reboot before the next refresh leaves the volume unmounted (its fstab line is `nofail`) and the
+guest's services writing into the empty mount point on the root disk. No data is lost either way: a volume that has a
+filesystem is never reformatted. `created_marker` likewise: after a change, each data volume gets a new marker dated
+that refresh beside the old one, so the refresh's `data volume … (created …)` line no longer shows that the volume came
+along; rename the old marker in each volume to keep its date.
+
+## `guest`
+
+Paths inside guests. Each is absolute, at least two levels deep (a baseline skip of `<dir>/*` must never be all of
+`/etc`), each part letters, digits, `_`, `.` and `-`, not starting with `.`.
+
+`config_dir` is one directory directly in `/etc` (`/etc/<name>`), and a guest's secrets always go in its `secrets`
+subdirectory (`<config_dir>/secrets`: not a setting of its own), so neither can be a hook directory nested in a
+package's own. The integrity baseline skips both (one level each), so `<name>` may not be a directory in `/etc` the
+baseline must never skip, where root's code, logins, schedules, trust and package sources live: `acpi`, `alternatives`,
+`apparmor`, `apparmor.d`, `apt`, `audit`, `bash_completion.d`, `binfmt.d`, `ca-certificates`, `cloud`, `console-setup`,
+`containers`, `credstore`, `credstore.encrypted`, `cron.*`, `dbus-1`, `default`, `depmod.d`, `dhcp`, `docker`, `dpkg`,
+`environment.d`, `grub.d`, `gss`, `init.d`, `initramfs`, `initramfs-tools`, `iptables`, `kernel`, `ld.so.conf.d`,
+`letsencrypt`, `libvirt`, `logrotate.d`, `modprobe.d`, `modules-load.d`, `needrestart`, `netplan`, `network`,
+`networkd-dispatcher`, `NetworkManager`, `nftables.d`, `pam.d`, `perl`, `pkcs11`, `polkit-1`, `ppp`, `profile.d`,
+`python*`, `qemu`, `rc*.d`, `resolvconf`, `rsyslog.d`, `runit`, `security`, `selinux`, `skel`, `ssh`, `ssl`,
+`sudoers.d`, `supervisor`, `sv`, `sysctl.d`, `systemd`, `sysusers.d`, `tmpfiles.d`, `udev`, `ufw`, `update-motd.d`,
+`X11`, `zsh` and `xdg`. A file planted in one of those is what the audit is there to see. The list is a best-effort
+guard, not a proof: any directory whose files root runs or trusts (a package's own config directory, say) would be just
+as blind. Use a directory of your own that nothing in the image uses, such as `/etc/<name>`. Each build also checks, in
+the build instance once its packages are installed, that no package owns `config_dir`, its `secrets` or anything under
+it (`dpkg -S`), and fails naming the directory and the package if one does, or if it can't tell (no `dpkg`). What that
+can't see, a directory no package owns that root's own hooks read, is the site's to avoid
+([threat-model.md](threat-model.md#residual-risks)). `test_secrets_dir` may not be under a directory users in the guest
+can write to (`/run/lock`, `/run/screen`, `/run/shm`, `/run/user`): root writes secrets there. Set these once too, and
+change what names them with them: a component's parameter or a launch template's health check that spells the old path
+(as the hello-ct example's do) has to follow `config_dir` or `test_secrets_dir`. `test_secrets_dir` must be under
+`/run/` (a tmpfs, gone with the instance).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `config_dir` | `/etc/pvebakery` | Where a guest's config files go by convention (a launch template's `files` may name any path), and its `secrets` subdirectory, where pvebakery writes a guest's secrets (the directory 0700, each file 0600, root's; a template's `files` may not write under it). The integrity baseline skips `<config_dir>/*` and `<config_dir>/secrets/*`, one level each, and the `<config_dir>` entry itself: a launch makes it and writes there |
+| `test_secrets_dir` | `/run/pvebakery/secrets` | Where a test instance gets its pipeline's `testSecrets`. Must be under `/run/` |
+
+## `timezone`
+
+Default null: the node's own zone. An IANA zone name the launch templates' `refreshWindow` (and the day the daily
+warnings are counted in) is read in. Timestamps in state and manifests are always UTC.
+
+## `refresh`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `replicate_schedule` | `*/15` | The Proxmox replication schedule for guests with `replicate: true`, used when pvebakery creates a replication job: existing jobs keep theirs |
+
+## `warn`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `source_down_days` | `2` | A dependency source unreachable this many days is a warning |
+| `image_max_days` | `35` | An enabled pipeline whose newest image is older than this is a warning |
+
+## `runner`
+
+Only one node builds, caches parents, distributes and refreshes: the runner. Set **exactly one** of `node` and
+`check`. With neither, no node is the runner: those commands refuse with "no runner configured", and the daily run and
+weekly summary alert, so a cluster never has two runners by accident.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `node` | null | The runner's node name, as Proxmox VE names it (the short host name) |
+| `check` | null | An argv list (absolute path first), run on each node: exit 0 means "this node", 1 "not this node", anything else (or a crash or a 30 s timeout) "can't tell", which counts as not this node and alerts from the daily run. So is a check program missing from the node: a typo in its path alerts rather than leaving the cluster without a runner. For a runner that moves (a lease, an HA resource) |
+| `no_line` | null | With `check`: a regular expression with two groups (this node, the holder). Exit 1 is then a plain "no" only with one stderr line that matches it in full and whose two names differ; any other exit 1 is "can't tell". Null: any exit 1 is a plain no |
+
+A cluster-wide run record in `state.dir` also stops two jobs from overlapping, whichever node they start on.
+
+## `notify`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `backend` | `none` | `none` (the journal only), `slack` or `command` |
+| `slack.dir` | `/etc/pvebakery` | The directory holding the webhook files. They hold secrets: keep each 0600, root's |
+| `slack.webhook_file` | `slack-webhook` | File (in `slack.dir`) holding the incoming-webhook URL for routine events |
+| `slack.alerts_webhook_file` | `slack-webhook-alerts` | File for alerts, tried first for an alert (falls back to `webhook_file`); null: alerts go to `webhook_file` |
+| `command` | null | With `backend: command` (and required by it): an argv list run per event with JSON `{"level": "info" or "alert", "text": …}` on stdin, which must exit 0 within 20 s. The text has `<`, `>` and `@` removed |
+
+A notification that can't be sent never fails a build or a refresh.
+
+## `hooks`
+
+Optional commands (argv lists, absolute path first) pvebakery runs at fixed points. Each is null (not run) by default.
+
+| Key | When | Contract |
+|---|---|---|
+| `after_readback` | After a refresh reads a key back from a guest (a launch template's `readBack`), so whatever consumes that key picks it up | Run as root in a unit of its own, with no fields (it isn't told which key). Exit 75: busy, retried every 30 s for up to 30 minutes, then given up. Exit 76: this node is no longer the runner, and the new runner runs the hook once when it takes over |
+| `export_journal` | Before a refresh deletes a guest's old disk, on that disk's node, to copy its journal out | `{vol}` (the Proxmox volume id), `{guest}` (the launch template's name), `{image}` (the image the disk came from, without `.qcow2` or `.tar.zst`; `unknown-<vol>` if not known). Up to about 27 minutes; a failure alerts and the refresh goes ahead |
+| `prune_journals` | When `distribute` applies the lifecycle (keeping the newest images), on each node, to prune those copies | No fields; up to 60 s |
+
+## `hints`
+
+The commands messages tell an operator to run, so they match how your site runs pvebakery. `{name}` is a launch
+template, `{vmid}` a guest's VMID. Each is one line whose only fields are those shown.
+
+| Key | Default |
+|---|---|
+| `refresh` | `pvebakery refresh {name}` |
+| `redeploy` | `run hooks.after_readback again` |
+| `ha_stop` | `ha-manager set vm:{vmid} --state stopped` |
+
+## `sources`
+
+The dependency sources recipes resolve: a recipe parameter `{resolve: <name>}` is the source's current version, and
+`{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and the
+image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
+letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`) and not ending in
+`-security`. Those names are kept for the built-in parent images and security indexes (one per parent's
+distribution), today's (`debian-security`, `ubuntu-security`) and later ones, so a new built-in never takes a name a site already uses. The parent images are built in ([Not
+configurable](#not-configurable-yet)).
+
+| `type` | Keys | Fields | Resolves |
+|---|---|---|---|
+| `github-release` | `repo` (`owner/name`), `asset` (a file name; `{version}` is filled in), `notes_sha` (optional) | `version`, `sha256` | The repository's latest release (from `api.github.com`): its tag `v<x.y.z>` (or `<x.y.z>`) without the `v`, and the sha256 GitHub records for the asset. With `notes_sha: <marker>`, the release notes' own `<!-- BEGIN SHA <marker> -->` line, if there is one, must agree |
+| `apt` | `index` (an `https://` URL of a `Packages` index), `package` | `version` | The newest version of `package` in the index |
+
+Each value is checked (a name, a URL, an asset with no field but `{version}`), and a resolved version must look like a
+Debian version, or a release's tag like `[v]<x.y.z>`: either goes into the build's steps. pvebakery resolves; the
+component downloads, so checking the download is the component's job: one that downloads a `github-release` asset
+must also take `{resolve: <name>, field: sha256}` and check the file against it (pvebakery doesn't require it; the
+runner example does it), and an `apt` package is checked by apt with the repository's key.
+
+```yaml
+sources:
+  github-runner:
+    type: github-release
+    repo: actions/runner
+    asset: actions-runner-linux-x64-{version}.tar.gz
+    notes_sha: linux-x64
+  claude-code-stable:
+    type: apt
+    index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
+    package: claude-code
+```
+
+## Upgrading
+
+pvebakery is pre-1.0: a release can refuse a site config or a tree that the previous one accepted. It fails closed,
+in `check` (which the commands that build or refresh run first), naming what to change, so nothing builds until you
+change it. Each release's entry below says what to change; read it before you deploy that release.
+
+- **v0.1.0**: the first release. Nothing to upgrade from.
+
+## Not configurable (yet)
+
+These are fixed in the code today; each is a candidate for a setting:
+
+- The build instances' cloud-init user data (`naming.snippet` names its file, pvebakery writes it): a build that
+  needs more at first boot (an apt proxy to install the guest agent, say) can't add it yet.
+- The parent images (Debian 13's and Ubuntu 24.04's cloud images for VMs, Proxmox VE's `debian-13-standard` and
+  `ubuntu-24.04-standard` templates for containers) and their security indexes (Debian's for the Debian parents,
+  `ubuntu-security` for Ubuntu's). The other dependency sources are the site's: [`sources`](#sources).
+- Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
+  unprivileged with `nesting=1`.
+- The CVE scanner in each test instance: each parent's own (`debsecan` for both Debian parents, `oscap` with
+  Canonical's USN OVAL for both Ubuntu parents). A parent with none records its images' CVEs as unknown. `oscap`
+  needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
+  for a VM and warns for a container.
+- Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,
+  a build or a refresh waits up to 30 minutes for the run lock, a job's run record expires after 4 h, a pipeline that
+  failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
+  after 20, 20 and 30 s.
+- A build needs 10 GiB free on the storage. Images are amd64 only.
+- The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them: README.md, "Install").

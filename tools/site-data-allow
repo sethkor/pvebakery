@@ -1,0 +1,6 @@
+# Findings tools/scan-site-data.sh lets through: one case-insensitive regex per line (# comments), matched against
+# the finding's text. Only for what is meant to be published: today, the release signing key's public half
+# (.github/allowed_signers), written without its key type so this file itself isn't a finding. The pre-push hook, CI
+# and release.yml read main's copy (git show), never a branch's, so a change here only counts once it's reviewed and
+# merged. Never add anything that names a site (an address, a host, a MAC): that's what the scan is there to stop.
+AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0

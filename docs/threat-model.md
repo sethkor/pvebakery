@@ -1,0 +1,223 @@
+# Threat model
+
+pvebakery builds the images a Proxmox VE cluster's guests boot from, and replaces running guests with them. It runs as
+root on the nodes, downloads from the network, and writes secrets into guests. This page says what it trusts, what
+it defends against, what it doesn't, and what is left over. The mechanisms are in [design.md](design.md). Each
+mitigation names the code that implements it (`lib/pvebakery/<module>.py`, function); this page was checked against
+that code for the first release.
+
+## Summary
+
+| | |
+|---|---|
+| **Protects against** | A tampered parent image; an image that fails its tests reaching guests; a file in the image storage that pvebakery didn't publish reaching a guest; a refresh that leaves a guest broken; secrets ending up in images; two nodes acting on the same state at once |
+| **Does not protect against** | Anyone who can write the tree, the site config or the image storage, or set tags on guests; root on any node; a compromised upstream that publishes a malicious release *with* valid checksums and signatures; what your own components download and run |
+| **Main guarantee** | An image is published only if a fresh instance from the exported artefact passed its tests and health checks, and its parent matched the upstream's checksum. A guest is made or refreshed only from a file whose sha512 is its published manifest's, and a two-slots or same-identity guest is put back if the new one fails its health check |
+
+## Assets
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| The tree (components, recipes, pipelines, launch templates, launch hooks) | A checkout on every node (`tree`) | It is code that runs as root: in build instances, in guests, and (launch hooks, `githubRunner.app`'s helper) on the nodes |
+| The site config (`pvebakery.yaml`) | Every node (`/etc/pvebakery/pvebakery.yaml` by default) | Says where things are stored, which commands run as hooks, where notifications go, and which upstream repositories and apt indexes (`sources`) builds take versions and checksums from |
+| Secrets for guests | `secrets.dir` (by default in `/etc/pve/priv`, root-only, the cluster filesystem) | Credentials the guests need |
+| The Slack webhook files | `notify.slack.dir` | Anyone with them can post as pvebakery |
+| Images, manifests, baselines | Every node's dataset (`storage.dataset`: `store`, `lib`) | What every guest boots from, and what it's checked against |
+| State (guests, holds, back-offs, run record) | `state.dir`, the cluster filesystem, root-only | Decides what is refreshed and what is left alone |
+| Running guests | The cluster | The point of all this |
+
+pvebakery doesn't check the owner or mode of the config, the tree, `secrets.dir` or the webhook files: keeping them
+root's, and the secrets and webhooks 0600, is the site's job.
+
+## Actors and trust
+
+| Actor | Trusted? | Holds |
+|---|---|---|
+| Administrator (writes the tree and the config) | Yes | Root on the nodes; commit access to the tree |
+| Proxmox VE nodes, their root, and the cluster filesystem | Yes, fully | Everything |
+| Anyone who can write the pvebakery storage or set tags on guests (a Proxmox user with those rights) | Yes, in effect: see residual risks | Files in the image store; the tags pvebakery recognises its own by |
+| Upstream mirrors and release hosts | **No** for the bytes they serve; yes for the checksums they publish over HTTPS and the signatures Proxmox checks | Parent images, packages, releases |
+| The network between nodes and upstream | **No** | Everything in transit |
+| Build and test instances | **No** once components run in them | What the build gives them; the test instance also gets the pipeline's `testSecrets` |
+| Guests | **No** | Their own secrets and files, a GitHub runner's one-hour registration token, a warm-pool worker's dispatcher key |
+| Notification endpoints | Trusted to deliver; not to keep secrets | Event text, which can include the tail of a failing command's output |
+
+## Trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph trusted["trusted: root on the nodes"]
+    TR["tree + site config"]
+    RU["runner node"]
+    ST["image storage<br/>(every node)"]
+    CS["cluster filesystem<br/>state, secrets"]
+  end
+  subgraph upstream["untrusted: upstream and network"]
+    DEB["Debian and Ubuntu cloud images<br/>SHA512SUMS, SHA256SUMS (HTTPS)"]
+    PVE["Proxmox templates<br/>signed index (pveam)"]
+    SRC["apt indexes,<br/>GitHub releases"]
+  end
+  subgraph instances["untrusted once components run"]
+    BI["build instance"]
+    TI["test instance"]
+  end
+  G["guests (untrusted)"]
+  TR --> RU
+  DEB -->|"sha512 or sha256 checked<br/>at download and each build"| ST
+  PVE -->|"signature (pveam),<br/>sha512 each build"| ST
+  SRC -->|"versions only;<br/>the component checks downloads"| BI
+  ST --> BI
+  RU --> BI
+  BI -->|"export (data, read as<br/>the container's mapped root)"| TI
+  TI -->|"passed: published"| ST
+  ST -->|"sha512 = manifest's,<br/>checked before import"| G
+  CS -->|"secrets at launch"| G
+  G -.->|"read-back keys, output:<br/>data, bounded"| RU
+```
+
+## Attacker capabilities
+
+### A1. Controls an upstream mirror, or the network to it
+
+Can serve different bytes. **Mitigation:**
+
+- A VM parent's checksum comes from its upstream's checksum file over HTTPS (`upstream.resolve_parent`): Debian's
+  `SHA512SUMS` from `cloud.debian.org`, Ubuntu's `SHA256SUMS` from `cloud-images.ubuntu.com`. Proxmox checks the
+  download against it (`parents.cache_parent`: `download-url --checksum`, with the parent's algorithm). Ubuntu also
+  publishes `SHA256SUMS.gpg`, which pvebakery doesn't check: the trust is HTTPS to Canonical's host, as for Debian.
+- A container parent's version and sha512 come from the node's own template index, whose signature `pveam update`
+  checked (`upstream.resolve_parent`, `parse_pve_template`), and `pveam` checks the download against that index.
+- Every build hashes the cached parent again before using it, with its upstream's algorithm, whoever put it there; a
+  mismatch is deleted and the build backs off (`pipeline.build`).
+- The security indexes (Debian's on `deb.debian.org`, Ubuntu's `main` and `universe` on `security.ubuntu.com`) are read
+  over HTTPS and only make pipelines due: a tampered one can start a build or hold one back, never change what goes
+  into an image, and one that can't be read or parses short is an alert, never "no fixes"
+  (`integrity.security_index`).
+- Resolved versions are restricted to Debian-version characters before they reach a build step
+  (`upstream.safe_version`), and a GitHub release's tag and asset digest are checked for shape, and against the
+  release notes' own SHA line where there is one (`upstream.parse_github_release`).
+- apt inside build instances checks packages with the repositories' keys.
+- The Ubuntu CVE scan's OVAL file comes from `security-metadata.canonical.com` over HTTPS only (Canonical publishes no
+  signature or checksum for it), into the test instance, which is thrown away. A tampered file can only misreport
+  the CVE counts in the manifest, never change the image; one older than 14 days, for another release, or that leaves
+  a notice evaluated as error or unknown or missing from oscap's results is recorded as unknown
+  (`integrity.OVAL_EXTRACT`). `oscap` comes from Ubuntu's archive through the instance's apt.
+
+**Not covered:** pvebakery verifies no signature itself; Canonical's OVAL is only as good as HTTPS to its
+host; a GitHub release asset is only as good as GitHub's record of
+the upload, and checked only if the component that downloads it takes the resolved `sha256` (`check` doesn't require
+it); an upstream that is itself compromised and signs or checksums what it serves; a replayed older signed template
+index (residual risks).
+
+### A2. Controls code inside a build instance
+
+A component, or something it installed, misbehaves. **Mitigation:**
+
+- Build and test instances are tagged and made in the infrastructure's VMID range (`instance.Instance.create`,
+  `instance.free_vmid`), and guest VMIDs can't fall in a build range (`schema.check_all`).
+- The image is tested from the exported artefact in a fresh instance, not the one that built it (`pipeline.build`).
+- What comes back is data, never run on the node: the package list, `dpkg -S` and the baseline are parsed
+  (`integrity.record_baseline`, `meta_records`); a container's filesystem is exported and a guest's extracted as the
+  container's mapped root, with symlinks checked (`instance.Container.export`, `guest.CtGuest.extract`).
+- What comes back is bounded: `pct exec` output to 64 MiB (`common.run_capped`), output read back through a file in
+  the instance to 64 MiB, in chunks checked against the size and sha256 it reported, all of them within about 30 minutes
+  (`instance.Instance.exec_large`),
+  a baseline's lists to 512 MiB each decompressed (`integrity.gunzip_capped`); qemu-guest-agent caps a VM's.
+- Component files are unpacked under `/tmp` or `/var/tmp` (`naming.component_dir` must be), which the seal empties.
+- The image's cron files written back into a new container go in as its mapped root too, only into real
+  directories, never through a symlink (`instance.restore_cron`).
+
+**Not covered:** a component that is malicious by design (it ships in the image); a failed instance kept for
+inspection (`terminateOnFailure: false`) runs on until the next build sweeps it; the baseline and the
+`config_dir` ownership check are produced by the build instance, so they attest only what it reports; a container
+build runs component code in an unprivileged container on the node's own kernel.
+
+### A3. Controls a running guest
+
+**Mitigation:**
+
+- A guest holds only its own secrets (`guest.Guest.push_secrets`, `guest.CtGuest.push_identity`), written mode 0600
+  under `<config_dir>/secrets`.
+- Refresh replaces its root from the image (a new root disk or filesystem, or a new VM), so persistence on the root
+  doesn't survive a refresh (`launch.refresh`).
+- Keys read back from a guest are checked to be exactly one ed25519 public key (`launch.public_key`), as are a
+  warm-pool worker's host keys (`pool`).
+- The integrity baseline (of `/usr`, `/etc`, `/boot` and `/opt`) lets an audit you run compare it with its image.
+
+**Not covered:** persistence on a data volume, which outlives the root by design; a same-identity put-back restores
+the old root, compromised or not; files outside the baseline's paths (`/root`, `/home`, `/var`); a container guest
+shares the node's kernel.
+
+### A4. Controls a notification endpoint or the command backend
+
+Can read event text, or drop it. **Mitigation:** pvebakery puts no secret value in an event (a secret's write
+failure drops the exception text: `instance.write_file`), and the journal has every event, the daily warnings
+included (`schedule.warn_once`). **Not covered:** an event carries the tail of a failing command's output, from tree
+code or a guest: tree code must not print secrets, and a compromised guest can put misleading text into an alert
+(mentions and links are stripped: `common.slack`).
+
+### A5. Out of scope
+
+Root on any node; write access to the tree or the site config; the Proxmox VE host software itself; physical access.
+
+## Mitigations at a glance
+
+| Threat | Mitigation | Code |
+|---|---|---|
+| A tampered parent | The upstream's checksum (Debian's sha512 and Ubuntu's sha256 over HTTPS, Proxmox's signed index), checked at download and at every build | `upstream.resolve_parent`, `parents.cache_parent`, `pipeline.build` |
+| A file in the storage that pvebakery didn't publish | Before any import, its sha512 must be its published manifest's; a pin with no manifest is refused; a refusal holds (a file that can't be read now is retried instead) | `distribution.verify_image`, `launch.check_image` |
+| A bad image reaching guests | Test phases and health checks in a fresh instance from the exported artefact; publish only on pass. The CVE scan is recorded, never blocking | `pipeline.build`, `integrity.cve_scan` |
+| A refresh that breaks a guest | Health check after refresh; same-identity puts the old root back; two-slots keeps the old slot; failures are held, not retried in a loop | `guest.Guest.healthy`, `recovery`, `launch.set_hold` |
+| A refresh interrupted half-way | A same-identity swap writes a marker before the stop; the next run puts the old root back first. Two-slots is reconciled from what runs | `launch.refresh`, `recovery.resume_swap` |
+| Secrets in an image | Secrets go into guests at launch, never at build; test secrets only into the test instance's tmpfs, which is always destroyed; the seal clears machine ID, host keys and `/tmp` | `pipeline.build` (`SEAL`), `instance.SEAL_LXC` |
+| Destroying something pvebakery doesn't own | Only instances with the build tag in a build range, and guests with the guest tag and their template's `lt-<name>`; storage deletes only match pvebakery's own names | `instance.destroy_vm`, `guest.Guest.ours`, `distribution.remove_file` |
+| Two runs at once | One runner by rule (fails closed when unsure, and alerts); a lock per node and a cluster-wide run record | `jobs.is_runner`, `jobs.other_job` |
+| A malformed tree | `check` refuses unknown keys and broken references; every command runs it first | `schema.check_all` |
+| Untrusted output filling the runner's memory | `pct exec` output, output read back in chunks, and baseline decompression are capped | `common.run_capped`, `instance.Instance.exec_large`, `integrity.gunzip_capped` |
+
+## Residual risks
+
+- **The image storage and guest tags are trusted.** `distribute` skips a node that already holds a file of an image's
+  name; a planted or damaged copy there is refused at the next refresh that would use it (and held), not repaired.
+  Anyone who can set tags on a VM in a build range or a launch template's VMIDs can make pvebakery destroy it: limit
+  tag rights with Proxmox's `user-tag-access` and `registered-tags`. A refresh hashes each image once per node, then
+  imports it by file name: a file replaced on that node between the check and a later import in the same run, by
+  anyone who can write the storage, isn't hashed again.
+- **Root on one node is root on all.** Root SSH between nodes is the cluster's, and its host keys are in the cluster
+  filesystem, which every node's root can write; any node can write every node's image store and the cluster's
+  state and secrets. A preferred build node also supplies the hash its image is copied back with.
+- **No egress control.** Build and test instances, and guests, reach whatever their network allows; pvebakery doesn't
+  enforce an allowlist. Put build instances on a network of their own.
+- **The CVE scan never blocks.** It records counts in the manifest; a parent with no scanner, a scan that can't run
+  and output that doesn't parse are recorded as unknown, never as zero, and shown as "CVEs unknown". There is no
+  policy setting.
+- **A replayed template index.** Each container parent's version and sha512 come from the node's own template index,
+  which `pveam update` fetches over plain HTTP and checks Proxmox's signature on. A signature doesn't prove an index
+  is current: an attacker on that path who replays an older signed index can hold a container parent at an older
+  signed template (never an unsigned or arbitrary one).
+- **The run lock is advisory across nodes.** The run record in the cluster filesystem is read, then written, and
+  ignored after 4 hours; `cache` takes no lock. The runner rule is what keeps jobs to one node.
+- **Hooks get guest-written data as root.** `hooks.export_journal` runs as root on the node against a volume the guest
+  wrote: treat that input as hostile in the hook.
+- **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077; an existing file or
+  directory in the image keeps its mode, so an image that ships `<config_dir>/secrets` with loose modes loosens them.
+- **A data volume, by design, survives refresh**, and so does anything planted on it.
+- **The baseline's skips.** It skips `guest.config_dir/*` and `<config_dir>/secrets/*` (a launch writes there), the
+  `config_dir` entry itself (a launch makes it and sets its mode), and
+  for a container its network file (`/etc/network/interfaces` on Debian, systemd-networkd's
+  `/etc/systemd/network/eth0.network` on Ubuntu) and `/etc/resolv.conf`, which Proxmox writes at each start; and for
+  a container image that keeps ssl-cert, the snakeoil certificate and key each guest's first boot makes or replaces,
+  with their hash link in `/etc/ssl/certs` (skipped by its target). OpenSSL trusts a certificate in that directory
+  through its hash link, so root in a guest could put a CA of its own in the snakeoil certificate's place unseen by an
+  audit. That is root already; an image that doesn't need ssl-cert has it purged, and none of this is skipped.
+  **Accepted by design:** without the skip, that link was reported as drift in every such guest, so an audit
+  couldn't tell a planted CA from the normal case anyway; the skip trades a signal that was only noise for audits that
+  are clean.
+  `config_dir` must be `/etc/<name>`, not one of the system's own directories (`config.NEVER_SKIP`), and a build fails
+  if a package in the image owns it or anything under it (`dpkg -S`; it fails closed if it can't tell). A directory
+  no package owns but that root's own hooks or services read is still the site's responsibility: files planted there
+  go unaudited, and so do files a component (not a package) puts there.
+- **A recipe's `baselineSkip`** leaves more files out, but only under `guest.config_dir`, and never in a directory
+  named like code (`bin`, `sbin`, `lib`, `libexec` and the like); only directory names are checked, so a file
+  pattern such as `hooks/*.sh` is allowed. Whatever root's own hooks or services read from a skipped file goes
+  unaudited, and the recipe's author decides what's safe to skip.

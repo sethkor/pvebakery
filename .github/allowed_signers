@@ -1,0 +1,5 @@
+# Who may sign a pvebakery release tag (git tag -s with an SSH key; CONTRIBUTING.md, "Releasing"). ssh-keygen's
+# allowed-signers format: <principal> namespaces="git" <public key>, one key per line. release.yml reads main's copy and
+# refuses a tag no key here signed (tools/verify-release-tag.sh). Consumers check the signature against a copy of the
+# key they keep themselves, not this file. Key fingerprint: SHA256:N7viM2OrVDj/iAI8ui7z6DzPHUwfKcvlTnWKhxu35D4
+pvebakery-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0

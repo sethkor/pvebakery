@@ -1,0 +1,13 @@
+# Image pipeline: a recipe version, where it's built and where it goes, and when. dependency-updates-available is
+# Image Builder's EXPRESSION_MATCH_AND_DEPENDENCY_UPDATES_AVAILABLE: the daily run builds only when the parent image
+# or a resolved version changed, a Debian security fix is out for a package in the image, the recipe version changed,
+# or the newest image is older than maxAgeDays.
+name: hello
+description: The VM example
+recipe: hello/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: true

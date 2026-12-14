@@ -1,0 +1,9 @@
+# Build output (release.yml makes these in CI)
+/dist/
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# A site's own scanner denylist is site data: keep it outside the repo, or here under one of these names
+/denylist.local
+/*.denylist

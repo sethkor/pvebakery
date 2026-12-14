@@ -1,0 +1,80 @@
+# Contributing
+
+Thanks for your interest. pvebakery starts with a narrow front door, and this page says why.
+
+## Issues and questions
+
+- **Bugs** and **component or recipe requests**: through the
+  [issue forms](https://github.com/sethkor/pvebakery/issues/new/choose) only (blank issues are off). Redact addresses,
+  host and node names, MACs, VMIDs you'd recognise, keys and tokens from anything you paste.
+- **Questions**, ideas and show-and-tell: [Discussions](https://github.com/sethkor/pvebakery/discussions).
+- **Vulnerabilities**: privately, never in an issue: [SECURITY.md](SECURITY.md).
+
+## Pull requests
+
+For now, **pull requests are limited to collaborators**. Outside pull requests will open up once the review setup
+below is settled; until then, an issue or a discussion is the way to propose a change.
+
+Why: changes here are reviewed with the help of an AI agent, and an outside diff is untrusted input to that
+reviewer (prompt injection) until its review setup is settled. pvebakery runs as root on Proxmox VE nodes and builds
+the images every guest boots from, so the review has to be trustworthy before outside code goes through it.
+
+When they do open:
+
+- **One change per pull request**, with tests and docs in the same PR.
+- **Standard library and PyYAML only.** pvebakery is Python 3 (the node's own python3) and Debian's `python3-yaml`,
+  nothing else and nothing from pip, so it installs on a Proxmox VE node with `apt` and is easy to audit. Anything
+  it runs on the node (`qm`, `pct`, `pvesh`, `zfs`) comes with Proxmox VE.
+- **Shell that shellcheck can see:** a new script that runs on a node or in a guest goes in a `.sh` file. Some older
+  ones are still Python strings (the seal, the baseline and extract scripts); moving one out is a welcome change.
+- **No site data:** run `tools/scan-site-data.sh --history .` (and with `--denylist` your own site's patterns,
+  kept outside the repo; see `tools/denylist.example`). Examples use documentation addresses (RFC 5737
+  `192.0.2.0/24`, RFC 3849 `2001:db8::/32`), the documentation MAC block (RFC 7042 `00:00:5e:00:53:xx`),
+  `example.com`/`example.net`, and generic node names (`node1`, `node2`), as `examples/README.md` lists.
+- **CI must pass:** shellcheck, Python compile and lint (Python 3.11 and 3.13), the tests (`tests/run.sh`) in Debian
+  12 and 13 containers, AWS's own validator on every component (`awstoe`), the site-data scan, and zizmor on the
+  workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`).
+
+## Before you push (maintainers)
+
+`tools/pre-push-site-data.sh` is a pre-push hook that scans the tree and the commits being pushed against your own
+denylist (kept outside the repo, by default `~/.config/pvebakery/denylist`). Its header says how to install it through
+`core.hooksPath`, so that a tool which rewrites `.git/hooks/pre-push` in every clone can't silently replace it.
+
+## Releasing (maintainers)
+
+Releases come only from `main`, and only the repository owner makes one: a signed version tag on `main`'s head,
+then **Actions → Release → Run workflow** on `main` with that version. `.github/workflows/release.yml` does the
+rest. A tag push on its own releases nothing.
+
+0. Once, before the first release: a PR adding your signing key's public half to `.github/allowed_signers`
+   (below). Until there's one, every tag is refused.
+1. Merge a PR that sets `VERSION` to the new `X.Y.Z` (and adds its upgrade notes to `docs/config.md`).
+2. On your own machine, tag `main`'s head (that merge, with nothing merged after it) with an SSH key listed in
+   `.github/allowed_signers`, and push the tag:
+   `git -c gpg.format=ssh -c user.signingkey=<your key> tag -s vX.Y.Z -m "pvebakery vX.Y.Z" <merge commit>`, then
+   `git push origin vX.Y.Z`. Keep that key off GitHub, protected by a passphrase, and out of any ssh-agent an
+   automated session (CI, a coding agent) can reach: a signature is the one thing a consumer checks that a stolen
+   GitHub login alone can't make.
+3. **Actions → Release → Run workflow**, branch `main`, version `vX.Y.Z`. The workflow refuses unless you started
+   it, on `main`, and `tools/verify-release-tag.sh` passes (vX.Y.Z, matching `VERSION`, signed by an allowed key, on
+   `main`'s first-parent history) with the tag on the commit the run is for. Then it runs the CI checks again on that
+   commit and publishes the tarball, `SHA256SUMS`, and a build provenance attestation of the tarball, attached as
+   `pvebakery-vX.Y.Z.tar.gz.sigstore.json` (README.md, "Install", says how to check both). If `main` moved between
+   the tag and the run, it refuses: tag the new head with a new version.
+
+Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on
+(it should be), a published release can't be changed at all. Because a release is a Run workflow on `main`, its
+provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify` in README.md checks: a
+release made any other way (a workflow on a pushed branch, say) fails that check. A `v*` tag ruleset blocking updates
+and deletions keeps a published tag where it is.
+
+Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s format: `<name> namespaces="git"
+<public key>` per line), merged before the first tag it signs. Consumers that check the signature keep their own
+copy of the key, so tell them too.
+
+## Licence of contributions
+
+pvebakery is under the [Apache License 2.0](LICENSE). By contributing, you agree your contribution is licensed under
+it (section 5); there's no separate contributor agreement. If you change an existing file, keep its notices and
+note the change (section 4).

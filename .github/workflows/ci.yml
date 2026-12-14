@@ -1,0 +1,149 @@
+# Checks for every pull request and every push to main, and again for each release (release.yml, workflow_call). No
+# secrets, a read-only token: pull requests from forks run here too, so nothing in this file may need more (never
+# pull_request_target). GitHub-hosted runners, except that a
+# private copy may send the jobs that need neither a container nor Docker (shellcheck, site-data, awstoe, Python 3.13)
+# to its own runners by setting the repository variable CI_RUNS_ON to their labels as JSON, e.g.
+# ["self-hosted","linux","x64"]: runners that are ephemeral, unprivileged and cut off from the private network, since
+# every pull request's own code runs there, with shellcheck, git, curl, gpg and python3 3.13 with its venv module, and
+# HTTPS to PyPI and S3. A public repository must have no self-hosted runner at all (a fork's pull request can name one
+# itself), so no variable either. Those runners' shellcheck may be newer than GitHub's, so it may warn where GitHub's
+# doesn't.
+# Self-contained: no reusable workflows from other repositories. Actions are pinned by full commit SHA (Dependabot
+# keeps them current).
+#
+# The tests job runs tests/run.sh in Debian 12 and 13 containers: the CLI's suites on tests/stubpve and
+# tests/fixtures (split by test class into files that run side by side, one per CPU: that's the sharding, inside one
+# job per Debian version so the required checks keep their names), the stubs' own tests, the example and fixture
+# trees' tests (including `pvebakery check` on each), and first `pvebakery check` on each example as a reader would run it.
+# The awstoe job runs AWS's `awstoe validate` (pinned, its sha256 and AWS's signature checked) on every component.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:   # release.yml runs these again on the commit it releases
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels its older run; a run on main isn't cancelled while it runs (only the newest
+# one waits). A release's checks have a group of their own (in a called workflow github.workflow is the caller's,
+# Release), so a push to main can't cancel them
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: bash -n and shellcheck every shell script
+        run: |
+          mapfile -t scripts < <(git ls-files '*.sh')
+          printf '%s\n' "${scripts[@]}"
+          for s in "${scripts[@]}"; do bash -n "$s"; done
+          shellcheck --version
+          shellcheck "${scripts[@]}"
+
+  python:
+    # The 3.13 leg on CI_RUNS_ON's runners when it's set, as Debian 13's system python3 in a venv (setup-python has no
+    # Debian builds); the 3.11 leg always on GitHub's.
+    runs-on: ${{ matrix.python == '3.13' && fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 12's and 13's Python: pvebakery runs on the node's system python3 (standard library and Debian's
+        # python3-yaml; the tests run there, in the tests job)
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.environment == 'github-hosted'
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The system python3 in a venv (a self-hosted runner)
+        if: runner.environment != 'github-hosted'
+        env:
+          WANT: ${{ matrix.python }}
+        run: |
+          have=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+          [[ $have == "$WANT" ]] || { echo "::error::this runner's python3 is $have, not $WANT"; exit 1; }
+          python3 -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Compile every Python file
+        run: |
+          # The entry bin/pvebakery is Python without a .py suffix (once it exists)
+          mapfile -t py < <(git ls-files '*.py'; git ls-files bin/pvebakery)
+          printf '%s\n' "${py[@]}"
+          (( ${#py[@]} == 0 )) || python -m py_compile "${py[@]}"
+      - name: Lint (ruff, pinned in requirements-dev.txt)
+        run: |
+          python -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+          ruff check --output-format=github .
+
+  tests:
+    # Every test (tests/run.sh) on Debian's own python3 and python3-yaml, as pvebakery runs on a node. bash (in the
+    # image) runs the stubs' shell parts; run.sh fails without python3-yaml rather than skipping.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ["12", "13"]
+    container: debian:${{ matrix.debian }}
+    defaults:
+      run:
+        shell: bash -e {0}   # no pipefail: grep -q may close a pipe early
+    steps:
+      # git first: without it checkout downloads the archive, which leaves tests/ out (.gitattributes export-ignore)
+      - name: Packages
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends git python3 python3-yaml ca-certificates zstd procps tzdata openssh-client
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pvebakery check on each example, with the example site config
+        run: |
+          for t in examples/*/; do
+            echo "== $t"
+            python3 bin/pvebakery --config examples/pvebakery.yaml --root "$t" check
+          done
+      - name: Tests
+        run: bash tests/run.sh
+
+  awstoe:
+    # AWS's own validator on every component document: the pinned release, its sha256 and AWS's signature checked
+    # before it runs (tests/awstoe-validate.sh). No secrets; S3's public bucket only.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: awstoe validate
+        run: bash tests/awstoe-validate.sh
+
+  site-data:
+    # The public tree and its whole history hold no addresses, MACs, key material or tokens. A site's own
+    # denylist (its host, node and domain names) is never in this repo: maintainers run it locally before pushing.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The allowlist is main's (tools/site-data-allow: what is meant to be published), so a branch can't allow itself
+      - name: Scan the tree and every commit
+        run: |
+          git show origin/main:tools/site-data-allow > "$RUNNER_TEMP/allow" 2>/dev/null || : > "$RUNNER_TEMP/allow"
+          tools/scan-site-data.sh --history --allow "$RUNNER_TEMP/allow" .

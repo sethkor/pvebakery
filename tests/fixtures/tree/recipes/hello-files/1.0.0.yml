@@ -1,0 +1,14 @@
+# Fixture: two components in order, a parameter left to its default, and a data volume in the recipe.
+name: hello-files
+version: 1.0.0
+description: hello with a component that ships files
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: hello
+    version: 1.0.0
+  - name: hello-files
+    version: 1.0.0
+    parameters:
+      owner: root
+rootDiskGiB: 6

@@ -1,0 +1,84 @@
+# GitHub's self-hosted runner (actions/runner), unregistered. The version and the tarball's sha256 come from the
+# recipe (resolved from the github-runner source at build time), and the download is checked before it's unpacked.
+# Registration needs a token, which an image never holds: runner-register does it in the guest, at launch, with the
+# token on its stdin (see launch-templates/runner-persistent.yml).
+name: github-actions-runner
+description: GitHub Actions runner in /opt/actions-runner, run as user runner, not registered
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The runner release, without the v (2.330.0)
+  - sha256:
+      type: string
+      description: The sha256 of actions-runner-linux-x64-<version>.tar.gz, as GitHub publishes it
+  - packages:
+      type: string
+      default: git jq unzip zstd
+      description: Debian packages your jobs need, space separated
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get update -q
+            - apt-get install -y -q --no-install-recommends ca-certificates curl {{ packages }}
+      - name: User
+        action: ExecuteBash
+        inputs:
+          commands:
+            - id runner >/dev/null 2>&1 || useradd --create-home --home-dir /home/runner --shell /bin/bash runner
+      - name: Runner
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            - set -eu
+            - tarball=/tmp/actions-runner.tar.gz
+            - curl -fsSL --proto '=https' -o "$tarball" "https://github.com/actions/runner/releases/download/v{{ version }}/actions-runner-linux-x64-{{ version }}.tar.gz"
+            - echo '{{ sha256 }}  '"$tarball" | sha256sum -c -
+            - install -d -o runner -g runner -m 0755 /opt/actions-runner
+            - runuser -u runner -- tar -xzf "$tarball" -C /opt/actions-runner
+            - rm -f "$tarball"
+            - /opt/actions-runner/bin/installdependencies.sh
+      - name: RegisterScript
+        action: CreateFile
+        inputs:
+          - path: /usr/local/sbin/runner-register
+            content: |
+              #!/bin/sh
+              # Registers this runner with GitHub and starts its service. Run as root by pvebakery after launch:
+              #   runner-register URL [LABELS]   (the organisation's or repository's URL; labels comma-separated)
+              # with the registration token on stdin.
+              set -eu
+              url=$1
+              labels=${2:-self-hosted}
+              token=$(head -n 1)
+              test -n "$token"
+              cd /opt/actions-runner
+              test ! -e .runner || exit 0   # registered already: nothing to do
+              runuser -u runner -- ./config.sh --unattended --replace --name "$(hostname)" --url "$url" \
+                --labels "$labels" --token "$token"
+              ./svc.sh install runner
+              ./svc.sh start
+            permissions: "0755"
+            overwrite: true
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test -x /opt/actions-runner/config.sh
+            - test -x /usr/local/sbin/runner-register
+            - test ! -e /opt/actions-runner/.runner   # never registered in the image
+  - name: test
+    steps:
+      - name: Version
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(runuser -u runner -- /opt/actions-runner/bin/Runner.Listener --version)" = '{{ version }}'

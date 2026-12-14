@@ -1,0 +1,409 @@
+# The tree
+
+The tree is a directory of YAML documents that says what pvebakery builds and runs: components, recipes,
+infrastructure and distribution configurations, pipelines, launch templates and launch hooks. It is normally a git
+checkout; the site config's `tree` (or `--root`) points at it ([config.md](config.md#tree)). `pvebakery check`
+validates every document and every reference between them, and the commands that build or refresh run the same check
+first and stop on any error. Unknown keys are refused, naming the file. A component or recipe version is immutable: a
+change is a new version. This page lists every key `check` accepts (lib/pvebakery/schema.py). How the parts fit
+together is in [design.md](design.md). The [examples](../examples/) are real trees that pass `check`;
+the repository's `tests/fixtures/tree` (not in the release tarball) adds the cases the examples don't show (a warm
+pool, a launch hook).
+
+Some rules apply to every document:
+
+- Each file's `name` must equal its file name (or, for components and recipes, its directory name). Names are
+  lower-case letters, digits and `-`, 1 to 63 characters, starting with a letter or digit.
+- Versions are `x.y.z` with no leading zeros (`1.0.0`, `1.10.2`).
+- Each file is one YAML mapping, read strictly: a key written twice in one mapping, or an alias, is refused.
+- No file in the tree's directories (apart from `.md` files and comment lines) may name the `local` storage
+  (`local:import`, `local:vztmpl`, `local:snippets`, `storage: local`) or `/var/lib/vz`. Everything lives in the
+  storage the site config names.
+
+## Components
+
+`components/<name>/<x.y.z>.yml`. A component is an AWSTOE document. pvebakery runs a subset of AWSTOE: the keys and
+actions below, and nothing else. See [hello/components/hello/1.0.0.yml](../examples/hello/components/hello/1.0.0.yml)
+and [github-actions-runner/components/github-actions-runner/1.0.0.yml](../examples/github-actions-runner/components/github-actions-runner/1.0.0.yml).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | The component's name, as its directory |
+| `schemaVersion` | yes | `1.0` |
+| `description` | no | Free text |
+| `parameters` | no | A list of one-key mappings, `- <param>: {type: string, default: …, description: …}`. `type` is required and must be `string`. `default` (a string: quote numbers) and `description` are optional. A name may be declared once |
+| `phases` | yes | A non-empty list of phases, each `{name, steps}` |
+| `phases[].name` | yes | `build`, `validate` or `test`, each at most once |
+| `phases[].steps` | yes | A non-empty list of steps |
+| `steps[].name` | yes | Letters, digits, `_` and `-`, starting with a letter or digit, up to 128 characters. Unique within the phase. `files` is reserved |
+| `steps[].action` | yes | `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions` or `Reboot` |
+| `steps[].inputs` | yes | The action's inputs (below) |
+| `steps[].onFailure` | no | `Abort` (default), `Continue` or `Ignore`. `Continue` and `Ignore` both log the failure and carry on with the next step. A step that times out always aborts the build |
+| `steps[].timeoutSeconds` | no | A positive integer, default `7200`. `-1` means 24 hours |
+| `steps[].maxAttempts` | no | An integer ≥ 1, default `1`. A failed step is run again up to this many times in all |
+
+**Phases.** `build` and `validate` run in the build instance, in recipe order, one phase across all components before
+the next. `test` runs in a separate test instance made from the exported image, followed by the launch templates'
+`baked` health checks (see [Launch templates](#launch-templates)).
+
+**Actions and their inputs.**
+
+| Action | Inputs | What it does |
+|---|---|---|
+| `ExecuteBash` | `{commands: [<string>, …]}`, a non-empty list | Runs the commands as one bash script with `set -euo pipefail`: it stops at the first command that fails, and stderr names that command's line. In a VM recipe every step must be ASCII once its parameters are filled in (this action's commands, and every value a file action writes into its script: `path`, `content`, `permissions`, `owner`, `group`), as must every shell command a launch template runs in a VM (`healthCheck`, `launchCommand`, `handoverCheck`): the guest agent takes nothing else. `check` refuses one before any instance exists, naming the character and its line (in a step, its line in `commands` or in the input's value), with the recipe's values and the defaults filled in; a `resolve:` source's value is known only at build time, when the step fails naming the character and its line in the generated script (for `ExecuteBash`, the command's line + 2). A component's files are exempt (they're uploaded as base64), and a container takes any bytes |
+| `CreateFile` | A non-empty list of `{path, content, permissions, owner, group, overwrite}` | Writes `content` to `path`. With `overwrite: false` an existing file is left alone |
+| `CreateFolder` | A non-empty list of `{path, permissions, owner, group}` | `mkdir -p` |
+| `SetFilePermissions` | A non-empty list of `{path, permissions, owner, group, recursive}`; `permissions` required | `chmod` (`chmod -R` with `recursive: true`), then `chown` if `owner` or `group` is given |
+| `Reboot` | `{delaySeconds: <int ≥ 0>}`, or `{}` | Waits `delaySeconds`, then reboots the instance. A Reboot step takes no `onFailure`, `timeoutSeconds` or `maxAttempts` |
+
+Every entry of a file action needs an absolute `path`. `check` checks only `path` (and `permissions` for
+`SetFilePermissions`), and in a VM recipe that those five values are ASCII (above); the other entry keys are AWSTOE's
+and are checked by `awstoe validate` in CI, not by `check`. Keys pvebakery doesn't use are ignored at build time.
+
+**Parameters and placeholders.** `{{ name }}` anywhere in a step's inputs is replaced by the parameter's value: the
+recipe's value, else the component's `default`. `check` refuses a placeholder that names an undeclared parameter, and
+a recipe that leaves a parameter with no default unset. A placeholder with a dot in it (AWSTOE's built-in variables,
+`{{ build.x.outputs.stdout }}`) is refused: pvebakery has no built-in variables.
+
+**Component files.** An optional directory `components/<name>/<x.y.z>/` beside `<x.y.z>.yml` holds files for that
+version. Before each phase that has steps (and again after a `Reboot`), pvebakery packs them and unpacks them in the
+instance at `<naming.component_dir>/<name>/` (default `/tmp/pvebakery-components/<name>/`), owned by root, mode 0755
+if the owner could execute the file, else 0644. The seal empties `/tmp`, so they are not in the image unless a step
+installs them. Rules: plain files and directories only (no symbolic or hard links); the version must have its `.yml`;
+the archive must be at most 1 MiB as base64.
+
+## Recipes
+
+`recipes/<name>/<x.y.z>.yml`. A recipe is a parent image and an ordered list of component versions. See
+[hello/recipes/hello/1.0.0.yml](../examples/hello/recipes/hello/1.0.0.yml) and
+[github-actions-runner/recipes/github-actions-runner/1.0.0.yml](../examples/github-actions-runner/recipes/github-actions-runner/1.0.0.yml).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | The recipe's name, as its directory |
+| `version` | yes | `x.y.z`, as its file name |
+| `description` | no | Free text |
+| `kind` | yes | `vm` or `lxc` (an unprivileged container) |
+| `parent` | yes | `debian-13-genericcloud` (Debian 13) or `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS) for `kind: vm`, `debian-13-standard` (Debian 13) or `ubuntu-24.04-standard` (Ubuntu 24.04 LTS) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
+| `components` | yes | A non-empty list, run in order |
+| `components[].name` | yes | A component's name |
+| `components[].version` | yes | One of its versions; the file must exist |
+| `components[].parameters` | no | A mapping `{<param>: <value>}`. Each key must be a parameter the component declares. A value is a string (quote numbers: `port: "8080"`) or `{resolve: …}` (below) |
+| `rootDiskGiB` | yes | A positive integer: the root disk of the build and test instances and the image. A guest's root disk is this or its launch template's `rootDiskGiB`, whichever is larger. A build needs 10 GiB plus twice this free on its node |
+| `baselineSkip` | no | A list of file patterns the integrity baseline leaves out (below) |
+| `keepSnapd` | no | `true` or `false` (default). Only for a parent whose images ship snapd (`ubuntu-24.04-server-cloudimg`); `check` refuses it on any other. Below |
+| `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
+
+**Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
+`{resolve: <source>, pin: <version>}`:
+
+- `resolve` names one of the site config's `sources` ([config.md](config.md#sources)). The built-in parents and the
+  security indexes can't be named.
+- `field` picks what of the source's result is filled in. Default `version`. An `apt` source has only `version`; a
+  `github-release` source has `version` and `sha256`.
+- `pin` (a string) fills in that version instead of the current one. While the source's current version differs from
+  the pin, the build fails at setup, once per new release: bump the pin (and any hash beside it) in a new recipe
+  version.
+- `pin` and `field` don't go together.
+
+The image's manifest records each resolved value. A recipe's sources are its parent and every source it resolves; with
+`startCondition: dependency-updates-available`, a new version of any of them makes its pipeline due.
+
+**`baselineSkip`.** Files a recipe's guests write after the build (from their launch or their own services), so an
+integrity audit doesn't report them as drift. The rules (`config.skip_pattern_problem`):
+
+- An absolute path. Each directory is letters, digits and `_ . -`, not starting with `.`. The file name may also use
+  the wildcards `*` and `?`, which never match `/`. So a pattern names files in one directory, never a tree.
+- It must be under `guest.config_dir` (default `/etc/pvebakery`, [config.md](config.md#guest)).
+- No directory below `config_dir` in it may be named `bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32` or `libexec`
+  (in any case).
+- The file name can't be `.` or `..`.
+
+Example: `baselineSkip: [/etc/pvebakery/app/state/*]`. The baseline already skips `<config_dir>` itself, `<config_dir>/*` and
+`<config_dir>/secrets/*`; a pattern reaches the levels below. A changed list takes effect from the next build.
+
+**`keepSnapd`.** The Ubuntu cloud image ships snapd, which refreshes its snaps by itself: an image would then change
+on every guest without a rebuild, and drift from its baseline. So after the build phases the build purges snapd (and
+`/snap`, `/var/snap`, `/var/lib/snapd`), unless the recipe sets `keepSnapd: true`. If the purge would also remove
+another package (one a component installed that needs snapd), the build fails at "no in-place updates" instead:
+set `keepSnapd: true`, or drop what needs it. With `keepSnapd: true` snapd stays as the image has it, auto-refresh
+included; holding its refreshes (`snap refresh --hold`) is then the recipe's own job, in a component.
+
+**`keepAutoUpdates`.** pvebakery's model is rebuild, not patch: a security fix reaches a guest as a new image and a
+refresh, so the build takes out everything that would update a guest by itself (unattended-upgrades, apt's timers
+and, on Ubuntu, its fetchers and new-release prompt; [design](design.md)). Set `keepAutoUpdates: true` to keep them
+as the parent has them instead. That keeps only what the parent ships: the Ubuntu cloud image and Debian's genericcloud
+image both have unattended-upgrades, enabled, so their guests install security updates by themselves; Proxmox's
+container templates have none, so there the
+flag keeps only apt's timers, which refresh the package lists and install nothing. For guests that should patch
+themselves on such a parent, set the flag and install and configure unattended-upgrades in a component. Check your
+parent before relying on it. The cost: a guest then changes without a rebuild, so its audit reports drift from the
+image's baseline, and what it runs is no longer what the image's manifest and CVE scan describe. The build's own test
+instance stops and masks apt's timers (so a test phase's `Reboot` can't start them again), and waits for a run
+already started, before its tests and CVE scan, so they test the image as built; the image keeps them. So a test
+phase or a baked health check sees them masked (`systemctl is-enabled` answers `masked` there): to check that
+updates stay on, test what apt is set to do (`/etc/apt/apt.conf.d/20auto-upgrades`), not the timers' state. snapd is
+separate (`keepSnapd`).
+
+## Infrastructure
+
+`infrastructure/<name>.yml`. Where and how build and test instances run. See
+[hello/infrastructure/default.yml](../examples/hello/infrastructure/default.yml).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | As the file name |
+| `description` | no | Free text |
+| `node` | yes | `runner` (the node the site config's `runner` chooses) or a node name. A pipeline whose `node` is neither `runner` nor the node running the build fails at setup |
+| `preferredNode` | no | Only with `node: runner`. A node name: builds go there when it is online and has room, else to the runner |
+| `cores` | yes | An integer ≥ 1 |
+| `memoryMiB` | yes | An integer ≥ 256: the build and test instances', VMs and containers alike. 2048 or more for a pipeline on an Ubuntu parent (`check` refuses less for a VM, and every command stops until it's changed; it warns for a container): its test instance's CVE scan (`oscap`) peaked at 980 MiB and was killed out of memory in a 1024 MiB VM (measured 2026-12-11; a 1024 MiB container passed, close to its limit). A scan killed so is recorded as failed, its error naming memory |
+| `vmidRange` | yes | `[first, last]`, each 100 to 999999999, `first < last`. Build and test instances take the first free VMID in it. No launch template may use a VMID in any infrastructure's range |
+| `network.bridge` | yes | The bridge the instances' one NIC is on |
+| `network.vlan` | yes | `null` (untagged) or 1 to 4094. Instances get their address by DHCP |
+| `terminateOnFailure` | yes | `true` or `false`. `false` keeps a failed build's instances for a look. A test instance that was given `testSecrets` is always destroyed |
+
+Removed keys `logDir` and `network.egress` are refused by name: delete them.
+
+## Distribution
+
+`distribution/<name>.yml`. Every image goes to every online node's `storage.pve_id` storage; this file only sets how
+many are kept. See [hello/distribution/every-node.yml](../examples/hello/distribution/every-node.yml).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | As the file name |
+| `description` | no | Free text |
+| `lifecycle.keep` | yes | An integer ≥ 2: the newest images kept per recipe (and per parent) on each node. The smallest `keep` of all distribution files applies to every recipe. An image a launch template pins is never pruned |
+
+Removed keys `nodes` and `storage` are refused by name: delete them.
+
+## Pipelines
+
+`pipelines/<name>.yml`. A pipeline builds one recipe version on one infrastructure, distributes it, and says when. See
+[hello/pipelines/hello.yml](../examples/hello/pipelines/hello.yml) and
+[hello-ct/pipelines/hello-ct.yml](../examples/hello-ct/pipelines/hello-ct.yml).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | As the file name. `<naming.instance_prefix>-<name>-9999-build` must fit in 63 characters (with the default prefix `bake`, a name of up to 47) |
+| `description` | no | Free text |
+| `recipe` | yes | `<recipe>/<x.y.z>`; that version must exist. A recipe has at most one pipeline, whatever the version |
+| `infrastructure` | yes | The name of an `infrastructure/<name>.yml` |
+| `distribution` | yes | The name of a `distribution/<name>.yml` |
+| `schedule.startCondition` | yes | `dependency-updates-available` or `expression-match-only` (below) |
+| `schedule.maxAgeDays` | yes | 1 to 30. The pipeline is due once its newest build is this many days old |
+| `testSecrets` | no | A list of secret names (letters, digits, `_ . -`, starting with a letter, digit or `_`, as `secrets`): files in the site's `secrets.dir`, written only into the test instance at `guest.test_secrets_dir` (default `/run/pvebakery/secrets`, a tmpfs), never into the build instance or the image. A missing or unreadable one fails the build at setup; adding it starts a build at the next run |
+| `enabled` | yes | `true` or `false`. A disabled pipeline is skipped by the daily run, `pvebakery run <name>` refuses it, and the dry run shows `disabled (would: …)`. It still counts as the recipe's pipeline for launch templates |
+
+**`startCondition`** (lib/pvebakery/dryrun.py). Either way, a pipeline is due when it was never built, when its
+`recipe` names another version than its last build, or when its last build is `maxAgeDays` old.
+
+- `dependency-updates-available` (Image Builder's `EXPRESSION_MATCH_AND_DEPENDENCY_UPDATES_AVAILABLE`): also when a
+  source of its recipe (the parent, or a source a parameter resolves) has a new version, or when its parent's
+  security index has a fix for a package in the image.
+- `expression-match-only`: only the cases above; new source versions and security fixes wait for `maxAgeDays`.
+
+With either, a pipeline whose recipe has a source that can't be resolved waits. A build that failed is not tried again
+with the same inputs (recipe, source versions, security fixes, which `testSecrets` are readable, the launch
+templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it.
+
+The removed key `schedule.expression` is refused by name: delete it.
+
+## Launch templates
+
+`launch-templates/<guest>.yml`. A launch template describes a guest made from a recipe's images: where it runs, its
+size, network, secrets and files, its health check, and how it is refreshed when a newer image arrives. `refresh`
+picks one of four strategies, and the strategy decides which keys the template takes:
+
+| `refresh` | Guest | Example |
+|---|---|---|
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml) |
+| `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml) |
+| `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
+| `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
+
+A container's recipe (`kind: lxc`) takes `same-identity` only; `two-slots`, `warm-pool` and `template` need a `vm`
+recipe.
+
+What a launch or refresh does, in order: the guest is made from the image (a container made by `pct create` then gets
+the image's own cron files back, before its first start); secrets and files go in (a container's before its first
+start, with its host key); the data volume is mounted; the launch hook (containers) runs; the launch
+command runs; the GitHub runner (VMs) is registered; then the health check must pass. A refresh that fails in the new
+guest's health check, data volume, launch command, launch hook or handover, or whose image file isn't the published
+one (its sha512 isn't its manifest's), is **held**: not tried again until the template (or its hook script) changes, a
+newer image arrives, or a refresh is asked for by name.
+
+### two-slots and same-identity
+
+[hello-dispatcher.yml](../tests/fixtures/tree/launch-templates/hello-dispatcher.yml) in the test tree has every key a
+two-slots template may have.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | As the file name. Also the guest's tag (`lt-<name>`) and its key in pvebakery's state |
+| `description` | no | Free text |
+| `recipe` | yes | A recipe name (no version) that a pipeline builds |
+| `refresh` | yes | `two-slots` or `same-identity` |
+| `vmids` | yes | Two VMIDs for `two-slots`, one for `same-identity`. Each 100 to 999999999, used by no other launch template, and in no infrastructure's `vmidRange` |
+| `node` | yes | The guest's home node, where it is made. A guest that HA moved is refreshed where it is |
+| `cores` | yes | An integer ≥ 1 |
+| `memoryMiB` | yes | An integer ≥ 256 |
+| `swapMiB` | no | Containers only. An integer ≥ 0. `0` keeps the container's tmpfs secrets and memory off the node's swap. Left out: Proxmox's default (512) and no drift check |
+| `rootDiskGiB` | no | A positive integer. The root disk is this or the recipe's `rootDiskGiB`, whichever is larger |
+| `network.bridge` | yes | The NIC's bridge |
+| `network.vlan` | yes | `null` (untagged) or 1 to 4094 |
+| `network.address` | yes | `dhcp` or `a.b.c.d/nn` (each octet 0-255, `nn` up to 32). `two-slots` needs `dhcp`: both slots run side by side during a swap |
+| `network.gateway` | no | `a.b.c.d`. Only with a static `address` (DHCP gives one) |
+| `network.mac` | no | Upper-case `XX:XX:XX:XX:XX:XX`. Not for `two-slots`. Left out, Proxmox picks one |
+| `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
+| `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
+| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
+| `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once. `check` does not look for the files |
+| `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}` |
+| `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
+| `files[].content` | one of | The file's text |
+| `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>` |
+| `healthCheck.baked` | one of | A shell command: what the image alone makes true. The build's test stage runs it too, for every launch template of the recipe, enabled or not, and a failure fails the build |
+| `healthCheck.command` | one of | A shell command: what only the launch makes true (secrets, files, data volume, hook, runner). A launch or refresh runs `baked` then `command`; both must pass, within 12 tries of up to 60 s, 10 s apart. `healthCheck` needs at least one of the two |
+| `launchCommand` | no | A shell command run as root in the guest after its secrets, files and data volume (for example, to start services that need them). 120 s; a failure fails the launch |
+| `pin` | no | An image file of this recipe, `<naming.image_prefix>-<recipe>-<x.y.z>-<n>.qcow2` (VM) or `.tar.zst` (container). The guest runs it instead of the newest image, and it is never pruned |
+| `guestName` | no | 2 to 42 lower-case letters, digits and `-`, starting with a letter and not ending with `-`. The guest is named `<guestName>-<vmid>` (default `<name>-<vmid>`); cloud-init makes that a VM's hostname |
+| `hostname` | no | Same-identity containers only. Same format as `guestName`, unique across templates. The container's hostname at a fresh launch instead of `<guestName>-<vmid>`. A refresh keeps the existing one |
+| `hostKey` | no | Containers only. A file name in `secrets.dir` (not ending `.pub`) for the container's ed25519 SSH host key. Made there, with its `.pub`, at the first launch; written into every new root filesystem as the only host key sshd offers |
+| `launchHook` | no | Same-identity containers only. The name of `launch-hooks/<name>.sh` (`[a-z][a-z0-9-]{0,40}`), which must exist. See [Launch hooks](#launch-hooks) |
+| `readBack` | no | `two-slots` VMs only. A list of `{from, to}`: `from` an absolute path in the guest holding one ed25519 public key; `to` a file name in `secrets.dir` ending `-active.pub`. After the new slot is healthy its key is copied there; if it changed, the site config's `hooks.after_readback` command runs ([config.md](config.md#hooks)). Needs `handoverCheck` |
+| `handoverCheck.command` | with `readBack` | A shell command run in the new slot every 20 s, for up to 15 minutes, after the keys are read back. The old slot is stopped only once it passes; if it never does, the old keys are put back, the new slot is stopped and the refresh is held. Required with `readBack` and refused without it |
+| `ha` | no | `true` or `false` (default). An HA resource for the guest, requested state `started`. Needs `replicate: true` |
+| `replicate` | no | `true` or `false` (default). A replication job to every other online node, on the site config's `refresh.replicate_schedule` |
+| `haRule` | no | `same-identity` or `two-slots`, with `ha: true`. The name of an HA rule (`[A-Za-z][A-Za-z0-9_-]{0,63}`) made by hand in Proxmox; pvebakery adds the guest's HA resource to it (for two-slots, the active slot) and takes it out on retire. A missing rule fails |
+| `replaces` | no | Same-identity VMs only. `vm:<vmid>` or `ct:<vmid>`, another guest's: this guest isn't started while that one runs or HA asks for it started (they share a MAC, say) |
+| `githubRunner.app` | with `githubRunner` | Same-identity VMs only. A name: `/usr/local/lib/<app>/github-app.sh` on the node, a GitHub App helper the site writes and installs, answering `registration-token` and `status` |
+| `githubRunner.register` | with `githubRunner` | An argv list run as root in the guest with a registration token on its stdin, after the launch command; the first item an absolute path; no spaces, quotes or `$`. The launch then waits up to a minute for GitHub to see the runner online. A refresh never stops a runner that is on a job |
+| `refreshWindow` | no | `"HH:MM-HH:MM"`, start and end different, in the site config's `timezone` (else the node's local time). May wrap past midnight. Outside it the daily run leaves the guest alone; a refresh asked for by name ignores it |
+| `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
+
+Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
+it is reported as drift, and a refresh asked for by name applies it. `ha`, `replicate` and `files` are brought in line
+on every run.
+
+### warm-pool
+
+N disposable VM workers. Each is made from the image (not started at boot), started, given its files and the
+dispatcher's key, health-checked, shut down cleanly, snapshotted `clean` and started again. Workers are replaced one
+at a time, so the pool never empties.
+
+**The dispatcher is the site's software**, running in the guests of another launch template. pvebakery only writes a
+worker list into it and waits for it to let a worker go. Handing out jobs, rolling a worker back to `clean` after each
+one, and reporting which workers it holds are the dispatcher's job. The contract:
+
+- pvebakery writes `pool.file` in the dispatcher's active slot: JSON
+  `{"workers": [{"vmid", "address", "hostKey"}, …]}`, the workers ready to use. The dispatcher should re-read it.
+- The dispatcher writes `pool.state`, rewritten on every pass after it re-reads the pool file: JSON with a `workers`
+  object keyed by the VMIDs it still holds. Before replacing a worker, pvebakery takes it out of the pool file and waits
+  until `pool.state` is newer and no longer lists it, for up to an hour; a missing or stale state file counts as held.
+- The dispatcher's public key (`authorizedKey.from`) is installed in each worker, limited to the dispatcher's
+  addresses.
+- The `acl` entry gives the dispatcher's Proxmox user its role on each worker (for the rollback); Proxmox drops it when
+  a worker is destroyed, so pvebakery puts it back.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | As the file name |
+| `description` | no | Free text |
+| `recipe` | yes | A `vm` recipe a pipeline builds |
+| `refresh` | yes | `warm-pool` |
+| `dispatcher` | yes | The name of a `two-slots` launch template of the same recipe. Its active slot is the dispatcher |
+| `workers` | yes | A non-empty list, one row per worker |
+| `workers[].vmid` | yes | 100 to 999999999, used by no other launch template, in no `vmidRange` |
+| `workers[].node` | yes | The worker's node |
+| `workers[].mac` | yes | Upper-case `XX:XX:XX:XX:XX:XX`, one per worker |
+| `workers[].address` | yes | `a.b.c.d`, one per worker: the address the worker's DHCP reservation gives it (pvebakery doesn't make the reservation) |
+| `cores` | yes | An integer ≥ 1 |
+| `memoryMiB` | yes | An integer ≥ 256 |
+| `rootDiskGiB` | no | As for two-slots |
+| `network.bridge` | yes | The NIC's bridge |
+| `network.vlan` | yes | `null` or 1 to 4094 |
+| `network.address` | yes | `dhcp` |
+| `authorizedKey.from` | yes | An absolute path in the dispatcher: its public key |
+| `authorizedKey.to` | yes | An absolute path in each worker: written as `restrict,from="<fromAddresses>" <key> <dispatcher>` |
+| `authorizedKey.fromAddresses` | yes | A non-empty list of `a.b.c.d`: the dispatcher slots' addresses |
+| `pool.file` | yes | An absolute path in the dispatcher: the worker list pvebakery writes |
+| `pool.state` | yes | An absolute path in the dispatcher: what the dispatcher holds now, which it writes |
+| `acl.user` | yes | `user@realm` |
+| `acl.role` | yes | A Proxmox role name. Set on `/vms/<vmid>` for each worker, not propagated |
+| `files` | no | As for two-slots |
+| `launchCommand` | no | As for two-slots |
+| `healthCheck` | yes | As for two-slots |
+| `pin` | no | An image file of this recipe ending `.qcow2` |
+| `guestName` | no | As for two-slots |
+| `enabled` | yes | `true` or `false` |
+
+A warm pool takes no `vmids`, `node`, `secrets`, `dataVolume`, `ha`, `replicate` or `refreshWindow`. Warm pools are
+refreshed after every other launch template.
+
+### template
+
+Per node, two VMIDs used in turn. When a new image arrives, each node gets a Proxmox template VM made from it in the
+VMID not in use; it is never started. The older template is destroyed once no linked clone uses it. Whatever makes the
+linked clones (a CI runner manager, say) is the site's software. A template VM is tagged `naming.tags.template` and
+`<name>` (not `lt-<name>`), and pvebakery's state names each node's current one (`nodes.<node>.active` in
+`guests.json`).
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | As the file name |
+| `description` | no | Free text |
+| `recipe` | yes | A `vm` recipe a pipeline builds |
+| `refresh` | yes | `template` |
+| `templates` | yes | A non-empty list, one row per node |
+| `templates[].node` | yes | A node name, once each. A linked clone needs its template on its own node |
+| `templates[].vmids` | yes | Two different VMIDs, 100 to 999999999, used by no other launch template, in no `vmidRange` |
+| `cores` | yes | An integer ≥ 1 (the clones' starting size) |
+| `memoryMiB` | yes | An integer ≥ 256 |
+| `rootDiskGiB` | no | As for two-slots |
+| `network.bridge` | yes | The NIC's bridge |
+| `network.vlan` | yes | `null` or 1 to 4094 |
+| `network.address` | yes | `dhcp` |
+| `pin` | no | An image file of this recipe ending `.qcow2` |
+| `guestName` | no | As for two-slots |
+| `enabled` | yes | `true` or `false` |
+
+A template takes no MAC, secrets, files, health check, HA, replication or refresh window: nothing that only a running
+guest uses.
+
+## Launch hooks
+
+`launch-hooks/<name>.sh`. A script a same-identity container's `launchHook` names, for what only the cluster may hold
+(an API token, a node key) and no image may. It runs as root on the container's node, as `bash` with the VMID as `$1`,
+after every first start of a root filesystem (a launch, a refresh, a put-back) and before the launch command and the
+health check. Its output is logged, so it must print no secret. It has 300 s; a non-zero exit fails the launch or
+refresh. A change to the script ends a hold. `check` only checks that a named hook's file exists. See
+[tests/fixtures/tree/launch-hooks/hello-hook.sh](../tests/fixtures/tree/launch-hooks/hello-hook.sh).
+
+## Cross-references `check` enforces
+
+- A file's `name` matches its file or directory name; a recipe's `version` matches its file name.
+- A component directory `<x.y.z>/` has its `<x.y.z>.yml`.
+- A recipe's components and versions exist; every parameter it sets is declared by the component, and every declared
+  parameter without a default is set.
+- A placeholder in a component's inputs names a declared parameter (one with a dot is refused).
+- A `{resolve: …}` names a source in the site config's `sources`, and `field` is one that source type has.
+- A recipe's `parent` matches its `kind`.
+- A pipeline's recipe version, infrastructure and distribution exist; a recipe has at most one pipeline.
+- A pipeline's build instance names fit in 63 characters.
+- A launch template's recipe has a pipeline (enabled or not).
+- `two-slots`, `warm-pool` and `template` launch templates use a `vm` recipe; a container's is `same-identity`.
+- A warm pool's `dispatcher` is a `two-slots` launch template of the same recipe.
+- No VMID is used by two launch templates (including warm-pool workers and template rows), and none is inside an
+  infrastructure's `vmidRange`.
+- No two containers share a `hostname`.
+- A `pin` is an image of the template's own recipe, with the right extension for its kind.
+- A `launchHook` names a file in `launch-hooks/`.
+- Strategy and kind rules: `dataVolume` same-identity only; `mac` not with two-slots, `macs` two-slots only; two-slots
+  needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
+  `swapMiB` and `hostKey` containers only; `hostname` and `launchHook` same-identity containers only; `replaces` and
+  `githubRunner` same-identity VMs only; `haRule` same-identity or two-slots, with `ha`; `ha` needs `replicate`.
+- No file in the tree names the `local` storage or `/var/lib/vz`.
+- Removed keys (`logDir`, `network.egress`, `nodes`, `storage`, `schedule.expression`, a recipe's `dataVolume`) are
+  refused by name.

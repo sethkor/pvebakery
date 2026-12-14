@@ -1,0 +1,842 @@
+"""pvebakery.schema: the declarative tree (components, recipes, infrastructure, distribution, pipelines,
+launch templates) loaded and checked: check_all(), and the layout check.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import base64
+import datetime
+import gzip
+import io
+import json
+import os
+import re
+import tarfile
+
+import yaml
+
+from pvebakery import config, distribution, guest, parentdefs, times
+
+
+# ---- loading and checking --------------------------------------------------------------------------------
+
+def keys(doc, where, required, optional=()):
+    if not isinstance(doc, dict):
+        raise config.Invalid(f"{where}: expected a mapping")
+    missing = [k for k in required if k not in doc]
+    unknown = sorted(set(doc) - set(required) - set(optional))
+    if missing:
+        raise config.Invalid(f"{where}: missing {', '.join(missing)}")
+    if unknown:
+        raise config.Invalid(f"{where}: unknown key {', '.join(unknown)}")
+
+
+# Keys an earlier pvebakery checked but never used, now refused by name (pre-1.0: no silent ignore), with what to do.
+REMOVED = {
+    "logDir": "build logs always go to the storage dataset's log/",
+    "egress": "pvebakery never enforced it; keep the list in your firewall's own config",
+    "nodes": "every image goes to every online node",
+    "storage": "images always go to pvebakery.yaml's storage.pve_id",
+    "expression": "every pipeline is considered by the daily run",
+    "dataVolume": "a recipe's never made one: a guest's data volume is its launch template's dataVolume",
+}
+
+
+def removed(doc, where, *names):
+    """Refuses <doc> if it has any of <names> (REMOVED), naming the key, so an old tree fails with what to delete."""
+    if not isinstance(doc, dict):
+        return
+    for k in names:
+        if k in doc:
+            raise config.Invalid(f"{where}: {k} is no longer a key ({REMOVED[k]}): delete it")
+
+
+def want(cond, where, msg):
+    if not cond:
+        raise config.Invalid(f"{where}: {msg}")
+
+
+def is_int(v, lo=None, hi=None):
+    return isinstance(v, int) and not isinstance(v, bool) and (lo is None or v >= lo) and (hi is None or v <= hi)
+
+
+def load_dir(root, kind, versioned):
+    """{name: doc} or, versioned, {name: {version: doc}}; checks file names, and that each doc's name matches."""
+    out, base = {}, os.path.join(root, kind)
+    if not os.path.isdir(base):
+        return out
+    for entry in sorted(os.listdir(base)):
+        path = os.path.join(base, entry)
+        if versioned:
+            want(os.path.isdir(path) and config.NAME.fullmatch(entry), f"{kind}/{entry}", "expected a directory <name>/")
+            for f in sorted(os.listdir(path)):
+                where = f"{kind}/{entry}/{f}"
+                if kind == "components" and config.SEMVER.fullmatch(f) and (os.path.isdir(os.path.join(path, f))
+                                                                     or os.path.islink(os.path.join(path, f))):
+                    continue   # that version's files (component_files)
+                want(f.endswith(".yml") and config.SEMVER.fullmatch(f[:-4]), where, "file name must be <x.y.z>.yml")
+                doc = read(os.path.join(path, f), where)
+                want(doc.get("name") == entry, where, f"name must be {entry!r}, as its directory")
+                out.setdefault(entry, {})[f[:-4]] = doc
+        else:
+            where = f"{kind}/{entry}"
+            want(entry.endswith(".yml") and config.NAME.fullmatch(entry[:-4]), where, "file name must be <name>.yml")
+            doc = read(path, where)
+            want(doc.get("name") == entry[:-4], where, f"name must be {entry[:-4]!r}, as its file")
+            out[entry[:-4]] = doc
+    return out
+
+
+class _TreeLoader(yaml.SafeLoader):
+    """PyYAML's safe loader, strict as the site config's: no aliases, and no key twice in a mapping (PyYAML keeps the
+    last one silently)."""
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.composer.ComposerError(None, None, "aliases aren't allowed", self.peek_event().start_mark)
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        if not isinstance(node, yaml.MappingNode):   # a !!map on a scalar: PyYAML's own clean error
+            return super().construct_mapping(node, deep)
+        seen = set()
+        for k, _ in node.value:
+            if k.tag == "tag:yaml.org,2002:merge":
+                raise yaml.constructor.ConstructorError(None, None, "merge keys (<<) aren't allowed", k.start_mark)
+            key = self.construct_object(k, deep=True)
+            if isinstance(key, (str, int, float, bool)) or key is None:
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(None, None, f"key {key!r} twice", k.start_mark)
+                seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
+def read(path, where):
+    try:
+        with open(path, encoding="utf-8") as f:
+            loader = _TreeLoader(f)
+            try:
+                doc = loader.get_single_data()
+            finally:
+                loader.dispose()
+    except yaml.YAMLError as e:
+        raise config.Invalid(f"{where}: not YAML: {e}") from None
+    except UnicodeDecodeError:
+        raise config.Invalid(f"{where}: not UTF-8 text") from None
+    except (ValueError, KeyError, AttributeError, TypeError) as e:   # an explicit tag on a value it can't be (!!int x)
+        raise config.Invalid(f"{where}: not YAML: a tagged value it can't read ({type(e).__name__}: {e})") from None
+    want(isinstance(doc, dict), where, "expected a mapping")
+    return doc
+
+
+def check_component(doc, where):
+    keys(doc, where, ("name", "schemaVersion", "phases"), ("description", "parameters"))
+    want(doc["schemaVersion"] in (1.0, "1.0"), where, "schemaVersion must be 1.0")
+    params = {}
+    for i, p in enumerate(doc.get("parameters") or []):
+        pw = f"{where}: parameters[{i}]"
+        want(isinstance(p, dict) and len(p) == 1, pw, "each parameter is a one-key mapping {name: {type: …}}")
+        (pname, spec), = p.items()
+        keys(spec, f"{pw} {pname}", ("type",), ("default", "description"))
+        want(spec["type"] == "string", f"{pw} {pname}", "type must be string (AWSTOE's only parameter type)")
+        want(isinstance(spec.get("default", ""), str), f"{pw} {pname}",
+             "default must be a string (quote it: AWSTOE parameters are strings, and a recipe's values are)")
+        want(pname not in params, pw, f"{pname} declared twice")
+        params[pname] = spec
+    phases = doc["phases"]
+    want(isinstance(phases, list) and phases, where, "phases must be a non-empty list")
+    seen = []
+    for ph in phases:
+        keys(ph, f"{where}: phase", ("name", "steps"))
+        pn = ph["name"]
+        pw = f"{where}: phase {pn}"
+        want(pn in config.PHASES, pw, f"phase must be one of {', '.join(config.PHASES)}")
+        want(pn not in seen, pw, "phase listed twice")
+        seen.append(pn)
+        want(isinstance(ph["steps"], list) and ph["steps"], pw, "steps must be a non-empty list")
+        names = set()
+        for st in ph["steps"]:
+            keys(st, f"{pw}: step", ("name", "action", "inputs"), ("onFailure", "timeoutSeconds", "maxAttempts"))
+            sw = f"{pw}: step {st['name']}"
+            want(isinstance(st["name"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", st["name"]), sw,
+                 "step names: letters, digits, _ and - (no spaces)")
+            want(st["name"] not in names, sw, "step name used twice in this phase")
+            want(st["name"] != "files", sw, "step name 'files' is reserved (the component files' log)")
+            names.add(st["name"])
+            want(st["action"] in config.ACTIONS, sw, f"action {st['action']!r} not supported ({', '.join(sorted(config.ACTIONS))})")
+            want(st.get("onFailure", "Abort") in config.ON_FAILURE, sw, f"onFailure must be one of {', '.join(sorted(config.ON_FAILURE))}")
+            want(is_int(st.get("timeoutSeconds", 7200), 1) or st.get("timeoutSeconds") == -1, sw,
+                 "timeoutSeconds must be a positive integer or -1")
+            want(is_int(st.get("maxAttempts", 1), 1), sw, "maxAttempts must be an integer ≥ 1")
+            check_inputs(st["action"], st["inputs"], sw)
+            want(st["action"] != "Reboot" or not {"onFailure", "timeoutSeconds", "maxAttempts"} & set(st), sw,
+                 "a Reboot step takes no onFailure, timeoutSeconds or maxAttempts (they'd be ignored)")
+            for ref in config.PLACEHOLDER.findall(json.dumps(st["inputs"])):
+                if ref.startswith("."):   # a Go template ({{.Names}} in a docker or podman --format): left as written
+                    continue
+                want("." not in ref, sw, f"{{{{ {ref} }}}}: pvebakery has no AWSTOE built-in variables; only a "
+                                         "declared parameter is filled in")
+                want(ref in params, sw, f"{{{{ {ref} }}}} is not a declared parameter")
+    return params
+
+
+def check_inputs(action, inputs, w):
+    """The inputs each action takes. ExecuteBash and Reboot fully; for the file actions each entry needs an absolute
+    path, and step_script() uses content, permissions, owner, group, overwrite and recursive (their exact AWSTOE
+    schema is checked by `awstoe validate` in CI)."""
+    if action == "ExecuteBash":
+        keys(inputs, f"{w}: inputs", ("commands",))
+        want(isinstance(inputs["commands"], list) and inputs["commands"] and all(isinstance(c, str) for c in inputs["commands"]),
+             w, "ExecuteBash commands: a non-empty list of strings")
+    elif action == "Reboot":
+        keys(inputs, f"{w}: inputs", (), ("delaySeconds",))
+        want(is_int(inputs.get("delaySeconds", 0), 0), w, "Reboot delaySeconds: an integer ≥ 0")
+    else:
+        want(isinstance(inputs, list) and inputs, w, f"{action} inputs: a non-empty list")
+        for i in inputs:
+            want(isinstance(i, dict) and isinstance(i.get("path"), str) and i["path"].startswith("/"), w,
+                 f"{action} inputs: each entry has an absolute path")
+            if action == "SetFilePermissions":
+                want(isinstance(i.get("permissions"), str), w,
+                     "SetFilePermissions inputs: each entry has permissions")
+
+
+def check_ascii_steps(comp, known, w):
+    """A VM recipe's steps reach its instances through the guest agent, which takes ASCII only (Instance.exec): each
+    step's inputs, with the parameters check can see filled in (the recipe's values, pins and the defaults; a
+    `resolve:` source's value only at build time, when Instance.exec refuses it), must be ASCII, so the tree fails
+    here rather than mid-build, after earlier steps ran. A component's own files are uploaded as base64 and may hold
+    any bytes; a container's steps go through pct exec, which takes any bytes too."""
+    def fill(v):
+        return config.PLACEHOLDER.sub(lambda m: known.get(m.group(1), m.group(0)), v)
+
+    for ph in comp["phases"]:
+        for st in ph["steps"]:
+            if st["action"] == "ExecuteBash":
+                # The commands' own lines, as the build's ERR trap counts them (the script's line - 2)
+                texts = [("its commands", "\n".join(st["inputs"]["commands"]))]
+            elif st["action"] == "Reboot":
+                continue
+            else:
+                # Only the keys step_script writes into the script; AWSTOE's others never reach the guest
+                texts = [(f"{k} of its {st['action']} entry {n}", i[k]) for n, i in enumerate(st["inputs"], 1)
+                         for k in ("path", "content", "permissions", "owner", "group") if isinstance(i.get(k), str)]
+            for what, text in texts:
+                bad = config.non_ascii(fill(text))
+                if bad:
+                    raise config.Invalid(f"{w}: phase {ph['name']}: step {st['name']}: non-ASCII character "
+                                         f"U+{ord(bad[0]):04X} on line {bad[1]} of {what}, parameters filled in: a "
+                                         "VM's guest agent takes ASCII only (a component's own files may hold any "
+                                         "bytes)")
+
+
+def check_ascii_commands(doc, w):
+    """A VM launch template's shell commands (healthCheck, launchCommand, handoverCheck) run in the guest through its
+    agent, which takes ASCII only (Instance.exec): refused here, before any guest is launched or refreshed. A
+    container's go through pct exec, which takes any bytes."""
+    hc, ho = doc.get("healthCheck") or {}, doc.get("handoverCheck")
+    for what, cmd in (("healthCheck baked", hc.get("baked")), ("healthCheck command", hc.get("command")),
+                      ("launchCommand", doc.get("launchCommand")),
+                      ("handoverCheck command", ho.get("command") if isinstance(ho, dict) else None)):
+        bad = config.non_ascii(cmd) if isinstance(cmd, str) else None
+        if bad:
+            raise config.Invalid(f"{w}: {what}: non-ASCII character U+{ord(bad[0]):04X} on line {bad[1]}: a VM's "
+                                 "guest agent takes ASCII only")
+
+
+def check_state(state, path):
+    """Per pipeline: its last good build (recipe, sources, built, build, image, securityTried) and/or its last failure
+    (failed: recipe, sources, at, stage, security, testSecrets, baked). Raises Invalid on anything else."""
+    want(isinstance(state, dict), path, "expected a JSON object")
+    for name, rec in state.items():
+        w = f"{path}: {name}"
+        keys(rec, w, (), ("recipe", "sources", "built", "build", "image", "securityTried", "failed"))
+        if "built" in rec or "recipe" in rec or "sources" in rec:
+            keys({k: rec[k] for k in ("recipe", "sources", "built", "build", "image", "securityTried") if k in rec},
+                 w, ("recipe", "sources", "built"), ("build", "image", "securityTried"))
+            want(isinstance(rec["recipe"], str) and isinstance(rec["sources"], dict), w,
+                 "recipe a string, sources an object")
+            check_time(rec["built"], w, "built")
+            want(is_int(rec.get("build", 1), 1), w, "build: a positive integer")
+            want(isinstance(rec.get("securityTried", {}), dict), w, "securityTried: {package: version}")
+        if "failed" in rec:
+            f = rec["failed"]
+            keys(f, f"{w}: failed", ("recipe", "sources", "at", "stage"), ("security", "testSecrets", "baked"))
+            want(isinstance(f.get("baked", ""), str), w, "failed: baked: the baked checks' hash")
+            want(isinstance(f["recipe"], str) and isinstance(f["sources"], dict), w, "failed: recipe, sources")
+            want(isinstance(f.get("security", {}), dict), w, "failed: security: {package: version}")
+            want(isinstance(f.get("testSecrets", {}), dict) and all(isinstance(v, bool) for v in
+                 f.get("testSecrets", {}).values()), w, "failed: testSecrets: {name: present}")
+            check_time(f["at"], w, "failed at")
+
+
+def check_time(v, w, what):
+    try:
+        t = times.parse_time(v)
+    except (TypeError, ValueError):
+        raise config.Invalid(f"{w}: {what} must be YYYY-MM-DDTHH:MMZ (UTC)") from None
+    # A value without a zone is one written before times were UTC: the node's local time (read_time).
+    want(t.utcoffset() in (None, datetime.timedelta(0)), w,
+         f"{what} is UTC (…Z), or the node's local time without an offset if written before times were UTC")
+
+
+def memory_short(t, name):
+    """(parent kind, why) when pipeline <name> of the loaded tree <t> runs its test instance on less memory than its
+    parent's CVE scanner needs (CveScanner.memory), else None. check_all refuses it for a VM parent, where the scan
+    was seen killed out of memory and taking the guest agent with it; memory_warnings names it for a container
+    parent, whose scan passed in a 1024 MiB test container (measured 2026-12-11): a container's memory limit counts
+    differently, and a scan killed there is recorded as failed anyway."""
+    doc = t["pipelines"][name]
+    rn, _, rv = str(doc["recipe"]).partition("/")
+    parent = t["recipes"][rn][rv]["parent"]
+    p = parentdefs.BUILTIN.get(parent)
+    sc = parentdefs.SCANNERS.get(p.scanner) if p else None
+    mem = t["infrastructure"][doc["infrastructure"]]["memoryMiB"]
+    if sc is None or mem >= sc.memory:
+        return None
+    return p.kind, (f"infrastructure/{doc['infrastructure']}.yml's memoryMiB {mem} is under {sc.memory}, the least "
+                    f"for parent {parent}'s test instance: {sc.memory_why}")
+
+
+def memory_warnings(t):
+    """`check`'s warnings for the loaded tree <t>: each pipeline on a container parent whose test instance has less
+    memory than its CVE scanner needs (memory_short)."""
+    out = []
+    for name in sorted(t["pipelines"]):
+        short = memory_short(t, name)
+        if short and short[0] != "vm":
+            out.append(f"pipelines/{name}.yml: {short[1]} (a container's scan passed with less; if it's killed, its "
+                       f"CVEs are recorded as unknown)")
+    return out
+
+
+def check_all(root):
+    """Validate every file and reference; returns the loaded tree."""
+    t = {k: load_dir(root, k, k in ("components", "recipes"))
+         for k in ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates")}
+    params = {}
+    for name, versions in t["components"].items():
+        for v, doc in versions.items():
+            params[(name, v)] = check_component(doc, f"components/{name}/{v}.yml")
+    t["component_files"] = component_files(root, params)
+
+    for name, versions in t["recipes"].items():
+        for v, doc in versions.items():
+            w = f"recipes/{name}/{v}.yml"
+            removed(doc, w, "dataVolume")
+            keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
+                 ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates"))
+            want(doc["version"] == v, w, f"version must be {v}, as its file name")
+            want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
+            want(config.PARENTS.get(doc["parent"]) == doc["kind"], w,
+                 f"parent must be a {doc['kind']} parent: {', '.join(p for p, k in config.PARENTS.items() if k == doc['kind'])}")
+            want(is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB must be a positive integer")
+            if "keepSnapd" in doc:
+                want(isinstance(doc["keepSnapd"], bool), w, "keepSnapd must be true or false")
+                snapd = [p for p, d in parentdefs.BUILTIN.items() if d.snapd]
+                want(doc["parent"] not in parentdefs.BUILTIN or parentdefs.BUILTIN[doc["parent"]].snapd, w,
+                     f"keepSnapd: parent {doc['parent']} has no snapd to keep (only {', '.join(snapd) or 'none'})")
+            if "keepAutoUpdates" in doc:
+                want(isinstance(doc["keepAutoUpdates"], bool), w, "keepAutoUpdates must be true or false")
+            skips = doc.get("baselineSkip", [])
+            want(isinstance(skips, list), w, "baselineSkip must be a list of path patterns")
+            for pat in skips:
+                why = config.skip_pattern_problem(pat)
+                want(why is None, w, f"baselineSkip: {pat!r}: {why}")
+            want(isinstance(doc["components"], list) and doc["components"], w, "components must be a non-empty list")
+            for c in doc["components"]:
+                keys(c, f"{w}: component", ("name", "version"), ("parameters",))
+                cw = f"{w}: component {c['name']}/{c['version']}"
+                want((c["name"], str(c["version"])) in params, cw, "no such component version")
+                declared = params[(c["name"], str(c["version"]))]
+                given = c.get("parameters") or {}
+                want(isinstance(given, dict), cw, "parameters must be a mapping")
+                for k, val in given.items():
+                    want(k in declared, cw, f"parameter {k} is not declared by the component")
+                    if isinstance(val, dict):
+                        keys(val, f"{cw} {k}", ("resolve",), ("pin", "field"))
+                        want(val["resolve"] in config.RESOLVABLE, f"{cw} {k}",
+                             f"resolve: {val['resolve']!r} isn't one of pvebakery.yaml's sources "
+                             f"({', '.join(sorted(config.RESOLVABLE)) or 'it declares none'})")
+                        want(isinstance(val.get("pin", ""), str), f"{cw} {k}", "pin must be a string")
+                        fields = config.RESOLVABLE[val["resolve"]]
+                        want(val.get("field", "version") in fields, f"{cw} {k}",
+                             f"field must be one of {', '.join(fields)} for {val['resolve']}")
+                        want(not ("pin" in val and "field" in val), f"{cw} {k}", "pin and field don't go together")
+                    else:
+                        want(isinstance(val, str), f"{cw} {k}",
+                             "a value is a string or {resolve: <source>[, field: <field> | pin: <version>]}")
+                for k, spec in declared.items():
+                    want(k in given or "default" in spec, cw, f"parameter {k} has no default and no value")
+                if doc["kind"] == "vm":
+                    # As component_params fills them, less an unpinned resolve: (its value comes at build time, never
+                    # the default it replaces)
+                    known = {k: spec["default"] for k, spec in declared.items() if "default" in spec}
+                    for k, val in given.items():
+                        if isinstance(val, str) or "pin" in val:
+                            known[k] = val if isinstance(val, str) else val["pin"]
+                        else:
+                            known.pop(k, None)
+                    check_ascii_steps(t["components"][c["name"]][str(c["version"])], known, cw)
+
+    for name, doc in t["infrastructure"].items():
+        w = f"infrastructure/{name}.yml"
+        removed(doc, w, "logDir")
+        removed(doc.get("network"), f"{w}: network", "egress")
+        keys(doc, w, ("name", "node", "cores", "memoryMiB", "vmidRange", "network", "terminateOnFailure"),
+             ("description", "preferredNode"))
+        want(doc["node"] == "runner" or (isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"])), w,
+             "node: a node name, or runner")
+        want("preferredNode" not in doc or (doc["node"] == "runner" and isinstance(doc["preferredNode"], str)
+                                            and config.NODE_NAME.fullmatch(doc["preferredNode"])), w,
+             "preferredNode: a node name, only with node: runner (the fallback)")
+        want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+        r = doc["vmidRange"]
+        want(isinstance(r, list) and len(r) == 2 and all(is_int(x, 100, 999999999) for x in r) and r[0] < r[1], w,
+             "vmidRange: [first, last] VMIDs")
+        check_network(doc["network"], w, ("bridge", "vlan"))
+        want(isinstance(doc["terminateOnFailure"], bool), w, "terminateOnFailure must be true or false")
+
+    for name, doc in t["distribution"].items():
+        w = f"distribution/{name}.yml"
+        removed(doc, w, "nodes", "storage")
+        keys(doc, w, ("name", "lifecycle"), ("description",))
+        keys(doc["lifecycle"], f"{w}: lifecycle", ("keep",))
+        want(is_int(doc["lifecycle"]["keep"], 2), w, "lifecycle keep ≥ 2 (the previous version stays)")
+
+    built = {}   # recipe name -> kind, for each recipe a pipeline builds
+    for name, doc in t["pipelines"].items():
+        w = f"pipelines/{name}.yml"
+        keys(doc, w, ("name", "recipe", "infrastructure", "distribution", "schedule", "enabled"),
+             ("description", "testSecrets"))
+        ts = doc.get("testSecrets") or []
+        want(isinstance(ts, list) and all(isinstance(x, str) and FLAT_NAME.fullmatch(x) for x in ts), w,
+             f"testSecrets: names of files in {guest.SECRETS_DIR}/, never values")
+        rn, _, rv = str(doc["recipe"]).partition("/")
+        want(rv in t["recipes"].get(rn, {}), w, f"recipe {doc['recipe']} doesn't exist (<name>/<x.y.z>)")
+        want(rn not in built, w, f"recipe {rn} already has a pipeline")
+        built[rn] = t["recipes"][rn][rv]["kind"]
+        want(doc["infrastructure"] in t["infrastructure"], w, f"no infrastructure/{doc['infrastructure']}.yml")
+        want(doc["distribution"] in t["distribution"], w, f"no distribution/{doc['distribution']}.yml")
+        short = memory_short(t, name)
+        want(short is None or short[0] != "vm", w, short and short[1])
+        s = doc["schedule"]
+        removed(s, f"{w}: schedule", "expression")
+        keys(s, f"{w}: schedule", ("startCondition", "maxAgeDays"))
+        want(s["startCondition"] in ("dependency-updates-available", "expression-match-only"), w,
+             "startCondition: dependency-updates-available or expression-match-only")
+        want(is_int(s["maxAgeDays"], 1, 30), w, "maxAgeDays: 1 to 30 (at least monthly)")
+        want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+        inst = f"{config.INSTANCE_PREFIX}-{name}-9999-build"   # a VM name or container hostname: 63 at most
+        want(len(inst) <= 63, w, f"its build instances' names ({inst}) would pass 63 characters: shorten the "
+                                 f"pipeline's name or naming.instance_prefix")
+
+    vmids, ranges = {}, [tuple(i["vmidRange"]) for i in t["infrastructure"].values()]
+    hostnames = {}   # hostname: its launch template's, so two can't share one
+    pools = []
+    for name, doc in t["launch-templates"].items():
+        w = f"launch-templates/{name}.yml"
+        if isinstance(doc, dict) and doc.get("refresh") == "warm-pool":
+            check_warm_pool(doc, w, built, vmids, ranges, t["recipes"])
+            pools.append((w, doc))
+            continue
+        if isinstance(doc, dict) and doc.get("refresh") == "template":
+            check_template(doc, w, built, vmids, ranges, t["recipes"])
+            continue
+        keys(doc, w, ("name", "recipe", "refresh", "vmids", "node", "cores", "memoryMiB", "network", "healthCheck",
+                      "enabled"), ("description", "dataVolume", "secrets", "pin", "ha", "replicate",
+                                   "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
+                                   "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
+                                   "handoverCheck", "hostname", "swapMiB"))
+        rw = doc.get("refreshWindow")
+        want(rw is None or (re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d", str(rw))
+                            and rw.split("-")[0] != rw.split("-")[1]), w,
+             "refreshWindow: HH:MM-HH:MM (pvebakery.yaml's timezone, else the node's local time), start and end "
+             "different")
+        want(isinstance(doc.get("ha", False), bool) and isinstance(doc.get("replicate", False), bool), w,
+             "ha, replicate: true or false")
+        want(not (doc.get("ha") and not doc.get("replicate")), w,
+             "ha needs replicate: HA can only start a guest on a node that has its disks")
+        want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
+        # An LXC recipe's guest is a container: same identity only (a two-slots container would never be refreshed;
+        # a warm pool and a template are VMs).
+        lxc = built[doc["recipe"]] == "lxc"
+        want(doc["refresh"] in ("two-slots", "same-identity"), w,
+             "refresh: two-slots or same-identity (warm-pool and template have their own checks)")
+        want(not (lxc and doc["refresh"] == "two-slots"), w,
+             "refresh: same-identity for a container (a two-slots container is made once and never refreshed)")
+        n = 2 if doc["refresh"] == "two-slots" else 1
+        want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
+             w, f"vmids: {n} VMID(s) for {doc['refresh']}")
+        for v in doc["vmids"]:
+            want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
+            want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
+            vmids[v] = name
+        want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w, "node: the guest's home node")
+        want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+        # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out, Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
+        sw = doc.get("swapMiB")
+        want(sw is None or (lxc and is_int(sw, 0)), w, "swapMiB: an LXC launch template's, an integer ≥ 0")
+        check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
+        gw = doc["network"].get("gateway")
+        want(gw is None or ipv4(gw), w, "gateway: a.b.c.d")
+        want(gw is None or doc["network"]["address"] != "dhcp", w,
+             "gateway: only with a static address (DHCP gives one)")
+        want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume")), w,
+             "dataVolume: same-identity only (two slots run side by side; there's nothing to carry)")
+        pin, ext = doc.get("pin"), distribution.LXC_EXT if lxc else ".qcow2"
+        want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,
+             f"pin: an image file of recipe {doc['recipe']}, {config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>{ext}")
+        hk = doc.get("hostKey")
+        want(hk is None or (lxc and FLAT_NAME.fullmatch(str(hk)) and not str(hk).endswith(".pub")), w,
+             f"hostKey: an LXC launch template's, the name of its ed25519 key in {guest.SECRETS_DIR}/ (made "
+             "there at the first launch, with its .pub)")
+        # hostname: a singleton container's own name at a fresh launch (`web`, not `web-101`), instead of
+        # <guestName>-<vmid>; a same-identity refresh keeps the container's config, so it only matters at a launch.
+        hn = doc.get("hostname")
+        want(hn is None or (lxc and doc["refresh"] == "same-identity" and isinstance(hn, str)
+                            and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", hn)), w,
+             "hostname: a same-identity LXC launch template's, 2-42 lower-case letters, digits and hyphens, starting "
+             "with a letter")
+        if isinstance(hn, str):
+            want(hn not in hostnames, w, f"hostname: {hn} is also {hostnames.get(hn)}'s")
+            hostnames[hn] = name
+        want(not (lxc and doc.get("readBack")), w,
+             "readBack: not for a container (it's for a VM's two-slots guests)")
+        hook = doc.get("launchHook")
+        want(hook is None or (lxc and doc["refresh"] == "same-identity"
+                              and re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(hook))
+                              and os.path.isfile(os.path.join(root, "launch-hooks", f"{hook}.sh"))), w,
+             "launchHook: a same-identity container's, the name of launch-hooks/<name>.sh (run on its node as root)")
+        a = doc["network"]["address"]
+        want(a == "dhcp" or ipv4(a, prefix=True), w, "address: dhcp or a.b.c.d/nn")
+        want(a == "dhcp" or doc["refresh"] != "two-slots", w,
+             "address: dhcp for two-slots (both slots run side by side at a swap: one static address would be on both)")
+        macs = doc["network"].get("macs")
+        want(macs is None or (doc["refresh"] == "two-slots" and "mac" not in doc["network"] and isinstance(macs, list)
+                              and len(macs) == 2 and all(isinstance(m, str) for m in macs)
+                              and len(set(macs)) == 2), w,
+             "macs: two-slots only, one per VMID in the same order, different (two slots run side by side at a "
+             "swap), instead of mac")
+        want(not (doc["refresh"] == "two-slots" and "mac" in doc["network"]), w,
+             "mac: not for two-slots (both slots would have it): macs, one per VMID")
+        for m in macs or [doc["network"].get("mac", "00:00:00:00:00:00")]:
+            want(re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", str(m)), w, "mac: upper-case XX:XX:XX:XX:XX:XX")
+        check_volume(doc.get("dataVolume"), w)
+        check_guest_name(doc, w)
+        sec = doc.get("secrets") or []
+        want(isinstance(sec, list), w, "secrets: a list")
+        for s in sec:
+            if isinstance(s, dict):
+                keys(s, f"{w}: secret", ("from", "as"))
+            want(secret_source(s) is not None, w,
+                 f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}), "
+                 "never values")
+        want(len({secret_source(s)[1] for s in sec}) == len(sec), w, "secrets: each name in the guest once")
+        check_files(doc.get("files"), w)
+        rb = doc.get("readBack") or []
+        want(isinstance(rb, list), w, "readBack: a list")
+        for r in rb:
+            keys(r, f"{w}: readBack", ("from", "to"))
+            want(GUEST_PATH.fullmatch(str(r["from"])) and FLAT_NAME.fullmatch(str(r["to"]))
+                 and str(r["to"]).endswith("-active.pub"), w,
+                 f"readBack: from an absolute path in the guest, to a <name>-active.pub in {guest.SECRETS_DIR}/ "
+                 "(a key read back from a guest never overwrites any other file there)")
+        want(not rb or doc["refresh"] == "two-slots", w,
+             "readBack: two-slots only (the new slot's key replaces the old one's at the swap)")
+        # The old slot is stopped only once the new one has used its key (Guest.handover)
+        hc = doc.get("handoverCheck")
+        want(bool(rb) == (hc is not None), w,
+             "handoverCheck: with readBack, and only then (the command that shows the new slot's key is taken: the "
+             "old slot is stopped only once it passes)")
+        if isinstance(hc, dict):
+            keys(hc, f"{w}: handoverCheck", ("command",))
+            want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
+        else:
+            want(hc is None, w, "handoverCheck: {command: <a shell command>}")
+        want(doc.get("launchCommand") is None or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
+             "launchCommand: a shell command")
+        want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
+        check_runner_keys(doc, w, lxc)
+        check_health(doc, w)
+        if not lxc:
+            check_ascii_commands(doc, w)
+        want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+    for w, doc in pools:
+        d = t["launch-templates"].get(doc["dispatcher"])
+        want(d is not None and d["refresh"] == "two-slots" and d["recipe"] == doc["recipe"], w,
+             "dispatcher: a two-slots launch template of the same recipe (its active slot drives the pool)")
+    check_layout(root)
+    return t
+
+
+TREE_DIRS = ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates",
+             "launch-hooks")
+
+
+def check_layout(root):
+    """Nothing of the pipeline's on `local`, as a storage or a path (LOCAL_NAMES), in the tree's definition
+    directories (TREE_DIRS): only those, so a tree inside a repository with tests, docs or tooling beside it is
+    checked as itself."""
+    for top in TREE_DIRS:
+        for d, dirs, files in os.walk(os.path.join(root, top)):
+            dirs[:] = sorted(x for x in dirs if x != "__pycache__")
+            for f in sorted(files):
+                if f.endswith(".md"):
+                    continue
+                path = os.path.join(d, f)
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        lines = fh.read().splitlines()
+                except (UnicodeDecodeError, OSError):
+                    continue   # not text (a gz): it names no path
+                for i, line in enumerate(lines, 1):
+                    if line.lstrip().startswith("#"):
+                        continue
+                    want(not config.LOCAL_NAMES.search(line), f"{os.path.relpath(path, root)}:{i}",
+                         f"names `local` as a storage or /var/lib/vz: the pipeline keeps everything in {config.STORAGE}")
+
+
+def check_warm_pool(doc, w, built, vmids, ranges, recipes):
+    """A warm pool: one row per worker, each made from the image, set up, shut
+    down cleanly, snapshotted `clean` and started; its dispatcher (a two-slots template) holds the pool's key and
+    gets the list. No HA, no replication: disposable, pinned to their node."""
+    keys(doc, w, ("name", "recipe", "refresh", "dispatcher", "workers", "cores", "memoryMiB", "network",
+                  "authorizedKey", "pool", "acl", "healthCheck", "enabled"),
+         ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName"))
+    check_guest_name(doc, w)
+    want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
+    want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
+         "recipe: a vm recipe (workers are VMs, reset by snapshot rollback)")
+    want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))
+    want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
+    rows = doc["workers"]
+    want(isinstance(rows, list) and rows, w, "workers: one row per worker")
+    macs, addrs = set(), set()
+    for r in rows:
+        keys(r, f"{w}: worker", ("vmid", "node", "mac", "address"))
+        v = r["vmid"]
+        want(is_int(v, 100, 999999999), w, f"worker vmid: a VMID, got {v!r}")
+        want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
+        want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
+        vmids[v] = doc["name"]
+        want(isinstance(r["node"], str) and config.NODE_NAME.fullmatch(r["node"]), w, "worker node: its home node")
+        want(re.fullmatch(r"([0-9A-F]{2}:){5}[0-9A-F]{2}", str(r["mac"])) and r["mac"] not in macs, w,
+             "worker mac: upper-case XX:XX:XX:XX:XX:XX, one each")
+        want(ipv4(r["address"]) and r["address"] not in addrs, w,
+             "worker address: its reserved a.b.c.d, one each")
+        macs.add(r["mac"])
+        addrs.add(r["address"])
+    ak = doc["authorizedKey"]
+    keys(ak, f"{w}: authorizedKey", ("from", "to", "fromAddresses"))
+    want(GUEST_PATH.fullmatch(str(ak["from"])) and GUEST_PATH.fullmatch(str(ak["to"])), w,
+         "authorizedKey: from (in the dispatcher) and to (in each worker), absolute paths")
+    want(isinstance(ak["fromAddresses"], list) and ak["fromAddresses"]
+         and all(ipv4(a) for a in ak["fromAddresses"]), w,
+         "authorizedKey fromAddresses: the dispatcher slots' addresses")
+    keys(doc["acl"], f"{w}: acl", ("user", "role"))
+    want(re.fullmatch(r"[A-Za-z0-9._-]+@[A-Za-z0-9._-]+", str(doc["acl"]["user"]))
+         and re.fullmatch(r"[A-Za-z0-9_-]+", str(doc["acl"]["role"])), w,
+         "acl: the user (user@realm) and role whose entry on /vms/<worker> a recreate puts back")
+    keys(doc["pool"], f"{w}: pool", ("file", "state"))
+    want(GUEST_PATH.fullmatch(str(doc["pool"]["file"])) and GUEST_PATH.fullmatch(str(doc["pool"]["state"])), w,
+         "pool: file (the dispatcher's worker list) and state (what it holds now), absolute paths")
+    check_files(doc.get("files"), w)
+    want(doc.get("launchCommand") is None or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
+         "launchCommand: a shell command")
+    want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
+    pin = doc.get("pin")
+    want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
+         f"pin: an image file of recipe {doc['recipe']}")
+    check_health(doc, w)
+    check_ascii_commands(doc, w)
+    want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+
+
+def check_health(doc, w):
+    """healthCheck: `baked`, what the image alone makes true (the build's test stage runs it in
+    the test instance, baked_checks, and fails the build), and `command`, what only the launch makes true; a launch
+    or refresh runs both (health_command). At least one, each a shell command."""
+    hc = doc["healthCheck"]
+    keys(hc, f"{w}: healthCheck", (), ("baked", "command"))
+    want(hc and all(isinstance(v, str) and v.strip() for v in hc.values()), w,
+         "healthCheck: baked (what the image alone makes true: the test stage runs it too) and/or command (what the "
+         "launch adds), each a shell command")
+
+
+def check_template(doc, w, built, vmids, ranges, recipes):
+    """Template VMs: per node, two VMIDs used in turn, each a Proxmox template made from the image and never
+    started, for something else on that node to linked-clone (a CI pool's VM slots, say; a linked clone needs its
+    template on its own node's storage). So nothing that only
+    a running guest uses: no MAC (each clone gets its own), no secrets, files, health check, HA or replication."""
+    keys(doc, w, ("name", "recipe", "refresh", "templates", "cores", "memoryMiB", "network", "enabled"),
+         ("description", "pin", "rootDiskGiB", "guestName"))
+    check_guest_name(doc, w)
+    want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
+    want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
+         "recipe: a vm recipe (a template VM is made from a VM image)")
+    rows = doc["templates"]
+    want(isinstance(rows, list) and rows, w, "templates: one row per node, {node, vmids}")
+    nodes = set()
+    for r in rows:
+        keys(r, f"{w}: templates", ("node", "vmids"))
+        want(isinstance(r["node"], str) and config.NODE_NAME.fullmatch(r["node"]) and r["node"] not in nodes, w,
+             "templates node: a node name, one row each")
+        nodes.add(r["node"])
+        want(isinstance(r["vmids"], list) and len(r["vmids"]) == 2
+             and all(is_int(v, 100, 999999999) for v in r["vmids"]) and r["vmids"][0] != r["vmids"][1], w,
+             "templates vmids: 2 VMIDs per node (a new template goes into the one not in use)")
+        for v in r["vmids"]:
+            want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
+            want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
+            vmids[v] = doc["name"]
+    want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))
+    want(doc["network"]["address"] == "dhcp", w, "address: dhcp (a template is never started; each clone its own)")
+    want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
+    pin = doc.get("pin")
+    want(pin is None or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(".qcow2")), w,
+         f"pin: an image file of recipe {doc['recipe']}, {config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>.qcow2")
+    want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+
+
+def component_files(root, params):
+    """{(component, version): base64 of a .tar.gz of components/<name>/<x.y.z>/} for each version that has files.
+    The archive is made the same way every time (sorted, owner root, time 0), so equal files give equal bytes."""
+    out = {}
+    base = os.path.join(root, "components")
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        for v in sorted(os.listdir(os.path.join(base, name))):
+            d = os.path.join(base, name, v)
+            w = f"components/{name}/{v}/"
+            want(not os.path.islink(d), w, "plain files only")   # os.walk would follow it, as root on the runner
+            if not os.path.isdir(d):
+                continue
+            want((name, v) in params, w, f"files for a version with no {v}.yml")
+            raw = io.BytesIO()
+            with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
+                for dirpath, dirs, files in os.walk(d):
+                    dirs.sort()
+                    for sub in dirs:   # os.walk lists a link to a directory here and doesn't follow it
+                        want(not os.path.islink(os.path.join(dirpath, sub)), w + sub, "plain files only")
+                    for f in sorted(files):
+                        full = os.path.join(dirpath, f)
+                        want(os.path.isfile(full) and not os.path.islink(full), w + f, "plain files only")
+                        info = tar.gettarinfo(full, os.path.relpath(full, d))
+                        want(info.isreg(), w + f, "plain files only")   # not a hard link to a file packed before
+                        info.uid = info.gid = 0
+                        info.uname = info.gname = "root"
+                        info.mtime = 0
+                        info.mode = 0o755 if info.mode & 0o100 else 0o644
+                        with open(full, "rb") as fh:
+                            tar.addfile(info, fh)
+            b64 = base64.b64encode(raw.getvalue()).decode()
+            want(len(b64) <= config.COMPONENT_FILES_MAX, w,
+                 f"{len(b64)} bytes as base64, over {config.COMPONENT_FILES_MAX}: too many guest-agent calls to upload")
+            out[(name, v)] = b64
+    return out
+
+
+def ipv4(a, prefix=False):
+    """True if <a> is a.b.c.d (each 0-255), or with <prefix> a.b.c.d/nn (nn 0-32)."""
+    octet = r"(0|[1-9][0-9]{0,2})"   # ASCII digits, no leading zero (010 isn't 10 everywhere)
+    m = re.fullmatch(r"\.".join([octet] * 4) + (r"/(0|[1-9][0-9]?)" if prefix else ""), str(a))
+    return bool(m) and all(int(x) <= 255 for x in m.groups()[:4]) and (not prefix or int(m.group(5)) <= 32)
+
+
+FLAT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")                            # a file in SECRETS_DIR
+SECRET_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")   # under it: no .., no dot first
+GUEST_PATH = re.compile(r"(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")                        # absolute; safe inside single quotes
+MOUNT_POINT = re.compile(r"(/(?!\.\.?(/|$))[A-Za-z0-9_.-]+)+")                    # a dataVolume: dot-files, no . or ..
+HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
+
+
+def secret_source(s):
+    """A launch template's secret: a name in SECRETS_DIR, or {from: <path under it>, as: <name in the guest>} (a
+    secret kept in a subdirectory, such as a repository's read-only deploy key). Returns (path under SECRETS_DIR,
+    name in GUEST_SECRETS), or None if it's not one."""
+    if isinstance(s, str):
+        return (s, s) if FLAT_NAME.fullmatch(s) else None
+    if isinstance(s, dict) and SECRET_PATH.fullmatch(str(s.get("from", ""))) \
+            and FLAT_NAME.fullmatch(str(s.get("as", ""))):
+        return str(s["from"]), str(s["as"])
+    return None
+
+
+def check_files(files, w):
+    """`files`: what a guest gets at launch besides its secrets, world-readable (nothing secret): a literal `content`,
+    or a `knownHost` line for a host whose public key is a `from` file in SECRETS_DIR."""
+    files = files or []
+    want(isinstance(files, list), w, "files: a list")
+    paths = set()
+    for f in files:
+        keys(f, f"{w}: file", ("path",), ("content", "knownHost", "from"))
+        want(GUEST_PATH.fullmatch(str(f["path"])) and not str(f["path"]).startswith(guest.GUEST_SECRETS + "/"), w,
+             f"files: an absolute path (not under {guest.GUEST_SECRETS}: that's what secrets are for)")
+        want(f["path"] not in paths, w, f"files: {f['path']} twice")
+        paths.add(f["path"])
+        if "content" in f:
+            want(isinstance(f["content"], str) and "knownHost" not in f and "from" not in f, w,
+                 "files: content (a string), or knownHost with from")
+        else:
+            want(HOST_NAME.fullmatch(str(f.get("knownHost", ""))) and FLAT_NAME.fullmatch(str(f.get("from", "")))
+                 and str(f["from"]).endswith(".pub"), w,
+                 f"files: knownHost (a host name) and from (a .pub file in {guest.SECRETS_DIR}/)")
+
+
+def check_guest_name(doc, w):
+    """guestName: the VM name before -<vmid> (default the template's name), so the console can say what a guest is
+    without renaming the template (its name is also its tag, its guests.json key and its file). Proxmox's cloud-init
+    makes it the guest's hostname, so it's a hostname label."""
+    gn = doc.get("guestName")
+    want(gn is None or (isinstance(gn, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", gn)), w,
+         "guestName: 2-42 lower-case letters, digits and hyphens, starting with a letter (a hostname)")
+
+
+RUNNER_ARG = re.compile(r"[A-Za-z0-9_/][A-Za-z0-9_=/.:-]*")   # no space, quote or $
+
+
+def check_runner_keys(doc, w, lxc):
+    """A persistent GitHub runner's guest: `replaces` (the guest it takes
+    over from, which must be down before this one starts: they share the MAC), `githubRunner` (registered from the node
+    through the App: `app` names /usr/local/lib/<app>/github-app.sh on the node, `register` the argv run as root in the
+    guest with the token on its stdin) and `haRule` (the HA node-affinity rule the guest joins). Same identity only:
+    one guest, one MAC, one runner name. A container may have `haRule` too, not the other two; so may a two-slots
+    template (its active slot joins the rule)."""
+    rp, gr, rule = doc.get("replaces"), doc.get("githubRunner"), doc.get("haRule")
+    if rp is None and gr is None and rule is None:
+        return
+    runner = rp is not None or gr is not None
+    want(doc["refresh"] == "same-identity" if runner else doc["refresh"] in ("same-identity", "two-slots"), w,
+         "replaces, githubRunner: a VM's same-identity launch template only; "
+         "haRule: a same-identity or two-slots one's")
+    want(not (lxc and runner), w, "replaces, githubRunner: a VM's same-identity launch template only")
+    want(rp is None or (re.fullmatch(r"(ct|vm):[1-9][0-9]{2,8}", str(rp))
+                        and int(str(rp).split(":")[1]) not in doc["vmids"]), w,
+         "replaces: ct:<vmid> or vm:<vmid>, another guest's")
+    if gr is not None:
+        keys(gr, f"{w}: githubRunner", ("app", "register"))
+        want(re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(gr["app"])), w,
+             "githubRunner app: a name (/usr/local/lib/<app>/github-app.sh on the node)")
+        reg = gr["register"]
+        want(isinstance(reg, list) and reg and all(isinstance(a, str) and RUNNER_ARG.fullmatch(a) for a in reg)
+             and GUEST_PATH.fullmatch(reg[0]), w,
+             "githubRunner register: an argv list, the first an absolute path, no spaces, quotes or $")
+    want(rule is None or (re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", str(rule)) and doc.get("ha")), w,
+         "haRule: an HA rule's name, with ha: true")
+
+
+def check_volume(v, w):
+    if v is not None:
+        keys(v, f"{w}: dataVolume", ("sizeGiB", "mountPoint"))
+        # It goes into the guest script's single quotes, fstab and pct's comma-separated --mp1; a dot-file
+        # segment is fine (/home/app/.config/app), . and .. aren't
+        want(is_int(v["sizeGiB"], 1) and MOUNT_POINT.fullmatch(str(v["mountPoint"])), w,
+             "dataVolume: sizeGiB ≥ 1, mountPoint an absolute path of letters, digits and _.- (no . or .. segment)")
+
+
+def check_network(n, w, required, optional=()):
+    keys(n, f"{w}: network", required, optional)
+    want(isinstance(n["bridge"], str) and n["bridge"], w, "network bridge required")
+    want(n["vlan"] is None or is_int(n["vlan"], 1, 4094), w, "network vlan: null (untagged) or 1-4094")

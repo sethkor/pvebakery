@@ -1,0 +1,16 @@
+# The runner image: Debian 13 and the runner. Its version and checksum are resolved at build time from the
+# github-runner source (pvebakery.yaml's `sources`), so a new runner release makes the pipeline due; the image's manifest
+# records what was resolved.
+name: github-actions-runner
+version: 1.0.0
+description: Debian 13 VM with GitHub's self-hosted runner, unregistered
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: github-actions-runner
+    version: 1.0.0
+    parameters:
+      version: {resolve: github-runner}
+      sha256: {resolve: github-runner, field: sha256}
+      packages: build-essential git jq unzip zstd
+rootDiskGiB: 8

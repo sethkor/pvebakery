@@ -1,0 +1,8 @@
+# What the release tarball (git archive, release.yml) leaves out: CI and tests aren't needed to install.
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/tests export-ignore
+/requirements-dev.txt export-ignore
+*.sh text eol=lf
+/ruff.toml export-ignore

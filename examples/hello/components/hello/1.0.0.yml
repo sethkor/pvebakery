@@ -1,0 +1,76 @@
+# A component in AWSTOE's document format, so `awstoe validate` checks it as it would any Image Builder component.
+# build and validate run in the build instance; test runs in a fresh instance made from the exported image.
+name: hello
+description: Serves a one-line page on port 8080 from a small systemd unit
+schemaVersion: 1.0
+parameters:
+  - greeting:
+      type: string
+      default: hello from pvebakery
+      description: The page's text
+  - port:
+      type: string
+      default: "8080"
+      description: The TCP port the page is served on
+phases:
+  - name: build
+    steps:
+      - name: PageDirectory
+        action: CreateFolder
+        inputs:
+          - path: /var/www/hello
+            permissions: "0755"
+      - name: Page
+        action: CreateFile
+        inputs:
+          - path: /var/www/hello/index.html
+            content: |
+              {{ greeting }}
+            permissions: "0644"
+            overwrite: true
+      - name: Unit
+        action: CreateFile
+        inputs:
+          - path: /etc/systemd/system/hello.service
+            content: |
+              [Unit]
+              Description=The hello page
+              After=network.target
+
+              [Service]
+              ExecStart=/usr/bin/python3 -m http.server {{ port }} --directory /var/www/hello
+              DynamicUser=yes
+              ProtectSystem=strict
+              ProtectHome=yes
+              NoNewPrivileges=yes
+
+              [Install]
+              WantedBy=multi-user.target
+            permissions: "0644"
+            overwrite: true
+      - name: Enable
+        action: ExecuteBash
+        inputs:
+          commands:
+            - systemctl enable hello.service
+  - name: validate
+    steps:
+      - name: UnitIsValid
+        action: ExecuteBash
+        inputs:
+          commands:
+            - systemd-analyze verify /etc/systemd/system/hello.service
+            - systemctl is-enabled -q hello.service
+  - name: test
+    steps:
+      - name: PageIsServed
+        action: ExecuteBash
+        timeoutSeconds: 120
+        inputs:
+          commands:
+            - |
+              for i in $(seq 30); do
+                got=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode().strip())' "http://127.0.0.1:{{ port }}/" 2>/dev/null) && break
+                sleep 2
+              done
+              test "$got" = '{{ greeting }}'

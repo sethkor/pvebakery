@@ -1,0 +1,11 @@
+# Image recipe for a container: kind lxc, its parent Proxmox VE's Debian 13 standard template. The image is the root
+# filesystem as a .tar.zst.
+name: hello-ct
+version: 1.0.0
+description: Debian 13 container serving the hello page
+kind: lxc
+parent: debian-13-standard
+components:
+  - name: hello-ct
+    version: 1.0.0
+rootDiskGiB: 4

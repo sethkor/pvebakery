@@ -1,0 +1,13 @@
+# The hello recipe on Ubuntu 24.04 LTS: the same component, the Ubuntu cloud image as parent. The seal purges snapd
+# from it (keepSnapd: true would keep it).
+name: hello-ubuntu
+version: 1.0.0
+description: Ubuntu 24.04 VM serving the hello page
+kind: vm
+parent: ubuntu-24.04-server-cloudimg
+components:
+  - name: hello
+    version: 1.0.0
+    parameters:
+      greeting: hello from pvebakery on Ubuntu
+rootDiskGiB: 4

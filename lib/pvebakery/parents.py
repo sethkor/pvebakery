@@ -1,0 +1,146 @@
+"""pvebakery.parents: the parent image cache: every recipe's parent, newest build, on
+every online node (cache()).
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+from pvebakery import common, config, parentdefs, pve, times, upstream
+
+
+# ---- the parent image cache ------------------------------------------------------------------------------
+
+def cache_parent(parent, src, node, timeout):
+    """Make sure <node> holds this build of <parent>; returns 'cached' or 'downloaded'. Raises on failure."""
+    content = "import" if config.PARENTS[parent] == "vm" else "vztmpl"
+    if src["file"] in pve.cached_files(node, content):
+        return "cached"
+    if pve.download_running(node, src["file"]):
+        raise RuntimeError(f"a download of {src['file']} is still running there (an earlier apply's?); the next "
+                           "apply checks again")
+    free = pve.free_gib(node)
+    if free < config.MIN_FREE_GIB:
+        raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE} (needs {config.MIN_FREE_GIB}); not downloading")
+    if content == "import":
+        # Proxmox checks the checksum (from the build's checksum file, fetched over HTTPS: the only trust the
+        # distros' cloud images offer) and deletes a mismatch.
+        algo = parentdefs.BUILTIN[parent].checksum
+        pve.run_task(node, ("create", f"/nodes/{node}/storage/{config.STORAGE}/download-url", "--content", "import",
+                        "--filename", src["file"], "--url", src["url"], "--checksum", src[algo],
+                        "--checksum-algorithm", algo), timeout)
+    else:
+        # pveam's way: the node checks the template against its own signed index (pveam update, daily); a build
+        # newer than that index fails here and the next apply retries. The LXC recipes use it.
+        pve.run_task(node, ("create", f"/nodes/{node}/aplinfo", "--storage", config.STORAGE, "--template", src["file"]), timeout)
+    if src["file"] not in pve.cached_files(node, content):
+        raise RuntimeError(f"{src['file']} not in {config.STORAGE} on {node} after the download")
+    return "downloaded"
+
+
+def read_record(path):
+    """{parent: {"newest": build, "builds": {build: {file, url, <digest>, nodes: {node: first seen}}}}}, <digest> the
+    upstream's under its algorithm's name (sha512, or sha256: the parent's descriptor's checksum).
+
+    A record of what cache() downloaded, not of what's on the nodes now: the lifecycle (distribute()) lists each
+    node's storage and prunes from that, so a pruned build's `nodes` here can be stale."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            record = json.load(f)
+        if not isinstance(record, dict) or not all(isinstance(v, dict) and isinstance(v.get("builds"), dict)
+                                                   for v in record.values()):
+            raise ValueError("not {parent: {newest, builds}}")
+        return record
+    except FileNotFoundError:
+        return {}
+    except OSError as e:   # a read error, not a bad file: nothing kept aside or posted (as before)
+        print(f"cache: {path} unreadable ({type(e).__name__}: {e}), starting a new one", file=sys.stderr)
+        return {}
+    except ValueError as e:
+        # A corrupt record: kept beside it for a look, and said in Slack once it's moved aside (the next run finds
+        # no file and starts quietly). Only the history is lost; the lifecycle prunes from each node's storage, not
+        # from this record. Not moved (read-only without quorum): stderr only, so a stuck file posts nothing.
+        bad = f"{path}.bad-{times.stamp(times.utc_now(), '%Y%m%dT%H%M%S')}"
+        try:
+            os.replace(path, bad)
+        except OSError:
+            bad = None
+        print(f"cache: {path} unreadable ({type(e).__name__}: {e}), starting a new one"
+              + (f"; the old one is {bad}" if bad else ""), file=sys.stderr)
+        if bad:
+            common.slack(f":warning: image pipeline cache on {pve.here()}: {os.path.basename(path)} unreadable "
+                  f"({type(e).__name__}), started a new one; the old one is kept as {bad}", alert=False)
+        return {}
+
+
+def cache(tree, record_path, now):
+    """Every parent a recipe uses, newest build, on every online node. Returns the number of failures.
+
+    Old builds are pruned by distribute()'s lifecycle, which keeps the newest `keep` on each node (the smallest
+    lifecycle.keep of the distribution files, 3 today): old parents too, VM (debian-13-genericcloud,
+    ubuntu-24.04-server-cloudimg) and LXC (debian-13-standard, ubuntu-24.04-standard). Every recipe's parent, whether
+    or not a pipeline uses the recipe or is enabled.
+    A source that can't be reached keeps what's cached and counts as a failure only if no node has any build."""
+    parents = sorted({r["parent"] for vs in tree["recipes"].values() for r in vs.values()})
+    record = read_record(record_path)
+    try:
+        nodes, offline = pve.online_nodes()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        print(f"cache: can't list the cluster's nodes ({type(e).__name__}: {e}); nothing cached", file=sys.stderr)
+        return 1
+    for n in offline:
+        print(f"cache: {n} offline, skipped (the next apply catches it up)")
+    deadline = time.monotonic() + config.CACHE_BUDGET
+    fails = 0
+    for parent in parents:
+        prev = record.get(parent) or {"newest": None, "builds": {}}
+        try:
+            src = upstream.resolve(parent)
+        except Exception as e:   # network, parse: keep what's cached
+            have = prev.get("newest")
+            print(f"cache: {parent}: source unreachable ({type(e).__name__}: {e}); "
+                  f"{'keeping ' + have if have else 'nothing cached yet'}", file=sys.stderr)
+            fails += 0 if have else 1
+            continue
+        v = src["version"]
+        build = prev["builds"].setdefault(v, {})
+        build.update({k: src[k] for k in ("file", "url", *parentdefs.CHECKSUMS) if k in src})
+        build.setdefault("nodes", {})
+        prev["newest"] = v
+        record[parent] = prev
+        done, downloaded = [], []
+        for n in nodes:
+            left = deadline - time.monotonic()
+            if left < 60:
+                print(f"cache: {parent} {v} on {n}: FAILED: the step's {config.CACHE_BUDGET} s are used up; the next apply "
+                      "carries on", file=sys.stderr)
+                fails += 1
+                continue
+            try:
+                how = cache_parent(parent, src, n, min(config.DOWNLOAD_TIMEOUT, left))
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+                    TypeError, AttributeError) as e:   # unexpected JSON from pvesh fails this node only
+                detail = (getattr(e, "stderr", None) or getattr(e, "output", None) or str(e))
+                detail = " ".join(str(detail).split())[-300:]
+                print(f"cache: {parent} {v} on {n}: FAILED: {type(e).__name__}: {detail}", file=sys.stderr)
+                fails += 1
+                continue
+            build["nodes"].setdefault(n, times.stamp(now))
+            done.append(n)
+            if how == "downloaded":
+                downloaded.append(n)
+            print(f"cache: {parent} {v} on {n}: {how}")
+        # One line per parent for the caller's summary (it can grep `<log_prefix>:`).
+        print(f"{config.LOG_PREFIX}: {parent} {v} on {', '.join(done) or 'no node'}"
+              + (f" (downloaded on {', '.join(downloaded)})" if downloaded else ""))
+    os.makedirs(os.path.dirname(record_path) or ".", exist_ok=True)
+    tmp = record_path + ".new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, record_path)
+    return fails

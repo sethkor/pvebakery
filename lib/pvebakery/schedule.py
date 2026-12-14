@@ -1,0 +1,171 @@
+"""pvebakery.schedule: the timers' runs: daily (sources, due builds, warnings,
+refreshes) and the weekly summary.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import datetime
+import os
+import sys
+
+from pvebakery import common, config, distribution, dryrun, guest, integrity, parentdefs, pipeline, pve, times
+
+
+# ---- schedules, alerts and the weekly summary ----------------------------------------------------------------
+# Image Builder's "run only when dependency updates are available", on a timer: every day (02:15 and 03:00, the node's
+# local time, as systemd's OnCalendar) the runner resolves the dependency sources, starts the pipelines that are due
+# and refreshes guests (a guest with a refreshWindow only in it, so the 03:00 run's refresh). It warns when a source has
+# been unreachable for 2 days or an image is older than 35, at most once a day each, and posts a summary to routine
+# notifications every Monday.
+
+SYSTEMCTL = config.env("SYSTEMCTL", "systemctl")
+SYSTEMD_RUN = config.env("SYSTEMD_RUN", "systemd-run")
+SOURCE_DOWN_DAYS = config.CFG["warn.source_down_days"]
+IMAGE_MAX_DAYS = config.CFG["warn.image_max_days"]
+
+
+def down_long_enough(last, now):
+    """True when <last> (a stored time, read_time; None: never reached) is SOURCE_DOWN_DAYS before <now>, less an hour:
+    the timer's RandomizedDelaySec (5 min) and its two runs (02:15, 03:00) put the same run two days on at 47 h 11 min
+    or so, and a timedelta's whole .days would make that warning a day late."""
+    if not last:
+        return True
+    return times.as_utc(now) - times.read_time(last) >= datetime.timedelta(days=SOURCE_DOWN_DAYS, hours=-1)
+
+
+def daily_path():
+    return os.path.join(config.CLUSTER_LIB, "daily.json")
+
+
+def in_window(window, now):
+    """refreshWindow "HH:MM-HH:MM" in pvebakery.yaml's `timezone`, else the node's local time, not UTC like every
+    other time here: a quiet hour is a time of day where the people are. One that wraps past midnight works too."""
+    a, b = (datetime.datetime.strptime(x, "%H:%M").time() for x in window.split("-"))
+    t = now.astimezone(config.TZ).time()   # <now> (UTC, or naive: already local) in TZ (default: the node's local time)
+    return a <= t < b if a < b else (t >= a or t < b)
+
+
+def daily_warn(name, key, now, text, log):
+    """warn_once through daily.json, never a ❌ and never an exception: daily.json unreadable, it posts (and may
+    again); not writable (/etc/pve read-only without quorum), the ⚠️ may repeat."""
+    try:
+        rec = common.load_json(daily_path())
+    except (OSError, ValueError) as e:
+        log.line(f"{name}: daily.json unreadable ({type(e).__name__}); the warning may post again")
+        rec = {}
+    if not warn_once(rec, key, now, text):   # posted already today: nothing to record (a drift checks every run)
+        return
+    try:
+        common.write_json(daily_path(), rec)
+    except OSError as e:
+        log.line(f"{name}: the warning's record not written ({type(e).__name__}); it may post again")
+
+
+def warn_once(rec, key, now, text):
+    """Post <text> to alerts once per calendar day for <key>, and say it on stderr (the journal: with notify.backend
+    none it's the only place it goes); True if it posted (<rec> changed). The day is a local one (config.TZ): a dedupe
+    key, never shown."""
+    day = now.astimezone(config.TZ).strftime("%Y-%m-%d")
+    if rec.setdefault("alerted", {}).get(key) == day:
+        return False
+    rec["alerted"][key] = day
+    print(f"{config.LOG_PREFIX}: {text}", file=sys.stderr)
+    common.slack(text, alert=True)
+    return True
+
+
+def daily(tree, now, state_path=None):
+    """The daily run: sources, due builds (started in the background), stale-image and unreachable-source warnings,
+    then the guests' refresh (in the background; distribution is the caller's and each build's).
+    Returns the names of the pipelines it started."""
+    rec = common.load_json(daily_path())
+    state = pipeline.load_state(state_path or config.STATE)
+    enabled = {n: p for n, p in tree["pipelines"].items() if p["enabled"]}
+    wanted = sorted({s for p in enabled.values()
+                     for s in dryrun.recipe_sources(tree["recipes"][p["recipe"].split("/")[0]][p["recipe"].split("/")[1]])})
+    sources = dryrun.resolve_all(wanted)
+    seen = rec.setdefault("sources", {})
+    for s, cur in sources.items():
+        if "version" in cur:
+            seen[s] = times.stamp(now)
+            rec.get("alerted", {}).pop(f"source:{s}", None)
+            continue
+        last = seen.get(s)
+        if down_long_enough(last, now):
+            warn_once(rec, f"source:{s}", now, f":warning: image pipeline: {s} unreachable "
+                      f"{'since ' + times.shown_time(last) if last else 'and never reached'} ({cur.get('error')}); images "
+                      f"keep their current age until it's back")
+    # The security indexes the enabled pipelines' parents take fixes from: the only trigger that gets a fix into a VM
+    # before its 30-day rebuild (VMs take no updates in place), so none may stop silently. Each is recorded and
+    # alerted under its own name. Unreachable warns like a source (after SOURCE_DOWN_DAYS); one that answers with
+    # something this code can't read (a moved URL, a format change) warns the same day.
+    indexes = {}
+    for s in integrity.security_names(tree, enabled):
+        indexes[s], err = integrity.try_security_index(s)
+        if err is None:
+            seen[s] = times.stamp(now)
+            rec.get("alerted", {}).pop(f"source:{s}", None)
+            continue
+        last = seen.get(s)
+        if not integrity.transient(err) or down_long_enough(last, now):
+            warn_once(rec, f"source:{s}", now, f":warning: image pipeline: {parentdefs.SECURITY[s].title} "
+                      f"{'unreachable' if integrity.transient(err) else 'unreadable'} "
+                      f"{'since ' + times.shown_time(last) if last else 'and never read'} ({type(err).__name__}: {err}); "
+                      f"no image built from its parents is rebuilt for a security fix until it's back")
+    started = []
+    security = integrity.pending_security(tree, indexes, state)
+    for name, decision, reasons in dryrun.plan(tree, state, sources, now, sorted(enabled), security):
+        if decision == "build":
+            pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}@{name}.service"])
+            started.append(name)
+            print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
+    for rn, ms in distribution.newest_manifests(tree).items():
+        if not ms or not any(p["recipe"].split("/")[0] == rn for p in enabled.values()):
+            continue
+        age = (times.as_utc(now) - times.read_time(ms[0]["created"])).days
+        if age > IMAGE_MAX_DAYS:
+            warn_once(rec, f"age:{rn}", now, f":warning: image {ms[0]['image']} is {age} days old (the monthly "
+                      f"build didn't happen): pvebakery run --dry-run says why")
+    common.write_json(daily_path(), rec)
+    # Always: a build refreshes only its own recipe's guests, so the others (a guest due in its window) need this
+    # run too. The refresh waits for the lock, so it follows the builds just started.
+    pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])
+    return started
+
+
+def summary(tree, now):
+    """Monday's summary (a routine notification): every pipeline's newest image, its age, the versions it resolved
+    (other than its parent) and CVE counts, and every guest's image and last refresh."""
+    lines = []
+    manifests = distribution.newest_manifests(tree)
+    for name, p in sorted(tree["pipelines"].items()):
+        rn = p["recipe"].split("/")[0]
+        ms = manifests.get(rn) or []
+        if not ms:
+            lines.append(f"• {name}: no image yet" + ("" if p["enabled"] else " (disabled)"))
+            continue
+        m = ms[0]
+        age = (times.as_utc(now) - times.read_time(m["created"])).days
+        cves = integrity.cve_text(m.get("cves"))
+        res = "".join(f", {s} {v}" for s, v in sorted((m.get("resolved") or {}).items()) if s not in config.PARENTS)
+        lines.append(f"• {name}: {m['image']}, {age} d old, {cves}{res}")
+    guests = common.load_json(guest.guests_path())
+    for g, lt in sorted(tree["launch-templates"].items()):
+        cur = guests.get(g) or {}
+        if cur and lt["refresh"] == "warm-pool":
+            lines.append(f"• guest {g}: workers {' '.join(sorted(cur.get('workers') or {})) or 'none'} on "
+                         f"{cur.get('image')} for VM {cur.get('dispatcher')}, refreshed {times.shown_time(cur.get('at'))}")
+            continue
+        if cur and lt["refresh"] == "template":
+            for node, n in sorted((cur.get("nodes") or {}).items()):
+                prev = n.get("previous") or {}
+                lines.append(f"• template {g} on {node}: VM {n.get('active')} from {n.get('image')}, "
+                             f"made {times.shown_time(n.get('at'))}"
+                             + (f"; VM {prev['vmid']} waits for its last linked clone" if prev.get("vmid") else ""))
+            continue
+        lines.append(f"• guest {g}: " + (f"VM {cur.get('active')} on {cur.get('image')}, "
+                                         f"refreshed {times.shown_time(cur.get('at'))}" if cur else "not created")
+                     + ("" if lt["enabled"] else " (disabled)"))
+    text = ":calendar: image pipeline, weekly\n" + "\n".join(lines)
+    common.slack(text, alert=False)
+    return text

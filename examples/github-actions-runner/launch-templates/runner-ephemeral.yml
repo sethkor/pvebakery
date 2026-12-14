@@ -1,0 +1,20 @@
+# Launch template, template VMs: after each build reaches a node, a Proxmox VE template VM there, in whichever of the
+# node's two VMIDs is free, for a runner manager to make linked clones from (one per job, registered with --ephemeral
+# and destroyed after it). A linked clone needs its template on its own node, so one row per node. Never started: no
+# MAC, secrets, health check, HA or replication. The older template goes once no linked clone uses it.
+name: runner-ephemeral
+guestName: runner-template
+description: Template VMs for one-job runners, on every node
+recipe: github-actions-runner
+refresh: template
+templates:
+  - {node: node1, vmids: [9021, 9022]}
+  - {node: node2, vmids: [9023, 9024]}
+cores: 4
+memoryMiB: 4096
+rootDiskGiB: 32
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+enabled: true

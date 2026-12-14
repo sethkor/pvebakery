@@ -1,0 +1,152 @@
+# A release, only by the repository owner and only from main: Actions → Release → Run workflow on main, with the
+# version (vX.Y.Z) of a signed tag the owner has already pushed on main's head (CONTRIBUTING.md, "Releasing"). Never on
+# a tag push: a release made from a tag carries refs/tags/… in its provenance, which the pinned check in README.md
+# ("Install") refuses, so a genuine release always comes from main, and this file is always main's copy.
+#
+# The tag must be vX.Y.Z, match VERSION, be signed by a key in .github/allowed_signers and point at the commit this run
+# is for (tools/verify-release-tag.sh, then main's head). The checks (ci.yml) run again on that commit; then the
+# tarball (git archive, without CI and tests: .gitattributes), SHA256SUMS and a build provenance attestation of the
+# tarball, in GitHub's attestation store and attached as its Sigstore bundle, pvebakery-vX.Y.Z.tar.gz.sigstore.json
+# (OpenSSF Scorecard's Signed-Releases looks at release files). Only the publish job can write, and it runs nothing
+# from the repo.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The signed tag to release from main, e.g. v0.2.0 (push it first)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.who.outputs.tag }}
+    steps:
+      - name: Who, which version, and from main
+        id: who
+        env:
+          VERSION: ${{ inputs.version }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ $ACTOR == "$OWNER" ]] || fail "only $OWNER releases (this run is $ACTOR's)"
+          [[ $GITHUB_REF == refs/heads/main ]] || fail "run it on main, not $GITHUB_REF"
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "'$VERSION' isn't a version like v1.2.3"
+          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Fetch the tag object itself, signature and all, or say plainly that there's no such tag. The token is in this
+      # step only (persist-credentials: false), and read-only (contents: read)
+      - name: Fetch the signed tag
+        env:
+          TAG: ${{ steps.who.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch -q --force --no-tags origin \
+            "+refs/tags/$TAG:refs/tags/$TAG" ||
+            { echo "::error::no tag $TAG: push the signed tag on main's head first (CONTRIBUTING.md, Releasing)"; exit 1; }
+      # This run's checkout is main's, so the script and the signers are main's too
+      - name: Check the tag (vX.Y.Z, VERSION, signed by an allowed key, on main) and that it is this run's commit
+        env:
+          TAG: ${{ steps.who.outputs.tag }}
+        run: |
+          bash tools/verify-release-tag.sh "$TAG" .github/allowed_signers origin/main
+          at=$(git rev-parse "refs/tags/$TAG^{commit}")
+          [[ $at == "$GITHUB_SHA" ]] || { echo "::error::$TAG is on $at, not this run's $GITHUB_SHA (main's head" \
+            "when it started): tag main's head, then run this again"; exit 1; }
+
+  checks:
+    needs: version
+    # $/: the self-repository form, which can't load a file changed at runtime (zizmor self-repository)
+    uses: $/.github/workflows/ci.yml
+
+  build:
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the tarball and SHA256SUMS
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir dist
+          git archive --format=tar --prefix="pvebakery-$TAG/" "$GITHUB_SHA" | gzip -n -9 > "dist/pvebakery-$TAG.tar.gz"
+          (cd dist && sha256sum "pvebakery-$TAG.tar.gz" > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write       # the attestation's signing certificate (Sigstore, through GitHub's OIDC token)
+      attestations: write
+    steps:
+      # Again here: "Re-run failed jobs" reruns this job without the version job, and anyone with write access may
+      - name: Still the owner
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          [[ $ACTOR == "$OWNER" ]] || { echo "::error::only $OWNER releases (this run is $ACTOR's)"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # GitHub attests only in a public repository on this plan, so a private one (staging) releases without it
+      - name: Attest the tarball's build provenance
+        id: attest
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/pvebakery-${{ needs.version.outputs.tag }}.tar.gz
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          tarball=pvebakery-$TAG.tar.gz
+          files=("dist/$tarball" dist/SHA256SUMS)
+          if [[ -n $BUNDLE ]]; then
+            cp "$BUNDLE" "dist/$tarball.sigstore.json"
+            files+=("dist/$tarball.sigstore.json")
+          fi
+          sha=$(cut -d' ' -f1 dist/SHA256SUMS)
+          {
+            printf 'pvebakery %s\n\nsha256 of %s:\n\n    %s\n\n' "$TAG" "$tarball" "$sha"
+            printf 'Pin both the version and the sha256 (README.md, "Install").\n\n'
+            printf "The tag is signed with the maintainer's SSH key. Check it (git verify-tag) against a copy\n"
+            printf 'of the key you keep yourself, not one fetched from this repository at the same time.\n'
+            if [[ -n $BUNDLE ]]; then
+              printf '\nBuild provenance, pinned to this workflow on main:\n\n'
+              printf '    gh attestation verify %s --bundle %s.sigstore.json -R %s \\\n' "$tarball" "$tarball" "$GH_REPO"
+              printf '      --signer-workflow %s/.github/workflows/release.yml \\\n' "$GH_REPO"
+              printf '      --source-ref refs/heads/main\n'
+            fi
+          } > notes.md
+          gh release create "$TAG" --verify-tag --title "pvebakery $TAG" --notes-file notes.md "${files[@]}"

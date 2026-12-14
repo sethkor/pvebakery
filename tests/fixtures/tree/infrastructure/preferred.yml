@@ -1,0 +1,12 @@
+# Fixture: builds on node2 when it's online with room, else on the runner; its own VMID range.
+name: preferred
+description: Build and test instances on node2, else the runner
+node: runner
+preferredNode: node2
+cores: 1
+memoryMiB: 1024
+vmidRange: [9800, 9899]
+network:
+  bridge: vmbr1
+  vlan: 100
+terminateOnFailure: false

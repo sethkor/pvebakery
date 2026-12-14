@@ -1,0 +1,31 @@
+# Launch template, same identity, for an unprivileged container: CT 9011, made once from the newest hello-ct image. A
+# refresh swaps its root filesystem in place and keeps its VMID, MAC, data volume and SSH host key. Before its first
+# start, the host key (made in the secrets directory at the first launch) and the secret are written into the root
+# filesystem as the container's mapped root.
+name: hello-ct
+description: The hello page in a container, same identity, with a data volume and a secret
+recipe: hello-ct
+refresh: same-identity
+vmids: [9011]
+node: node1
+hostname: hello-ct
+cores: 1
+memoryMiB: 512
+swapMiB: 0
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:11
+dataVolume:
+  sizeGiB: 1
+  mountPoint: /srv/data
+hostKey: hello-ct-ssh-host-ed25519
+secrets: [hello-ct-test-secret]
+healthCheck:
+  baked: systemctl is-active -q hello.service && ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key >/dev/null
+  command: >-
+    mountpoint -q /srv/data
+    && test "$(stat -c %a:%U /etc/pvebakery/secrets /etc/pvebakery/secrets/hello-ct-test-secret | tr '\n' ' ')"
+    = "700:root 600:root "
+enabled: true

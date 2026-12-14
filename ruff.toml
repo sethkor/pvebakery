@@ -1,0 +1,21 @@
+# ruff (CI's linter, pinned in requirements-dev.txt). pvebakery runs on the Proxmox VE node's own Python: Debian 13's
+# 3.13 today; the target stays at 3.11 so the code also runs on Debian 12 based tools.
+target-version = "py311"
+line-length = 120
+
+[lint.per-file-ignores]
+# lib/pvebakery/ keeps the code lines of the tree it was developed in, so a change there can be compared line by line;
+# these rules would only reformat it, not find bugs:
+#   BLE001   broad excepts are deliberate: a notification, a daily run or a summary must never die on an odd error,
+#            and each one says why beside it
+#   PLW1510  subprocess.run without check=: every such call reads returncode itself
+#   I001     imports stay one `from pvebakery import a, b, c` line per module, as upstream has them
+#   ISC004, SIM102, SIM115, PIE807, PIE810, FURB167, UP017   style only
+"lib/pvebakery/*.py" = ["BLE001", "PLW1510", "I001", "ISC004", "SIM102", "SIM115", "PIE807", "PIE810", "FURB167", "UP017"]
+# The tests ported with the code keep its tests' style; these rules would only reformat them:
+#   RUF059   `rc, out = …` where a test checks only one of the two
+#   PLW1510  subprocess.run without check=: the tests assert on returncode themselves
+#   S110     try/except/pass where a test only needs the attempt
+#   UP017, SIM115, SIM117, ISC004, C402, RUF012, RUF015, FURB192   style only
+"tests/*.py" = ["RUF059", "PLW1510", "S110", "UP017", "SIM115", "SIM117", "ISC004", "C402", "RUF012", "RUF015",
+                "FURB192"]

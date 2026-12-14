@@ -1,0 +1,11 @@
+# Rebuilt when the Debian parent or the runner's release has a new version, when a Debian security fix is out for a
+# package in the image, or at 30 days at the latest.
+name: github-actions-runner
+description: Self-hosted GitHub Actions runner image
+recipe: github-actions-runner/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: true

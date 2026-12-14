@@ -1,0 +1,846 @@
+"""A VM image's build on a stub node, first half: the build, its test instance and publishing; component files; test
+secrets; failures and how they're recorded and retried; the run lock and systemd's stop; `run --due` and back-offs;
+distribution to the other nodes and the lifecycle. test_build_vm_more.py has the rest."""
+import base64
+import dataclasses
+import datetime
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import tarfile
+import time
+from contextlib import redirect_stdout
+from unittest import mock
+
+import bakery
+from _build import SECRET, SECRET_TEXT, SRCS, Helpers
+from bakery import LOCAL, NOW, VM_PARENT, pk
+
+PAGE = "/var/www/hello/index.html"   # what hello's build phase writes (step Page)
+
+
+def tgz(name, data):
+    """A gzip'd tar of one file, base64: a component's files as check_all reads them."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as t:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return base64.b64encode(raw.getvalue()).decode()
+
+
+class Build(Helpers, bakery.BuildBase):
+    def test_a_tree_without_a_commit_records_the_release(self):
+        # A tree that isn't a git checkout has no COMMIT file: the log names pvebakery's release, never "commit ?"
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(sys, "stderr", out):
+            rc = pk.run_pipeline(self.tree, "hello", NOW, "")
+        self.assertEqual(rc, 0, out.getvalue())
+        line = next(ln for ln in out.getvalue().split("\n") if "building img-hello-1.0.0-1" in ln)
+        self.assertRegex(line, r"\(recipe hello/1\.0\.0, pvebakery [^,]+\)$")
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        self.assertEqual((m["commit"], m["pvebakery"]), ("", pk.release()))
+
+    def test_builds_tests_and_publishes(self):
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        img = os.path.join(self.d, "import_dir", "img-hello-1.0.0-1.qcow2")
+        self.assertTrue(os.path.isfile(img), out)
+        st = self.node()
+        self.assertEqual(st["vms"], {}, "build and test instances destroyed")
+        build, test = self.scripts("build"), self.scripts("test")
+        self.assertIn("full-upgrade", build[0])
+        self.assertIn("mkdir -p '/var/www/hello'\nchmod '0755' '/var/www/hello'\n", build[1])
+        self.assertIn(f"printf %s 'hello from pvebakery\n' > '{PAGE}'", build[2], "parameter filled in")
+        self.assertIn("ExecStart=/usr/bin/python3 -m http.server 8080 --directory /var/www/hello\n", build[3],
+                      "the default filled in")
+        self.assertIn("\nsystemctl enable hello.service\n", build[4])
+        self.assertIn("\nsystemd-analyze verify /etc/systemd/system/hello.service\n", build[5], "the validate phase")
+        self.assertIn("purge -y -q unattended-upgrades", build[6], "rebuild, not patch")
+        self.assertIn("apt-listchanges.timer", build[6], "it would disable itself on every guest")
+        self.assertIn('systemctl mask "$u"', build[6], "apt's timers masked: a first boot's presets leave them off")
+        self.assertIn("dpkg-query", build[7])
+        self.assertIn("dpkg -S", build[8], "no package owns guest.config_dir, checked before the seal and baseline")
+        self.assertIn("cloud-init clean", build[9])
+        self.assertIn("sha256sum | gzip -9 | base64", build[10], "the baseline, after the seal")
+        self.assertIn("set -euo pipefail", build[10], "never a partial baseline")
+        self.assertIn("xargs -0 -r sha256sum", build[10], "an empty path records no lines, never sha256sum's stdin")
+        self.assertIn("/etc/shadow-", pk.BASELINE_SKIP, "first boot's shadow backup is skipped")
+        self.assertNotIn("/etc/shadow", pk.BASELINE_SKIP, "shadow itself stays in")
+        self.assertNotIn("-path", build[10], "skips are matched afterwards, never with find's -path")
+        self.assertNotIn("-xdev", build[10], "the same scope as the audit, which mounts /boot/efi too")
+        self.assertEqual(len(test), 4, "the test step, launch templates hello's and hello-same's baked checks, "
+                         "then the CVE scan")
+        self.assertIn("test \"$got\" = 'hello from pvebakery'", test[0])
+        for sc in test[1:3]:   # as the launch templates write them (wrapped by Instance.exec)
+            self.assertIn("\nsystemctl is-active -q hello.service\n", sc)
+        self.assertIn("debsecan", test[3])
+        self.assertIn("test: launch template hello-same's baked health check passed", out)
+        c = self.calls()
+        self.assertIn(f"import-from=pvebakery:import/{VM_PARENT['file']}", c)
+        self.assertIn("import-from=" + os.path.join(self.d, "staging", "img-hello-1.0.0-1.qcow2"), c,
+                      "the test instance boots the exported file, before it's published")
+        self.assertIn("--tags pvebakery-build", c)
+        self.assertEqual(c.count("qm disk resize"), 1, "only the build instance grows (3G parent -> 4G)")
+        self.assertIn("scsi0 4G", c)
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        self.assertEqual((m["image"], m["commit"], m["parent"]["version"]), ("img-hello-1.0.0-1", "abc1234def",
+                                                                              "20261015-2632"))
+        self.assertEqual(m["packages"], ["base-files 13.8", "bash 5.2.37-2"])
+        with open(os.path.join(bakery.REPO, "VERSION"), encoding="utf-8") as f:
+            self.assertEqual(m["pvebakery"], f.read().strip(), "the release that built it, with or without a commit")
+        self.assertIn(f"pvebakery {m['pvebakery']}, commit abc1234def)", out)
+        with open(img, "rb") as f:
+            self.assertEqual(m["sha512"], hashlib.sha512(f.read()).hexdigest())
+        s = self.state()["hello"]
+        self.assertEqual((s["build"], s["image"], s["sources"]), (1, "img-hello-1.0.0-1",
+                                                                  {"debian-13-genericcloud": "20261015-2632"}))
+        self.assertEqual(len(self.posts), 1)
+        self.assertFalse(self.posts[0][0], "a notice, not an alert")
+        self.assertIn("image img-hello-1.0.0-1 built and tested", self.posts[0][1])
+        with open(os.path.join(self.d, "logs", "metrics.jsonl"), encoding="utf-8") as f:
+            rec = json.loads(f.read().splitlines()[-1])
+        self.assertEqual((rec["result"], rec["image"]), ("ok", "img-hello-1.0.0-1"))
+        self.assertFalse(os.listdir(os.path.join(self.d, "staging")), "staging emptied")
+
+    def test_component_files_are_unpacked_before_each_of_its_phases(self):
+        b64 = tgz("hello.txt", b"hi\n")
+        self.tree["component_files"] = {("hello", "1.0.0"): b64}
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        build, test = self.scripts("build"), self.scripts("test")
+        swap = f"mv '{pk.COMPONENT_DIR}/.hello.upload/new' '{pk.COMPONENT_DIR}/hello'"
+        up = [i for i, sc in enumerate(build) if swap in sc]
+        first = next(i for i, sc in enumerate(build) if "mkdir -p '/var/www/hello'" in sc)
+        check = next(i for i, sc in enumerate(build) if "systemd-analyze verify" in sc)
+        self.assertEqual(up, [first - 1, check - 1], "before the build phase and before the validate phase")
+        self.assertIn(b64, build[up[0]])
+        self.assertIn(f"rm -rf '{pk.COMPONENT_DIR}/hello'", build[up[0]], "an earlier phase's copy is replaced")
+        self.assertIn("tar -xz", test[0], "and before the test phase, in the test instance")
+        seal = next(i for i, sc in enumerate(build) if "cloud-init clean" in sc)
+        self.assertIn("rm -rf /var/lib/apt/lists/* /tmp/*", build[seal], "the seal empties /tmp, files and all")
+
+    def test_component_files_that_dont_unpack_fail_the_phase(self):
+        self.tree["component_files"] = {("hello", "1.0.0"): "bm90IGEgdGFy"}
+        self.node(fail=["build|sha256sum -c"])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("image pipeline hello failed at build (hello files)", self.posts[-1][1])
+
+    def test_test_secrets_go_into_the_test_instance_only_on_tmpfs(self):
+        self.secret_setup()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        st = self.node()
+        self.assertEqual(st["files"], {f"/run/pvebakery/secrets/{SECRET}": SECRET_TEXT})
+        c = self.calls()
+        test_vm = re.search(r"qm create (\d+) --name bake-hello-1-test", c).group(1)
+        self.assertEqual(re.findall(r"qm guest exec (\d+) --pass-stdin 1", c), [test_vm],
+                         "on stdin, test instance only")
+        self.assertNotIn("NOT-A-REAL-VALUE", c + json.dumps(st["scripts"]) + out, "never an argument, script or log")
+        t = c[c.index("--name bake-hello-1-test"):]
+        self.assertLess(t.index("qm guest exec"), t.index("agent/exec"), "written before the test phase runs")
+
+    def test_a_missing_test_secret_ends_the_build_before_anything_and_is_recorded_with_its_absence(self):
+        # Recorded, so the daily run doesn't retry it and alert every time; the secret's presence is an input, so
+        # adding the file starts a build
+        self.secret_setup(present=False)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertNotIn("qm create", self.calls())
+        self.assertIn(f"{SECRET} not readable", self.posts[-1][1])
+        self.assertIn("adding it or making it readable starts a build", self.posts[-1][1])
+        f = self.state()["hello"]["failed"]
+        self.assertEqual((f["stage"], f["testSecrets"]), ("setup test secrets", {SECRET: False}))
+        pk.check_state(self.state(), "state")   # the field passes the state's own check
+        (_, decision, reasons), = pk.plan(self.tree, self.state(), SRCS, NOW)
+        self.assertEqual(decision, "failed", "the same inputs: not started again")
+        with open(os.path.join(pk.SECRETS_DIR, SECRET), "w", encoding="utf-8") as fh:
+            fh.write(SECRET_TEXT)
+        self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "build", "the secret added: a build")
+        self.assertEqual(self.run_it()[0], 0, "and it builds")
+        self.assertNotIn("failed", self.state()["hello"], "a good build clears the failure")
+
+    def test_an_unreadable_test_secret_is_absent_and_fixing_it_starts_a_build(self):
+        # Presence is what build() can open, so a permissions fix is a new input, not only an added file
+        self.secret_setup()
+        path = os.path.join(pk.SECRETS_DIR, SECRET)
+        real_open = open
+
+        def no_read(f, *a, **k):
+            if f == path:
+                raise PermissionError(13, "Permission denied", f)
+            return real_open(f, *a, **k)
+        with mock.patch("builtins.open", no_read):
+            self.assertEqual(self.run_it()[0], 1)
+            f = self.state()["hello"]["failed"]
+            self.assertEqual(f["testSecrets"], {SECRET: False}, "there but unreadable: absent")
+            self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "failed")
+        self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "build", "readable again: a build")
+
+    def test_a_secret_added_between_the_failed_read_and_the_record_is_still_recorded_absent(self):
+        # The record says what build() saw, not a second look
+        self.secret_setup(present=False)
+        path = os.path.join(pk.SECRETS_DIR, SECRET)
+        real = pk.record_failure
+
+        def add_then_record(*a, **k):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("x\n")
+            return real(*a, **k)
+        with mock.patch.object(pk, "record_failure", add_then_record):
+            self.assertEqual(self.run_it()[0], 1)
+        self.assertEqual(self.state()["hello"]["failed"]["testSecrets"], {SECRET: False})
+        self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "build", "the file is there now: a build")
+
+    def test_a_dry_run_that_cant_search_the_secrets_dir_counts_them_as_unchanged(self):
+        # Without root the secrets directory can't be searched; the dry run says what a run as root would
+        self.secret_setup()
+        self.node(fail=["full-upgrade"])
+        self.assertEqual(self.run_it()[0], 1)
+        real_access = os.access
+        with mock.patch.object(pk.os, "access", lambda f, m, *a, **k: False if f == pk.SECRETS_DIR
+                               else real_access(f, m, *a, **k)):
+            self.assertIsNone(pk.secrets_present(self.tree["pipelines"]["hello"]))
+            self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "failed", "not 'build'")
+        with mock.patch.object(pk.os, "stat", side_effect=PermissionError(13, "Permission denied")):
+            self.assertFalse(pk.secrets_dir_searchable(), "a directory above it refusing the caller: can't tell")
+
+    def test_a_missing_secrets_dir_is_every_secret_absent_not_cant_tell(self):
+        # A removed secrets directory is a real answer, so a failure with the secret there retries
+        self.secret_setup()
+        self.node(fail=["full-upgrade"])
+        self.assertEqual(self.run_it()[0], 1)
+        shutil.rmtree(pk.SECRETS_DIR)
+        self.assertEqual(pk.secrets_present(self.tree["pipelines"]["hello"]), {SECRET: False})
+        self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "build")
+
+    def test_a_secret_removed_after_a_failure_with_it_retries_and_old_records_count_as_unchanged(self):
+        self.secret_setup()
+        self.node(fail=["full-upgrade"])
+        self.assertEqual(self.run_it()[0], 1)
+        state = self.state()
+        self.assertEqual(state["hello"]["failed"]["testSecrets"], {SECRET: True})
+        self.assertEqual(pk.plan(self.tree, state, SRCS, NOW)[0][1], "failed")
+        del state["hello"]["failed"]["testSecrets"]   # a failure recorded without the field
+        self.assertEqual(pk.plan(self.tree, state, SRCS, NOW)[0][1], "failed", "no field: the same secrets")
+        os.remove(os.path.join(pk.SECRETS_DIR, SECRET))
+        self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "build", "presence changed: a retry")
+
+    def test_the_state_check_refuses_a_bad_test_secrets_record(self):
+        rec = {"hello": {"failed": {"recipe": "hello/1.0.0", "sources": {}, "at": "2026-11-02T10:00",
+                                    "stage": "setup test secrets", "testSecrets": {"tok": "yes"}}}}
+        with self.assertRaises(pk.Invalid):
+            pk.check_state(rec, "state")
+        rec["hello"]["failed"]["testSecrets"] = {"tok": False}
+        pk.check_state(rec, "state")
+
+    def test_a_fixed_baked_check_retries_a_build_that_failed_on_it(self):
+        """The recipe's baked checks are an input of a recorded failure, so fixing one in a launch template retries
+        the build; a record without the field counts as the same checks."""
+        self.node(fail=["test|systemctl is-active -q hello.service"])
+        self.assertEqual(self.run_it()[0], 1)
+        state = self.state()
+        self.assertEqual(state["hello"]["failed"]["baked"], pk.baked_inputs(self.tree, "hello"))
+        pk.check_state(state, "state")
+        self.assertEqual(pk.plan(self.tree, state, SRCS, NOW)[0][1], "failed", "the same checks: not again")
+        old = dict(state, hello=dict(state["hello"], failed={k: v for k, v in state["hello"]["failed"].items()
+                                                             if k != "baked"}))
+        self.assertEqual(pk.plan(self.tree, old, SRCS, NOW)[0][1], "failed", "no field: the same checks")
+        self.tree["launch-templates"]["hello"]["healthCheck"] = {"baked": "systemctl is-enabled -q hello.service"}
+        self.assertEqual(pk.plan(self.tree, state, SRCS, NOW)[0][1], "build", "a fixed check retries")
+        state["hello"]["failed"]["baked"] = 1
+        with self.assertRaises(pk.Invalid):
+            pk.check_state(state, "state")
+
+    def test_reset_is_measured_on_the_test_instance(self):
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        c = self.calls()
+        v = re.search(r"qm create (\d+) --name bake-hello-1-test", c).group(1)
+        c = c[c.index("--name bake-hello-1-test"):]   # the build instance had the same VMID before it
+        verbs = "shutdown|snapshot|rollback|start|stop|destroy"
+        seq = [ln.split()[1] for ln in c.splitlines() if re.match(rf"qm ({verbs}) {v}\b", ln)]
+        self.assertEqual(seq, ["start", "shutdown", "snapshot", "start", "rollback", "start", "rollback", "start",
+                               "rollback", "start", "stop", "destroy"])
+        self.assertIn(f"qm snapshot {v} clean", c)
+        self.assertEqual(c.count(f"qm rollback {v} clean"), pk.RESET_ROUNDS)
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            reset = json.load(f)["reset"]
+        self.assertEqual(len(reset["rounds"]), pk.RESET_ROUNDS)
+        self.assertEqual(set(reset), {"rounds", "median", "worst"})
+        self.assertIn(f"reset {reset['median']} s (rollback to agent", self.posts[0][1])
+
+    def test_files_come_back_after_a_reboot_step(self):
+        # a real archive: the manifest lists its files' sha256
+        self.tree["component_files"] = {("hello", "1.0.0"): tgz("x", b"x")}
+        doc = self.tree["components"]["hello"]["1.0.0"]
+        build = next(ph for ph in doc["phases"] if ph["name"] == "build")
+        build["steps"] = [{"name": "Again", "action": "Reboot", "inputs": {}}] + build["steps"]
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        ups = [sc for sc in self.scripts("build") if "tar -xz" in sc]
+        self.assertEqual(len(ups), 3, "build phase, again after its reboot, then validate")
+
+    def test_an_error_while_measuring_isnt_a_build_failure(self):
+        real = pk.Instance.shutdown
+
+        def shutdown(inst):   # the test instance's status answer unreadable; the build instance's fine
+            if inst.name.endswith("-test"):
+                raise ValueError("Expecting value")
+            return real(inst)
+        with mock.patch.object(pk.Instance, "shutdown", shutdown):
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("reset not measured", self.posts[0][1])
+
+    def test_a_test_instance_with_secrets_is_destroyed_even_if_instances_are_kept(self):
+        self.secret_setup()
+        self.tree["infrastructure"]["default"] = dict(self.tree["infrastructure"]["default"], terminateOnFailure=False)
+        self.node(fail=["test|http://127.0.0.1:8080/"])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.node()["vms"], {})
+
+    def test_test_secrets_dont_change_keeping_a_failed_build_instance(self):
+        self.secret_setup()
+        self.tree["infrastructure"]["default"] = dict(self.tree["infrastructure"]["default"], terminateOnFailure=False)
+        self.node(fail=[f"build|> '{PAGE}'"])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertEqual([v["name"] for v in self.node()["vms"].values()], ["bake-hello-1-build"], "kept, as asked")
+
+    def test_a_reset_that_cant_be_measured_is_recorded_not_a_failure(self):
+        self.node(snapshot_fail=True)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            reset = json.load(f)["reset"]
+        self.assertIn("snapshot feature is not available", reset["error"])
+        self.assertIn("reset not measured", self.posts[0][1])
+        self.assertEqual(self.node()["vms"], {}, "the test instance is destroyed all the same")
+
+    def test_next_build_of_the_same_recipe_is_number_two(self):
+        self.run_it()
+        rc, _ = self.run_it()
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.d, "import_dir", "img-hello-1.0.0-2.qcow2")))
+
+    def test_a_failing_baked_health_check_publishes_nothing(self):
+        """Launch template hello's baked check runs in the test instance; failing, it fails the build, as the
+        component's own tests do, before anything is published or any guest refreshed onto it."""
+        self.node(fail=["test|systemctl is-active -q hello.service"])
+        f = self.assert_failed_cleanly(self.run_it()[0], "test (hello baked health check)")
+        self.assertEqual(f["stage"], "test hello baked health check")
+        self.assertIn("`systemctl is-active -q hello.service`: exit 1", self.posts[-1][1], "which check, as written")
+        self.assertNotIn("debsecan", "".join(self.scripts("test")), "stopped there")
+
+    def test_failing_validate_publishes_nothing_and_alerts(self):
+        self.node(fail=["build|systemd-analyze verify"])
+        f = self.assert_failed_cleanly(self.run_it()[0], "validate (hello UnitIsValid)")
+        self.assertEqual((f["recipe"], f["sources"], f["stage"]),
+                         ("hello/1.0.0", {"debian-13-genericcloud": "20261015-2632"}, "validate hello UnitIsValid"))
+
+    def test_failing_test_phase_publishes_nothing_and_alerts(self):
+        self.node(fail=["test|http://127.0.0.1:8080/"])
+        f = self.assert_failed_cleanly(self.run_it()[0], "test (hello PageIsServed)")
+        self.assertEqual(f["stage"], "test hello PageIsServed")
+        self.assertIn("-test", "".join(n for n, _ in self.node()["scripts"]), "the test instance ran")
+
+    def test_failed_inputs_arent_retried_by_the_deploy_until_one_changes(self):
+        self.node(fail=["full-upgrade"])
+        self.assertEqual(self.run_it()[0], 1)
+        state = self.state()
+        (name, decision, reasons), = pk.plan(self.tree, state, SRCS, NOW)
+        self.assertEqual(decision, "failed")
+        self.assertIn("pvebakery run hello", reasons[0])
+        srcs = {"debian-13-genericcloud": {"version": "20261101-2700"}}
+        self.assertEqual(pk.plan(self.tree, state, srcs, NOW)[0][1], "build", "a new parent retries")
+
+    def test_a_config_dir_no_package_owns_passes_and_is_checked_before_the_baseline(self):
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        names = [sc for _, sc in self.node()["scripts"]]
+        check = next(i for i, sc in enumerate(names) if "dpkg -S" in sc)
+        self.assertIn("dir=/etc/pvebakery\n", names[check])
+        self.assertLess(check, next(i for i, sc in enumerate(names) if "sha256sum | gzip -9 | base64" in sc))
+
+    def test_a_config_dir_a_package_owns_fails_the_build_naming_both(self):
+        self.node(dpkg_owned="pvebakery-tools: /etc/pvebakery\n")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        msg = self.posts[-1][1]
+        self.assertIn("image pipeline hello failed at build", msg)
+        self.assertIn("guest.config_dir /etc/pvebakery belongs to package pvebakery-tools in the image", msg)
+        self.assertIn("then run this pipeline again by hand with pvebakery run", msg)
+        self.node(dpkg_owned="diversion by site-tools from: /etc/pvebakery/a\n")
+        self.run_it()
+        self.assertIn("belongs to package site-tools in the image", self.posts[-1][1], "a diversion's package")
+        self.node(dpkg_owned=None, fail=["dpkg -S"])   # exit 1 from anywhere else: can't tell, never "owned"
+        self.run_it()
+        self.assertIn("can't tell whether a package owns guest.config_dir /etc/pvebakery (exit 1", self.posts[-1][1])
+        self.assertFalse(any("sha256sum | gzip -9 | base64" in sc for _, sc in self.node()["scripts"]),
+                         "no baseline, no image")
+        self.assertEqual(self.node()["vms"], {})
+
+    def test_no_dpkg_or_a_dpkg_error_fails_closed(self):
+        for kw, why in (({"no_dpkg": True}, "no dpkg in the image"), ({"dpkg_error": True}, "dpkg -S failed")):
+            with self.subTest(why=why):
+                self.node(**kw)
+                rc, out = self.run_it()
+                self.assertEqual(rc, 1)
+                self.assertIn(f"can't tell whether a package owns guest.config_dir /etc/pvebakery ({why}",
+                              self.posts[-1][1])
+                self.node(no_dpkg=False, dpkg_error=False)
+
+    def test_a_failing_command_is_a_recorded_stage_failure(self):
+        bad = os.path.join(self.d, "qemu-img")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho 'qemu-img: no space left' >&2\nexit 1\n")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("image pipeline hello failed at build", self.posts[-1][1])
+        self.assertIn("no space left", self.posts[-1][1])
+        self.assertEqual(self.state()["hello"]["failed"]["stage"].split()[0], "build")
+        self.assertEqual(self.node()["vms"], {})
+
+    def test_an_os_error_is_a_recorded_stage_failure(self):
+        # Not an error that starts the same build at every run. A TypeError or AttributeError (a bug in pvebakery)
+        # still propagates, so the fixed code builds the same inputs.
+        for e in (OSError(28, "No space left on device"), FileNotFoundError(2, "No such file")):
+            with self.subTest(e=type(e).__name__):
+                with mock.patch.object(pk, "free_vmid", side_effect=e):
+                    rc, out = self.run_it()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("image pipeline hello failed at build", self.posts[-1][1])
+                self.assertEqual(self.state()["hello"]["failed"]["stage"], f"build {type(e).__name__}")
+                self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "failed", "not started again")
+
+    def test_a_bug_here_is_not_recorded_as_a_failure_of_the_inputs(self):
+        # A TypeError is pvebakery's own bug: never stored as these inputs' failure
+        with mock.patch.object(pk, "free_vmid", side_effect=TypeError("boom: NoneType")), \
+                self.assertRaises(TypeError):   # passed on, never swallowed
+            self.run_it()
+        state = self.state() if os.path.exists(pk.STATE) else {}   # nothing written at all: nothing recorded
+        self.assertNotIn("failed", state.get("hello", {}))
+
+    def test_old_logs_are_pruned(self):
+        old = os.path.join(pk.LOGS, "hello", "1.0.0-1-20260101T000000")
+        os.makedirs(old)
+        t = (NOW - datetime.timedelta(days=91)).timestamp()
+        os.utime(old, (t, t))
+        self.run_it()
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(len(os.listdir(os.path.join(pk.LOGS, "hello"))), 1, "this run's directory stays")
+
+    def test_export_needs_a_zfspool(self):
+        self.node(disk_type="lvmthin")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("isn't a zfspool", self.posts[-1][1])
+
+    def test_failure_message_keeps_its_code_block_but_not_the_outputs_fences(self):
+        self.node(fail=["build|full-upgrade"], err="boom ```break out``` here\n")
+        self.run_it()
+        text = self.posts[-1][1]
+        self.assertEqual(text.count("```"), 2, text)
+        self.assertIn("boom break out here", text)
+
+    def test_a_reboot_step_waits_for_the_agent(self):
+        comp = self.tree["components"]["hello"]["1.0.0"]
+        comp["phases"][0]["steps"].append({"name": "Restart", "action": "Reboot", "inputs": {}})
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        c = self.calls().splitlines()
+        i = next(k for k, line in enumerate(c) if line.startswith("qm reboot"))
+        self.assertTrue(c[i + 1].startswith("qm agent") and c[i + 1].endswith("ping"), c[i:i + 2])
+
+    def test_unreadable_state_builds_nothing(self):
+        os.makedirs(os.path.dirname(pk.STATE), exist_ok=True)
+        with open(pk.STATE, "w", encoding="utf-8") as f:
+            f.write("{trunc")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("unreadable", self.posts[-1][1])
+        self.assertNotIn("qm create", self.calls())
+
+    def test_stopped_by_systemd_cleans_up_records_and_alerts(self):
+        self.node(sigterm_on="systemd-analyze verify")
+        before = signal.getsignal(signal.SIGTERM)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.node()["vms"], {}, "instances destroyed")
+        self.assertEqual(os.listdir(os.path.join(self.d, "import_dir")), [VM_PARENT["file"]], "only the parent")
+        self.assertIn("failed at stopped", self.posts[-1][1])
+        self.assertEqual(self.state()["hello"]["failed"]["stage"], "stopped signal 15")
+        self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back")
+
+    def test_agent_never_answering_fails_boot_and_cleans_up(self):
+        self.node(agent_dead=True)
+        self.patch("AGENT_WAIT", 0)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("failed at boot", self.posts[-1][1])
+        self.assertEqual(self.node()["vms"], {})
+
+    def test_leftovers_are_destroyed_only_if_tagged(self):
+        self.node(vms={"9900": {"name": "bake-hello-1-build", "tags": "pvebakery-build", "status": "running",
+                                "scsi0": "x"}},
+                  others=[{"type": "qemu", "vmid": 9901, "node": "elsewhere", "tags": "", "name": "not-ours"}])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        c = self.calls()
+        self.assertIn("qm destroy 9900", c)
+        self.assertNotIn("qm destroy 9901", c)
+        self.assertNotIn("qm create 9901", c, "a VMID in use isn't taken")
+
+    def test_destroy_refuses_an_untagged_vm(self):
+        self.node(others=[{"type": "qemu", "vmid": 9905, "node": "x", "tags": "prod"}])
+        with self.assertRaises(RuntimeError):
+            pk.destroy_vm("node4", 9905, pk.Log(os.path.join(self.d, "logs", "x")))
+        self.assertNotIn("qm destroy", self.calls())
+
+    def test_one_run_at_a_time(self):
+        self.hold_lock()
+        with mock.patch.object(pk, "LOCK_WAIT", 0):
+            rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("still locked after 0 s", out)
+        self.assertNotIn("qm create", self.calls())
+
+    def test_a_build_that_gives_up_on_the_lock_says_so_without_alerting(self):
+        self.hold_lock("build hello-ct")
+        with mock.patch.object(pk, "LOCK_WAIT", 0):
+            self.run_it()
+        self.assertEqual(len(self.posts), 1, self.posts)
+        alert, text = self.posts[0]
+        self.assertFalse(alert, "a notice: the next run retries")
+        self.assertIn("pipeline hello not started", text)
+        self.assertIn("by build hello-ct since 2026-10-15T23:05Z", text,
+                      "names the holder, with the date (not today), UTC")
+        self.assertNotIn("hello", self.state() if os.path.exists(pk.STATE) else {}, "nothing recorded")
+
+    def test_a_stop_after_the_mark_clears_it(self):
+        real = pk.mark_job
+
+        def mark_then_stopped(job):
+            real(job)
+            pk.stopped(signal.SIGTERM, None)
+        self.patch("mark_job", mark_then_stopped)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("pipeline hello not started", self.posts[-1][1])
+        self.assertFalse(os.path.exists(os.path.join(pk.CLUSTER_LIB, "run.json")), "never left to block other nodes")
+
+    def test_another_nodes_mark_doesnt_name_this_nodes_holder(self):
+        self.hold_lock()
+        pk.write_json(os.path.join(pk.CLUSTER_LIB, "run.json"),
+                      {"node": "node3", "pid": 1, "what": "build hello-ct", "started": 0})
+        self.assertEqual(pk.lock_holder(), "an unmarked job")
+
+    def test_an_unmarked_holder_is_said_as_such(self):
+        os.makedirs(pk.LIB, exist_ok=True)
+        with open(os.path.join(pk.LIB, "run.lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with mock.patch.object(pk, "LOCK_WAIT", 0):
+                self.run_it()
+        self.assertIn("by an unmarked job", self.posts[-1][1])
+
+    def test_a_stop_while_waiting_for_the_lock_is_not_started_not_a_failure(self):
+        self.hold_lock("build hello-ct")
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch.object(pk.time, "sleep", lambda s: signal.raise_signal(signal.SIGTERM)):
+            rc, out = self.run_it()   # no traceback: run_it would raise
+        self.assertEqual(rc, 1)
+        self.assertIn("systemd stopped it while it waited for run.lock", out)
+        self.assertEqual([(a, "not started" in t) for a, t in self.posts], [(False, True)], "a notice, once")
+        self.assertNotIn("hello", self.state() if os.path.exists(pk.STATE) else {}, "not recorded as failed")
+        self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back")
+
+    def test_a_stop_after_the_build_returns_is_said_not_raised(self):
+        real = pk.build_locked
+
+        def then_stopped(*a):
+            real(*a)
+            pk.stopped(signal.SIGTERM, None)   # as systemd's stop landing between build() and distribute
+        self.patch("build_locked", then_stopped)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("outside the build steps", self.posts[-1][1])
+        self.assertTrue(self.posts[-1][0], "an alert, as a build's own stop")
+        self.assertNotIn("failed", self.state()["hello"], "the build it published isn't recorded as failed")
+        self.assertFalse(os.path.exists(os.path.join(pk.CLUSTER_LIB, "run.json")), "run.json cleared")
+
+    def test_disabled_pipeline_refused(self):
+        self.tree["pipelines"]["hello"] = {**self.tree["pipelines"]["hello"], "enabled": False}
+        self.assertEqual(self.run_it()[0], 1)
+        self.assertEqual(self.calls(), "")
+
+    def test_the_deploys_due_list_honours_a_back_off(self):
+        """`run --due` reads backoff.json too, not only plan() given load_state."""
+        root, src = self.due_root()
+        os.makedirs(os.path.dirname(pk.STATE), exist_ok=True)
+        with open(pk.backoff_path(pk.STATE), "w", encoding="utf-8") as f:
+            json.dump({"hello": {"at": "2026-10-16T09:00", "stage": "setup free space"}}, f)
+        self.assertEqual(self.due(root, src, "2026-10-16T14:59"), (0, ""), "backing off: not started")
+        self.assertEqual(self.due(root, src, "2026-10-16T15:00"), (0, "hello\n"), "due again after 6 h")
+
+    def test_a_back_off_thats_over_leaves_the_file(self):
+        self.node(avail=5 * 2**30)
+        self.run_it()   # at NOW: backed off until 18:00
+        self.assertIn("hello", self.backoffs())
+        state = pk.load_state(pk.STATE)
+        pk.save_state(pk.STATE, state, NOW + datetime.timedelta(hours=5, minutes=59))
+        self.assertIn("hello", self.backoffs(), "not over yet: kept")
+        pk.save_state(pk.STATE, state, NOW + datetime.timedelta(hours=6))
+        self.assertEqual(self.backoffs(), {}, "over: dropped from backoff.json")
+
+    def test_due_lists_only_what_should_build(self):
+        root, src = self.due_root()
+        self.assertEqual(self.due(root, src, "2026-10-16T12:00"), (0, "hello\n"))
+        self.tree = pk.check_all(root)   # `run --due` reads the tree as it is: build what it would build
+        for lt in self.tree["launch-templates"].values():
+            lt["enabled"] = False   # only the build: no guest to launch
+        self.run_it()
+        self.assertEqual(self.due(root, src, "2026-10-16T12:00"), (0, ""), "built and up to date: nothing due")
+
+    def test_image_goes_to_every_online_node_with_its_hash_checked(self):
+        self.node(nodes={LOCAL: "online", "node3": "online", "node4": "offline"})
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        img = "img-hello-1.0.0-1.qcow2"
+        with open(os.path.join(self.d, "import_dir", img), "rb") as a, \
+                open(os.path.join(self.remote("node3"), img), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertFalse(os.path.exists(self.remote("node4")), "offline node skipped")
+        ssh = "\n".join(self.node()["ssh"])
+        self.assertIn("sha512sum", ssh)
+        alert, text = self.posts[-1]
+        self.assertFalse(alert)
+        self.assertIn(f"; on {LOCAL}, node3", text)
+        self.assertIn("2 CVEs with a fix (1 high)", text)
+        with open(os.path.join(self.d, "cluster", "hello.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["current"]["image"], "img-hello-1.0.0-1")
+
+    def test_a_copy_with_the_wrong_hash_is_removed_and_alerts(self):
+        self.node(nodes={LOCAL: "online", "node3": "online", "bad": "online"}, corrupt=["bad"])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, "the image is built and published; distribution failing is its own alert")
+        self.assertEqual(os.listdir(self.remote("bad")), [], "no .part and no bad copy left")
+        self.assertTrue(os.listdir(self.remote("node3")))
+        self.assertTrue(self.posts[-1][0])
+        self.assertIn("not copied to every node", self.posts[-1][1])
+        self.assertIn("sha512", self.posts[-1][1])
+
+    def test_a_copy_that_breaks_partway_leaves_no_part_and_the_node_isnt_listed(self):
+        self.node(nodes={LOCAL: "online", "node3": "online", "bad": "online"}, cat_fail=["bad"])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(os.listdir(self.remote("bad")), [], "the half-written .part removed")
+        self.assertIn("rm -f", "\n".join(x for x in self.node()["ssh"] if x.startswith("bad ")))
+        good = f"{LOCAL}, node3"
+        self.assertIn(f"pvebakery: img-hello-1.0.0-1 on {good} (bad failed)", out)
+        ok = [t for a, t in self.posts if "built and tested" in t][-1]
+        self.assertIn(f"; on {good} (bad failed)", ok, "the notice names only the nodes that have it")
+
+    def test_the_builds_distribution_is_in_its_run_log(self):
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        self.assertEqual(self.run_it()[0], 0)
+        with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            logs = json.load(f)["logs"]
+        with open(os.path.join(logs, "run.log"), encoding="utf-8") as f:
+            run_log = f.read()
+        self.assertIn("distribute: img-hello-1.0.0-1.qcow2 copied to node3, sha512 checked", run_log)
+        self.assertIn("pvebakery: img-hello-1.0.0-1 on ", run_log)
+
+    def test_baselines_no_image_wants_are_still_removed_from_other_nodes(self):
+        bdir = os.path.join(self.d, "nodes", "node3", "lib", "baselines")
+        os.makedirs(bdir)
+        stale = os.path.join(bdir, "img-old-1.0.0-1.files.gz")
+        open(stale, "w").close()
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        pk.sync_baselines("node3", LOCAL, {}, print, running=set(), manifests={})
+        self.assertFalse(os.path.exists(stale), "nothing wanted: the clean-up still runs")
+        open(stale, "w").close()
+        pk.sync_baselines("node3", LOCAL, {}, print, running=None, manifests={})
+        self.assertTrue(os.path.exists(stale), "the guests unread (None): nothing removed")
+
+    def test_a_copy_gets_only_whats_left_of_the_budget(self):
+        now = time.monotonic()
+        self.assertEqual(pk.copy_time(None), pk.COPY_TIMEOUT)
+        self.assertLessEqual(pk.copy_time(now + 100), 100)
+        self.assertEqual(pk.copy_time(now - 50), pk.COPY_FLOOR, "past it: the floor, not a negative timeout")
+        self.assertEqual(pk.copy_time(now + 10 * pk.COPY_TIMEOUT), pk.COPY_TIMEOUT)
+
+    def test_a_refresh_distributes_at_its_end_holding_the_lock(self):
+        seen = []
+
+        def dist(tree, log=print):
+            with open(os.path.join(pk.LIB, "run.lock"), encoding="utf-8") as lock:   # still held: distribute waits
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen.append("distribute")
+            return 0
+        with mock.patch.object(pk, "refresh_all", lambda *a, **k: seen.append("refresh") or 0), \
+                mock.patch.object(pk, "distribute", dist), mock.patch.object(pk, "check_all", lambda root: self.tree), \
+                redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(pk.main(["refresh"]), 0)
+        self.assertEqual(seen, ["refresh", "distribute"])
+        with mock.patch.object(pk, "refresh_all", lambda *a, **k: 0), mock.patch.object(pk, "distribute",
+                lambda tree, log=print: 2), mock.patch.object(pk, "check_all", lambda root: self.tree), \
+                redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            self.assertEqual(pk.main(["refresh"]), 1, "a failed node fails the refresh's run too")
+        self.assertIn("refresh: distribute: 2 node(s) failed", err.getvalue())
+
+    def test_lifecycle_keeps_three_per_recipe_and_three_parents(self):
+        del self.tree["distribution"]["keep-two"]   # its keep: 2 (the smallest lifecycle.keep is the one used)
+        r = self.remote("node3")
+        os.makedirs(r)
+        for f in ["img-hello-0.9.0-1.qcow2", "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
+                  "img-hello-1.0.0-4.qcow2", "debian-13-genericcloud-amd64-20260901-2500.qcow2",
+                  "debian-13-genericcloud-amd64-20260915-2550.qcow2",
+                  "debian-13-genericcloud-amd64-20261001-2618.qcow2",
+                  "debian-13-genericcloud-amd64-20261015-2632.qcow2", "someone-elses.qcow2"]:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        left = sorted(os.listdir(r))
+        self.assertEqual(left, ["debian-13-genericcloud-amd64-20260915-2550.qcow2",
+                                "debian-13-genericcloud-amd64-20261001-2618.qcow2",
+                                "debian-13-genericcloud-amd64-20261015-2632.qcow2",
+                                "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
+                                "img-hello-1.0.0-4.qcow2", "someone-elses.qcow2"])
+
+    def test_a_reverted_version_bump_keeps_the_new_lower_version_image(self):
+        # hello 1.1.0 was built three times, then reverted: the recipe is 1.0.0 again
+        del self.tree["distribution"]["keep-two"]   # every-node's keep: 3 (keep-two would make it 2)
+        imp, mdir = os.path.join(self.d, "import_dir"), os.path.join(self.d, "lib", "images", "hello")
+        os.makedirs(mdir)
+        for n in (1, 2, 3):
+            f = f"img-hello-1.1.0-{n}.qcow2"
+            with open(os.path.join(imp, f), "w", encoding="utf-8") as fh:
+                fh.write(f"old {n}")
+            with open(os.path.join(mdir, f"1.1.0-{n}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"image": f[:-6], "file": f, "created": f"2026-10-1{n}T03:00", "sha512": "x", "size": 5}, fh)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        left = sorted(os.listdir(imp))
+        self.assertIn("img-hello-1.0.0-4.qcow2", left, "a new number, not a second 1.0.0-1; and kept")
+        self.assertNotIn("img-hello-1.1.0-1.qcow2", left, "the oldest built goes, not the lowest version")
+        self.assertEqual(len([f for f in left if f.startswith("img-hello-")]), 3)
+
+    def test_build_numbers_never_reuse_one_on_disk(self):
+        imp = os.path.join(self.d, "import_dir")
+        with open(os.path.join(imp, "img-hello-1.0.0-5.qcow2"), "w", encoding="utf-8") as f:
+            f.write("an image whose state record was lost")
+        rc, _ = self.run_it()
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(imp, "img-hello-1.0.0-6.qcow2")))
+        with open(os.path.join(imp, "img-hello-1.0.0-5.qcow2"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "an image whose state record was lost", "never overwritten")
+
+    def test_remove_refuses_files_that_arent_ours(self):
+        with self.assertRaises(RuntimeError):
+            pk.remove_file("node3", LOCAL, "vm-777-disk-0.qcow2", print)
+
+    def test_a_node_failing_doesnt_stop_the_others(self):
+        self.node(nodes={LOCAL: "online", "node3": "online", "gone": "online"}, unreachable=["gone"])
+        self.run_it()
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 1)
+        self.assertTrue(any("gone: FAILED" in x for x in out), out)
+        self.assertTrue(os.listdir(self.remote("node3")))
+
+    def test_distribute_waits_for_a_running_build_or_refresh(self):
+        os.makedirs(pk.LIB, exist_ok=True)
+        with open(os.path.join(pk.LIB, "run.lock"), "w", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = pk.main(["distribute"])
+        self.assertEqual(rc, 0)
+        self.assertIn("a build or refresh is running; it distributes when done", out.getvalue())
+
+    # ---- the CVE scan: the parent's own scanner; unknown, never zero, when it can't tell
+    def cves(self):
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            return json.load(f)["cves"]
+
+    def test_cve_scan_debsecan_is_unchanged(self):
+        """Both Debian parents name debsecan; its counts, its manifest record and its message are as before."""
+        self.assertEqual({p.scanner for p in pk.BUILTIN.values() if p.distro == "debian"}, {"debsecan"})
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.cves(), {"fixable": 2, "high": 1, "remote": 1, "scanner": "debsecan --only-fixed"})
+        self.assertIn("2 CVEs with a fix (1 high)", self.posts[-1][1])
+        self.assertEqual(sum("debsecan" in sc for sc in self.scripts("test")), 1)
+
+    def test_cve_scan_finding_nothing_is_zero(self):
+        self.node(cve_out="")
+        self.run_it()
+        self.assertEqual(self.cves(), {"fixable": 0, "high": 0, "remote": 0, "scanner": "debsecan --only-fixed"})
+        self.assertIn("0 CVEs with a fix (0 high)", self.posts[-1][1])
+
+    def test_cve_scan_failing_is_recorded_as_unknown_not_fatal(self):
+        self.node(fail=["test|debsecan"])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        cves = self.cves()
+        self.assertEqual((cves["unknown"], cves["scanner"]), ("failed", "debsecan --only-fixed"))
+        self.assertIn("error", cves)
+        self.assertNotIn("fixable", cves, "never zero")
+        self.assertIn("CVEs unknown (scan didn't run)", self.posts[-1][1])
+        self.assertIn("CVEs unknown (scan didn't run)", pk.summary(self.tree, NOW))
+
+    def test_cve_scan_output_that_doesnt_parse_is_unknown(self):
+        self.node(cve_out="CVE-2026-0001 libfoo (fixed)\nWarning: the tracker's format changed\n")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        cves = self.cves()
+        self.assertEqual((cves["unknown"], cves["scanner"]), ("unparsed", "debsecan --only-fixed"))
+        self.assertIn("the tracker's format changed", cves["error"])
+        self.assertNotIn("fixable", cves, "one line counted, the rest unread: neither 1 nor 0")
+        self.assertIn("CVEs unknown (scanner output not understood)", self.posts[-1][1])
+
+    def no_scanner(self, **kw):
+        """hello's parent (the VM one) with no CVE scanner, or with <kw> changed."""
+        vm = pk.BUILTIN["debian-13-genericcloud"]
+        p = mock.patch.dict(pk.BUILTIN, {vm.name: dataclasses.replace(vm, **(kw or {"scanner": ""}))})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_parent_with_no_scanner_records_unknown(self):
+        self.no_scanner()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.cves(), {"error": "no CVE scanner for parent debian-13-genericcloud",
+                                       "unknown": "no-scanner"})
+        self.assertFalse(any("debsecan" in sc for sc in self.scripts("test")), "nothing scanned")
+        self.assertIn("CVEs unknown (no scanner for its parent)", self.posts[-1][1])
+        self.assertIn("hello: img-hello-1.0.0-1, 0 d old, CVEs unknown (no scanner for its parent)",
+                      pk.summary(self.tree, NOW))
+
+    def test_a_scanner_with_no_implementation_records_unknown(self):
+        other = pk.CveScanner(name="other-scanner", family="deb", title="Another scanner")
+        p = mock.patch.dict(pk.SCANNERS, {other.name: other})
+        p.start()
+        self.addCleanup(p.stop)
+        self.no_scanner(scanner=other.name)
+        self.run_it()
+        self.assertEqual(self.cves(), {"error": "CVE scanner other-scanner has no implementation",
+                                       "unknown": "no-scanner"})
+        self.assertFalse(any("debsecan" in sc for sc in self.scripts("test")))
+
+    def test_export_reads_the_zvol_as_raw(self):
+        self.run_it()
+        self.assertIn("qemu-img convert -f raw -O qcow2", self.calls())

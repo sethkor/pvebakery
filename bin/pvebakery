@@ -1,0 +1,20 @@
+#!/usr/bin/python3 -I
+"""pvebakery, the entry: puts lib/ (beside this file's directory, ../lib) on sys.path and runs pvebakery.cli.main().
+
+`pvebakery --help` prints the usage; pvebakery.cli's docstring has every command. Needs python3-yaml.
+"""
+import os
+import sys
+
+# -I puts no script directory on sys.path, so lib/ is added here; no bytecode, so nothing is ever written under the
+# installed copy or a clone. realpath: a symlink to this file (/usr/local/sbin/pvebakery) still finds its lib/.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import pvebakery  # noqa: E402
+
+if __name__ == "__main__":
+    pvebakery.ARGV = sys.argv   # before the modules are imported: config reads --config at import
+from pvebakery import cli  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main())

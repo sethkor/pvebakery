@@ -1,0 +1,45 @@
+# Fixture: a component with its own files (components/hello-files/1.0.0/, uploaded into the build instance before
+# each phase, at /tmp/pvebakery-components/hello-files/, as Image Builder would fetch them from S3).
+name: hello-files
+description: Installs a config file and a check script shipped beside this document
+schemaVersion: 1.0
+parameters:
+  - owner:
+      type: string
+      default: root
+      description: Who owns the installed config
+phases:
+  - name: build
+    steps:
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            - install -m 0644 -o '{{ owner }}' /tmp/pvebakery-components/hello-files/hello.conf /etc/hello.conf
+            - install -m 0755 /tmp/pvebakery-components/hello-files/bin/hello-check /usr/local/bin/hello-check
+      - name: Permissions
+        action: SetFilePermissions
+        inputs:
+          - path: /etc/hello.conf
+            permissions: "0644"
+      - name: Settle
+        action: Reboot
+        inputs:
+          delaySeconds: 0
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        onFailure: Abort
+        maxAttempts: 2
+        inputs:
+          commands:
+            - /usr/local/bin/hello-check
+  - name: test
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        timeoutSeconds: 30
+        inputs:
+          commands:
+            - /usr/local/bin/hello-check

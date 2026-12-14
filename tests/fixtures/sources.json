@@ -1,0 +1,28 @@
+{
+ "debian-13-genericcloud": {
+  "file": "debian-13-genericcloud-amd64-20261015-2632.qcow2",
+  "sha512": "45f7941cab427163e6f86fbb92faf6159e25e4c9927fbf7a0d354adacd28c79e9135b4c0e2f92fa7251b872fb8cf39ad7719c80e8703e8937b580c0eeed63c97",
+  "url": "https://cloud.debian.org/images/cloud/trixie/20261015-2632/debian-13-genericcloud-amd64-20261015-2632.qcow2",
+  "version": "20261015-2632"
+ },
+ "debian-13-standard": {
+  "file": "debian-13-standard_13.6-1_amd64.tar.zst",
+  "sha512": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "version": "13.6-1"
+ },
+ "github-runner": {
+  "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "version": "2.330.0"
+ },
+ "ubuntu-24.04-server-cloudimg": {
+  "file": "ubuntu-24.04-server-cloudimg-amd64-20261017.qcow2",
+  "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "url": "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img",
+  "version": "20261017"
+ },
+ "ubuntu-24.04-standard": {
+  "file": "ubuntu-24.04-standard_24.04-2_amd64.tar.zst",
+  "sha512": "55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555",
+  "version": "24.04-2"
+ }
+}

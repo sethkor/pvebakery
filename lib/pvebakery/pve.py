@@ -1,0 +1,142 @@
+"""pvebakery.pve: the cluster's commands: pvesh and its tasks, the online nodes, a node's storage content
+and free space, the tools' paths, and a command here or on another node over the pinned root SSH.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import time
+
+from pvebakery import config
+
+
+def pvesh(*args, timeout=120):
+    """Run pvesh; returns stdout. Raises CalledProcessError or TimeoutExpired."""
+    return subprocess.run([config.PVESH, *args], check=True, capture_output=True, text=True, timeout=timeout).stdout
+
+
+UPID = re.compile(r"UPID:[A-Za-z0-9:._@!-]+")
+
+
+def run_task(node, args, timeout):
+    """Start a task-creating call (download-url, aplinfo) and wait until the task has ended; raises if it failed.
+
+    Either way pvesh may behave: run the task in the foreground, printing its log and exiting non-zero on failure,
+    or hand back the task's UPID at once. With a UPID in the output, poll that task's status until it stops, within
+    the same time limit, and require exit status OK."""
+    end = time.monotonic() + timeout
+    out = pvesh(*args, timeout=timeout)
+    upids = UPID.findall(out)
+    if not upids:
+        return
+    path = f"/nodes/{node}/tasks/{upids[-1]}/status"
+    while True:
+        st = pvesh_json("get", path, timeout=max(1, end - time.monotonic()))   # each poll inside the same limit
+        if st.get("status") == "stopped":
+            if st.get("exitstatus") != "OK":
+                raise RuntimeError(f"task {upids[-1]} ended: {st.get('exitstatus')}")
+            return
+        if time.monotonic() + config.TASK_POLL > end:
+            raise RuntimeError(f"task {upids[-1]} still running after {timeout:.0f} s; the next run checks again")
+        time.sleep(config.TASK_POLL)
+
+
+def download_running(node, file):
+    """True if <node> has a download task for <file> still running, e.g. one a timed-out earlier run left behind:
+    starting another would fetch the same file twice (Proxmox writes to a temporary file and renames it, so it's
+    harmless). Another download (an ISO by hand) doesn't count. Both download-url and aplinfo name their task's
+    worker after the file: download-url `encode_text($filename)`, aplinfo `$template` (pve-storage
+    API2/Storage/Status.pm, pve-manager API2/Nodes.pm). encode_text leaves [A-Za-z0-9._-]
+    as it is, which covers both parents' file names; a name with anything else just doesn't match, which fails
+    open: a second, harmless download."""
+    tasks = pvesh_json("get", f"/nodes/{node}/tasks", "--source", "active", "--typefilter", "download")
+    return any(t.get("type") == "download" and t.get("id") == file for t in tasks)
+
+
+def pvesh_json(*args, timeout=120):
+    return json.loads(pvesh(*args, "--output-format", "json", timeout=timeout))
+
+
+def online_nodes():
+    """Cluster members Proxmox reports online; the rest are skipped and caught up by the next run."""
+    nodes = pvesh_json("get", "/nodes")
+    return sorted(n["node"] for n in nodes if n.get("status") == "online"), \
+        sorted(n["node"] for n in nodes if n.get("status") != "online")
+
+
+def cached_files(node, content):
+    """File names in STORAGE's <content>/ on <node> (volids look like <STORAGE>:import/<file>)."""
+    vols = pvesh_json("get", f"/nodes/{node}/storage/{config.STORAGE}/content", "--content", content)
+    return {v["volid"].split("/", 1)[1] for v in vols if v.get("volid", "").startswith(f"{config.STORAGE}:{content}/")}
+
+
+def free_gib(node):
+    st = pvesh_json("get", f"/nodes/{node}/storage/{config.STORAGE}/status")
+    return int(st["avail"]) / 2**30
+
+
+# Driven from the runner node, as root, one pipeline at a time (a lock), on the build node (the infrastructure's
+# preferredNode when it's up with room, else the runner): build instance from the cached parent, apt full-upgrade
+# and every component's build then validate phases through the guest agent, seal, export the disk as a qcow2, then
+# a test instance from that file runs every test phase. Only a tested image is published into STORAGE's import on
+# this node; distribution copies it to the other nodes and applies the lifecycle.
+
+QM = config.env("QM", "qm")
+PVESM = config.env("PVESM", "pvesm")
+QEMU_IMG = config.env("QEMU_IMG", "qemu-img")
+
+PCT = config.env("PCT", "pct")
+LXC_USERNSEXEC = config.env("LXC_USERNSEXEC", "lxc-usernsexec")
+ZSTD = config.env("ZSTD", "zstd")
+
+
+def run(argv, timeout=300, input=None):
+    """A command on this node; returns stdout. Raises CalledProcessError or TimeoutExpired."""
+    return subprocess.run(argv, check=True, capture_output=True, text=True, timeout=timeout, input=input).stdout
+
+
+def here():
+    return os.environ.get("PVEBAKERY_NODE") or socket.gethostname().split(".")[0]
+
+
+def tool(node, path):
+    """A tool (QM, PCT…) as <node> runs it: its configured path here, its plain name on another node."""
+    if node == here():
+        return path
+    return {QM: "qm", PCT: "pct", PVESM: "pvesm", QEMU_IMG: "qemu-img", LXC_USERNSEXEC: "lxc-usernsexec",
+            ZSTD: "zstd"}.get(path, path)
+
+
+def run_on(node, argv, timeout=300, input=None):
+    """run() on cluster node <node>: here, or as root over the nodes' pinned SSH (a build on the infrastructure's
+    preferredNode). <argv>'s tool is named as that node runs it."""
+    if node == here():
+        return run(argv, timeout, input)
+    return run(node_ssh(node, f"root@{node}", shlex.join([tool(node, argv[0]), *argv[1:]])), timeout, input)
+
+
+# Nodes are our Regions: every published image goes to every online node's STORAGE import (a VM image) or
+# :vztmpl (an LXC image), so HA can start a guest made from it anywhere; each recipe keeps its newest KEEP builds per
+# node, each parent its newest KEEP builds.
+
+SSH = config.env("SSH", "ssh")
+PVE_NODES = config.env("PVE_NODES", "/etc/pve/nodes")
+
+
+def node_ssh(node, *args):
+    """Root SSH to another cluster node, pinned to the host key that node publishes in /etc/pve/nodes/<node>/
+    ssh_known_hosts (RSA only)."""
+    return [SSH, "-o", f"HostKeyAlias={node}", "-o", f"UserKnownHostsFile={PVE_NODES}/{node}/ssh_known_hosts",
+            "-o", "GlobalKnownHostsFile=none", "-o", "StrictHostKeyChecking=yes",
+            "-o", "HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            *args]
+
+
+def api_task(node, *args, timeout=600):
+    """A task-starting API call on <node> (create, start, shutdown, config with an import), waited for."""
+    run_task(node, args, timeout)

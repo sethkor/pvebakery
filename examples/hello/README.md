@@ -1,0 +1,38 @@
+# hello (VM)
+
+The smallest useful pipeline for a VM. This directory is a complete tree:
+point `tree:` at it, or copy its files into your own.
+
+| File | What |
+|---|---|
+| `components/hello/1.0.0.yml` | Writes a page and a small web server unit (`python3 -m http.server`, as a dynamic user) in `build`, checks the unit in `validate`, and fetches the page in `test` |
+| `recipes/hello/1.0.0.yml` | `kind: vm`, parent the Debian 13 cloud image, the `hello` component, a 4 GiB root disk |
+| `recipes/hello-ubuntu/1.0.0.yml` | The same on Ubuntu 24.04 LTS: parent the Ubuntu cloud image, whose seal purges snapd |
+| `infrastructure/default.yml` | Build node rule `runner`, 2 cores, 2 GiB, VMIDs 9900-9999 for build instances, `vmbr0` untagged |
+| `distribution/every-node.yml` | Every node, keep the newest 3 |
+| `pipelines/hello.yml` | The recipe above, built daily when a dependency changes, and at least every 30 days |
+| `pipelines/hello-ubuntu.yml` | The Ubuntu recipe, scheduled the same way; disabled until you set `enabled: true`. The Ubuntu cloud image is cached on every node either way (every recipe's parent is): delete this file and `recipes/hello-ubuntu/` if you don't want it |
+| `launch-templates/hello.yml` | A `two-slots` guest: VMs 9001 and 9002 in turn, DHCP, the health check from the image |
+| `launch-templates/hello-same.yml` | The same image as a `same-identity` guest: VM 9003 with a fixed documentation MAC and address, a data volume, its root disk swapped on refresh inside a window |
+
+What to try with it: build, launch, then add `components/hello/1.0.1.yml` with a different greeting and a recipe
+`1.0.1` that uses it, point the pipeline at `hello/1.0.1`, build again, and watch `pvebakery refresh hello hello-same`
+replace the guests: 9001 and 9002 swap slots, and 9003 keeps its VMID, MAC and address. (Naming them refreshes them now;
+a bare `pvebakery refresh` leaves `hello-same` until its window, 02:00-05:00.)
+
+The page is served on port 8080 inside the guest; nothing in the tree opens a firewall for it.
+
+## Minimum requirements
+
+Cells marked measured were measured on a Proxmox VE 9 node on 2026-12-11; the rest is what the code checks or what
+this tree sets.
+
+| What | Debian (`hello`) | Ubuntu (`hello-ubuntu`) |
+|---|---|---|
+| Build and test instances (`infrastructure/default.yml`) | 2 cores, 2048 MiB as shipped; not measured lower | 2048 MiB at least (measured): its CVE scan's `oscap` peaked at 980 MiB RSS (5.8 s) and was killed out of memory in a 1024 MiB VM (the scan is then recorded as failed); `check` refuses less |
+| Root disk (`rootDiskGiB`) | 4 GiB, the example's setting | 4 GiB: the build succeeded through the baseline with it (measured) |
+| Test instance's `/tmp` | - | Room for the 55,489,635-byte OVAL file (measured, uncompressed) and `oscap`'s results file |
+| Free space in pvebakery's storage | 10 GiB plus twice `rootDiskGiB` on the build node (18 GiB here), 10 GiB plus `rootDiskGiB` on the runner if it isn't the build node: `run` refuses to start a build with less | The same (from the code) |
+| Disk storage (`storage.disk`) | The build and test instances' disks (`rootDiskGiB` each) and each guest's root and data disks (`hello`: 4 GiB a slot; `hello-same`: 4 GiB plus its 1 GiB data volume). A storage of its own, separate from pvebakery's | The same, for the instances |
+| Memory on the runner node | Not measured; a VM run of the Ubuntu recipe is the guide (derived) | About 200 MiB: `/usr/bin/time -v pvebakery run` peaked at 199,368 kB, GNU time's largest single process among pvebakery and the children it waited for (measured) |
+| Guests (launch templates) | `hello`: 1 core, 1024 MiB; `hello-same`: the same plus a 1 GiB data volume. Root disk: the recipe's 4 GiB | Not launched by this tree |

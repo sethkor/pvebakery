@@ -1,0 +1,5 @@
+# Fixture: a second distribution with the smallest lifecycle allowed (the previous image stays).
+name: keep-two
+description: Keep the newest 2 per recipe
+lifecycle:
+  keep: 2
