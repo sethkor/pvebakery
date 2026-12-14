@@ -12,7 +12,7 @@ import signal
 import subprocess
 import time
 
-from pvebakery import common, config, configdrift, instance, launch, pipeline, pve, schema
+from pvebakery import common, config, configdrift, instance, launch, pipeline, pve, schema, secretsrc
 
 
 # ---- launch templates and instance refresh --------------------------------------------------------------------
@@ -78,6 +78,9 @@ class Guest(instance.Instance):
         super().__init__(lt["node"], vmid, f"{lt.get('guestName') or lt['name']}-{vmid}", log)
         self.lt = lt
         self.registered = False   # register_runner() ran: a rollback must register the old disk's runner again
+        # {name: value} of the template's secrets, read up front (secretsrc.read_secrets) before anything about the
+        # guest changed; None: read when first needed (secret_values).
+        self.values = None
 
     def api(self, sub=""):
         """This guest's path in the cluster API, on the node it's on."""
@@ -315,14 +318,20 @@ class Guest(instance.Instance):
                  *(["--skiplock", "1"] if self.kind == "qemu" else []))   # pct destroy has no --skiplock
         self.log.line(f"{self.word} {self.vmid} destroyed")
 
+    def secret_values(self):
+        """The template's secrets, {name in GUEST_SECRETS: value}: as launch.refresh read them up front, or read now
+        (secretsrc.read_secrets) by a caller that didn't."""
+        if self.values is None:
+            self.values = secretsrc.read_secrets(self.lt, self.log)
+        return self.values
+
     def push_secrets(self):
-        """Each secret named in the template, from SECRETS_DIR, into GUEST_SECRETS (0600, root),
-        under its `as` name if it has one."""
+        """Each secret named in the template into GUEST_SECRETS (0600, root), under its `as` name if it has one: the
+        values read before the guest was touched (secret_values)."""
+        values = self.secret_values()
         for s in self.lt.get("secrets") or []:
-            src, name = schema.secret_source(s)
-            with open(os.path.join(SECRETS_DIR, src), encoding="utf-8") as f:
-                content = f.read()
-            self.write_file(f"{GUEST_SECRETS}/{name}", content)
+            name = schema.secret_source(s)[1]
+            self.write_file(f"{GUEST_SECRETS}/{name}", values[name])
             self.log.line(f"{self.name}: secret {name} pushed")
 
     def file_content(self, f):
@@ -822,11 +831,11 @@ class CtGuest(Guest):
             self.log.line(f"{self.name}: host key {self.lt['hostKey']} written, the only one sshd offers")
         sec = self.lt.get("secrets") or []
         if sec:
+            values = self.secret_values()
             self.write_rootfs(root, "chmod", GUEST_SECRETS, "700", what=GUEST_SECRETS)
         for s in sec:
-            src, name = schema.secret_source(s)
-            with open(os.path.join(SECRETS_DIR, src), encoding="utf-8") as f:
-                self.write_rootfs(root, "write", GUEST_SECRETS, name, "600", content=f.read(), what=f"secret {name}")
+            name = schema.secret_source(s)[1]
+            self.write_rootfs(root, "write", GUEST_SECRETS, name, "600", content=values[name], what=f"secret {name}")
             self.log.line(f"{self.name}: secret {name} written")
         for f in self.lt.get("files") or []:
             self.write_rootfs(root, "write", os.path.dirname(f["path"]), os.path.basename(f["path"]), "644",

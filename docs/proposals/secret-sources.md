@@ -1,8 +1,9 @@
-# Design: secret sources (#32)
+# Design: secret sources (issue 32)
 
-Status: proposal, revised after an independent review against the code. Nothing here is implemented yet. Once it
-is, the user-facing parts move into [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and
-[threat-model.md](../threat-model.md), and this page goes.
+Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
+up front, `secretsrc.read_secrets`); the rest isn't yet. Once it is, the user-facing parts move into
+[config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md),
+and this page goes.
 
 ## Summary
 
@@ -222,7 +223,7 @@ No switch silences these. A switch to silence them is exactly what would get cop
 
 **Once per guest per run, up front, and in one place:** `launch.refresh`.
 
-- **What resolve returns.** `secretsrc.resolve(lt, log)` returns `{name: value}` for both kinds of entry, so a
+- **What resolve returns.** `secretsrc.read_secrets(lt, log)` returns `{name: value}` for both kinds of entry, so a
   missing `secrets.dir` file is caught at the same point as a failing source.
 - **Where the values go.** `launch.refresh` passes them to the guest object (`g.values`), and on to
   `containers.launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values[name]` instead of
@@ -237,9 +238,11 @@ No switch silences these. A switch to silence them is exactly what would get cop
 | `testSecrets` | In `pipeline.build`, where the files are read today | Any instance is made (as today) |
 | Warm pools, template VMs | Never: they take no secrets | — |
 
-**Moving the read up front fixes a gap that exists today.** A same-identity VM reads its `secrets.dir` files in
-`prepare()`, after the stop (`guest.py:463`, `launch.py:448-453`). Today a missing file means downtime and a
-put-back. With the read up front, the guest keeps running untouched.
+**Moving the read up front fixed a gap (done in A1).** A same-identity VM read its `secrets.dir` files in
+`prepare()`, after the stop, so a missing file meant downtime and a put-back. Now each path reads them just before
+its first change to the guest, after any return that changes nothing, and the guest keeps running untouched. Other
+`secrets.dir` reads (a `files` entry's `from`, a container's `hostKey`) still happen later; they aren't secrets
+entries.
 
 **One call per ref per run.**
 - **The memo.** It's keyed by `(source, ref)` and kept on the run's log object (`RunLog`, and the build's log).
@@ -342,7 +345,7 @@ A launch template gets `secretRotation`:
 
 | Value | The scheduled refresh run | Default for |
 |---|---|---|
-| `auto` | Checks at most once a day. If a secret changed, it swaps the guest onto the same image, inside `refreshWindow`, and notifies `✅ app: secret db-password rotated: VM 101 runs it` | `two-slots` |
+| `auto` | Checks at most once a day. If a secret changed, it swaps the guest onto the same image, inside `refreshWindow`, and notifies `✅ app: secret db-password rotated: VM 9001 runs it` | `two-slots` |
 | `notify` | Checks at most once a day, never swaps. If a secret changed, one ⚠️ a day: `app: secret db-password changed in op, not applied: <hints.refresh>` | `same-identity` |
 | `manual` | Never checks. Only `refresh <name>`, or a new image, applies a rotation | — |
 
@@ -463,7 +466,7 @@ These are the rules today's secret writes already follow, extended to cover sour
 - **Availability.** The manager becomes a dependency of every launch and refresh that uses it, but never of a guest
   that's already running. An outage fails those launches and refreshes before any change, and they are retried.
 - **Mitigations table: a new row.** "A secret that can't be resolved breaking a guest: resolved before any change,
-  no fallback value. Code: `secretsrc.resolve`, `launch.refresh`."
+  no fallback value. Code: `secretsrc.read_secrets`, `launch.refresh`."
 
 ## Implementation plan
 
@@ -495,7 +498,7 @@ flowchart LR
 
 | PR | What | Depends on | Size |
 |---|---|---|---|
-| **A1. Resolve up front, files only** | `secretsrc.resolve` for today's two entry forms, called once in `launch.refresh` and passed to the guest and to `launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values`. No new config, no new tree keys, no cap on file values | — | M |
+| **A1. Resolve up front, files only** | `secretsrc.read_secrets` for today's two entry forms, called once in `launch.refresh` and passed to the guest and to `launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values`. No new config, no new tree keys, no cap on file values | — | M |
 | **A2. Sources** | `secrets.sources` (`command`, `file`, `env`), the `{source, ref, as}` form and its checks, including refs starting with `-` and credentials in `secrets.dir`. The runner (a new session, killing the whole process group, strict UTF-8, the cap, one-pass fields), the memo, skipping a source that's down, the sanitised errors, the daily ⚠️s, the `file` warnings and the metrics line | A1 | L |
 | **A3. `pvebakery secret-source test`** | Runs a source as a resolve would, reporting everything but the value | A2 | S |
 | **A4. Fingerprints and rotation by name** | The `guests.json` record and key id, the key file, `secret_drift` (including removed names) and its path through `swap_drift` and both swap paths, the separate summary text, the baseline rule, and `pvebakery secrets status` | A1 | M |
@@ -561,7 +564,7 @@ They change no pvebakery code.
 
 - **With each PR.** Each A and B PR moves its own part into config.md, tree.md, design.md and threat-model.md. The
   threat model rows land with A2, and the upgrade notes with the PR they describe.
-- **At the end of phase 1.** The PR that finishes it deletes the proposal files and leaves a pointer to #32 in
+- **At the end of phase 1.** The PR that finishes it deletes the proposal files and leaves a pointer to [issue 32](https://github.com/sethkor/pvebakery/issues/32) in
   design.md.
 
 ### Validation and release
@@ -610,7 +613,7 @@ Upgrade notes for that release:
 - **`hooks.after_secret_applied`,** to tell a manager-side rotation when it may revoke the old value. As designed, it
   couldn't say *which* value a guest got, so automation built on it would race a second rotation.
   `secrets status` covers the need for now.
-- **Recipes declaring the secrets their image expects:** #40.
+- **Recipes declaring the secrets their image expects:** [issue 40](https://github.com/sethkor/pvebakery/issues/40).
 - **Applying a rotation in place to a pet.** See [Rotation: cattle and pets](#rotation-cattle-and-pets).
 
 ## Decisions

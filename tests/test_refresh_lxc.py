@@ -381,6 +381,44 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         with open(os.path.join(new, "etc", "pvebakery", "secrets", "hello-ct-test-secret")) as f:
             self.assertEqual(f.read(), "s3cr3t-test-value\n")
 
+    def ct_token(self):
+        """hello-ct also given the secret ct-token (not one its pipeline's testSecrets need); returns the file."""
+        path = os.path.join(self.secrets, "ct-token")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("ct-s3cr3t")
+        self.tree["launch-templates"]["hello-ct"]["secrets"] = ["hello-ct-test-secret", "ct-token"]
+        return path
+
+    def assert_ct_secret_failure(self):
+        alerts = [t for a, t in self.posts if a and "guest hello-ct not refreshed (secrets)" in t]
+        self.assertEqual(len(alerts), 1, self.posts)
+        self.assertIn("hello-ct: secret ct-token: ", alerts[0])
+        self.assertIn("not read (FileNotFoundError); nothing changed", alerts[0])
+        self.assertNotIn("hello-ct", self.holds(), "never held")
+
+    def test_a_missing_secret_fails_a_container_launch_before_it_is_created(self):
+        os.remove(self.ct_token())
+        self.run_it()
+        self.assert_ct_secret_failure()
+        self.assertIsNone(self.ct(), "nothing created, so nothing left parked")
+        self.assertNotIn("pvesh create /nodes/node2/lxc --vmid", self.calls())
+
+    def test_a_missing_secret_fails_a_container_swap_before_its_marker_and_new_root_filesystem(self):
+        path = self.ct_token()
+        self.assertEqual(self.run_it()[0], 0)
+        with open(self.rootfs("etc", "pvebakery", "secrets", "ct-token")) as f:
+            self.assertEqual(f.read(), "ct-s3cr3t", "written from the value read up front")
+        os.remove(path)
+        before = len(self.calls())
+        self.run_it()
+        self.assert_ct_secret_failure()
+        self.assertEqual((self.ct()["status"], self.ct()["cfg"]["rootfs"]),
+                         ("running", "local-zfs:subvol-9011-disk-0,size=4G"), "untouched")
+        self.assertNotIn("subvol-9011-disk-2", self.calls()[before:], "no new root filesystem")
+        self.assertNotIn("/lxc/9011/status/shutdown", self.calls()[before:])
+        self.assertNotIn("swap", self.guests()["hello-ct"])
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+
     def test_a_new_image_swaps_the_root_filesystem_with_the_same_identity(self):
         self.run_it()
         key = self.key()

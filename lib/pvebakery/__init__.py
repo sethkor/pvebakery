@@ -18,6 +18,7 @@ and PyYAML only. The modules, lowest first:
     distribution  every published image on every node, and the lifecycle
     storage       the pipeline's own datasets and Proxmox storage on every node
     jobs          the runner, the run lock, a job's record in the cluster
+    secretsrc     a launch template's secrets, read before its guest changes
     guest         a launch template's guest: made, health-checked, swapped, rolled back
     configdrift   a guest's config against its launch template's
     containers    a same-identity container's refresh and an LXC template's first launch
