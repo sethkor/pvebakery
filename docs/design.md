@@ -273,9 +273,17 @@ recorded but backed off for 6 hours.
 
 Every published image, its manifest and its baseline are copied to every online node's storage (`storage.pve_id`)
 over the cluster's root SSH, with host keys pinned by the cluster's `ssh_known_hosts`, and the checksum is checked
-again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent; an image a guest
-is pinned to is never pruned. N is the smallest `lifecycle.keep` of all the distribution files, applied to every
-recipe and parent alike. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2.
+again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent. N is the smallest
+`lifecycle.keep` set in any distribution file, applied to every recipe and parent alike, or 5 when none sets one. So a
+distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2.
+
+Two kinds of older image are never pruned, however many builds come after them: one a launch template pins, and one
+a guest still runs (the image its note names, on any node; say a guest whose refresh is held after a failure, or whose
+template moved to another recipe). When the guests' notes can't all be read (a guest's node offline, `pvesh`
+failing), no recipe image beyond the newest N is pruned anywhere until they can; parents are pruned as usual, since no
+guest runs one, and the node's storage grows by each build until the notes can be read again (the log says how many
+images each node kept). So a run of builds can't delete what a guest was made from; the log names each image kept
+because a guest runs it.
 
 ## Launch templates and guests
 
@@ -400,7 +408,7 @@ from the plugin's documentation and pvebakery's code:
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
-| Lifecycle | Yours | Each node keeps the newest N images per recipe and of each parent; an image a guest is pinned to is never pruned |
+| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent; an image a guest is pinned to or still runs is never pruned |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
 | Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |

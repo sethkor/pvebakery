@@ -188,7 +188,7 @@ many are kept. See [hello/distribution/every-node.yml](../examples/hello/distrib
 |---|---|---|
 | `name` | yes | As the file name |
 | `description` | no | Free text |
-| `lifecycle.keep` | yes | An integer ≥ 2: the newest images kept per recipe (and per parent) on each node. The smallest `keep` of all distribution files applies to every recipe. An image a launch template pins is never pruned |
+| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent) on each node. The smallest `keep` set in any distribution file applies to every recipe; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
 
 Removed keys `nodes` and `storage` are refused by name: delete them.
 
