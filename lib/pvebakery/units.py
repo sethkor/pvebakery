@@ -7,20 +7,24 @@ with Environment=PVEBAKERY_CONFIG naming the site config the names came from. A 
 didn't write (no HEADER) is never overwritten. Two timers: the daily run, twice (02:15 and 03:00: the same command,
 either of which may start builds and the refresh; the second is a second chance when the first couldn't run, a source
 down or a job still holding the lock; each node runs it, and every node but the runner exits quietly), and the weekly
-summary (Monday 09:00). Timeouts: JOB_START_MIN and STOP_MIN for builds and refreshes (below); the daily run 30 minutes
-and the summary 5, each alerting if systemd stops it (cli). Builds and refreshes run at nice 10 with idle I/O, so the
-node's guests come first.
+summary (Monday 09:00). Timeouts: job_start_min() and STOP_MIN for builds and refreshes (below); the daily run 30
+minutes and the summary 5, each alerting if systemd stops it (cli). Builds and refreshes run at nice 10 with idle I/O,
+so the node's guests come first.
 """
 import os
 import sys
 
 from pvebakery import config, instance, jobs, pipeline
 
-# Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, after which its run record is stale
-# anyway) plus the run lock's wait, so systemd stops only a run that hung or ran past what the cluster allows; a
-# component step may set a longer timeoutSeconds, and a build that long is stopped here and alerts. A stop limit of the
-# worst-case put-back (instance.PUT_BACK_WORST), rounded up, so systemd never kills one half done.
-JOB_START_MIN = -(-(jobs.JOB_MAX + pipeline.LOCK_WAIT) // 60)
+# Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes, after which
+# its run record is stale anyway) plus the run lock's wait, so systemd stops only a run that hung or ran past what the
+# cluster allows; a component step may set a longer timeoutSeconds, and a build that long is stopped here and alerts. A
+# stop limit of the worst-case put-back (instance.PUT_BACK_WORST), rounded up, so systemd never kills one half done.
+def job_start_min():
+    """The build and refresh units' TimeoutStartSec, in minutes: JOB_MAX plus the lock's wait, rounded up."""
+    return -(-(jobs.JOB_MAX + pipeline.LOCK_WAIT) // 60)
+
+
 STOP_MIN = -(-instance.PUT_BACK_WORST // 60) + 2
 
 AFTER = "After=network-online.target pve-cluster.service pve-guests.service\nWants=network-online.target\n"
@@ -56,9 +60,10 @@ def render(prefix=None, bin_path=None, config_file=False):
         return (f"{head}[Unit]\nDescription=pvebakery: {desc}\n\n[Timer]\n"
                 + "".join(f"OnCalendar={w}\n" for w in when) + extra
                 + "Persistent=true\n\n[Install]\nWantedBy=timers.target\n")
+    job_start = f"{job_start_min()}min"
     return {
-        f"{p}@.service": service("image pipeline %i", "run %i", f"{JOB_START_MIN}min", f"{STOP_MIN}min", heavy=True),
-        f"{p}-refresh.service": service("refresh guests from launch templates", "refresh", f"{JOB_START_MIN}min",
+        f"{p}@.service": service("image pipeline %i", "run %i", job_start, f"{STOP_MIN}min", heavy=True),
+        f"{p}-refresh.service": service("refresh guests from launch templates", "refresh", job_start,
                                         f"{STOP_MIN}min", heavy=True),
         f"{p}-daily.service": service("daily dependency check, builds and refreshes", "daily", "30min",
                                       after="After=network-online.target pve-cluster.service\n"

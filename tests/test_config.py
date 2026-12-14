@@ -42,6 +42,7 @@ DEFAULTS = {
     "guest.test_secrets_dir": "/run/pvebakery/secrets",
     "timezone": None,
     "refresh.replicate_schedule": "*/15", "warn.source_down_days": 2, "warn.image_max_days": 35,
+    "jobs.max_minutes": 240,
     "runner.node": None, "runner.check": None, "runner.no_line": None,
     "notify.backend": "none", "notify.slack.dir": "/etc/pvebakery", "notify.slack.webhook_file": "slack-webhook",
     "notify.slack.alerts_webhook_file": "slack-webhook-alerts", "notify.command": None,
@@ -184,7 +185,12 @@ class Config(ConfigBase):
                        "timezone: UTC\nrunner: {check: [/usr/local/sbin/leader], no_line: null}\n"
                        "notify: {backend: command, command: [/usr/local/bin/notify, --to, ops]}\n"
                        "hooks: {after_readback: [/usr/local/sbin/apply], prune_journals: [/usr/local/sbin/audit, -p]}\n"
-                       "hints: {refresh: 'bake refresh {name}'}\n")
+                       "hints: {refresh: 'bake refresh {name}'}\njobs: {max_minutes: 570}\n")
+        self.assertEqual(570 * 60, m.JOB_MAX, "the site's maximum")
+        self.assertEqual(600 * 60, m.job_stale_after(), "a run record is stale only after its unit's whole limit")
+        for name in ("pvebakery@.service", "pvebakery-refresh.service"):
+            self.assertIn("TimeoutStartSec=600min\n", m.render(None, "/x", None)[name],
+                          "the units' start limit moves with it: 570 + the lock's 30-minute wait")
         self.assertEqual(("tank/bake", "tank", "/tank/bake", "bake", "tank-zfs", "bake-build"),
                          (m.DATASET, m.POOL, m.BASE, m.STORAGE, m.DISK_STORAGE, m.TAG))
         self.assertEqual("/etc/pve/priv/bake/lib/state.json", m.STATE)
@@ -210,6 +216,14 @@ class Config(ConfigBase):
         self.fails("tree: trees/mine\n", "tree: an absolute path")
         self.fails("warn: {source_down_days: 'two'}\n", "a whole number of days")
         self.fails("warn: {image_max_days: true}\n", "a whole number of days")
+        for bad in ("59", "1441", "'240'", "true", "240.5"):
+            with self.subTest(max_minutes=bad):
+                self.fails(f"jobs: {{max_minutes: {bad}}}\n", "jobs.max_minutes: a whole number of minutes (60-1440)",
+                           1)
+        for good in (60, 1440):
+            with self.subTest(max_minutes=good):
+                cfg = pk.load_config(self.write(f"jobs: {{max_minutes: {good}}}\n"))
+                self.assertEqual(good, cfg["jobs.max_minutes"])
         self.fails("naming: {image_prefix: Img}\n", "naming.image_prefix: 'Img' isn't a valid value")
         self.fails("naming: {tags: {guest: 'a;b'}}\n", "naming.tags.guest")
         self.fails("timezone: Mars/Olympus\n", "timezone: an IANA zone name")
