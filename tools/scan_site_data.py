@@ -176,17 +176,28 @@ def scan_tree(root, site, allow, skip):
 
 
 def die(msg):
-    """A usage error (a bad or unreadable list, --history outside a work tree, a failed git log): the message on
-    stderr and exit 2, never 1, which means a finding."""
+    """A usage error or a scan that couldn't run (a bad, unreadable or non-UTF-8 list, --history outside a work tree,
+    git missing or failing): the message on stderr and exit 2, never 1, which means a finding."""
     print(f"scan-site-data: {msg}", file=sys.stderr)
     sys.exit(2)
 
 
 def scan_history(root, site, allow):
-    """Every commit on every ref: author, committer, message and the whole patch (removed lines too)."""
+    """Every commit on every ref: author, committer, message and the whole patch (removed lines too). --cc shows a
+    merge commit's own changes. A .gitattributes `-diff` or `binary` can't hide a patch: attributes come from the
+    empty tree on git 2.40 or later, so a real binary still shows as "Binary files differ"; older git gets --text,
+    which also scans binaries' bytes (a false finding at worst)."""
     if not is_git(root):
         die(f"--history: {root} isn't a git work tree")
-    cmd = ["git", "-C", root, "log", "--all", "-p", "--no-color", "--no-ext-diff", "--no-textconv",
+    empty = subprocess.run(["git", "-C", root, "hash-object", "-t", "tree", "--stdin"], input=b"",
+                           capture_output=True, check=True).stdout.decode().strip()
+    attrs = [f"--attr-source={empty}"]
+    if subprocess.run(["git", "-C", root, *attrs, "version"], capture_output=True, check=False).returncode != 0:
+        attrs = []   # git before 2.40 (Debian 12): --text below instead
+    # core.attributesFile=/dev/null: the user's global attributes (*.lock binary) can't hide a patch either
+    cmd = ["git", "-C", root, "-c", "core.attributesFile=/dev/null", *attrs, "log", "--all", "-p", "--cc",
+           "--no-color", "--no-ext-diff", "--no-textconv",
+           *([] if attrs else ["--text"]),
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     hits, commit = 0, "?"
