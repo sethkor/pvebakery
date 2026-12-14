@@ -268,6 +268,13 @@ The login is the same as Key Vault's. The read is `az appconfig kv show --name <
 - **Better for configuration than for secrets.** It holds plain configuration happily, and a template's `files` is
   usually the better place for that. Use it as a source mainly for its Key Vault references.
 
+## The built-in `file` type
+
+The built-in `file` type isn't a provider; it is for test clusters and trying sources out. Its mapping file takes
+refs in any provider's syntax, so a test cluster maps `op`, `aws-prod` or `akv` to a file and runs the production
+tree unchanged. pvebakery warns wherever it's used: in `check`, in the journal, and in the refresh's notification.
+See [the built-in `file` type](secret-sources.md#the-built-in-file-type-for-testing).
+
 ## For comparison: Bitwarden Secrets Manager and HashiCorp Vault
 
 - **Bitwarden Secrets Manager.** `bws secret get <id>` with `BWS_ACCESS_TOKEN` read from a file, and `.value`

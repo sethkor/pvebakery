@@ -67,7 +67,8 @@ secrets:
 
 - **Checked like the other keys.** `config.CONFIG` gains `"secrets.sources": ({}, "secret_sources")`, checked in
   `_cfg_secret_sources` the same way `_cfg_sources` checks `sources`: strict keys, a name matching `config.NAME`,
-  and a `type` from `SECRET_SOURCE_TYPES` (only `command` for now).
+  and a `type` from `SECRET_SOURCE_TYPES`: `command`, or `file` for testing
+  ([below](#the-built-in-file-type-for-testing)).
 - **`argv` follows the `hooks.*` rules** (the existing `argv` check): an absolute path first, one-line strings, and
   `{ref}` as the only field. `{ref}` must appear at least once, as a whole argument, so a ref is never split or
   pasted into another word.
@@ -129,6 +130,61 @@ Vault. A 1Password wrapper, for example, reads its service account's token from 
 The token sits in the environment of a process that lives for a second. Only root can read its
 `/proc/<pid>/environ`, and root can read the token file anyway. The issue's rule ("never in argv or the environment
 of anything long-lived") holds: the token is never in an argv, and no long-lived process holds it.
+
+## The built-in `file` type, for testing
+
+A source that reads its values from a local file instead of a manager:
+
+```yaml
+secrets:
+  sources:
+    op:                                   # the same name the tree uses in production
+      type: file
+      path: /etc/pve/priv/pvebakery/test-secrets.yaml
+```
+
+```yaml
+# test-secrets.yaml: ref -> value, the refs exactly as the tree writes them
+"op://<vault>/<item>/password": not-a-real-password
+"op://<vault>/<item>/app.env": |
+  DB_HOST=db.example.com
+  DB_USER=app
+```
+
+What it's for:
+
+- **A test cluster runs the production tree unchanged.** The refs in a file source's mapping are any strings, so a
+  test cluster's config can map the production source's name (`op` here) to a file. The launch templates and
+  their refs stay exactly as they are in production.
+- **It exercises the whole source path** with no manager and no wrapper: resolving up front, the per-run memo,
+  fingerprints and rotation (edit the file, then `refresh <name>`), holds, and the `testSecrets` record.
+  pvebakery's own tests use it for the same reason, alongside a stub `command` for the exit codes.
+- **It's a way to try sources out** before choosing a manager.
+
+How it behaves:
+
+- **Read on every resolve.** The file is read at each resolve, never cached beyond the run's memo, so an edit counts
+  as a rotation.
+- **Strict loading.** It's loaded the way `pvebakery.yaml` is: one document, no aliases, no key twice, at most 1 MiB.
+  Each value must be a string, and is held to the same 60 KiB and UTF-8 rules as a command's output.
+- **Every failure is permanent.** A missing file, a missing ref, a file that's readable by group or others, or
+  anything that doesn't parse fails the launch or refresh as a permanent failure, so the guest is held. Nothing
+  about a file is temporary.
+- **No modes check on the directory.** pvebakery doesn't check `secrets.dir`'s modes. It does refuse a file that
+  others can read here, because a test file is the kind most likely to have been made carelessly.
+
+**It warns, because it isn't for production.** A file source brings back the second copy of every credential that
+sources exist to remove, and a rotation means editing a file by hand. So pvebakery says so, without failing:
+
+- **`check`** prints one `warning:` line per source of `type: file` that the tree uses, with the templates and
+  pipelines that use it. This goes through the same mechanism as `schema.memory_warnings`, so it never fails the
+  check.
+- **The journal** gets the warning again each time a launch or refresh resolves from a file source:
+  `app: secret db-password from file source op (testing only)`.
+- **The ✅ notification** for that launch or refresh ends with `secrets from file source op: testing only`. Anyone
+  watching a production channel sees it at the first refresh, not just whoever runs `check`.
+- **No switch silences it.** A test cluster lives with one extra line per refresh. That's deliberate: a switch to
+  silence it is exactly what would get copied into a production config.
 
 ## When and where secrets are resolved
 
@@ -250,7 +306,8 @@ Three PRs, each with its tests and docs.
 1. **Sources for launch templates.**
    - `config.py`: `secrets.sources` and its check.
    - `schema.py`: the `{source, ref, as}` form, `secret_source`'s new shape, and the check against configured sources.
-   - New `secretsrc.py`: `resolve`, the per-run memo, the command runner (the fixed environment, a cap on stdout
+   - New `secretsrc.py`: `resolve`, the per-run memo, the `file` type (with its warnings in `check`, the journal
+     and the ✅ summary), the command runner (the fixed environment, a cap on stdout
      with `common.run_capped`, the timeout, and the exit-75 split).
    - `guest.py`: `push_secrets` and `push_identity` read `g.values`.
    - `launch.py` and `containers.py`: `resolve` called up front, and the hold steps.
