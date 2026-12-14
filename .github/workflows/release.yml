@@ -5,10 +5,10 @@
 #
 # The tag must be vX.Y.Z, match VERSION, be signed by a key in .github/allowed_signers and point at the commit this run
 # is for (tools/verify-release-tag.sh, then main's head). The checks (ci.yml) run again on that commit; then the
-# tarball (git archive, without CI and tests: the build step's pathspecs), SHA256SUMS and a build provenance attestation of the
-# tarball, in GitHub's attestation store and attached as its Sigstore bundle, pvebakery-vX.Y.Z.tar.gz.sigstore.json
-# (OpenSSF Scorecard's Signed-Releases looks at release files). Only the publish job can write, and it runs nothing
-# from the repo.
+# tarball (git archive, without CI and tests: the build step's pathspecs), SHA256SUMS and a build provenance
+# attestation of the tarball, in GitHub's attestation store and attached as its Sigstore bundle,
+# pvebakery-vX.Y.Z.tar.gz.sigstore.json (OpenSSF Scorecard's Signed-Releases looks at release files). Only the
+# publish job can write, and it runs nothing from the repo.
 name: Release
 
 on:
