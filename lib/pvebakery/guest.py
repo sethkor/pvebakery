@@ -560,15 +560,16 @@ HOST_KEY_CONF = ("/etc/ssh/sshd_config.d", config.HOST_KEY_DROPIN, "HostKey /etc
 #   snakeoil_fixup; Ubuntu's setup is Debian's), when the image has the key: one that keeps ssl-cert without an
 #   enabled ssl-cert.service (integrity.STRIP_SNAKEOIL leaves the pair then), where Proxmox's unit is the only thing
 #   that makes a guest's pair. Without this, every container refreshed from that image kept the image's private key.
-#   The image normally holds Proxmox's unit and its link already (the build container's create made them): they're
-#   kept as they are, so a refreshed container's match a created one's; a missing one is written (SNAKEOIL_UNIT, the
-#   same directives as Proxmox's). Every parent pvebakery builds from boots systemd, so Proxmox's check for it isn't
-#   repeated. The key, the pair the unit makes and its hash link are in the baseline's skips (integrity.keeps_ssl_cert).
+#   The image normally holds Proxmox's unit and its link already (the build container's create made them): they're kept
+#   as they are, so a refreshed container's match a created one's; a missing one is written (SNAKEOIL_UNIT_TEXT,
+#   Proxmox's unit as Debian.pm writes it). Every parent pvebakery builds from boots systemd, so Proxmox's check for it
+#   isn't repeated. The key, the pair the unit makes and its hash link are in the baseline's skips
+#   (integrity.keeps_ssl_cert).
 SNAKEOIL_KEY = ("/etc/ssl/private", "ssl-cert-snakeoil.key")
 SNAKEOIL_UNIT_DIR, SNAKEOIL_UNIT = "/etc/systemd/system", "proxmox-regenerate-snakeoil.service"
 SNAKEOIL_WANTS = "/etc/systemd/system/first-boot-complete.target.wants"
 SNAKEOIL_UNIT_TEXT = """[Unit]
-Description=Make this container's own snakeoil certificate and key, once
+Description="Regenerate pre-generated snakeoil certificate and key-pair once"
 ConditionPathExists=/etc/ssl/certs/ssl-cert-snakeoil.pem
 ConditionFirstBoot=yes
 Wants=first-boot-complete.target
@@ -603,7 +604,8 @@ EXTRACT_WAIT = 900
 # inside the tree (as the build's export refuses a /var/log out of it). The content comes on
 # stdin, into a new file (noclobber: never through a planted link) renamed over the old one. `link <name> <target>`
 # makes a symlink the same way (renamed over <name>, never into a directory it names). `exists <name>`: exit 0 if
-# <name> is there (a file, or a link, not followed), 1 if it or a directory on the way isn't, and makes nothing.
+# <name> is there (a file, or a link, not followed), 4 if it or a directory on the way isn't (its own code: under
+# set -e any failed command exits 1, which must never read as "not there"), and makes nothing.
 # Exit 3: refused.
 ROOTFS = r"""set -eu
 root=$1 dir=$2 op=$3
@@ -613,7 +615,7 @@ p=$real
 for c in $(printf '%s' "$dir" | tr / ' '); do
   if [ -L "$p/$c" ]; then echo "$dir: a symlink in the container's tree; nothing written" >&2; exit 3; fi
   if [ ! -d "$p/$c" ]; then
-    if [ "$op" = exists ]; then exit 1; fi
+    if [ "$op" = exists ]; then exit 4; fi
     mkdir -m 755 "$p/$c"
   fi
   p=$p/$c
@@ -623,7 +625,7 @@ if [ "$(pwd -P)" != "$real$dir" ]; then echo "$dir resolves outside the containe
 case $op in
   chmod) chmod "$1" . ;;
   rm) rm -f -- "$@" ;;
-  exists) if [ -e "$1" ] || [ -L "$1" ]; then exit 0; else exit 1; fi ;;
+  exists) if [ -e "$1" ] || [ -L "$1" ]; then exit 0; else exit 4; fi ;;
   link)
     if [ -d "$1" ] && [ ! -L "$1" ]; then echo "$dir/$1 is a directory; no link made" >&2; exit 3; fi
     rm -f -- "$1@TEMP_SUFFIX@"
@@ -753,7 +755,7 @@ class CtGuest(Guest):
     def rootfs_has(self, root, d, name):
         """Whether <d>/<name> is in the stopped root filesystem <root> (ROOTFS's exists: a link counts, unfollowed).
         Fails the refresh, as write_rootfs, if the check itself can't run or is refused (a link on the way)."""
-        return self.write_rootfs(root, "exists", d, name, what=f"{d}/{name}", ok=(0, 1)) == 0
+        return self.write_rootfs(root, "exists", d, name, what=f"{d}/{name}", ok=(0, 4)) == 0
 
     def first_boot(self, root):
         """What `pct create` does to a new root filesystem and a refresh's extract doesn't (see SNAKEOIL_KEY): the

@@ -458,6 +458,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             self.assertIn(line + "\n", unit)
         self.assertEqual(oct(os.stat(self.refreshed(self.UNIT)).st_mode & 0o777), "0o644")
         self.assertEqual(os.readlink(self.refreshed(self.WANTS)), "/" + self.UNIT, "enabled as Proxmox enables it")
+        self.assertFalse(os.path.lexists(self.refreshed(self.WANTS + ".pvebakery-new")), "no temporary link left")
         self.assertIn("hello-ct-9011: the image's snakeoil key deleted; proxmox-regenerate-snakeoil.service makes its "
                       "own at its first boot", out)
 
@@ -472,7 +473,6 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             self.assertEqual(f.read(), "PROXMOX'S UNIT\n")
         self.assertEqual(os.readlink(self.refreshed(self.WANTS)), "/" + self.UNIT)
         self.assertFalse(os.path.lexists(self.refreshed("etc", "ssl", "private", "ssl-cert-snakeoil.key")))
-        self.assertFalse(os.path.lexists(self.refreshed(self.WANTS + ".pvebakery-new")), "no temporary link left")
 
     def test_an_image_without_a_snakeoil_key_gets_no_unit(self):
         """ssl-cert purged (the default), or its pair already stripped: nothing of the unit's, nothing made under

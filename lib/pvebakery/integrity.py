@@ -420,12 +420,13 @@ PACKAGE_LIST = ("set -o pipefail\n"
 
 # Rebuild, not patch: nothing in an image updates itself, unless the recipe sets keepAutoUpdates: true (no_updates).
 # unattended-upgrades (if the parent has it) is purged; apt's timers are each disabled and masked, one at a time (one
-# `systemctl disable` naming a unit that isn't there disables none), with any wants link left removed by hand, and
-# their services masked. Masked, not only disabled: a launched guest's first boot (its machine-id is empty) applies
-# systemd's presets, which re-enabled the disabled timers on both Proxmox's Ubuntu 24.04 template (24.04-2, seen
-# 2026-12-11) and its Debian 13 template (13.6-1, seen 2026-12-14); a masked unit is never preset. apt-listchanges'
-# timer runs its service hourly until it has made its database, which then disables the timer: a change to /etc on
-# every guest an hour after it starts. Debian's archive keys stay, so a build's own apt full-upgrade still works.
+# `systemctl disable` naming a unit that isn't there disables none), with any wants link left removed by hand, and their
+# services masked. Masked, not only disabled: a launched guest's first boot (pct create, or a refresh, deletes its
+# machine-id) applies systemd's presets, which re-enabled the disabled timers on both Proxmox's Ubuntu 24.04 template
+# (24.04-2, seen 2026-12-11) and its Debian 13 template (13.6-1, seen 2026-12-14); a masked unit is never preset.
+# apt-listchanges' timer runs its service hourly until it has made its database, which then disables the timer: a change
+# to /etc on every guest an hour after it starts. Debian's archive keys stay, so a build's own apt full-upgrade still
+# works.
 NO_UPDATES = """set -eu
 export DEBIAN_FRONTEND=noninteractive
 if dpkg-query -W -f '${Status}' unattended-upgrades 2>/dev/null | grep -q installed; then
