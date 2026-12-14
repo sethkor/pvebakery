@@ -58,7 +58,8 @@ warn:
 
 jobs:
   max_minutes: 240                  # the longest a build or refresh runs (60-1440); its unit's start limit is this
-                                    # plus the 30-minute lock wait: run `pvebakery units` on every node after any change
+                                    # plus the 30-minute lock wait. After any change, on every node: install.sh
+                                    # again, or `pvebakery units /etc/systemd/system` + `systemctl daemon-reload`
 
 runner:                             # which node builds, caches, distributes and refreshes: node or check, not both
   node: node1                       # no default: with neither set, no node runs those jobs (they refuse and say so)

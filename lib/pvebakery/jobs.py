@@ -65,11 +65,11 @@ def is_runner():
 # ---- a job anywhere in the cluster --------------------------------------------------------------------------------
 # run.lock serialises the image jobs on one node. A job also writes CLUSTER_LIB/run.json (node, pid, what, started), so
 # a node that became the runner while the old runner was still up and busy never starts a build or refresh beside one
-# still running there: the run.json of another node that's online, younger than JOB_MAX, counts as the lock held. One
-# that can't be written (no quorum) fails the job before it starts. JOB_MAX is jobs.max_minutes. The record is written
-# once the lock is held, but the unit's start limit (units.job_start_min: JOB_MAX plus the lock's wait) counts from the
-# unit's start, so a job that got the lock at once may run JOB_MAX + LOCK_WAIT past its record's start: the record
-# counts as held for all of that (job_stale_after), and systemd stops the job before it goes stale.
+# still running there: the run.json of another node that's online, younger than job_stale_after(), counts as the lock
+# held. One that can't be written (no quorum) fails the job before it starts. JOB_MAX is jobs.max_minutes. The record
+# is written once the lock is held, but the unit's start limit (units.job_start_min: JOB_MAX plus the lock's wait)
+# counts from the unit's start, so a job that got the lock at once may run JOB_MAX + LOCK_WAIT past its record's start:
+# the record counts as held for all of that (job_stale_after), and systemd stops the job before it goes stale.
 JOB_MAX = config.CFG["jobs.max_minutes"] * 60
 
 
