@@ -1,6 +1,6 @@
-"""Two parts of a launch template's guest: a container's data volume marker (CtGuest.mount_data), and the health check
-in two parts, `baked` (the build's test stage runs it too: baked_checks) and `command` (only a launch makes it true;
-a launch or refresh runs both: health_command)."""
+"""Parts of a launch template's guest: the modes its secrets' directories get (Instance.write_file), a container's data
+volume marker (CtGuest.mount_data), and the health check in two parts, `baked` (the build's test stage runs it too:
+baked_checks) and `command` (only a launch makes it true; a launch or refresh runs both: health_command)."""
 import os
 import shutil
 import stat
@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 import bakery
-from bakery import pk
+from bakery import LOCAL, pk
 
 
 class MountData(unittest.TestCase):
@@ -101,6 +101,57 @@ class VmDataLabel(unittest.TestCase):
 
     def test_a_volume_with_the_label_that_isnt_mounted_says_that(self):
         self.assertIn("LABEL=pvebakery-data isn't mounted at", self.fails_with("pvebakery-data"))
+
+
+class SecretModes(unittest.TestCase):
+    """A launch's first secret makes guest.config_dir 0755 and its secrets directory 0700, whatever the umask the
+    guest's agent runs with (077 here), so a template's `files` under guest.config_dir (0644) can be read by a
+    service that isn't root. Runs Instance.write_file's command (a VM's, through the agent) and a container's for real
+    in a temporary tree."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.cfg = os.path.join(self.d, "etc", "pvebakery")
+
+    @staticmethod
+    def under_umask_077(argv, content):
+        return subprocess.run(["sh", "-c", 'umask 077; exec "$@"', "sh", *argv], input=content, capture_output=True,
+                              text=True, timeout=30)
+
+    def vm_write(self, path, content, public=False):
+        g = mock.Mock(node=LOCAL, vmid=9001)   # this node: qm guest exec here, not over SSH
+
+        def agent_stdin(argv, data, timeout):
+            p = self.under_umask_077(argv[argv.index("--") + 1:], data)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return '{"exitcode": 0}'
+        g.agent_stdin = agent_stdin
+        pk.Instance.write_file(g, path, content, public=public)
+
+    def mode(self, *rel):
+        return oct(os.stat(os.path.join(self.cfg, *rel)).st_mode & 0o777)
+
+    def test_a_vms_first_secret_leaves_config_dir_readable(self):
+        self.vm_write(os.path.join(self.cfg, "secrets", "token"), "s3cr3t\n")
+        self.vm_write(os.path.join(self.cfg, "role"), "web\n", public=True)
+        self.assertEqual((self.mode(), self.mode("secrets"), self.mode("secrets", "token"), self.mode("role")),
+                         ("0o755", "0o700", "0o600", "0o644"))
+        with open(os.path.join(self.cfg, "secrets", "token"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "s3cr3t\n")
+
+    def test_an_existing_directory_keeps_its_mode(self):
+        os.makedirs(os.path.join(self.cfg, "secrets"))
+        os.chmod(self.cfg, 0o750)
+        self.vm_write(os.path.join(self.cfg, "secrets", "token"), "s3cr3t\n")
+        self.assertEqual((self.mode(), self.mode("secrets", "token")), ("0o750", "0o600"))
+
+    def test_a_containers_secret_too(self):
+        path = os.path.join(self.cfg, "secrets", "token")
+        p = self.under_umask_077(["/bin/sh", "-c", pk.secret_write(path, "'")], "s3cr3t\n")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((self.mode(), self.mode("secrets"), self.mode("secrets", "token")),
+                         ("0o755", "0o700", "0o600"))
 
 
 class HealthCheckParts(unittest.TestCase):
