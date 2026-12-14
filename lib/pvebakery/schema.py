@@ -883,6 +883,18 @@ FLAT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")                          
 SECRET_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")   # under it: no .., no dot first
 GUEST_PATH = re.compile(r"(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")                        # absolute; safe inside single quotes
 MOUNT_POINT = re.compile(r"(/(?!\.\.?(/|$))[A-Za-z0-9_.-]+)+")                    # a dataVolume: dot-files, no . or ..
+# A dataVolume never goes over the system's own files: not on or under these trees (the OS, its config, the kernel's
+# and systemd's virtual filesystems), and not on these directories themselves (their subdirectories hold data, as
+# /var/lib/<app> does). /srv, /opt, /home, /mnt and the rest are free.
+# /var/run and /var/lock link into /run; /var/lib/{apt,dpkg,systemd} hold the image's package and init state.
+SYSTEM_TREES = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin",
+                "/sys", "/usr", "/var/lib/apt", "/var/lib/dpkg", "/var/lib/systemd", "/var/lock", "/var/run")
+SYSTEM_DIRS = ("/root", "/tmp", "/var", "/var/cache", "/var/lib", "/var/log", "/var/spool", "/var/tmp")
+
+
+def system_dir(path):
+    """True if <path> (an absolute path, no trailing /) is a system directory a data volume mustn't hide."""
+    return path in SYSTEM_DIRS or any(path == t or path.startswith(t + "/") for t in SYSTEM_TREES)
 HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 
 
@@ -974,6 +986,9 @@ def check_volume(v, w):
         # segment is fine (/home/app/.config/app), . and .. aren't
         want(is_int(v["sizeGiB"], 1) and MOUNT_POINT.fullmatch(str(v["mountPoint"])), w,
              "dataVolume: sizeGiB ≥ 1, mountPoint an absolute path of letters, digits and _.- (no . or .. segment)")
+        want(not system_dir(str(v["mountPoint"])), w,
+             f"dataVolume: mountPoint {v['mountPoint']} would hide the system's own files: not on or under "
+             f"{', '.join(SYSTEM_TREES)}, nor on {', '.join(SYSTEM_DIRS)} (/srv/<name> or /var/lib/<name> is usual)")
 
 
 def check_network(n, w, required, optional=()):
