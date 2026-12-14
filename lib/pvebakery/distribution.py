@@ -13,8 +13,9 @@ import shlex
 import subprocess
 import sys
 import time
+import types
 
-from pvebakery import common, config, guest, launch, parentdefs, pve, recycle, times, upstream
+from pvebakery import common, config, guest, launch, parentdefs, pve, recycle, schedule, times, upstream
 
 
 # ---- distribution, lifecycle and the CVE scan ----------------------------------------------------------------
@@ -258,6 +259,18 @@ def lifecycle_keep(tree):
     return min(given) if given else DEFAULT_KEEP
 
 
+def held_warning(held_on, keep, log, now=None):
+    """While the guests' images can't all be read the prune is held everywhere and storage grows by each build: a
+    ⚠️ at most once a day (schedule.daily_warn), on top of each node's log line. Not an age limit: an image a guest
+    on an offline node runs is the one it would be remade from, so it stays however long the node is gone."""
+    total = sum(held_on.values())
+    schedule.daily_warn("lifecycle", "lifecycle:held", now or times.utc_now(),
+                        f":warning: lifecycle: {total} image(s) beyond the newest {keep} kept on "
+                        f"{', '.join(f'{n} ({c})' for n, c in sorted(held_on.items()))}: the guests' images can't "
+                        f"all be read (a node with one of our guests offline, or pvesh failing), so nothing of ours "
+                        f"is pruned and storage grows by each build until they can", types.SimpleNamespace(line=log))
+
+
 def unbin_pins(tree, log=print):
     """Each image a launch template pins that's in this node's recycle bin, back into its storage (distribute; and
     a refresh first, so a guest on this node can use it at once). Never raises: a failure is a log line."""
@@ -313,6 +326,7 @@ def distribute(tree, log=print):
         return pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl")
 
     told = set()   # (node, line): prune runs again after a copy; each line once per node
+    held_on = {}   # node -> images held past keep because the guests' images can't be read
 
     def tell(n, line):
         if (n, line) not in told:
@@ -346,6 +360,7 @@ def distribute(tree, log=print):
                     continue
                 remove_file(n, local, f, log, to_bin=days > 0)
         if held:   # one line per node, not one per file
+            held_on[n] = max(held_on.get(n, 0), len(held))
             tell(n, f"lifecycle: {n}: {len(held)} image(s) beyond the newest {keep} kept: the guests' images can't be "
                  "read")
         for p in parentdefs.BUILTIN.values():
@@ -402,6 +417,8 @@ def distribute(tree, log=print):
                            {"current": ms[0], "previous": ms[1] if len(ms) > 1 else None})
             except OSError as e:   # /etc/pve read-only without quorum: the next apply writes it
                 log(f"distribute: {CLUSTER_RECORDS}/{rn}.json not written ({e})")
+    if held_on:
+        held_warning(held_on, keep, log)
     # Only the nodes whose distribution went through (a failed one may lack the image)
     ok = [n for n in nodes if n not in failed_nodes]
     for rn, ms in manifests.items():
