@@ -253,7 +253,8 @@ entry below says what to change; read it before you deploy that release.
 
   New: an image a guest still runs is never pruned, and `lifecycle.keep` is optional, 5 when no distribution file
   sets one. A pruned image now waits in the runner's recycle bin for `lifecycle.recycleDays` (default 7; `0` turns it
-  off), so the runner's storage holds a week of pruned images more than before ([tree.md](tree.md#distribution)).
+  off), so the runner's storage holds up to a week of pruned images more than before; a build that needs the
+  room empties the bin early, oldest first ([tree.md](tree.md#distribution)).
   While the prune is held because the guests' images can't all be read, `distribute` posts a daily ⚠️ alert.
 - **v0.1.2**: two things may need changing.
   - **A launch template secret, or a `files` path under `guest.config_dir`, named like code** (`bin`, `sbin`, `lib`,
