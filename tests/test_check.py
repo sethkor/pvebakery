@@ -325,6 +325,15 @@ class Check(bakery.TreeCase):
         self.edit("pipelines/hello.yml", lambda d: d["schedule"].update(maxAgeDays=45))
         self.fails("maxAgeDays: 1 to 30")
 
+    def test_data_volume_never_hides_system_files(self):
+        for bad in ("/etc", "/etc/app", "/usr", "/usr/local/data", "/var", "/var/lib", "/var/log", "/proc/x", "/run/x",
+                    "/boot", "/root", "/tmp", "/lib64"):
+            self.edit("launch-templates/hello-same.yml", lambda d, bad=bad: d["dataVolume"].update(mountPoint=bad))
+            self.fails(f"dataVolume: mountPoint {bad} would hide the system's own files")
+        for good in ("/srv/data", "/var/lib/app", "/opt/app", "/home/app", "/mnt/data", "/etcetera", "/usrdata"):
+            self.edit("launch-templates/hello-same.yml", lambda d, good=good: d["dataVolume"].update(mountPoint=good))
+            pk.check_all(self.root)
+
     def test_lifecycle_keeps_the_previous_version(self):
         self.edit("distribution/every-node.yml", lambda d: d["lifecycle"].update(keep=1))
         self.fails("lifecycle keep ≥ 2")
