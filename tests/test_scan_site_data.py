@@ -123,6 +123,19 @@ class ScanSiteData(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("history ", out)
 
+    def test_usage_errors_exit_2_not_1(self):
+        """1 means a finding; a usage error (an unreadable or bad list, --history outside a work tree) is 2."""
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "missing.deny")
+            bad = os.path.join(d, "bad.deny")
+            with open(bad, "w") as f:
+                f.write("(unclosed\n")
+            for args in (("--denylist", missing), ("--denylist", bad), ("--allow", bad), ("--history",)):
+                with self.subTest(args=args):
+                    r = subprocess.run(["bash", SCAN, *args, d], check=False, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertTrue(r.stderr.startswith("scan-site-data: "), r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
