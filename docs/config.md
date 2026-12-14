@@ -245,6 +245,17 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.1.3**: one thing may need changing.
+  - **A `dataVolume.mountPoint` over the system's own directories** (on or under `/bin`, `/boot`, `/dev`, `/etc`,
+    `/lib*`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr` and a few under `/var`, or on `/root`, `/tmp`, `/var` and its
+    usual top folders themselves) is now refused by `check`: move it, to `/srv/<app>` or `/var/lib/<app>`, say
+    ([tree.md](tree.md#launch-templates)).
+
+  New: an image a guest still runs is never pruned, and `lifecycle.keep` is optional, 5 when no distribution file
+  sets one. A pruned image now waits in the runner's recycle bin for `lifecycle.recycleDays` (default 7; `0` turns it
+  off), so the runner's storage holds up to a week of pruned images more than before; a build that needs the
+  room empties the bin early, oldest first ([tree.md](tree.md#distribution)).
+  While the prune is held because the guests' images can't all be read, `distribute` posts a daily ⚠️ alert.
 - **v0.1.2**: two things may need changing.
   - **A launch template secret, or a `files` path under `guest.config_dir`, named like code** (`bin`, `sbin`, `lib`,
     `lib32`, `lib64`, `libx32`, `libexec`, any case, as any part of the path) is now refused by `check`: rename it.
