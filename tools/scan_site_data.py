@@ -176,17 +176,18 @@ def scan_tree(root, site, allow, skip):
 
 
 def die(msg):
-    """A usage error (a bad or unreadable list, --history outside a work tree, a failed git log): the message on
-    stderr and exit 2, never 1, which means a finding."""
+    """A usage error or a scan that couldn't run (a bad, unreadable or non-UTF-8 list, --history outside a work tree,
+    git missing or failing): the message on stderr and exit 2, never 1, which means a finding."""
     print(f"scan-site-data: {msg}", file=sys.stderr)
     sys.exit(2)
 
 
 def scan_history(root, site, allow):
-    """Every commit on every ref: author, committer, message and the whole patch (removed lines too)."""
+    """Every commit on every ref: author, committer, message and the whole patch (removed lines too). --text and --cc:
+    a .gitattributes `-diff` or `binary` can't hide a patch, and a merge commit's own changes are shown."""
     if not is_git(root):
         die(f"--history: {root} isn't a git work tree")
-    cmd = ["git", "-C", root, "log", "--all", "-p", "--no-color", "--no-ext-diff", "--no-textconv",
+    cmd = ["git", "-C", root, "log", "--all", "-p", "--text", "--cc", "--no-color", "--no-ext-diff", "--no-textconv",
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     hits, commit = 0, "?"

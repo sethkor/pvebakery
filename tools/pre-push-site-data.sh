@@ -41,7 +41,10 @@ rc=0
 while read -r _lref lsha rref _rsha; do
   [ "$lsha" = "$zero" ] && continue
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
-  git log -p --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/commits/log.txt" ||
+  # --text and --cc: a .gitattributes can't hide a patch, merges show theirs; the rest: the user's git config
+  # (color, an external diff, textconv) can't change what's scanned. As scan_site_data.py's --history.
+  git log -p --text --cc --no-color --no-ext-diff --no-textconv \
+      --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/commits/log.txt" ||
     { rc=1; continue; }
   scan --denylist "$deny" --allow "$tmp/allow" "$top" >&2 || rc=1
   scan --denylist "$deny" --allow "$tmp/allow" "$tmp/commits" >&2 || rc=1
