@@ -21,7 +21,7 @@ import tarfile
 import time
 
 from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
-                       parents, pve, schema, times, upstream)
+                       parents, pve, recycle, schema, times, upstream)
 
 
 def component_entry(tree, c, resolved):
@@ -316,7 +316,9 @@ def build(tree, name, state, now, commit=""):
     # guard the cache keeps, before anything is written. Not recorded, but backed off (BACKOFF): the next run after
     # the back-off tries again, once there may be room.
     for n_, gib in dict.fromkeys(((node, need), (runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"]))):
-        free = pve.free_gib(n_)   # the runner, when it isn't the build node: room for the image it publishes
+        # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
+        freed = recycle.make_room(n_, gib, log.line)
+        free = max(freed, pve.free_gib(n_))   # the runner, when it isn't the build node: room for the image it publishes
         if free < gib:
             raise instance.BuildFailed("setup", "free space", f"only {free:.1f} GiB free in {config.STORAGE} on {n_}; "
                                        f"needs {gib} for this build")

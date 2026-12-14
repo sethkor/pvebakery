@@ -780,6 +780,110 @@ class Build(Helpers, bakery.BuildBase):
         self.tree["distribution"] = {}
         self.assertEqual(pk.lifecycle_keep(self.tree), 5)
 
+    # ---- the recycle bin
+    def old_hello_here(self, n=4):
+        """The runner holding img-hello-1.0.0-1 … -<n> (keep-two's keep: 2), no guest running any; their names."""
+        files = [f"img-hello-1.0.0-{b}.qcow2" for b in range(1, n + 1)]
+        for f in files:
+            with open(os.path.join(pk.IMPORT_DIR, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        return files
+
+    def distribute_quietly(self):
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: set()):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        return out
+
+    def binned(self):
+        return sorted(os.listdir(pk.BIN))
+
+    def test_the_runner_moves_a_pruned_image_into_the_bin_and_other_nodes_delete(self):
+        files = self.old_hello_here()
+        r = self.remote("node3")
+        os.makedirs(r)
+        for f in files:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = self.distribute_quietly()
+        self.assertEqual(self.binned(), files[:2])
+        self.assertFalse(any(os.path.exists(os.path.join(pk.IMPORT_DIR, f)) for f in files[:2]))
+        self.assertIn(f"lifecycle: {files[0]} moved to the recycle bin on {LOCAL}", out)
+        self.assertEqual(sorted(os.listdir(r)), files[2:], "another node deletes its copy")
+        self.assertIn(f"lifecycle: {files[0]} deleted on node3", out)
+
+    def test_the_bin_keeps_an_image_7_days_by_default(self):
+        files = self.old_hello_here()
+        self.distribute_quietly()
+        now = time.time()
+        os.utime(os.path.join(pk.BIN, files[0]), (now - 8 * 86400,) * 2)
+        os.utime(os.path.join(pk.BIN, files[1]), (now - 6 * 86400,) * 2)
+        out = self.distribute_quietly()
+        self.assertEqual(self.binned(), [files[1]], "8 days: gone; 6 days: kept")
+        self.assertIn(f"lifecycle: {files[0]} deleted for good from the recycle bin on {LOCAL} (after 7 days)", out)
+
+    def test_recycle_days_the_smallest_set_wins_and_0_turns_the_bin_off(self):
+        self.tree["distribution"]["every-node"]["lifecycle"]["recycleDays"] = 3
+        self.assertEqual(pk.days_of(self.tree), 3)
+        self.tree["distribution"]["keep-two"]["lifecycle"]["recycleDays"] = 0
+        files = self.old_hello_here()
+        os.makedirs(pk.BIN)
+        with open(os.path.join(pk.BIN, "img-hello-0.9.0-1.qcow2"), "w", encoding="utf-8") as fh:
+            fh.write("binned before")
+        self.distribute_quietly()
+        self.assertEqual(self.binned(), [], "0: nothing binned, and the bin emptied")
+        self.assertEqual(sorted(f for f in os.listdir(pk.IMPORT_DIR) if f.startswith("img-hello-")), files[2:])
+
+    def test_pinning_an_image_in_the_bin_takes_it_out_and_copies_it(self):
+        files = self.old_hello_here()
+        mdir = os.path.join(pk.LIB, "images", "hello")
+        os.makedirs(mdir)
+        for b, f in enumerate(files, 1):   # manifests, built in order; never removed
+            with open(os.path.join(mdir, f"1.0.0-{b}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"image": f[:-6], "file": f, "created": f"2026-10-0{b}T03:00",
+                           "sha512": hashlib.sha512(b"x").hexdigest(), "size": 1}, fh)
+        self.distribute_quietly()
+        self.assertIn(files[0], self.binned())
+        lt = next(n for n, d in self.tree["launch-templates"].items() if d["recipe"] == "hello")
+        self.tree["launch-templates"][lt]["pin"] = files[0]
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = self.distribute_quietly()
+        self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, files[0])))
+        self.assertIn(files[0], os.listdir(self.remote("node3")), "out of the bin before `wanted`: copied too")
+        self.assertEqual(self.binned(), [files[1]])
+        self.assertIn(f"lifecycle: {files[0]} taken out of the recycle bin on {LOCAL} (a launch template pins it)", out)
+
+    def test_the_runner_empties_the_bin_oldest_first_for_room(self):
+        os.makedirs(pk.BIN)
+        now = time.time()
+        for i, f in enumerate(["img-hello-1.0.0-1.qcow2", "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2"]):
+            with open(os.path.join(pk.BIN, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+            os.utime(os.path.join(pk.BIN, f), (now - (3 - i) * 86400,) * 2)
+        free = iter([5, 8, 20])
+        out = []
+        with mock.patch.object(pk, "free_gib", lambda n: next(free)):
+            pk.make_room(LOCAL, 15, out.append)
+        self.assertEqual(self.binned(), ["img-hello-1.0.0-3.qcow2"], "the two oldest went, then there was room")
+        self.assertEqual(len(out), 2, out)
+        with mock.patch.object(pk, "free_gib", lambda n: self.fail("another node's bin isn't this one's")):
+            pk.make_room("node3", 15, out.append)
+
+    def test_an_image_in_the_bin_keeps_its_baseline_on_the_runner(self):
+        bdir = os.path.join(pk.LIB, "baselines")
+        os.makedirs(bdir)
+        os.makedirs(pk.BIN)
+        for f in ("img-hello-1.0.0-1.files.gz", "img-hello-1.0.0-2.files.gz"):
+            with open(os.path.join(bdir, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        with open(os.path.join(pk.BIN, "img-hello-1.0.0-1.qcow2"), "w", encoding="utf-8") as fh:
+            fh.write("x")
+        manifests = {"hello": [{"image": f"img-hello-1.0.0-{b}", "file": f"img-hello-1.0.0-{b}.qcow2",
+                                "baseline": {"file": f"img-hello-1.0.0-{b}.files.gz", "sha256": "x"}} for b in (1, 2)]}
+        pk.sync_baselines(LOCAL, LOCAL, {}, print, set(), manifests)
+        self.assertEqual(sorted(os.listdir(bdir)), ["img-hello-1.0.0-1.files.gz"])
+
     def test_a_reverted_version_bump_keeps_the_new_lower_version_image(self):
         # hello 1.1.0 was built three times, then reverted: the recipe is 1.0.0 again
         del self.tree["distribution"]["keep-two"]   # every-node's keep: 3 (keep-two would make it 2)

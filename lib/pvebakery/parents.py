@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from pvebakery import common, config, parentdefs, pve, times, upstream
+from pvebakery import common, config, parentdefs, pve, recycle, times, upstream
 
 
 # ---- the parent image cache ------------------------------------------------------------------------------
@@ -23,7 +23,8 @@ def cache_parent(parent, src, node, timeout):
     if pve.download_running(node, src["file"]):
         raise RuntimeError(f"a download of {src['file']} is still running there (an earlier apply's?); the next "
                            "apply checks again")
-    free = pve.free_gib(node)
+    freed = recycle.make_room(node, config.MIN_FREE_GIB, print)   # this node: the recycle bin, oldest first
+    free = max(freed, pve.free_gib(node))
     if free < config.MIN_FREE_GIB:
         raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE} (needs {config.MIN_FREE_GIB}); not downloading")
     if content == "import":

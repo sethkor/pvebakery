@@ -223,6 +223,28 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertTrue(any("gone: FAILED" in x for x in out), out)
         self.assertEqual(os.listdir(self.remote("node3")), ["img-hello-ct-1.0.0-1.tar.zst"])
 
+    def test_lifecycle_keeps_a_container_image_a_guest_runs(self):
+        rc, out = self.run_it()   # img-hello-ct-1.0.0-1, published; node3 joins after it, so it's copied below
+        self.assertEqual(rc, 0, out)
+        r = self.remote("node3")
+        os.makedirs(r)
+        keep = pk.lifecycle_keep(self.tree)
+        old = [f"img-hello-ct-0.9.0-{b}.tar.zst" for b in range(1, keep + 2)]
+        for f in old:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = []
+        # the guest's note names the image without .tar.zst
+        with mock.patch.object(pk, "running_images", lambda: {"img-hello-ct-0.9.0-1"}):
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        left = os.listdir(r)
+        self.assertIn("img-hello-ct-1.0.0-1.tar.zst", left, "copied: so prune ran again after the copy")
+        self.assertIn(old[0], left, "a guest runs it")
+        self.assertNotIn(old[1], left)
+        self.assertEqual(out.count(f"lifecycle: {old[0]} kept on node3: a guest still runs it"), 1,
+                         "logged once, not again by the prune after the copy")
+
     def test_lifecycle_keeps_the_newest_three_builds_by_build_time(self):
         for _ in range(4):
             rc, out = self.run_it()

@@ -16,7 +16,7 @@ flowchart LR
   D -->|"due"| B["build<br/>(build instance)"]
   B --> X["test<br/>(fresh instance from the export)"]
   X -->|"passed"| P["publish<br/>image + manifest + baseline"]
-  P --> DI["distribute<br/>every node, keep newest N"]
+  P --> DI["distribute<br/>every node, keep newest N,<br/>pruned ones to the bin"]
   DI --> R["refresh guests<br/>(launch templates)"]
   D -->|"in its window"| R
   B & X & R -.->|"info / alert"| N["notify"]
@@ -283,7 +283,28 @@ template moved to another recipe). When the guests' notes can't all be read (a g
 failing), no recipe image beyond the newest N is pruned anywhere until they can; parents are pruned as usual, since no
 guest runs one, and the node's storage grows by each build until the notes can be read again (the log says how many
 images each node kept). So a run of builds can't delete what a guest was made from; the log names each image kept
-because a guest runs it.
+because a guest runs it, once per node per distribute.
+
+### The recycle bin
+
+A pruned image can't be rebuilt as it was: every build upgrades its packages, so a rebuild is a different image.
+So the runner, whose copy every node's comes from, moves an image the lifecycle prunes into its recycle bin,
+`<storage.base>/store/recycle` (same dataset as the storage, so it's a rename; Proxmox doesn't list it), instead of
+deleting it; the other nodes delete theirs. It stays there for `lifecycle.recycleDays` (default 7; the smallest set
+wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties it at the next distribute.
+
+- **Getting one back:** pin it in a launch template (`pin: <file>`). The next distribute takes it out of the bin
+  and copies it to every node, as it does any pin; its manifest was never removed and its baseline was kept on the
+  runner. Remove the pin and, once no guest runs it, the lifecycle prunes it into the bin again, its `recycleDays`
+  starting over.
+- **Space:** the bin counts against the dataset's `storage.quota`, since moving an image in frees nothing. Before a
+  build or a parent download fails for lack of room on the runner, the bin is emptied, oldest first, until there is
+  room; each image deleted early is logged. Nothing else empties it early: the runner's logs and journals can still
+  fill the quota while the bin holds space, so size the quota for `recycleDays` of builds.
+- **Logs:** `lifecycle: <file> moved to the recycle bin on <node>`, `… taken out of the recycle bin …`, `… deleted
+  for good from the recycle bin …`, `… deleted early from the recycle bin …`.
+- **Limit:** the bin is the runner's. If another node becomes the runner, the old runner's bin stays where it is
+  and is expired only when that node is the runner again; delete it by hand (root) if it won't be.
 
 ## Launch templates and guests
 
@@ -408,7 +429,7 @@ from the plugin's documentation and pvebakery's code:
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
-| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent; an image a guest is pinned to or still runs is never pruned |
+| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent; an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
 | Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |
