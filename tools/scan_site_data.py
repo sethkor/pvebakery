@@ -192,7 +192,7 @@ def scan_history(root, site, allow):
     empty = subprocess.run(["git", "-C", root, "hash-object", "-t", "tree", "--stdin"], input=b"",
                            capture_output=True, check=True).stdout.decode().strip()
     attrs = [f"--attr-source={empty}"]
-    if subprocess.run(["git", "-C", root, *attrs, "version"], capture_output=True).returncode != 0:
+    if subprocess.run(["git", "-C", root, *attrs, "version"], capture_output=True, check=False).returncode != 0:
         attrs = []   # git before 2.40 (Debian 12): --text below instead
     cmd = ["git", "-C", root, *attrs, "log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv",
            *([] if attrs else ["--text"]),
