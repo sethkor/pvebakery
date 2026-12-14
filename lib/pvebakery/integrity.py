@@ -41,6 +41,9 @@ from pvebakery import common, config, distribution, instance, parentdefs, pve, u
 # Those two directories can't be, or be under, one the baseline must never skip: config.NEVER_SKIP.
 # /var, /home, /srv and the data volume change by design and aren't in it.
 BASELINE_PATHS = ("/usr", "/etc", "/boot", "/opt")
+# The baseline's format, in its first line (`baseline v3`) and the manifest's `baseline.format`: 3 since match_skip's
+# code rule, which an audit must apply to it (v2's layout, without that rule).
+BASELINE_FORMAT = 3
 BASELINE_SKIP = ("/etc/machine-id", "/etc/hostname", "/etc/hosts", "/etc/netplan/50-cloud-init.yaml",
                  "/etc/ssh/ssh_host_*", config.GUEST_CONFIG_DIR, config.GUEST_CONFIG_DIR + "/*",
                  config.CFG["guest.secrets_dir"] + "/*", "/etc/shadow-")
@@ -693,7 +696,8 @@ def record_baseline(inst, log, skip=BASELINE_SKIP, skip_links=()):
     entries = [r for r in records if kept_entry(*r)]
     log.line(f"build-baseline: {len(kept)} files, {len(entries)} entries")
     # The rules travel with the list, so an audit reads exactly the paths and skips this build used.
-    header = (f"# {config.BASELINE_HEADER} baseline v3\n# paths: {' '.join(BASELINE_PATHS)}\n# skip: {' '.join(skip)}\n"
+    header = (f"# {config.BASELINE_HEADER} baseline v{BASELINE_FORMAT}\n# paths: {' '.join(BASELINE_PATHS)}\n"
+              f"# skip: {' '.join(skip)}\n"
               f"# meta-skip: {' '.join(BASELINE_META_SKIP)}\n# skip-link: {' '.join(skip_links)}\n").encode()
     body = b"\n".join(kept) + b"\n# meta\n" + b"".join(b"%s\0%s\0%s\0" % (h.encode(), p, t) for h, p, t in entries)
     return gzip.compress(header + body, mtime=0), len(kept)

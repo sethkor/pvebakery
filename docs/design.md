@@ -242,8 +242,9 @@ whatever a wildcard matched, no skip ever matches a path any part of which is na
 entry itself (`integrity.match_skip`), so the baseline can't hide code: code a launch hook would write belongs in the
 image, and the hook pushes data only. The baseline and the image's manifest record the skips it was taken with, so an
 audit skips exactly those, and a changed list takes effect from the next build. That code rule is why a baseline's
-first line says `v3`: an audit must apply it to a v3 baseline (a v2 one, from before wildcard directories, has no
-pattern it could reach) and refuse a version it doesn't know, rather than skip by older rules.
+first line says `v3`, and the manifest's `baseline.format` 3: an audit must apply it to a v3 baseline (a v2 one, from
+before wildcard directories, has no pattern it could reach) and refuse a version it doesn't know, rather than skip by
+older rules.
 
 **Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips)
 go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's

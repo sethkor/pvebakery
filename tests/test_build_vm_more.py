@@ -757,12 +757,14 @@ class BuildMore(Helpers, bakery.BuildBase):
             self.assertEqual(data, b.read())
         self.assertEqual(hashlib.sha256(data).hexdigest(), m["baseline"]["sha256"])
 
-    def test_the_baseline_v2_holds_metadata_and_skips_only_one_level(self):
+    def test_the_baseline_v3_holds_metadata_and_its_skips(self):
         self.assertEqual(self.run_it()[0], 0)
         with open(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"), "rb") as f:
             data = gzip.decompress(f.read())
         head, _, meta = data.partition(b"\n# meta\n")
         self.assertTrue(head.startswith(b"# pvebakery baseline v3\n# paths: /usr /etc /boot /opt\n# skip: "), head)
+        with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["baseline"]["format"], 3, "the manifest says the header's format")
         self.assertIn(b"\n# meta-skip: /boot/efi\n", head)
         self.assertIn(b"aaaa  /usr/bin/bash", head)
         records = pk.meta_records(meta)
