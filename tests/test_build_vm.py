@@ -854,19 +854,23 @@ class Build(Helpers, bakery.BuildBase):
         self.assertIn(f"lifecycle: {files[0]} taken out of the recycle bin on {LOCAL} (a launch template pins it)", out)
 
     def test_the_runner_empties_the_bin_oldest_first_for_room(self):
+        """Free space is read once and each deleted file's blocks added (ZFS frees them late): 1 MiB files, 5 GiB
+        free, 1.5 MiB more needed: the two oldest go, the newest stays."""
         now = time.time()
-        for i, f in enumerate(["img-hello-1.0.0-1.qcow2", "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2"]):
-            with open(os.path.join(pk.BIN, f), "w", encoding="utf-8") as fh:
-                fh.write("x")
+        files = ["img-hello-1.0.0-1.qcow2", "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2"]
+        for i, f in enumerate(files):
+            with open(os.path.join(pk.BIN, f), "wb") as fh:
+                fh.write(os.urandom(2**20))
             os.utime(os.path.join(pk.BIN, f), (now - (3 - i) * 86400,) * 2)
-        free = iter([5, 8, 20])
-        out = []
-        with mock.patch.object(pk, "free_gib", lambda n: next(free)):
-            pk.make_room(LOCAL, 15, out.append)
-        self.assertEqual(self.binned(), ["img-hello-1.0.0-3.qcow2"], "the two oldest went, then there was room")
+        reads, out = [], []
+        with mock.patch.object(pk, "free_gib", lambda n: reads.append(n) or 5):
+            freed = pk.make_room(LOCAL, 5 + 1.5 / 1024, out.append)
+        self.assertEqual(self.binned(), files[2:], "the two oldest went, then there was room")
+        self.assertEqual(reads, [LOCAL], "read once, never again after a delete")
+        self.assertGreaterEqual(freed, 5 + 1.5 / 1024)
         self.assertEqual(len(out), 2, out)
         with mock.patch.object(pk, "free_gib", lambda n: self.fail("another node's bin isn't this one's")):
-            pk.make_room("node3", 15, out.append)
+            self.assertEqual(pk.make_room("node3", 15, out.append), 0)
 
     def test_an_image_in_the_bin_keeps_its_baseline_on_the_runner(self):
         bdir = os.path.join(pk.LIB, "baselines")
