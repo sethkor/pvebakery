@@ -130,6 +130,8 @@ def load_patterns(paths, what):
                         die(f"{what} {p}:{n}: bad regex: {e}")
         except OSError as e:
             die(f"can't read {what} {p}: {e.strerror}")
+        except UnicodeDecodeError:
+            die(f"can't read {what} {p}: not UTF-8")
     return out
 
 
@@ -234,4 +236,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, subprocess.CalledProcessError) as e:   # git missing or failing, a file gone mid-scan: no scan
+        die(f"the scan didn't run: {type(e).__name__}: {e}")
