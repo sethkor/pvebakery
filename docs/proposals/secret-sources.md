@@ -15,7 +15,8 @@ guest exactly as a `secrets.dir` file is written today. The guest side doesn't c
 Rotation works with a refresh asked for by name. pvebakery records a keyed fingerprint of each secret it wrote into a
 guest. `pvebakery refresh <name>` on a guest that is already on its target image resolves the secrets again. If any
 fingerprint differs, the refresh counts that as drift and swaps the guest onto the same image (rebuild, don't patch),
-as it already does for template drift. Nothing polls the manager.
+as it already does for template drift. The daily run checks for rotations only where a template's
+`secretRotation` asks it to: `auto` for cattle, `notify` for pets.
 
 What it takes:
 
@@ -39,7 +40,7 @@ Goals:
 
 Non-goals (for now):
 
-- Noticing a rotation by itself (polling the manager). See [Deferred](#deferred).
+- Applying a rotation in place to a running guest. See [Rotation: cattle and pets](#rotation-cattle-and-pets).
 - A built-in client for any manager (`type: onepassword`). See [Deferred](#deferred).
 - Sources for `hostKey`, `readBack` or `files[].from`. These are written by pvebakery, or are public keys; they stay
   in `secrets.dir`.
@@ -70,12 +71,13 @@ secrets:
   and a `type` from `SECRET_SOURCE_TYPES`: `command`, or `file` for testing
   ([below](#the-built-in-file-type-for-testing)).
 - **`argv` follows the `hooks.*` rules** (the existing `argv` check): an absolute path first, one-line strings, and
-  `{ref}` as the only field. `{ref}` must appear at least once, as a whole argument, so a ref is never split or
+  the fields `{ref}` and `{guest}` (the launch template's or pipeline's name, for the manager's audit log). `{ref}` must appear at least once, as a whole argument, so a ref is never split or
   pasted into another word.
 - **`env` (optional)** adds non-secret variables to the fixed environment, such as config paths (`AWS_CONFIG_FILE`,
   `AZURE_CONFIG_DIR`, `VAULT_ADDR`) and a proxy (`HTTPS_PROXY`). Names are upper-case letters, digits and `_`, and
   values are one line. `check` refuses names that look like a credential (containing `TOKEN`, `SECRET`, `PASSWORD`,
-  `PASSWD`, `KEY` or `CREDENTIAL`), and names that change how a program loads (`LD_*`, `PYTHON*`, `PATH`, `HOME`):
+  `PASSWD`, `KEY` or `CREDENTIAL`), unless they end `_FILE`, `_PATH` or `_DIR` and so point at a file rather than
+  hold a value (`SOPS_AGE_KEY_FILE`), and names that change how a program loads (`LD_*`, `PYTHON*`, `PATH`, `HOME`):
   `pvebakery.yaml` isn't in `/etc/pve/priv`, and it often lives in git.
 - **Trusted as code.** Like `hooks.*` and `notify.command`, a source runs as root and is as trusted as the config
   itself.
@@ -122,9 +124,8 @@ schema checks.
 | Its own credential | The command fetches it itself (from a file of its own, such as `<secrets.dir>/op-token`). pvebakery doesn't pass it in |
 
 In practice every provider needs a wrapper: to drop a trailing newline, pick a field out of JSON, fetch its own
-credential, or tell "try again" from "wrong". [secret-sources-providers.md](secret-sources-providers.md) has them for
-1Password, AWS Secrets Manager and Parameter Store, Azure Key Vault and App Configuration, Bitwarden Secrets
-Manager and Vault. A 1Password wrapper, for example, reads its service account's token from a file and runs
+credential, or tell "try again" from "wrong". [secret-sources-providers.md](secret-sources-providers.md) works them
+through for each provider, phase by phase. A 1Password wrapper, for example, reads its service account's token from a file and runs
 `op read --no-newline`, exporting `OP_SERVICE_ACCOUNT_TOKEN` only for that call.
 
 The token sits in the environment of a process that lives for a second. Only root can read its
@@ -202,7 +203,8 @@ Where `resolve` is called:
 | Container launch or refresh | `containers.launch_ct`, `refresh_ct` | `create_from`, and the swap marker |
 | Forced refresh on the same image | `launch.refresh`, beside `configdrift.forced_drift` | Deciding whether to swap ([Rotation](#rotation-fingerprints-and-refresh-by-name)) |
 | `testSecrets` | `pipeline.build`, where the files are read today | Any instance is made (unchanged) |
-| Up-to-date pass, warm pools, template VMs | Never | — |
+| Up-to-date pass | Only for `secretRotation: auto` or `notify` | — |
+| Warm pools, template VMs | Never (they take no secrets) | — |
 
 Moving the read up front also fixes a gap that exists today. A same-identity VM reads its `secrets.dir` files in
 `prepare()`, after the stop, so a missing file currently means downtime and a put-back. With the read up front, a
@@ -259,22 +261,110 @@ The proposal:
   field change with no config arguments: the guest is swapped onto the same image, and the summary says
   `secrets db-password changed: applied`. A two-slots guest has no downtime; a same-identity guest has its usual
   swap.
-- **The daily run never compares.** It would mean calling the manager for every guest on every run. The rotation
-  flow is: rotate in the manager, then `pvebakery refresh <name>`.
+- **When it compares.** A refresh by name always compares. The daily run compares only for templates whose
+  `secretRotation` asks it to ([below](#rotation-cattle-and-pets)), because comparing means calling the manager.
 - **No fingerprints, no secret drift.** A template with no `secrets` records nothing and never gets secret drift.
 
-## Logging and leak rules
+## Rotation: cattle and pets
+
+pvebakery's refresh strategies already split guests into cattle and pets, and rotation should follow the same split:
+
+- **Cattle: `two-slots`.** A rotation is a rebuild with no downtime. The new slot starts with the new value and must
+  pass its health check, and its `handoverCheck` if it has one, before the old slot is retired. A bad new value
+  therefore never takes the service down: the new slot fails, the old one keeps running with the old value, and the
+  guest is held. That makes rotation a safe rollout, so it can be automatic.
+- **Pets: `same-identity`** (VMs and containers). A rotation is a swap with downtime: a stop, a new root, a start. A
+  bad new value fails the health check, and the old root, with the old value, is put back: safe, but with two
+  outages. A pet should be rotated deliberately, inside its window.
+- **Warm pools and template VMs** take no `secrets` today, so nothing changes for them.
+
+A launch template gets `secretRotation`:
+
+| Value | The daily run | Default for |
+|---|---|---|
+| `auto` | Resolves the template's secrets and compares fingerprints. If any changed, it swaps the guest onto the same image, inside `refreshWindow` as any refresh is, and notifies `✅ app: secret db-password rotated: VM 101 runs it` | `two-slots` |
+| `notify` | Resolves and compares, never swaps. If any changed, it posts one ⚠️ a day: `app: secret db-password changed in op, not applied: <hints.refresh>` | `same-identity` |
+| `manual` | Never resolves. Only `refresh <name>` (or a new image) applies a rotation | — |
+
+Notes:
+
+- **The daily run resolves only what it needs.** It resolves only templates set to `auto` or `notify` whose guest is
+  up to date, and only once per distinct ref (the memo). A template being refreshed onto a new image resolves anyway.
+- **A rotation applied automatically is never held.** It's not held on the image, because the guest's image didn't
+  change. Its failure is: the old slot keeps running, the guest is held as for any failed health check, and
+  `refresh <name>` tries again.
+- **Applying in place is deliberately left out.** Writing the new value into a running pet and running a reload
+  command would avoid the downtime, but it is patching, not rebuilding. It has no safe way back either: pvebakery
+  keeps no old values, so it couldn't put the old value back after a failed reload. A pet that can't afford the swap
+  should become cattle (`two-slots`) for this reason alone. This could be revisited if it's asked for.
+
+What pvebakery can't do for you is make old and new values overlap:
+
+- **Rotate with overlap.** pvebakery applies a new value; it can't make the old one stay valid in the meantime.
+  Between rotating in the manager and the guest's swap, the guest holds the old value. If that value was revoked at
+  rotation, the service fails until the swap: for minutes with `auto`, and until someone acts with `notify` or
+  `manual`.
+- **The safe pattern** is a manager-side rotation with two valid values: AWS Secrets Manager's `AWSCURRENT` and
+  `AWSPENDING`, a database with two users, an API with two keys. Revoke the old value only once every guest runs the
+  new one. `hooks.after_secret_applied` ([below](#logging-alerting-and-audit)) tells you when that is.
+- **Old values at rest.** A two-slots guest's rollback slot (stopped), and a same-identity guest's parked root disk
+  or filesystem, still hold the old values until the next refresh deletes them. A rollback to either brings the old
+  value back, which fails if it has been revoked. That's the right outcome, and the docs should say it's expected.
+
+## Logging, alerting and audit
+
+### What goes where
+
+| Event | Journal | Notification | `metrics.jsonl` |
+|---|---|---|---|
+| A secret resolved | `app: secret db-password resolved (op, unchanged)` / `(…, changed)` | — | — |
+| A secret resolved from a `file` source | The same, with `(testing only)` | Appended to the ✅ summary | — |
+| A source's run (one line per source per run) | `secret source op: 12 refs, 0 failed, 4.1 s` | — | `{"event": "secret-source", "source", "refs", "failed", "temporary", "seconds", "at"}` |
+| Temporary failure (exit 75, a timeout) | Per guest, with the command's stderr tail | **One ❌ per source per run**, not one per guest: `secret source op unavailable: app, web, db not refreshed; retried next run` | In the line above |
+| A source unavailable for `warn.source_down_days` | — | A daily ⚠️, as for a build's dependency source | — |
+| Permanent failure | Per guest, with the stderr tail | ❌ per guest, as today's refresh failures (held) | — |
+| Rotation detected (`notify`) | Per guest | A daily ⚠️ per guest | — |
+| Rotation applied (`auto`, or by name) | Per guest | ✅ per guest, naming the secrets | The existing `refresh` event, with `"secrets": [names]` |
+| `check`: file sources | — | — (stderr `warning:`) | — |
+
+Why it's shaped this way:
+
+- **An outage affects many guests at once.** One alert per source per run says what's wrong (the manager) instead
+  of burying it under one ❌ per guest. Per-guest detail stays in the journal.
+- **Permanent failures are per guest,** because each one is a different ref to fix.
+- **Rotations are per guest,** because each one is a swap someone may need to know about. That matters most for
+  pets.
+
+### Leak rules
 
 These are the rules today's secret writes already follow, extended to cover sources:
 
-- **Never logged or notified:** a value, or anything derived from one other than the keyed fingerprint.
-- **What may be logged:** the `as` name, the source name and the ref. Example lines:
-  `app: secret db-password resolved (op)` and `app: secret db-password pushed`.
-- **No length** is logged either: a length says something about the value.
+- **Never logged or notified:** a value, its length, or anything derived from one. The keyed fingerprint stays in
+  `guests.json` and doesn't go in the journal either: "changed" or "unchanged" says what's needed.
+- **What may be logged:** the `as` name, the source name and the ref.
 - **Errors** follow the rule already in `instance.write_file`: no exception text from a call that carried a value.
+- **The command's stderr** goes to the journal only, never to a notification.
 - **The value travels** by stdout from the command into pvebakery's memory, then by stdin to `qm guest exec
   --pass-stdin`, over the nodes' root SSH when the guest is on another node. These are the same pipes a
   `secrets.dir` file goes through today.
+
+### Audit
+
+- **pvebakery's side.** `guests.json` records, per guest, the fingerprints of what it was given and when (the row's
+  `at`). Together with the journal, that answers "which guests have the current value of db-password, and since
+  when" without storing any value. `pvebakery secrets status [<name>]` (root-only) prints that as a table: guest,
+  secret, source, ref, and current, changed or unknown. With no source call (`--recorded`), it shows only what was
+  recorded.
+- **The manager's side.** The manager's own audit log (1Password's activity log, CloudTrail, Vault's audit device)
+  shows each read, but only as the node's identity. A source's `argv` may use a `{guest}` field (the launch
+  template's or pipeline's name), so a wrapper can tag its request wherever the provider records a client-supplied
+  tag (Vault's request metadata, for example). The manager's log then says which guest a read was for. A source
+  whose `argv` uses `{guest}` is memoised per guest and ref, not per ref, so every guest's read is its own.
+- **`hooks.after_secret_applied`.** An argv, run as root after a rotation reaches a guest, with JSON on stdin as
+  `notify.command` gets it: `{"guest", "secrets": [{"as", "source", "ref"}]}`, never values. This is what a
+  manager-side rotation uses to learn that it may revoke the old value. A failing hook alerts and doesn't undo
+  anything.
+
 
 ## Threat model changes
 
@@ -302,43 +392,58 @@ These are the rules today's secret writes already follow, extended to cover sour
 
 ## Implementation plan
 
-Three PRs, each with its tests and docs.
+Four phases. Each PR carries its tests and docs.
+
+**Phase 1: the mechanism, 1Password and AWS.**
 
 1. **Sources for launch templates.**
-   - `config.py`: `secrets.sources` and its check.
+   - `config.py`: `secrets.sources` (with `env`) and its check.
    - `schema.py`: the `{source, ref, as}` form, `secret_source`'s new shape, and the check against configured sources.
    - New `secretsrc.py`: `resolve`, the per-run memo, the `file` type (with its warnings in `check`, the journal
-     and the ✅ summary), the command runner (the fixed environment, a cap on stdout
+     and the ✅ summary), the command runner (the fixed environment plus `env`, `{ref}` and `{guest}`, a cap on stdout
      with `common.run_capped`, the timeout, and the exit-75 split).
    - `guest.py`: `push_secrets` and `push_identity` read `g.values`.
-   - `launch.py` and `containers.py`: `resolve` called up front, and the hold steps.
+   - `launch.py` and `containers.py`: `resolve` called up front, the hold steps, and alerts grouped per source.
    - `pvebakery secret-source test <source> <ref>`: a root-only contract check that runs the source as a resolve
      would and reports the exit class, the time, the output's size and encoding, and a trailing-newline warning, but
-     never the value. It's how a new provider, or a newly added runner node, is checked.
+     never the value.
    - `examples/secret-sources/`: reference wrappers for 1Password, AWS Secrets Manager and AWS Parameter Store, with
      stubs of each CLI in `tests/fixtures` and tests covering success, a JSON field, not found, throttled, a hang and
      oversized output. Shell wrappers pass shellcheck, Python ones ruff.
-   - Docs: config.md, tree.md, design.md, threat-model.md.
    - Tests: a stub source script in `tests/fixtures` that prints, fails, exits 75, hangs, or prints too much. A
      failure leaves a two-slots, same-identity VM and same-identity CT guest untouched. A `secrets.dir` file that's
-     missing now fails before the stop. Values never show up in the journal or in notifications, checked with a
-     known value grepped out of the captured log and the Slack stub. `check` refuses an unknown source and bad refs.
+     missing now fails before the stop. Values never show up in the journal, notifications or metrics, checked with
+     a known value grepped out of the captured log, the Slack stub and `metrics.jsonl`. `check` refuses an unknown
+     source and bad refs. One outage across three guests makes one ❌.
 2. **Fingerprints and rotation by name.**
    - `guests.json`'s `secrets` record and `.fingerprint-key`.
    - Secret drift in `configdrift.forced_drift` and `swap_drift`.
+   - `pvebakery secrets status`.
    - Tests: a forced refresh with a changed value swaps; one with an unchanged value doesn't; a row without a record
-     swaps once; a guest that is up to date never calls a source.
-3. **`testSecrets` sources.**
+     swaps once.
+3. **Rotation modes and the hook.**
+   - `secretRotation` (`auto`, `notify`, `manual`) and its defaults per strategy, in the daily refresh run.
+   - `hooks.after_secret_applied`, the daily ⚠️s and the source-down warning.
+   - Tests: `auto` swaps a two-slots guest inside its window and not outside it; `notify` warns once a day and never
+     swaps; `manual` never calls a source; a guest that is up to date with `manual` never resolves.
+4. **`testSecrets` sources.**
    - The source form in `pipeline.build`, `testSecretRefs` in the failure record (with its schema check in
      `schema.check_state`), `plan()`, and the back-off step.
    - Tests in `test_plan.py` and the build tests.
 
-Phase 2, after those three:
+**Phase 2: HashiCorp Vault and OpenBao.** One reference wrapper for both (`vault kv get -field=`, and `bao` where
+that's the CLI), logging in with a certificate or AppRole from `secrets.dir`, with `VAULT_ADDR` and `VAULT_CACERT`
+via `env`, and `{guest}` tagging each read for Vault's audit log. Wrapper, stubs, tests and docs only.
 
-4. **Azure reference wrappers.** Key Vault and App Configuration (following its Key Vault references), with their
-   stubs and the same tests. The contract already covers them
-   ([secret-sources-providers.md](secret-sources-providers.md#azure-key-vault-phase-2)), so this is wrappers, tests
-   and docs only, with no change to pvebakery itself.
+**Phase 3: Azure.** Key Vault and App Configuration (following its Key Vault references), with their stubs and the
+same tests ([secret-sources-providers.md](secret-sources-providers.md#azure-key-vault-phase-3)). Wrappers, tests and
+docs only.
+
+**Phase 4: the rest.**
+
+- Reference wrappers for SOPS with age-encrypted files, and for Google Cloud Secret Manager.
+- A docs-only list of what's been checked against the recipe: Bitwarden Secrets Manager (`bws`, and that
+  Vaultwarden doesn't serve it), Infisical, Doppler, Keeper Secrets Manager, CyberArk Conjur and Akeyless.
 
 PR 2 also changes behaviour for sites that use only `secrets.dir`: a by-name refresh now applies a changed file. The
 upgrade notes in config.md should say so.
@@ -351,10 +456,8 @@ upgrade notes in config.md should say so.
 - **A batch protocol.** `type: command` with `batch: true`: the refs as a JSON list on stdin, and `{ref: value}` as
   JSON on stdout. This is for managers with a bulk read and tight rate limits. The per-run memo may make it
   unnecessary.
-- **Noticing rotations by itself.** A root-only `pvebakery secrets status [<name>]` that resolves and compares
-  fingerprints, and prints only `changed` or `unchanged` per guest and name. A site could run it from a timer and
-  follow it with refreshes by name. That keeps the manager calls out of the daily run.
-- **More fields.** `{guest}` in a source's `argv`, so a wrapper can tag its requests in the manager's audit log.
+- **Applying a rotation in place to a pet**, with a reload command. See
+  [Rotation: cattle and pets](#rotation-cattle-and-pets) for why not.
 
 ## Decisions
 
@@ -368,9 +471,8 @@ upgrade notes in config.md should say so.
 ## Changes from testing against providers
 
 [secret-sources-providers.md](secret-sources-providers.md) checks the `command` pattern against 1Password, AWS
-Secrets Manager and Parameter Store, Azure Key Vault and App Configuration (phase 2), Bitwarden Secrets Manager and
-Vault.
-The pattern holds for all of them. These are the changes the check led to, already made above:
+Secrets Manager and Parameter Store (phase 1), Vault and OpenBao (phase 2), Azure Key Vault and App Configuration
+(phase 3), and SOPS, Google Cloud Secret Manager and Bitwarden Secrets Manager (phase 4). The pattern holds for all of them. These are the changes the check led to, already made above:
 
 - **Wrappers are the normal case, not one line of config.** pvebakery ships tested reference wrappers and a contract
   check (`pvebakery secret-source test`), which is also how a new provider is accepted.

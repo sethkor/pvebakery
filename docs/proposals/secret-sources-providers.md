@@ -10,9 +10,13 @@ The providers checked:
 - 1Password
 - AWS Secrets Manager
 - AWS Systems Manager Parameter Store
-- Azure Key Vault and Azure App Configuration (the Parameter Store equivalent): checked here, with their reference
-  wrappers in phase 2
-- Bitwarden Secrets Manager and HashiCorp Vault, for comparison
+- HashiCorp Vault and OpenBao (phase 2)
+- Azure Key Vault and Azure App Configuration, the Parameter Store equivalent (phase 3)
+- SOPS with age, Google Cloud Secret Manager and Bitwarden Secrets Manager (phase 4), with a list of others checked
+  against the recipe
+
+Phase 1 ships reference wrappers for 1Password and the two AWS services. Each later phase is wrappers, stubs, tests
+and docs only, with no change to pvebakery's code.
 
 The last section is the recipe for adding a provider that isn't listed.
 
@@ -43,7 +47,7 @@ again". No provider needs pvebakery to know its API. Three things in the first d
 
 ## At a glance
 
-| | 1Password | AWS Secrets Manager | AWS Parameter Store | Azure Key Vault (phase 2) | Azure App Configuration (phase 2) |
+| | 1Password | AWS Secrets Manager | AWS Parameter Store | Azure Key Vault (phase 3) | Azure App Configuration (phase 3) |
 |---|---|---|---|---|---|
 | CLI | `op` | `aws` | `aws` | `az`, or `curl` to the REST API | `az`, or `curl` |
 | Machine identity | Service account (read-only, scoped to chosen vaults) | IAM Roles Anywhere (an X.509 certificate), or an access key | Same as Secrets Manager | A service principal with a certificate; Azure Arc's managed identity | Same as Key Vault |
@@ -176,9 +180,9 @@ It's the same wrapper as Secrets Manager, with the call changed to
   through this source.
 - **Sizes and limits.** Values are small (4 or 8 KB). The default throughput limit is ample with the per-run memo.
 
-## Azure Key Vault (phase 2)
+## Azure Key Vault (phase 3)
 
-Checked now so the pattern is known to hold; its reference wrapper and stub tests come after the first three PRs.
+Checked now so the pattern is known to hold; its reference wrapper and stub tests come in phase 3.
 
 ```yaml
     akv:
@@ -208,9 +212,9 @@ Points:
   `ServiceUnavailable` and connection errors to choose 75.
 - **Size.** 25 KB is well under the cap.
 
-## Azure App Configuration (phase 2)
+## Azure App Configuration (phase 3)
 
-Phase 2, together with Key Vault.
+Phase 3, together with Key Vault.
 
 ```yaml
     appconfig:
@@ -233,18 +237,85 @@ The login is the same as Key Vault's. The read is `az appconfig kv show --name <
 ## The built-in `file` type
 
 The built-in `file` type isn't a provider; it is for test clusters and trying sources out. Its mapping file takes
-refs in any provider's syntax, so a test cluster maps `op` or `aws-prod` to a file and runs the production
+refs in any provider's syntax, so a test cluster maps `op`, `aws-prod` or `vault` to a file and runs the production
 tree unchanged. pvebakery warns wherever it's used: in `check`, in the journal, and in the refresh's notification.
 See [the built-in `file` type](secret-sources.md#the-built-in-file-type-for-testing).
 
-## For comparison: Bitwarden Secrets Manager and HashiCorp Vault
+## HashiCorp Vault and OpenBao (phase 2)
 
-- **Bitwarden Secrets Manager.** `bws secret get <id>` with `BWS_ACCESS_TOKEN` read from a file, and `.value`
-  read from its JSON. A machine account is read-only and scoped to projects, so it fits as well as 1Password.
-- **HashiCorp Vault.** `vault kv get -field=<field> <path>`. The wrapper logs in with AppRole or a certificate from
-  `secrets.dir` (`vault login -method=cert`), with `VAULT_ADDR` and `VAULT_CACERT` set via `env`. If a Vault agent
-  caches values, the wrapper should read from Vault directly, not through the agent's cache, so a rotation isn't
-  missed.
+```yaml
+    vault:
+      type: command
+      argv: [/usr/local/sbin/pvebakery-vault, --role, pvebakery, --guest, "{guest}", "{ref}"]
+      env: {VAULT_ADDR: "https://vault.example.com:8200", VAULT_CACERT: /etc/pve/priv/pvebakery/vault/ca.pem}
+```
+
+OpenBao is a fork of Vault with the same API, so one wrapper serves both, calling `bao` instead of `vault` where
+that's the CLI installed.
+
+- **Machine identity: a certificate.** The node logs in with TLS certificate auth, using a certificate and key in
+  `secrets.dir`: `vault login -method=cert -token-only -client-cert=… -client-key=…`. The wrapper keeps the token it
+  gets only in the environment of the one read that follows, and never writes `~/.vault-token`. AppRole works too,
+  with its secret ID in a file. The role's policy should be read-only on the guests' paths, with a short token TTL.
+- **Ref:** `<mount>/<path>#<field>`. The read is `vault kv get -mount=<mount> -field=<field> <path>`. Whether `-field`
+  adds a trailing newline is what `secret-source test` exists to catch.
+- **Freshness.** Read from Vault itself, not through a Vault agent's cache, or a rotation is missed.
+- **Errors.** API errors (403, 404, 429 and 5xx alike) share one exit code, so the wrapper reads stderr: 429, 5xx,
+  `sealed` and connection errors give 75.
+- **Audit.** `{guest}` lets the wrapper tag each read with a request header that Vault's audit device is set to
+  record (`sys/config/auditing/request-headers`). The exact mechanism, through the CLI or by calling the API
+  directly, is settled in phase 2.
+- **Dynamic secrets** (database credentials Vault mints per read) fit too. Every resolve is a new value, so with
+  `secretRotation: auto` or `notify` the daily check would always find a change. Use `manual` for those: each refresh
+  gets fresh credentials anyway.
+
+## Phase 4
+
+### SOPS with age
+
+```yaml
+    sops:
+      type: command
+      argv: [/usr/local/sbin/pvebakery-sops, "{ref}"]
+      env: {SOPS_AGE_KEY_FILE: /etc/pve/priv/pvebakery/sops/age.key}
+```
+
+Secrets live encrypted in git, for example beside the tree, which is already checked out on every node, and are
+decrypted on the node with an age key in `/etc/pve/priv`.
+
+- **Ref:** `<file under a fixed directory>#<key path>`. The read is
+  `sops --decrypt --extract '["<key>"]' <file>`. The wrapper refuses a file outside its directory, as `secrets.dir`
+  refuses `..`.
+- **No service.** No network and no rate limits, and every failure is permanent.
+- **Rotation is a git change.** Re-encrypt the file, merge, and pull on the nodes. A rotation then reaches guests
+  like any other: with `auto`, at the daily run; with `notify` or `manual`, by name.
+- **Production-grade.** Unlike the `file` type, the file is encrypted, and only the age key, which is root-only on
+  the nodes, decrypts it. Whoever can write the repository can change a secret: the same trust as the tree itself.
+
+### Google Cloud Secret Manager
+
+`gcloud secrets versions access <version> --secret=<name> --project=<project>`. The ref is
+`<project>/<name>[@<version>]`, with `latest` the default; `#<field>` applies for JSON values.
+
+- **Machine identity.** A service account key file, which the wrapper points gcloud at itself, or workload identity
+  federation from a certificate or another cloud's identity, which avoids a long-lived key.
+- **Errors.** gcloud also exits 1 for everything, so stderr decides.
+
+### Bitwarden Secrets Manager
+
+`bws secret get <id>` with `BWS_ACCESS_TOKEN` read from a file, and `.value` read from its JSON. A machine account
+is read-only and scoped to projects, so it fits as well as 1Password. **Vaultwarden, the self-hosted Bitwarden
+server, doesn't serve Secrets Manager:** `bws` needs Bitwarden's own service.
+
+### Checked against the recipe, no reference wrapper
+
+Each of these has a machine identity and a CLI or API that prints a value, so the recipe below covers it:
+
+- **Infisical,** which is open source and self-hostable, with machine identities and `infisical secrets get`;
+- **Doppler,** with service tokens;
+- **Keeper Secrets Manager,** with `ksm` and a device config;
+- **CyberArk Conjur;**
+- **Akeyless.**
 
 ## Adding a provider that isn't listed
 
