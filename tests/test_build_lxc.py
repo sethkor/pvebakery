@@ -256,7 +256,8 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(sorted(f for f in os.listdir(pk.VZTMPL_DIR) if f.startswith("img-")), want)
         self.assertEqual(sorted(os.listdir(self.remote("node3"))), want, "only the newest 3 copied")
         self.assertIn(LXC_PARENT["file"], os.listdir(pk.VZTMPL_DIR), "the parent in use stays")
-        self.assertIn("lifecycle: img-hello-ct-1.0.0-2.tar.zst deleted on", out)
+        self.assertIn(f"lifecycle: img-hello-ct-1.0.0-2.tar.zst moved to the recycle bin on {LOCAL}", out)
+        self.assertIn("img-hello-ct-1.0.0-2.tar.zst", os.listdir(pk.BIN), "the runner's copy waits in the bin")
 
     def test_lifecycle_goes_by_build_time_not_version(self):
         # A reverted bump: 1.1.0 built first, then 1.0.0 again; the oldest built goes, not the lowest version

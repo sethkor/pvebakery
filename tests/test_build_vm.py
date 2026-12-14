@@ -828,7 +828,6 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(pk.days_of(self.tree), 3)
         self.tree["distribution"]["keep-two"]["lifecycle"]["recycleDays"] = 0
         files = self.old_hello_here()
-        os.makedirs(pk.BIN)
         with open(os.path.join(pk.BIN, "img-hello-0.9.0-1.qcow2"), "w", encoding="utf-8") as fh:
             fh.write("binned before")
         self.distribute_quietly()
@@ -855,7 +854,6 @@ class Build(Helpers, bakery.BuildBase):
         self.assertIn(f"lifecycle: {files[0]} taken out of the recycle bin on {LOCAL} (a launch template pins it)", out)
 
     def test_the_runner_empties_the_bin_oldest_first_for_room(self):
-        os.makedirs(pk.BIN)
         now = time.time()
         for i, f in enumerate(["img-hello-1.0.0-1.qcow2", "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2"]):
             with open(os.path.join(pk.BIN, f), "w", encoding="utf-8") as fh:
@@ -873,7 +871,6 @@ class Build(Helpers, bakery.BuildBase):
     def test_an_image_in_the_bin_keeps_its_baseline_on_the_runner(self):
         bdir = os.path.join(pk.LIB, "baselines")
         os.makedirs(bdir)
-        os.makedirs(pk.BIN)
         for f in ("img-hello-1.0.0-1.files.gz", "img-hello-1.0.0-2.files.gz"):
             with open(os.path.join(bdir, f), "w", encoding="utf-8") as fh:
                 fh.write("x")
