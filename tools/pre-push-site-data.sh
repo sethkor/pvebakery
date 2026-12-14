@@ -41,7 +41,11 @@ git show refs/heads/main:tools/site-data-allow >"$tmp/allow" 2>/dev/null || : >"
 # --text, whose raw bytes are why the log's NULs are stripped below
 attrs=--attr-source=$(git hash-object -t tree /dev/null)
 git "$attrs" version >/dev/null 2>&1 || attrs=
-gitlog() { if [ -n "$attrs" ]; then git "$attrs" log "$@"; else git log --text "$@"; fi; }
+# core.attributesFile=/dev/null: a maintainer's global attributes (*.lock binary) can't hide a patch either
+gitlog() {
+  if [ -n "$attrs" ]; then git -c core.attributesFile=/dev/null "$attrs" log "$@"
+  else git -c core.attributesFile=/dev/null log --text "$@"; fi
+}
 rc=0
 while read -r _lref lsha rref _rsha; do
   [ "$lsha" = "$zero" ] && continue
@@ -53,7 +57,7 @@ while read -r _lref lsha rref _rsha; do
       --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
     rc=1; continue
   fi
-  tr -d '\000' <"$tmp/raw" >"$tmp/commits/log.txt"
+  tr -d '\000' <"$tmp/raw" >"$tmp/commits/log.txt" || { rc=1; continue; }
   scan --denylist "$deny" --allow "$tmp/allow" "$top" >&2 || rc=1
   scan --denylist "$deny" --allow "$tmp/allow" "$tmp/commits" >&2 || rc=1
 done

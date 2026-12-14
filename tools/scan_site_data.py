@@ -194,7 +194,9 @@ def scan_history(root, site, allow):
     attrs = [f"--attr-source={empty}"]
     if subprocess.run(["git", "-C", root, *attrs, "version"], capture_output=True, check=False).returncode != 0:
         attrs = []   # git before 2.40 (Debian 12): --text below instead
-    cmd = ["git", "-C", root, *attrs, "log", "--all", "-p", "--cc", "--no-color", "--no-ext-diff", "--no-textconv",
+    # core.attributesFile=/dev/null: the user's global attributes (*.lock binary) can't hide a patch either
+    cmd = ["git", "-C", root, "-c", "core.attributesFile=/dev/null", *attrs, "log", "--all", "-p", "--cc",
+           "--no-color", "--no-ext-diff", "--no-textconv",
            *([] if attrs else ["--text"]),
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
