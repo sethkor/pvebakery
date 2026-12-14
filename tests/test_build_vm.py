@@ -790,6 +790,27 @@ class Build(Helpers, bakery.BuildBase):
         disk = self.tree["recipes"]["hello"]["1.0.0"]["rootDiskGiB"]
         self.assertIn(pk.MIN_FREE_GIB + 2 * disk, [g for _, g in calls], "the build node's need: the larger")
 
+    def test_a_builds_parent_download_trusts_the_space_checks_estimate(self):
+        """ZFS may not show the room the build's space check made yet: the download uses that check's estimate, and
+        doesn't empty the bin again; on its own (cache) it makes room itself."""
+        src = {"file": "debian-13-genericcloud-amd64-20261201-2700.qcow2", "url": "https://example.org/x.qcow2",
+               "sha512": "x", "sha256": "x"}
+        ran = []
+        with mock.patch.object(pk, "cached_files", lambda n, c: set()), \
+                mock.patch.object(pk, "download_running", lambda n, f: False), \
+                mock.patch.object(pk, "free_gib", lambda n: 1), \
+                mock.patch.object(pk, "run_task", lambda *a, **k: ran.append(a)), \
+                mock.patch.object(pk, "make_room", lambda *a: self.fail("the build's check made room already")):
+            with self.assertRaisesRegex(RuntimeError, "not in .* after the download"):   # past the space check
+                pk.cache_parent("debian-13-genericcloud", src, LOCAL, 60, freed=pk.MIN_FREE_GIB + 5)
+        self.assertEqual(len(ran), 1, "downloaded")
+        with mock.patch.object(pk, "cached_files", lambda n, c: set()), \
+                mock.patch.object(pk, "download_running", lambda n, f: False), \
+                mock.patch.object(pk, "free_gib", lambda n: 1), \
+                mock.patch.object(pk, "make_room", lambda *a: 0):
+            with self.assertRaisesRegex(RuntimeError, "only 1.0 GiB free"):
+                pk.cache_parent("debian-13-genericcloud", src, LOCAL, 60)
+
     def test_keep_defaults_to_five(self):
         """No distribution file sets lifecycle.keep: each node keeps the newest 5 (DEFAULT_KEEP)."""
         for d in self.tree["distribution"].values():
