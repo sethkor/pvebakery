@@ -32,6 +32,13 @@ class Workflows(unittest.TestCase):
                         if "name" in step:
                             self.assertIsInstance(step["name"], str, f"{job} step {i}'s name")
 
+    def test_nothing_is_export_ignore(self):
+        # GitHub's tarball of the repository honours export-ignore, and OpenSSF Scorecard reads the repository
+        # through it: an ignored .github hides every workflow from it. release.yml leaves files out itself
+        with open(os.path.join(os.path.dirname(HERE), ".gitattributes"), encoding="utf-8") as fh:
+            rules = [line for line in fh if line.strip() and not line.lstrip().startswith("#")]
+        self.assertEqual([line for line in rules if "export-ignore" in line], [])
+
 
 if __name__ == "__main__":
     unittest.main()

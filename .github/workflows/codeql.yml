@@ -1,0 +1,40 @@
+# CodeQL: GitHub's static analysis of the Python (bin/pvebakery and the tools), its findings in the Security tab (code
+# scanning). OpenSSF Scorecard's SAST check counts it. No build: Python is analysed from source. Like scorecard.yml it
+# runs only in the public repository itself (a private copy's code scanning upload needs a paid plan), so a private
+# copy or a fork shows it as skipped, never failed. Not a required check.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    if: github.repository == 'sethkor/pvebakery'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write   # upload the results to code scanning
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: python
+          build-mode: none
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:python
