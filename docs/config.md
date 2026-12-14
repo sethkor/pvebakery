@@ -245,6 +245,20 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.1.2**: two things may need changing.
+  - **A launch template secret, or a `files` path under `guest.config_dir`, named like code** (`bin`, `sbin`, `lib`,
+    `lib32`, `lib64`, `libx32`, `libexec`, any case, as any part of the path) is now refused by `check`: rename it.
+    The integrity baseline never skips such a path, so an audit would report it as drift every time
+    ([tree.md](tree.md#launch-templates)).
+  - **Baselines are now format v3** (their first line says `v3`, the manifest's `baseline.format` 3). An audit tool of
+    your own must accept v3 and apply each baseline's own version's rules: v3's never skip a path under a directory
+    named like code, v2's have no such rule.
+
+  New: [`jobs.max_minutes`](#jobs), the longest a build or a refresh may run (default 240, as before; after changing
+  it, run `install.sh` again on every node). A run record now counts as held until its unit's start and stop limits
+  have passed, not after 4 hours, so a node that became the runner never starts a job beside one still finishing.
+  `check` reports every problem it can find in one run, then exits non-zero. `baselineSkip` takes `*` and `?` in
+  folder names below `guest.config_dir` ([tree.md](tree.md#recipes)); a folder named like code is still refused.
 - **v0.1.1**: bug fixes, nothing to change. A same-identity container refresh now gives the guest a fresh
   machine-id and snakeoil key pair, as `pct create` does, instead of the image's; a VM's first secret no longer
   leaves `guest.config_dir` readable only by root. Refresh guests to pick both up.
