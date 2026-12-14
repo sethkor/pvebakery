@@ -10,7 +10,7 @@ and pvebakery builds, tests and distributes VM and container images across your 
 that run them, keeping their identity. Rebuild, don't patch.
 
 > Status: early. The code (validator, builder, distributor, refresher and scheduler), the installer and the systemd
-> units are here, with a test suite on a stand-in Proxmox VE. Next: a try-it walkthrough.
+> units are here, with a test suite on a stand-in Proxmox VE. To see it work on one node: [Try it](#try-it).
 
 ## Why
 
@@ -150,9 +150,83 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 
 ## Try it
 
-A walkthrough is still to come. Until then, [examples/](examples/) has three complete trees: `hello` (a VM, with a
-same-identity and a two-slots guest), `hello-ct` (a container) and a GitHub Actions runner image. Each passes
-`pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml), and its README says what it shows.
+This builds the `hello` example on one node: a small Debian 13 VM image that serves a one-line page. You launch a
+guest from it, then change the image and move the guest onto the new one. CI runs these commands as they're written
+here, against the test suite's stand-in Proxmox VE (`tests/test_walkthrough.py`), so they don't go stale.
+
+You need one Proxmox VE 9 node installed on ZFS, with the pool `rpool` and the storage `local-zfs` that the installer's
+ZFS option sets up, and:
+
+- the bridge `vmbr0`, with DHCP and a way out to the internet: the build and test instances and the guest take their
+  address from DHCP, and the node and the instances download from Debian;
+- VMIDs 9001, 9002 and 9900 to 9999 free;
+- about 20 GiB free in the pool ([examples/hello](examples/hello/README.md#minimum-requirements) has the details).
+
+Run everything as root on the node.
+
+**1. Install** a release, as [Install](#install) says in its first block. Leave the timers off for now (Install's
+step 4), so nothing builds by itself.
+
+**2. The site config and the tree.** Copy the example config and the `hello` tree, and make this node the runner and
+the guest's node. The tree drops what this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the
+`hello-same` guest, which needs a fixed address on your network.
+
+```sh
+mkdir -p /etc/pvebakery
+cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pvebakery/
+cp -r /usr/local/lib/pvebakery/current/examples/hello /etc/pvebakery/tree
+cd /etc/pvebakery/tree
+rm -r README.md recipes/hello-ubuntu pipelines/hello-ubuntu.yml launch-templates/hello-same.yml
+sed -i "s/node: node1/node: $(hostname)/" /etc/pvebakery/pvebakery.yaml launch-templates/hello.yml
+pvebakery check
+```
+
+`check` validates the tree and prints `ok:` with what it holds.
+
+**3. Storage and the parent image.** `storage` makes the `rpool/pvebakery` datasets and adds the `pvebakery` storage;
+`cache` downloads the Debian 13 cloud image and checks it against Debian's checksums.
+
+```sh
+pvebakery storage
+pvebakery cache
+```
+
+**4. Build and launch.** `run` builds the image in a build instance, tests a fresh instance made from it, and copies
+it to every node. A build then refreshes the guests of its recipe, so it launches `hello`: VM 9001, from the new
+image. Its page is on port 8080 (`curl http://<its address>:8080/` says `hello from pvebakery`); the VM's summary in
+the web UI shows its address.
+
+```sh
+pvebakery run hello
+```
+
+**5. Change the component and rebuild.** A component or recipe version is never edited once it's built: a change is a
+new version. Add the component's `1.0.1`, which serves the page on port 8081, a recipe `1.0.1` that uses it, point the
+pipeline at that recipe, and build again.
+
+```sh
+cd /etc/pvebakery/tree
+sed 's/8080/8081/' components/hello/1.0.0.yml > components/hello/1.0.1.yml
+sed 's/version: 1.0.0/version: 1.0.1/' recipes/hello/1.0.0.yml > recipes/hello/1.0.1.yml
+sed -i 's|recipe: hello/1.0.0|recipe: hello/1.0.1|' pipelines/hello.yml
+pvebakery check
+pvebakery run hello
+```
+
+`hello` is a `two-slots` guest, so the build's refresh starts VM 9002 from the new image and, once it's healthy, stops
+9001 and keeps it for rollback. The page is now on port 8081, at 9002's address: a new slot has a new MAC, so it may
+get another address from DHCP.
+
+**6. Refresh.** The build has refreshed `hello` already. `refresh` does it by hand, for when a guest was skipped or its
+launch template changed; here it finds `hello` up to date.
+
+```sh
+pvebakery refresh hello
+```
+
+From here, [examples/](examples/) has two more trees: `hello-ct` (a container) and a GitHub Actions runner image. Each
+passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml), and its README says what it shows.
+To build on a schedule, enable the timers (Install's step 4).
 
 ## Install
 
