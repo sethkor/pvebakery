@@ -107,15 +107,15 @@ done
 for t in "$units"/*-daily.timer "$units"/*-summary.timer; do
   [[ -f $t && " ${timers[*]} " != *" ${t##*/} "* ]] || continue
   name=${t##*/}
-  head -c 64 "$t" | grep -q '^# Written by .pvebakery units.' || continue
-  old=${name%-daily.timer}; old=${old%-summary.timer}
+  grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$t") || continue
+  prefix=${name%-daily.timer}; prefix=${prefix%-summary.timer}
   if [[ -z $root ]] && systemctl is-enabled --quiet "$name" 2>/dev/null; then
     systemctl disable --now "$name"
-    echo "install.sh: $name is from another naming.unit_prefix: disabled; remove its units ($old*)"
-  elif [[ " ${said:-} " != *" $old "* ]]; then
-    echo "install.sh: $old* units are from another naming.unit_prefix, not enabled: remove them"
+    echo "install.sh: $name is from another naming.unit_prefix: disabled; remove its units ($prefix*)"
+  elif [[ " ${said:-} " != *" $prefix "* ]]; then
+    echo "install.sh: $prefix* units are from another naming.unit_prefix, not enabled: remove them"
   fi
-  said="${said:-} $old"
+  said="${said:-} $prefix"
 done
 echo "install.sh: systemd units in $units: $(grep -o '[^/]*$' <<<"$written" | paste -sd' ')"
 conf=${PVEBAKERY_CONFIG:-/etc/pvebakery/pvebakery.yaml}   # the one `units` read
