@@ -2,8 +2,9 @@
 
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
 up front, `secretsrc.read_secrets`), A2 (sources), A3 (`pvebakery secret-source test`), A4 (fingerprints, rotation by
-name and `pvebakery secrets status`) and A5 (rotation modes: `secretRotation`, the scheduled check and the baseline
-rule's scheduled half, `secretprints.rotation_check`); the rest isn't yet. Each part's user-facing docs move into
+name and `pvebakery secrets status`), A5 (rotation modes: `secretRotation`, the scheduled check and the baseline
+rule's scheduled half, `secretprints.rotation_check`) and A6 (`testSecrets` sources, `secretsrc.read_testsecrets`, and
+the refs sidecar); the rest (workstream B and the release) isn't yet. Each part's user-facing docs move into
 [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md)
 as it's implemented, and this page goes once the last is in.
 

@@ -50,9 +50,12 @@ class SecretUnavailable(instance.BuildFailed):
     try again (exit 75), timed out, or was skipped as down; else permanent (the ref wrong, revoked or unreadable).
     Never held, never a ❌: retried each run, a ⚠️ once a day (per source if temporary, per guest if not)."""
 
-    def __init__(self, lt_name, name, source, ref, why, temporary):
-        super().__init__("refresh", "secret source", f"{lt_name}: secret {name}: source {source}, ref {ref}: {why}; "
-                                                     f"nothing changed")
+    def __init__(self, lt_name, name, source, ref, why, temporary, build=False):
+        # build: a pipeline's testSecrets, read before any instance is made (read_testsecrets): a setup step, which
+        # a temporary failure backs off (config.BACKOFF_STEPS)
+        super().__init__(*(("setup", "test secrets source") if build else ("refresh", "secret source")),
+                         f"{lt_name}: secret {name}: source {source}, ref {ref}: {why}; "
+                         + ("nothing made" if build else "nothing changed"))
         self.source, self.temporary = source, temporary
 
 
@@ -72,9 +75,10 @@ class SourceRun:
         self.memo = {}       # key -> value or _Failed
         self.down = set()    # sources that failed temporarily: not run again this run
         self.stats = {}      # source -> {"refs", "failed", "temporary", "seconds"}
-        self.blocked = {}    # source -> {template names} a temporary failure stopped
+        self.blocked = {}    # source -> {template names, or "pipeline <name>"} a temporary failure stopped
         self.file_used = {}  # template name -> {file sources} its secrets came from
-        self.read_ok = set()  # template names all of whose secrets were read: their secret:<name> ⚠️ may post again
+        self.read_ok = set()  # daily.json keys (secret:<template>, test-secrets:<pipeline>) whose secrets were all
+        # read: their ⚠️ may post again
 
 
 def source_run(log):
@@ -109,7 +113,31 @@ def read_secrets(lt, log):
     if values:
         log.line(f"{lt['name']}: {len(values)} secret{'s' if len(values) != 1 else ''} read")
     if getattr(log, "secret_run", None):
-        log.secret_run.read_ok.add(lt["name"])
+        log.secret_run.read_ok.add(f"secret:{lt['name']}")
+    return values
+
+
+def read_testsecrets(p, name, guest_name, log):
+    """{name in the test instance: value} for pipeline <name>'s (<p>'s) {source, ref, as} testSecrets, read now, as a
+    launch template's are (the runner, this run's memo, the sanitised errors; {guest} is <guest_name>, the test
+    instance's). Its file entries are pipeline.build's. Raises SecretUnavailable (setup, test secrets source) naming
+    the first that can't be read, before any instance is made."""
+    who = {"name": f"pipeline {name}"}
+    values = {}
+    for s in p.get("testSecrets") or []:
+        entry = schema.testsecret_entry(s)
+        if not entry or entry[0] != "source":
+            continue
+        try:
+            values[entry[3]] = _read_source(who, entry[1], entry[2], entry[3], log, guest_name, build=True)
+        except instance.BuildFailed:   # ours, already safe; or a stop's, which must pass
+            raise
+        except Exception as e:   # anything else: its type only, never its text (it may quote a value)
+            raise SecretUnavailable(who["name"], entry[3], entry[1], entry[2], f"not read ({type(e).__name__})",
+                                    False, build=True) from None
+    if values:
+        log.line(f"{who['name']}: {len(values)} test secret{'s' if len(values) != 1 else ''} from sources read")
+    source_run(log).read_ok.add(f"test-secrets:{name}")
     return values
 
 
@@ -123,12 +151,14 @@ def _read_file(lt, src, name):
                                    f"({type(e).__name__}); nothing changed") from None
 
 
-def _read_source(lt, source, ref, name, log):
-    """The value of <ref> from <source> for <lt>'s secret <name>: from this run's memo, else read now."""
+def _read_source(lt, source, ref, name, log, guest_name=None, build=False):
+    """The value of <ref> from <source> for <lt>'s secret <name>: from this run's memo, else read now. {guest} is
+    <guest_name>, else <lt>'s name; build: a pipeline's testSecrets (SecretUnavailable's step)."""
     run = source_run(log)
     spec = config.SECRET_SOURCES.get(source)
     per_guest = bool(spec) and any("{guest}" in a for a in spec.get("argv") or ())
-    key = (source, ref, lt["name"] if per_guest else None)
+    guest_name = guest_name or lt["name"]
+    key = (source, ref, guest_name if per_guest else None)
     if key not in run.memo:
         st = run.stats.setdefault(source, {"refs": 0, "failed": 0, "temporary": 0, "seconds": 0.0})
         st["refs"] += 1
@@ -138,7 +168,7 @@ def _read_source(lt, source, ref, name, log):
                 raise _Failed("not in pvebakery.yaml's secrets.sources")
             if source in run.down:
                 raise _Failed("skipped: it didn't answer earlier in this run", temporary=True)
-            run.memo[key] = _source_value(source, spec, ref, lt["name"], log)
+            run.memo[key] = _source_value(source, spec, ref, guest_name, log)
         except instance.BuildFailed:   # a stop (pipeline.stopped's SIGTERM): it must end the run, never be kept
             raise
         except Exception as e:   # _Failed, or anything unexpected: its type only, counted and kept like any other
@@ -156,7 +186,7 @@ def _read_source(lt, source, ref, name, log):
         if got.temporary:
             run.blocked.setdefault(source, set()).add(lt["name"])
         log.line(f"{lt['name']}: secret {name} not resolved ({source}, ref {ref}): {got.why}")
-        raise SecretUnavailable(lt["name"], name, source, ref, got.why, got.temporary)
+        raise SecretUnavailable(lt["name"], name, source, ref, got.why, got.temporary, build=build)
     if spec["type"] == "file":
         run.file_used.setdefault(lt["name"], set()).add(source)
         log.line(f"{lt['name']}: secret {name} from file source {source} (testing only)")
@@ -338,8 +368,8 @@ def report_sources(log, now):
         except (OSError, ValueError) as e:
             log.line(f"secret sources: daily.json unreadable ({type(e).__name__}); a warning may post again")
             rec = {}
-        for name in run.read_ok:   # read again: a later failure is news the same day
-            rec.get("alerted", {}).pop(f"secret:{name}", None)
+        for key in run.read_ok:   # read again: a later failure is news the same day
+            rec.get("alerted", {}).pop(key, None)
         # When each source that's down was first found down (cleared once it answers): "since" counts from there,
         # not from its last good read, which can be long before when no guest needed it.
         down = rec.setdefault("secret_sources_down", {})
@@ -351,10 +381,18 @@ def report_sources(log, now):
             first = down.setdefault(source, times.stamp(now))
             since = (f" since {times.shown_time(first)}"
                      if schedule.down_long_enough(first, now) and first != times.stamp(now) else "")
-            guests = sorted(run.blocked.get(source, ()))
+            blocked = run.blocked.get(source, ())
+            guests = sorted(b for b in blocked if not b.startswith("pipeline "))
+            builds = sorted(b.removeprefix("pipeline ") for b in blocked if b.startswith("pipeline "))
+            what = []
+            if guests or not builds:
+                what.append(f"{', '.join(guests) or 'no guest'} not refreshed")
+            if builds:   # a build's testSecrets: a setup back-off (config.BACKOFF_STEPS)
+                what.append(f"pipeline{'s' if len(builds) != 1 else ''} {', '.join(builds)} not built, retried "
+                            f"after {config.BACKOFF_H} h")
             schedule.warn_once(rec, f"secret-source:{source}", now,
                                f":warning: secret source {source} unavailable{since}: "
-                               f"{', '.join(guests) or 'no guest'} not refreshed; retried each run")
+                               + ("; ".join(what) if builds else f"{what[0]}; retried each run"))
         try:
             common.write_json(schedule.daily_path(), rec)
         except OSError as e:

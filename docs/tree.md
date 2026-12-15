@@ -208,7 +208,7 @@ Removed keys `nodes` and `storage` are refused by name: delete them.
 | `distribution` | yes | The name of a `distribution/<name>.yml` |
 | `schedule.startCondition` | yes | `dependency-updates-available` or `expression-match-only` (below) |
 | `schedule.maxAgeDays` | yes | 1 to 30. The pipeline is due once its newest build is this many days old |
-| `testSecrets` | no | A list of secret names (letters, digits, `_ . -`, starting with a letter, digit or `_`, as `secrets`): files in the site's `secrets.dir`, written only into the test instance at `guest.test_secrets_dir` (default `/run/pvebakery/secrets`, a tmpfs), never into the build instance or the image. A missing or unreadable one fails the build at setup; adding it starts a build at the next run |
+| `testSecrets` | no | A list of secrets a test phase needs, each a name (letters, digits, `_ . -`, starting with a letter, digit or `_`, as `secrets`) of a file in the site's `secrets.dir`, or `{source: <name>, ref: <ref>, as: <name>}` to read it from a [secret source](config.md#secretssources), checked as a launch template's are (no `{from, as}` form). Each name once. Read before any instance is made, and written only into the test instance at `guest.test_secrets_dir/<name>` (default `/run/pvebakery/secrets`, a tmpfs), never into the build instance or the image. A missing or unreadable file fails the build at setup, recorded; adding it starts a build at the next run. A source entry that fails: below |
 | `enabled` | yes | `true` or `false`. A disabled pipeline is skipped by the daily run, `pvebakery run <name>` refuses it, and the dry run shows `disabled (would: …)`. It still counts as the recipe's pipeline for launch templates |
 
 **`startCondition`** (lib/pvebakery/dryrun.py). Either way, a pipeline is due when it was never built, when its
@@ -220,8 +220,16 @@ Removed keys `nodes` and `storage` are refused by name: delete them.
 - `expression-match-only`: only the cases above; new source versions and security fixes wait for `maxAgeDays`.
 
 With either, a pipeline whose recipe has a source that can't be resolved waits. A build that failed is not tried again
-with the same inputs (recipe, source versions, security fixes, which `testSecrets` are readable, the launch
-templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it.
+with the same inputs (recipe, source versions, security fixes, which `testSecrets` files are readable and the refs of
+its source entries, the launch templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it.
+
+**A `testSecrets` source entry that can't be read** stops the build before any instance is made, and is never a ❌,
+as for a launch template ([config.md](config.md#secretssources)). A temporary failure (exit 75, a timeout, the source
+skipped as down) is a setup back-off: the pipeline isn't started again for 6 hours, and the source posts one ⚠️ a day
+naming the pipelines it blocked. A permanent one (the ref wrong, revoked or unreadable) is recorded like a missing
+file, with one ⚠️ a day for the pipeline. Its refs are an input, kept in `testsecret-refs.json` beside `state.json`:
+a changed ref retries; a fix made in the manager alone doesn't, so retry it with `pvebakery run <name>`. The dry run
+never calls a source.
 
 The removed key `schedule.expression` is refused by name: delete it.
 

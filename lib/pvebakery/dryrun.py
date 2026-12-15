@@ -52,18 +52,21 @@ def plan(tree, state, sources, now, only=(), security=None):
                 reasons.append(f"last build {age} days ago (max {p['schedule']['maxAgeDays']})")
         failed = rec.get("failed")
         present = pipeline.secrets_present(p)
+        refs = pipeline.testsecret_refs(p)   # its source entries: never read here, only their refs compared
         if missing:
             decision, reasons = "waiting", missing + reasons
         elif reasons and failed and failed["recipe"] == p["recipe"] and failed["sources"] == current_versions(
                 recipe, sources) and (unknown or failed.get("security", {}) == integrity.fix_set(fixes)) \
                 and (present is None or failed.get("testSecrets", present) == present) \
+                and rec.get("testSecretRefs", refs) == refs \
                 and failed.get("baked", pipeline.baked_inputs(tree, rn)) == pipeline.baked_inputs(tree, rn):
             # The same inputs failed before: not again on every run. A new input (a newer security fix too, a
-            # testSecrets file added, removed or made readable, or a launch template's `baked` check changed), or a
-            # run by hand, retries. Without its security index (None) the fixes count as
-            # unchanged, and so do the secrets when this caller can't look (None: a dry run without root); a failure
+            # testSecrets file added, removed or made readable, a testSecrets source entry's ref changed, added or
+            # removed, or a launch template's `baked` check changed), or a run by hand, retries. Without its security
+            # index (None) the fixes count as unchanged, and so do the secrets when this caller can't look (None: a dry run without root); a failure
             # recorded before testSecrets were an input (no field) counts as the same secrets, so this change starts
-            # no build by itself.
+            # no build by itself; likewise one with no refs in the sidecar (recorded before them, or the sidecar
+            # unreadable). A source's value is never an input: a fix in the manager alone needs `pvebakery run`.
             decision = "failed"
             reasons = [f"last build failed at {times.shown_time(failed['at'])} ({failed['stage']}) with these inputs; "
                        f"`pvebakery run {name}` retries"] + reasons

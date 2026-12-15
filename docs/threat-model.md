@@ -40,7 +40,7 @@ root's, and the secrets and webhooks 0600, is the site's job.
 | Anyone who can write the pvebakery storage or set tags on guests (a Proxmox user with those rights) | Yes, in effect: see residual risks | Files in the image store; the tags pvebakery recognises its own by |
 | Upstream mirrors and release hosts | **No** for the bytes they serve; yes for the checksums they publish over HTTPS and the signatures Proxmox checks | Parent images, packages, releases |
 | The network between nodes and upstream | **No** | Everything in transit |
-| Build and test instances | **No** once components run in them | What the build gives them; the test instance also gets the pipeline's `testSecrets` |
+| Build and test instances | **No** once components run in them | What the build gives them; the test instance also gets the pipeline's `testSecrets` (files, or values read from a secret source) |
 | Guests | **No** | Their own secrets and files, a GitHub runner's one-hour registration token, a warm-pool worker's dispatcher key |
 | Notification endpoints | Trusted to deliver; not to keep secrets | Event text, which can include the tail of a failing command's output |
 
@@ -219,9 +219,10 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   do the same today with any file in `secrets.dir`, so this adds no capability: the token's scope bounds it. A
   source's `env` checks are a guard against mistakes, not a boundary: the config is trusted as code.
 - **A secret source is a dependency of every launch and refresh that uses it,** never of a guest that's already
-  running: an outage fails those before any change, and they are retried each run. The scheduled run's rotation check
-  reads each guest's sources once a day (unless `secretRotation: manual`), so a manager's audit log shows those reads
-  daily.
+  running: an outage fails those before any change, and they are retried each run. A pipeline whose `testSecrets`
+  use it waits too: its build stops before any instance is made and backs off for 6 hours. The scheduled run's
+  rotation check reads each guest's sources once a day (unless `secretRotation: manual`), so a manager's audit log
+  shows those reads daily.
 - **A rotation doesn't revoke the old value.** Old values stay in a two-slots guest's stopped rollback slot and a
   same-identity guest's parked root until the next refresh deletes them, and a rollback brings them back. Revoke an
   old value in the manager only once `secrets status` shows every guest on the new one.
