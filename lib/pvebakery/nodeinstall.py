@@ -45,8 +45,8 @@ def probe(node):
     """<node>'s installed release ("none" when it has none), or None when it can't be reached."""
     cmd = f"cat {shlex.quote(INSTALL_LIB + '/current/VERSION')} 2>/dev/null || echo none"
     try:
-        p = subprocess.run(pve.node_ssh(node, f"root@{node}", cmd), stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=30)
+        p = subprocess.run(pve.node_ssh(node, f"root@{node}", cmd), input="", capture_output=True, text=True,
+                           timeout=30)   # an empty stdin: never the caller's
     except subprocess.TimeoutExpired:
         return None
     return p.stdout.strip() or "none" if p.returncode == 0 else None
