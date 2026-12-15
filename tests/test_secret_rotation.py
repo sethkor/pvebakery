@@ -570,8 +570,9 @@ class ScheduledRotation(SecretsBase):
         self.assert_nothing_leaks(out)
 
     def source(self):
-        """hello's one secret from a command source that records each call; returns the calls file."""
-        calls = os.path.join(self.d, "calls")
+        """hello's one secret from a command source that records each call; returns the calls file (not the stub
+        node's own `calls` log, beside it)."""
+        calls = os.path.join(self.d, "op-calls")
         cmd = os.path.join(self.d, "op.sh")
         with open(cmd, "w", encoding="utf-8") as f:
             f.write(f'#!/bin/sh\necho "$1" >> {calls}\nprintf "%s" "{VALUE}"\n')
@@ -588,7 +589,7 @@ class ScheduledRotation(SecretsBase):
         os.remove(calls)
         self.tree["launch-templates"]["hello"]["secretRotation"] = "manual"
         out = self.scheduled()
-        self.assertFalse(os.path.exists(calls), f"manual: no source called\n{out}\n{self.guests()}")
+        self.assertFalse(os.path.exists(calls), f"manual: no source called\n{out}")
         self.assertNotIn("secrets_checked", self.guests()["hello"])
         self.tree["launch-templates"]["hello"]["secretRotation"] = "auto"
         out = self.scheduled()
