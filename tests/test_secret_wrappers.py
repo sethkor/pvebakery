@@ -138,6 +138,10 @@ class OnePassword(WrapperCases, unittest.TestCase):
         self.REFS = dict(self.REFS, named="op://example-vault/timeout-settings/password")
         self.assertIn("timeout-settings", self.assert_fails("named", 1, "exit 1"))
 
+    def test_the_ref_unquoted_never_makes_it_temporary(self):
+        self.REFS = dict(self.REFS, bare="op://example-vault/bare-timeout-settings/password")
+        self.assertIn("bare-timeout-settings", self.assert_fails("bare", 1, "exit 1"))
+
     def test_no_token_file_is_permanent_and_op_isnt_run(self):
         self.cli = os.path.join(self.d, "no-op")   # run, it would say so
         os.remove(self.token)
@@ -179,8 +183,13 @@ class AwsCases(WrapperCases):
         self.assertIn("a name, then optionally # and a JSON key", self.assert_fails("empty", 1, "exit 1"))
 
     def test_a_name_in_the_message_never_makes_it_temporary(self):
-        self.REFS = dict(self.REFS, named=self.REFS["missing"].replace("missing", "timeout-settings"))
-        self.assert_fails("named", 1, "exit 1")
+        # The stub quotes the name in its access-denied text: a temporary code in it mustn't count.
+        self.REFS = dict(self.REFS, named=self.REFS["missing"].replace("missing", "denied/ThrottlingException"))
+        self.assertIn("denied/ThrottlingException", self.assert_fails("named", 1, "exit 1"))
+
+    def test_a_keyed_value_that_isnt_utf8_says_so(self):
+        self.REFS = dict(self.REFS, surrogate=self.REFS["missing"].replace("missing", "surrogate") + "#bad")
+        self.assertIn("a value that can't be written as UTF-8", self.assert_fails("surrogate", 1, "exit 1"))
 
     def test_no_credentials_while_roles_anywhere_is_unreachable_is_temporary(self):
         self.REFS = dict(self.REFS, nocreds=self.REFS["missing"].replace("missing", "nocreds"))

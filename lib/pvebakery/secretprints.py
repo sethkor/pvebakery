@@ -50,7 +50,9 @@ DRIFT_WORDS = (("changed", "changed"), ("added", "added"), ("removed", "removed"
 def fingerprint_key(make=True):
     """FINGERPRINT_KEY's 32 bytes; made on first use when <make> (32 random bytes, 0600, O_EXCL, so two runs can't
     make two keys). A file shorter than 32 bytes and over KEY_REMAKE_AFTER old (a run killed between _make_key's create
-    and its write) is made again when <make>: no record can have used it. None when it can't be read or made (the
+    and its write) is made again when <make>: no record can have used it. Two runs that both read the short file
+    could race there, one unlinking the key the other has just made and used; run.lock serialises runs, so it's left
+    at that (the loser's records are re-baselined, one notice, no swap). None when it can't be read or made (the
     cluster filesystem read-only without quorum, or a file of another size: fingerprint_key_problem says which), and
     then nothing is fingerprinted."""
     try:
@@ -297,6 +299,19 @@ def rotation_check(name, lt, cur, state, now, log):
     if not drift:
         log.line(f"{name}: up to date; secrets checked, none changed")
         return None
+    try:
+        return _act_on_drift(name, lt, cur, mode, drift, digest, now, log)
+    except Exception as e:   # its type only, as above; the drift is found again next run
+        if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
+            raise
+        log.line(f"{name}: up to date; secrets changed, but acting on it failed ({type(e).__name__}); the next run "
+                 "tries")
+        return None
+
+
+def _act_on_drift(name, lt, cur, mode, drift, digest, now, log):
+    """rotation_check's last step, for a guest whose secrets differ from its record: a ⚠️ for a held rotation or
+    notify, or the drift to swap for auto."""
     text = secret_drift_text(drift)
     where = sorted({src for n, _ in drift for src in [secret_where(lt).get(n)] if src})
     h = rotation_held(name, digest, cur.get("image"))

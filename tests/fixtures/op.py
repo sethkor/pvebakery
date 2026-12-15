@@ -6,7 +6,7 @@ any other call (exit 2), and one without the service account's token; the item p
     web        its fields password and username          missing    not found, as op says it
     busy       rate-limited                              offline    no such host
     hang       never answers                             huge       70 KiB
-    trailing   a value that ends in a newline
+    trailing   a value that ends in a newline           bare-…     not found, naming the ref without quotes
 
 The values are the test's (test_secret_wrappers.VALUE and USERNAME), and the token TOKEN."""
 import os
@@ -43,10 +43,13 @@ def main(args):
         return error("Too many requests. Your client has been rate-limited. Try again in 52 seconds")
     elif item == "offline":
         return error('Get "https://my.1password.com/api/v1/vaults": dial tcp: lookup my.1password.com: no such host')
+    elif item.startswith("bare-"):
+        return error(f"could not read secret {args[4]}: no item matched")
     elif item == "hang":
         time.sleep(3600)
     else:
-        return error(f'"{item}" isn\'t an item in the "{vault}" vault. Specify the item with its UUID or name.')
+        return error(f"could not read secret '{args[4]}': \"{item}\" isn't an item in the \"{vault}\" vault. "
+                     "Specify the item with its UUID or name.")
     return 0
 
 

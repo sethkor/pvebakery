@@ -949,9 +949,11 @@ def load_refs_sidecar(path, state):
 
 
 def save_state(path, state, now):
-    """state.json, then backoff.json, then the refs sidecar (only once there's something in it, or to empty it), each
-    from its part of <state> (load_state's shape); back-offs over by <now> are dropped, so the file doesn't keep them,
-    and refs whose failure a good build cleared. Raises OSError (its filename says which file)."""
+    """state.json, then backoff.json, then the refs sidecar, each from its part of <state> (load_state's shape);
+    back-offs over by <now> are dropped, so the file doesn't keep them, and refs whose failure a good build cleared.
+    The sidecar appears with a pipeline's first recorded failure even with no source entries (record_failure records
+    `testSecretRefs` as {}), on purpose: a source entry added later then differs and retries. Raises OSError (its
+    filename says which file)."""
     backoffs = {n: rec["backoff"] for n, rec in state.items() if rec.get("backoff")
                 and times.as_utc(now) < times.read_time(rec["backoff"]["at"]) + config.BACKOFF}
     side = ("backoff", "testSecretRefs")

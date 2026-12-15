@@ -79,13 +79,14 @@ def main(args):
             value = json.loads(value)[key]
         if not isinstance(value, str):
             value = json.dumps(value, ensure_ascii=False)
-        data = value.encode("utf-8")
     except (ValueError, KeyError, TypeError, IndexError):   # their text could quote the value: never print it
         if found and key:
             return fail(f"{ref}: not a JSON object with the key {key}")
-        if found:
-            return fail(f"{ref}: a value that can't be written as UTF-8")
         return fail(f"{ref}: no string value in the answer (a binary secret: store it as base64 text)")
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError:   # a lone surrogate from a JSON \ud800 escape; its text quotes the value
+        return fail(f"{ref}: a value that can't be written as UTF-8")
     sys.stdout.buffer.write(data)
     return 0
 
