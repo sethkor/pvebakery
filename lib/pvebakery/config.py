@@ -650,7 +650,7 @@ VZTMPL_DIR = env("VZTMPL", STORE + "/template/cache")   # <STORAGE>:vztmpl
 IMAGE_PREFIX = CFG["naming.image_prefix"]   # an image file is <IMAGE_PREFIX>-<recipe>-<version>-<build>
 
 # The library's state is the cluster's, not one node's: state.json, parents.json, guests.json, daily.json, run.json,
-# backoff.json and holds.json in /etc/pve/priv (the cluster filesystem: one copy for every node, a few KB, read-only
+# backoff.json, testsecret-refs.json and holds.json in /etc/pve/priv (the cluster filesystem: one copy for every node, a few KB, read-only
 # without quorum), so whichever node is the runner has the same slots, workers and builds. Manifests and baselines
 # (too big and too many for the cluster filesystem's 1 MiB per file and 128 MiB in all) stay in LIB on the runner
 # and are copied to every node by `distribute`; run.lock stays in LIB (a lock on this node).
@@ -673,12 +673,13 @@ DOWNLOAD_TIMEOUT = 300
 # this plus twice its disk: a quota filled half way fails the download, copy or build.
 MIN_FREE_GIB = 10
 # A setup failure that isn't recorded (BACKOFF_STEPS: no room, the parent not cached, the build node's staging or
-# snippet; a missing test secret is recorded instead) waits this long before `run --due` or the daily run starts
+# snippet; a testSecrets source that's down or said try again; a missing test secret, or a source's permanent failure,
+# is recorded instead) waits this long before `run --due` or the daily run starts
 # that pipeline again, so a node that stays short posts one alert every 6 h, not one per run.
 # `run <name>` by hand doesn't wait.
 BACKOFF_H = 6
 BACKOFF = datetime.timedelta(hours=BACKOFF_H)
-BACKOFF_STEPS = ("free space", "parent", "staging", "snippet")
+BACKOFF_STEPS = ("free space", "parent", "staging", "snippet", "test secrets source")
 TASK_POLL = 5   # seconds between checks of a task pvesh handed back
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 # The subset of AWSTOE pvebakery runs; anything else (S3Download, …) is refused here and by the runner.
