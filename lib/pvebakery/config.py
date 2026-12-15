@@ -494,10 +494,12 @@ def secret_env_problem(var, value):
 
 
 def secret_source_paths(src):
-    """Every absolute path a secret source names: its argv's words (and an option's value, --x=/path), its env's
-    values and a file source's path."""
+    """Every path a secret source's words may name, absolute: each of its argv's words, its env's values and a file
+    source's path as it is (a relative one taken from /, the runner's working directory), and from its first / on
+    (an option joined to its value: -f/path, --x=/path, --x:/path). load_config looks for secrets.dir anywhere in
+    each and in where each resolves to (a symlink): a guard against mistakes, not a boundary."""
     words = list(src.get("argv") or []) + list((src.get("env") or {}).values()) + [src.get("path") or ""]
-    return [p for w in words for p in (w, w.split("=", 1)[-1]) if p.startswith("/")]
+    return [p for w in words if w for p in [os.path.join("/", w)] + ([w[w.index("/"):]] if "/" in w[1:] else [])]
 
 
 def _cfg_walk(path, loader, node, prefix, out):
@@ -558,10 +560,14 @@ def load_config(path):
         raise ConfigError(f"{path}: runner.no_line goes with runner.check")
     # A source's own credential outside secrets.dir: a template can push anything in it into a guest.
     sdir = os.path.normpath(out["secrets.dir"])
+    in_sdir = re.compile(f"(?:{re.escape(sdir)}|{re.escape(os.path.realpath(sdir))})(?:/|$)")
     for name, src in out["secrets.sources"].items():
         for p in secret_source_paths(src):
-            n = os.path.normpath(p)
-            if n == sdir or n.startswith(sdir + "/"):
+            try:
+                real = os.path.realpath(p)
+            except (OSError, ValueError):   # a NUL in it, a loop: the word as it is is still checked
+                real = ""
+            if in_sdir.search(os.path.normpath(p)) or in_sdir.match(real):
                 raise ConfigError(f"{path}: secrets.sources.{name}: {p} is in secrets.dir ({sdir}), whose files any "
                                   f"launch template can push into a guest: keep a source's credential outside it "
                                   f"(by convention in /etc/pve/priv/pvebakery/sources/)")

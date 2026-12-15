@@ -29,6 +29,8 @@ import selectors
 import signal
 import stat
 import subprocess
+import sys
+import syslog
 import time
 
 import yaml
@@ -136,12 +138,7 @@ def _read_source(lt, source, ref, name, log):
                 raise _Failed("not in pvebakery.yaml's secrets.sources")
             if source in run.down:
                 raise _Failed("skipped: it didn't answer earlier in this run", temporary=True)
-            if schema.secret_ref_problem(ref):
-                raise _Failed(f"the ref {schema.secret_ref_problem(ref)}")
-            if spec["type"] == "file":
-                run.memo[key] = _file_value(spec, ref)
-            else:
-                run.memo[key] = _command_value(source, spec, ref, lt["name"], log)
+            run.memo[key] = _source_value(source, spec, ref, lt["name"], log)
         except instance.BuildFailed:   # a stop (pipeline.stopped's SIGTERM): it must end the run, never be kept
             raise
         except Exception as e:   # _Failed, or anything unexpected: its type only, counted and kept like any other
@@ -166,6 +163,16 @@ def _read_source(lt, source, ref, name, log):
     else:
         log.line(f"{lt['name']}: secret {name} resolved ({source})")
     return got
+
+
+def _source_value(source, spec, ref, guest_name, log):
+    """One read of <ref> from <source> (its <spec>), no memo: what a resolve runs and secret-source test reports.
+    Raises _Failed."""
+    if schema.secret_ref_problem(ref):
+        raise _Failed(f"the ref {schema.secret_ref_problem(ref)}")
+    if spec["type"] == "file":
+        return _file_value(spec, ref)
+    return _command_value(source, spec, ref, guest_name, log)
 
 
 def _checked_value(raw):
@@ -194,7 +201,7 @@ def _command_value(source, spec, ref, guest_name, log):
         sel.close()
         raise _Failed(f"{spec['argv'][0]} not run ({type(e).__name__})") from None
     out, err = bytearray(), bytearray()
-    timeout = spec.get("timeout") or config.SECRET_TIMEOUT
+    timeout = _source_timeout(spec)
     end, why = time.monotonic() + timeout, None
     try:
         sel.register(p.stdout, selectors.EVENT_READ, out)
@@ -237,6 +244,11 @@ def _command_value(source, spec, ref, guest_name, log):
         raise _Failed(f"exit {p.returncode}; the journal has its stderr" if p.returncode > 0
                       else f"killed by signal {-p.returncode}")
     return _checked_value(bytes(out))
+
+
+def _source_timeout(spec):
+    """A command source's timeout in seconds: its own, else secrets.timeout."""
+    return spec.get("timeout") or config.SECRET_TIMEOUT
 
 
 def _kill_group(p):
@@ -310,8 +322,8 @@ def file_sources_used(log, name):
 
 def report_sources(log, now):
     """At the end of a run: one journal line and one metrics.jsonl line per source used, and a ⚠️ once a day per
-    source that failed temporarily, naming the guests it blocked (after warn.source_down_days, since when). Never
-    raises: the run's guests are done."""
+    source that failed temporarily, naming the guests it blocked (after warn.source_down_days, since when). Raises
+    only a stop's BuildFailed: the run's guests are done."""
     run = getattr(log, "secret_run", None)
     if run is None or not run.stats:
         return
@@ -347,5 +359,60 @@ def report_sources(log, now):
             common.write_json(schedule.daily_path(), rec)
         except OSError as e:
             log.line(f"secret sources: daily.json not written ({type(e).__name__}); a warning may post again")
+    except instance.BuildFailed:   # a stop (pipeline.stopped's SIGTERM) must end the run, as in _read_source
+        raise
     except Exception as e:   # never the run's failure, and never an exception's text
         log.line(f"secret sources: not reported ({type(e).__name__})")
+
+
+class _JournalLog:
+    """The Log interface for secret-source test: a source's stderr lines to the journal (syslog), as a resolve's go
+    there, and never to the terminal, which only gets try_source's report."""
+
+    def line(self, text):
+        syslog.syslog(syslog.LOG_INFO, text)
+
+
+def try_source(source, ref, guest_name=None, out=print, log=None, err=None):
+    """pvebakery secret-source test: read <ref> from <source> once, as a resolve would (the same checks and runner,
+    no memo, nothing recorded), and report through <out> everything but the value: ok, temporary or permanent with
+    the sanitised reason, the time taken against the timeout, the value's length in bytes and a warning if it ends
+    in a newline. The value is dropped here, never printed, logged or written. <guest_name> fills {guest} (a source
+    without it ignores it). A wrong call is said through <err> (default: stderr). Returns the exit status: 0 ok, 75
+    temporary, 1 permanent, 2 the call was wrong (an unknown source, {guest} with no guest)."""
+    err = err or (lambda text: print(text, file=sys.stderr))
+    spec = config.SECRET_SOURCES.get(source)
+    if spec is None:
+        known = ", ".join(sorted(config.SECRET_SOURCES)) or "none"
+        err(f"{config.LOG_PREFIX}: secret source {source}: not in pvebakery.yaml's secrets.sources (known: {known})")
+        return 2
+    per_guest = any("{guest}" in a for a in spec.get("argv") or ())
+    if per_guest and not guest_name:
+        err(f"{config.LOG_PREFIX}: secret source {source}: its argv has {{guest}}: give --guest <launch template>")
+        return 2
+    if spec["type"] == "file":
+        what, limit = f"file source {source} (testing only)", ""
+    else:
+        timeout = _source_timeout(spec)
+        what, limit = f"secret source {source}", f" of its {timeout} s timeout"
+    t = time.monotonic()
+    try:
+        value = _source_value(source, spec, ref, guest_name or "", log or _JournalLog())
+        size, newline = len(value.encode("utf-8")), value.endswith("\n")
+        del value
+        failed = None
+    except instance.BuildFailed:   # a stop: never a result
+        raise
+    except Exception as e:   # _Failed, or anything unexpected: its type only, as a resolve reports it
+        failed = e if isinstance(e, _Failed) else _Failed(f"not read ({type(e).__name__})")
+        failed.__traceback__ = None   # its frames may hold the output
+    took = f"{time.monotonic() - t:.1f} s{limit}"
+    if failed is not None:
+        kind = "temporary" if failed.temporary else "permanent"
+        out(f"{what}, ref {ref}: {kind} failure after {took}: {failed.why}")
+        return EX_TEMPFAIL if failed.temporary else 1
+    out(f"{what}, ref {ref}: ok in {took}: a value of {size} byte{'s' if size != 1 else ''}, UTF-8, not shown")
+    if newline:
+        out("warning: the value ends in a newline, which the guest gets too (it's taken verbatim): have the "
+            "command leave it out unless the guest's software wants it")
+    return 0
