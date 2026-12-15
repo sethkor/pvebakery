@@ -83,15 +83,19 @@ secrets:
 
   ```sh
   mkdir -p /etc/pve/priv/pvebakery/sources
-  systemd-ask-password -n "1Password service account token:" > /etc/pve/priv/pvebakery/sources/op-token
+  cd /etc/pve/priv/pvebakery/sources
+  systemd-ask-password --echo=no --timeout=0 -n "1Password service account token:" > op-token.new &&
+    mv op-token.new op-token
   ```
 
-  Paste the token at the prompt and press Enter. Nothing shows on screen or lands in the shell's history, and `-n`
-  leaves out a trailing newline (the wrapper would drop one anyway). Once is enough: `/etc/pve` is the cluster
-  filesystem, so the file is on every node at once, and `/etc/pve/priv` is readable by root only. The cluster must
-  be quorate, since `/etc/pve` is read-only without quorum. There's no place in the Proxmox VE web UI for this: its
-  API tokens are credentials for the Proxmox API that Proxmox generates itself, and the secrets other screens take
-  (storage passwords, ACME credentials) serve only that feature.
+  Paste the token at the prompt and press Enter. `--echo=no` shows nothing, not even a `*` per character; nothing lands
+  in the shell's history; `--timeout=0` waits as long as you need; and `-n` leaves out a trailing newline (the wrapper
+  would drop one anyway). The token goes to `op-token.new` and replaces `op-token` only once it's all there, so a prompt
+  that's cancelled or fails leaves the current token as it was. Once is enough: `/etc/pve` is the cluster filesystem, so
+  the file is on every node at once, and `/etc/pve/priv` is readable by root only. The cluster must be quorate, since
+  `/etc/pve` is read-only without quorum. There's no place in the Proxmox VE web UI for this: its API tokens are
+  credentials for the Proxmox API that Proxmox generates itself, and the secrets other screens take (storage passwords,
+  ACME credentials) serve only that feature.
 - **Checking it:** `pvebakery-op-check`, as root on each node that can be the runner (copied there as
   [Installing one](#installing-one) says). It shows the `op` version, which vaults the token reads, its rate limits,
   an item's fields with each one's ref by ID, and each ref's size, never the token or a value; `op` runs with a
@@ -104,9 +108,9 @@ secrets:
 
   Once the source is in `pvebakery.yaml`, [`pvebakery secret-source test`](config.md#secretssources) checks a ref
   through pvebakery itself.
-- **Rotating the token:** make a new token, write it with the same two commands (they replace the file), run
-  `pvebakery-op-check` again, then revoke the old token in 1Password. If a node may have been compromised, revoke
-  the token first, then rotate the secrets in its vaults.
+- **Rotating the token:** make a new token, write it with the same commands (they replace the file once the new token is
+  all there), run `pvebakery-op-check` again, then revoke the old token in 1Password. If a node may have been
+  compromised, revoke the token first, then rotate the secrets in its vaults.
 - **CLI:** `op` version 2 on every node that can be the runner, from 1Password's apt repository
   ([get started](https://developer.1password.com/docs/cli/get-started/)). It runs as root: follow every step there,
   including the signing key and the debsig policy, so apt and dpkg check each package's signature.
