@@ -69,7 +69,7 @@ def tarball(version):
     return buf.getvalue()
 
 
-def remote_install(node, version, data):
+def remote_install(node, version, data, with_op=False):
     """Run this release's install.sh --this-node on <node> from <data>, checked against its sha256 there first.
     Returns (ok, output)."""
     sha = hashlib.sha256(data).hexdigest()
@@ -77,7 +77,7 @@ def remote_install(node, version, data):
     env = "" if not conf or config.is_default(conf) else f"PVEBAKERY_CONFIG={shlex.quote(os.path.abspath(conf))} "
     script = ("set -e; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; cat > \"$t/r.tar\"; "
               f"echo \"{sha}  $t/r.tar\" | sha256sum -c --quiet; tar -xf \"$t/r.tar\" -C \"$t\"; "
-              f"{env}\"$t/pvebakery-v{version}/install.sh\" --this-node")
+              f"{env}\"$t/pvebakery-v{version}/install.sh\" --this-node{' --with-op' if with_op else ''}")
     try:
         p = subprocess.run(pve.node_ssh(node, f"root@{node}", script), input=data, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, timeout=900)
@@ -100,9 +100,10 @@ def is_root():
     return os.geteuid() == 0
 
 
-def install_nodes(all_nodes=False, interactive=None):
+def install_nodes(all_nodes=False, interactive=None, with_op=False):
     """Offer this release to the cluster's other nodes (every one with all_nodes, else after asking when there's a
-    terminal, else none). 0 when every node accepted installed, 1 when any failed or the cluster can't be read."""
+    terminal, else none); with_op: install.sh --with-op on each, and the nodes on this release are offered too, for
+    op. 0 when every node accepted installed, 1 when any failed or the cluster can't be read."""
     if not is_root():
         print(f"{config.LOG_PREFIX}: install-nodes needs root (the cluster's root SSH)", file=sys.stderr)
         return 1
@@ -130,6 +131,9 @@ def install_nodes(all_nodes=False, interactive=None):
         elif vkey(have) is not None and vkey(have) < vkey(version):
             rows.append((node, have, "upgrade"))
             offer.append(node)
+        elif have == version and with_op:
+            rows.append((node, have, "up to date: install.sh --with-op, for op"))
+            offer.append(node)
         elif have == version:
             rows.append((node, have, "up to date"))
         elif vkey(have) is None:
@@ -149,14 +153,15 @@ def install_nodes(all_nodes=False, interactive=None):
     if interactive is None:
         interactive = sys.stdin.isatty()
     if not all_nodes and not (interactive and ask(offer, version)):
-        how = "pvebakery install-nodes" + ("" if interactive else " --all-nodes")
+        how = ("pvebakery install-nodes" + ("" if interactive else " --all-nodes")
+               + (" --with-op" if with_op else ""))
         print(f"{config.LOG_PREFIX}: not installed on {', '.join(offer)}: to install it there, run {how}")
         return 0
     data = tarball(version)
     failed = []
     for node in offer:
         print(f"== {node}: installing pvebakery {version}")
-        ok, out = remote_install(node, version, data)
+        ok, out = remote_install(node, version, data, with_op)
         # Its install.sh's own lines when it worked (not the what's-next text, which is this node's to say); all of
         # it when it didn't
         for line in (out.splitlines() if not ok else [x for x in out.splitlines() if x.startswith("install.sh:")]):

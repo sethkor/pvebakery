@@ -19,13 +19,24 @@
     pvebakery run --due                          root: the enabled pipelines due a build, one per line
     pvebakery run PIPELINE                       root on the runner node: build and test one image now
     pvebakery units DIR                          the systemd units (named for naming.unit_prefix) into DIR
-    pvebakery install-nodes [--all-nodes]        root: this release onto the cluster's other online nodes that have
+    pvebakery install-nodes [--all-nodes] [--with-op]
+                                                 root: this release onto the cluster's other online nodes that have
                                                  none or an older one, over root SSH, after asking
-                                                 (--all-nodes: without); install.sh runs it
+                                                 (--all-nodes: without; --with-op: 1Password's op too, on the nodes
+                                                 on this release as well); install.sh runs it
     pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
                                                  the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
                                                  wrong call)
+    pvebakery secret-source set-credential SOURCE [--file NAME]
+                                                 root, on any one node: SOURCE's credential, from a prompt that
+                                                 doesn't echo or from stdin, into /etc/pve/priv/pvebakery/sources/
+                                                 (root-only, every node at once), replacing the old one whole;
+                                                 never shown
+    pvebakery secret-source check [SOURCE ...] [--ref SOURCE=REF ...] [--guest NAME]
+                                                 root: on each node that can be the runner (over root SSH), each
+                                                 source's provider CLI and version, whether its credential is
+                                                 readable, and a test ref's read; never a value
     pvebakery secrets status [GUEST] [--recorded]
                                                  root: each guest's secrets and whether it has the current value
                                                  (current, changed, removed or unknown), never a value; --recorded
@@ -47,7 +58,7 @@ import signal
 import sys
 
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, nodeinstall, parents,
-                       pipeline, pve, schedule, schema, secretprints, secretsrc, storage, times, units)
+                       pipeline, pve, schedule, schema, secretprints, secretsrc, sourcesetup, storage, times, units)
 
 
 def version():
@@ -90,12 +101,26 @@ def main(argv=None):
     u.add_argument("dir", help="where (install.sh: /etc/systemd/system)")
     ni = sub.add_parser("install-nodes", help="this release onto the cluster's other nodes")
     ni.add_argument("--all-nodes", action="store_true", help="every node offered, without asking")
+    ni.add_argument("--with-op", action="store_true",
+                    help="install.sh --with-op on each node: 1Password's apt repository and op (on the nodes on this "
+                         "release too)")
     ss = sub.add_parser("secret-source", help="check a secret source (pvebakery.yaml's secrets.sources)")
-    sst = ss.add_subparsers(dest="secret_cmd", required=True).add_parser(
-        "test", help="read a ref once, as a refresh would, and report everything but the value")
+    ssp = ss.add_subparsers(dest="secret_cmd", required=True)
+    sst = ssp.add_parser("test", help="read a ref once, as a refresh would, and report everything but the value")
     sst.add_argument("source", help="a name in secrets.sources")
     sst.add_argument("ref", help="the ref, as a launch template's secrets entry gives it")
     sst.add_argument("--guest", help="the launch template whose name fills {guest}, for a source whose argv has it")
+    ssc = ssp.add_parser("set-credential", help="write a source's credential, from a prompt or stdin, never shown")
+    ssc.add_argument("source", help="a name in secrets.sources (op: the 1Password token, before it's there too)")
+    ssc.add_argument("--file", help="the credential's file in /etc/pve/priv/pvebakery/sources/ (a name there, or "
+                                    "its path; default: a 1Password source's token file)")
+    ssk = ssp.add_parser("check", help="each node that can be the runner: provider CLI, credential, a test ref")
+    ssk.add_argument("sources", nargs="*", help="names in secrets.sources (default: every one)")
+    ssk.add_argument("--ref", action="append", default=[], metavar="SOURCE=REF",
+                     help="a ref to read from SOURCE on each node (default: none read)")
+    ssk.add_argument("--guest", help="the launch template whose name fills {guest}")
+    ssk.add_argument("--this-node", action="store_true", help=argparse.SUPPRESS)   # what each node is asked
+    ssk.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     se = sub.add_parser("secrets", help="the secrets guests were given")
     sest = se.add_subparsers(dest="secrets_cmd", required=True).add_parser(
         "status", help="each guest's secrets and whether it has the current value, never a value")
@@ -109,7 +134,11 @@ def main(argv=None):
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
     if a.cmd == "install-nodes":   # no tree either: install.sh runs it, before there may be one
-        return nodeinstall.install_nodes(all_nodes=a.all_nodes)
+        return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op)
+    if a.cmd == "secret-source" and a.secret_cmd == "set-credential":
+        return sourcesetup.set_credential(a.source, a.file)
+    if a.cmd == "secret-source" and a.secret_cmd == "check":
+        return sourcesetup.check(a.sources, a.ref, a.guest, this_node=a.this_node, as_json=a.json)
     if a.cmd == "secret-source":   # the site config's sources only: no tree, no storage, any node
         # A stop or a dropped ssh session unwinds (SystemExit) rather than killing pvebakery outright, so the
         # runner's finally kills the command's process group, which is in its own session, as a refresh's stop does

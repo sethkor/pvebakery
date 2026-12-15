@@ -14,28 +14,55 @@ Each is tested against a stub of its provider's CLI (`tests/test_secret_wrappers
 found, throttled, unreachable, a hang, too much output and a value ending in a newline. A provider that isn't listed
 needs a wrapper of its own: start from the closest one here.
 
-## Installing one
+## Setting one up
 
-On **every node that can be the runner** (a source runs on whichever node is the runner when a guest is refreshed):
+<a id="installing-one"></a><!-- this section's old name: links to it from elsewhere still land here -->
 
-1. Install the provider's CLI (each section says how).
-2. Copy the wrapper, without its suffix, so the config doesn't name the language. `install.sh` has put a copy on
-   the node already, in the version's `examples/secret-sources/` under `/usr/local/lib/pvebakery/`:
+1. **The wrappers:** `install.sh` installs them on every node it installs, into `/usr/local/sbin` without their
+   suffix, so the config doesn't name the language: `pvebakery-op`, `pvebakery-op-check` and `pvebakery-aws`. An
+   upgrade replaces them. A file of that name that pvebakery didn't write (a wrapper of your own, a copy you changed,
+   a link) is never overwritten: `install.sh` names it and leaves it, and the release's copy stays in
+   `/usr/local/lib/pvebakery/current/examples/secret-sources/`.
+2. **The provider's CLI,** on **every node that can be the runner** (a source runs on whichever node is the runner
+   when a guest is refreshed). For 1Password, `install.sh --with-op` does it (`pvebakery install-nodes --all-nodes
+   --with-op` for the other nodes once they have this release); for AWS, its section says how.
+3. **The credential,** once, on any one node, as root:
 
    ```sh
-   cd /usr/local/lib/pvebakery/current/examples/secret-sources
-   install -o root -g root -m 0755 pvebakery-op.sh /usr/local/sbin/pvebakery-op
-   install -o root -g root -m 0755 pvebakery-op-check.py /usr/local/sbin/pvebakery-op-check
-   install -o root -g root -m 0755 pvebakery-aws.py /usr/local/sbin/pvebakery-aws
+   pvebakery secret-source set-credential <source>                  # 1Password: the token file
+   pvebakery secret-source set-credential <source> --file aws/node.key < node.key
    ```
 
-3. Check it: `pvebakery secret-source test <source> <ref>`, as root. It reads the ref as a refresh would and reports
-   everything but the value ([config.md](config.md#secretssources)). For 1Password, `pvebakery-op-check` also checks
-   the token and which vaults it reads, with nothing in `pvebakery.yaml` yet ([1Password](#1password)).
+   With a terminal and no `--file`, it prompts for one line and shows nothing as you paste; otherwise it reads stdin
+   to its end. `--file` takes stdin only (`< FILE`), never a prompt: the rest of a key of several lines pasted at a
+   prompt would go to your shell. A one-line value loses a trailing newline; one of several lines (a PEM key) is
+   kept as it is. It goes in
+   `/etc/pve/priv/pvebakery/sources/`, root-only (0600), and only there: written beside the old file and renamed over
+   it, so a cancelled prompt, an empty paste or a failed write leaves the current credential as it was. It's never
+   on a command line (so never in `ps` or your shell history), and never printed or logged. Without `--file` it
+   writes a 1Password source's token file (`PVEBAKERY_OP_TOKEN_FILE`, else
+   `/etc/pve/priv/pvebakery/sources/op-token`); a source named `op` gets that before it's in `pvebakery.yaml` too.
+   Any other source names its file with `--file`, a name in that directory or a path in it. `/etc/pve` is the
+   cluster filesystem, so it's on every node at once; it's read-only without quorum, so the cluster must be quorate.
+   `/etc/pve/priv` is root-only and outside `secrets.dir`, so no launch template can push it into a guest (`check`
+   refuses a source that names a path in `secrets.dir`).
+4. **Check it,** once the source is in `pvebakery.yaml`, as root on any node:
 
-The provider's credential goes once in `/etc/pve/priv/pvebakery/sources/`: `/etc/pve/priv` is root-only and on every
-node already, and it's outside `secrets.dir`, so no launch template can push it into a guest (`check` refuses a
-source that names a path in `secrets.dir`).
+   ```sh
+   pvebakery secret-source check --ref <source>=<ref>
+   ```
+
+   For each node that can be the runner (the one `runner.node` names, else every online node), over the cluster's
+   root SSH as `install-nodes` uses: each source's command, its provider's CLI and the version it reports (`op`; the
+   AWS CLI and the `aws_signing_helper` its config's `credential_process` names; any other `credential_process`
+   command is only looked for, never run, since it may print credentials), whether each credential file is there,
+   readable and not empty (opened, never read; the AWS config file is read for its `credential_process` paths only),
+   and the ref read once as
+   [`secret-source test`](config.md#secretssources) reads it. Never a value or a credential. Without `--ref` no ref
+   is read; with it, each node reads it once, against the provider's rate limits. The exit is 1 if anything failed
+   on any node, or a node couldn't be checked (an offline node is named and skipped). For 1Password,
+   `pvebakery-op-check` also checks the token and which vaults it reads, with nothing in `pvebakery.yaml` yet
+   ([1Password](#1password)).
 
 ## What every reference wrapper does
 
@@ -79,27 +106,14 @@ secrets:
   systems' API keys) and a compromised node gives all of those away too. With a vault of its own, the most it can
   give away is what the guests are given anyway. A service account's vaults can't be changed once it's made, so
   choose before creating it; `pvebakery-op-check` (below) warns when a token reads more than one.
-- **Putting the token on the cluster:** as root on **any one node**, with a prompt that doesn't echo it:
-
-  ```sh
-  mkdir -p /etc/pve/priv/pvebakery/sources
-  cd /etc/pve/priv/pvebakery/sources
-  systemd-ask-password --echo=no --timeout=0 -n "1Password service account token:" > op-token.new &&
-    test -s op-token.new && mv op-token.new op-token
-  rm -f op-token.new
-  ```
-
-  Paste the token at the prompt and press Enter. `--echo=no` shows nothing, not even a `*` per character; nothing lands
-  in the shell's history; `--timeout=0` waits as long as you need; and `-n` leaves out a trailing newline (the wrapper
-  would drop one anyway). The token goes to `op-token.new` and replaces `op-token` only once it's all there and not
-  empty, so a cancelled prompt or an empty paste leaves the current token as it was, and the `rm` leaves no `.new`
-  behind. Once is enough: `/etc/pve` is the cluster filesystem, so the file is on every node at once, and
-  `/etc/pve/priv` is readable by root only. The cluster must be quorate, since `/etc/pve` is read-only without quorum.
-  There's no place in the Proxmox VE web UI for this: its API tokens are credentials for the Proxmox API that Proxmox
-  generates itself, and the secrets other screens take (storage passwords, ACME credentials) serve only that feature.
-- **Checking it:** `pvebakery-op-check`, as root on each node that can be the runner (copied there as
-  [Installing one](#installing-one) says). It shows the `op` version, which vaults the token reads, its rate limits,
-  an item's fields with each one's ref by ID, and each ref's size, never the token or a value; `op` runs with a
+- **Putting the token on the cluster:** as root on **any one node**, `pvebakery secret-source set-credential op`
+  (the source's name in `pvebakery.yaml`, or `op` before it's there), and paste the token at the prompt, which shows
+  nothing ([Setting one up](#setting-one-up), step 3). Once is enough: `/etc/pve` is the cluster filesystem, so the
+  file is on every node at once, and `/etc/pve/priv` is readable by root only. There's no place in the Proxmox VE
+  web UI for this: its API tokens are credentials for the Proxmox API that Proxmox generates itself, and the
+  secrets other screens take (storage passwords, ACME credentials) serve only that feature.
+- **Checking it:** `pvebakery-op-check`, as root on each node that can be the runner (`install.sh` puts it there).
+  It shows the `op` version, which vaults the token reads, its rate limits, an item's fields with each one's ref by ID, and each ref's size, never the token or a value; `op` runs with a
   throwaway config directory, removed again. It needs nothing in `pvebakery.yaml`, so it works before the source is
   set up:
 
@@ -109,12 +123,18 @@ secrets:
 
   Once the source is in `pvebakery.yaml`, [`pvebakery secret-source test`](config.md#secretssources) checks a ref
   through pvebakery itself.
-- **Rotating the token:** make a new token, write it with the same commands (they replace the file once the new token is
-  all there), run `pvebakery-op-check` again, then revoke the old token in 1Password. If a node may have been
+- **Rotating the token:** make a new token, write it with `set-credential` again (it replaces the file once the new
+  token is all there), run `pvebakery secret-source check --ref <source>=<ref>` (or `pvebakery-op-check`), then
+  revoke the old token in 1Password. If a node may have been
   compromised, revoke the token first, then rotate the secrets in its vaults.
-- **CLI:** `op` version 2 on every node that can be the runner, from 1Password's apt repository
-  ([get started](https://developer.1password.com/docs/cli/get-started/)). It runs as root: follow every step there,
-  including the signing key and the debsig policy, so apt and dpkg check each package's signature.
+- **CLI:** `op` version 2 on every node that can be the runner, from 1Password's apt repository. `install.sh
+  --with-op` sets it up as 1Password's [get started](https://developer.1password.com/docs/cli/get-started/) guide
+  does, so apt checks each package's signature: the signing key from `downloads.1password.com`, refused unless its
+  fingerprint is `3FEF9748469ADBE15DA7CA80AC2D62742012EA22` (the one
+  [1Password publishes](https://support.1password.com/install-linux/)), for apt's `signed-by` and debsig's keyring;
+  the debsig policy; the repository for the node's architecture (amd64 or arm64); then `apt-get install
+  1password-cli`. Later upgrades come with the node's own `apt` upgrades. Without `--with-op`, follow that guide by
+  hand: `op` runs as root.
 - **Current value:** the wrapper runs `op --cache=false read --no-newline`.
 - **Rate limits:** service accounts have hourly and daily request limits, which depend on the plan. A run reads each
   ref once, but the scheduled timer runs twice a day, builds refresh guests too, and the rotation check adds a read a
@@ -150,7 +170,9 @@ secrets:
   Manager secret through Parameter Store.
 - **Machine identity:**
   [IAM Roles Anywhere](https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html): an X.509 certificate and key, so there's no long-lived access key. The AWS config file and the certificate sit in
-  `/etc/pve/priv/pvebakery/sources/aws/`, and the source's `env` points the CLI at the file:
+  `/etc/pve/priv/pvebakery/sources/aws/`, and the source's `env` points the CLI at the file. Write each with
+  `pvebakery secret-source set-credential <source> --file aws/<name> < <name>` (`config`, `node.pem`, `node.key`),
+  or copy them in as root; `secret-source check` reports each one the config's `credential_process` names:
 
   ```ini
   [profile pvebakery]

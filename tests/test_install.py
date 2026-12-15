@@ -1,5 +1,10 @@
 """install.sh and `pvebakery units`: a release installed under DESTDIR (no package check, no systemd), its symlinks,
-the units named for the site's naming.unit_prefix and pointing at the release, and older releases pruned to two."""
+the units named for the site's naming.unit_prefix and pointing at the release, older releases pruned to two, the
+secret-source wrappers (never over a file pvebakery didn't write), --with-op on stubs of curl, dpkg and apt-get, and
+another prefix's timers on a stub systemctl. The default config paths are pointed under the test's directory, so a
+run never reads the machine's own /etc/pve."""
+import base64
+import importlib.util
 import io
 import os
 import shutil
@@ -14,6 +19,42 @@ import bakery
 from bakery import pk
 
 REPO = bakery.REPO
+EXAMPLES = os.path.join(REPO, "examples", "secret-sources")
+WRAPPERS = {"pvebakery-op": "pvebakery-op.sh", "pvebakery-op-check": "pvebakery-op-check.py",
+            "pvebakery-aws": "pvebakery-aws.py"}
+KEY = os.path.join(bakery.FIXTURES, "awstoe-key.gpg")       # a real public key, binary
+KEY_FPR = "F6DDE01C869FD63915E55742DEBDC156F5AEBC52"        # its fingerprint (tests/awstoe-validate.sh)
+OP_FPR = "3FEF9748469ADBE15DA7CA80AC2D62742012EA22"         # 1Password's, as install.sh pins it
+PGPKEY = os.path.join(REPO, "lib", "pvebakery", "pgpkey.py")
+
+_spec = importlib.util.spec_from_file_location("pgpkey", PGPKEY)
+pgpkey = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pgpkey)
+
+
+def armored(data, crc="right"):
+    """<data> as an ASCII-armored public key block, as a key server or 1Password publishes one; crc: "right",
+    "wrong" or "none"."""
+    b = base64.b64encode(data).decode()
+    body = "\n".join(b[i:i + 64] for i in range(0, len(b), 64))
+    want = pgpkey.crc24(data) ^ (1 if crc == "wrong" else 0)
+    tail = "" if crc == "none" else "\n=" + base64.b64encode(want.to_bytes(3, "big")).decode()
+    dashes = "-" * 5   # not written out: the site-data scan takes an armor line for key material
+    return (f"{dashes}BEGIN PGP PUBLIC KEY BLOCK{dashes}\nComment: a test\n\n{body}{tail}\n"
+            f"{dashes}END PGP PUBLIC KEY BLOCK{dashes}\n")
+
+
+def key_bytes():
+    with open(KEY, "rb") as f:
+        return f.read()
+
+
+def search_env(d, root):
+    """The config search (pvebakery's and install.sh's) under <root>, never the machine's own /etc/pve: the default
+    paths where install.sh looks under DESTDIR, and no cluster-filesystem mount to check."""
+    return {"PVEBAKERY_CONFIG_DEFAULT": os.path.join(root, "etc", "pve", "pvebakery", "pvebakery.yaml"),
+            "PVEBAKERY_CONFIG_OLD": os.path.join(root, "etc", "pvebakery", "pvebakery.yaml"),
+            "PVEBAKERY_CONFIG_MOUNT": os.path.join(d, "no-cluster-filesystem")}
 
 
 def release(d, version):
@@ -37,7 +78,7 @@ class Install(unittest.TestCase):
         with open(conf, "w", encoding="utf-8") as f:
             f.write("naming: {unit_prefix: kt-units}\n")
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("PVEBAKERY_")}
-        self.env.update(DESTDIR=self.root, PVEBAKERY_CONFIG=conf)
+        self.env.update(DESTDIR=self.root, PVEBAKERY_CONFIG=conf, **search_env(self.d, self.root))
 
     def install(self, version, *args):
         r = os.path.join(self.d, f"pvebakery-v{version}")   # made once: a test may install it again
@@ -52,6 +93,197 @@ class Install(unittest.TestCase):
         p = self.install("1.2.3")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.count("kt-units* units are from another naming.unit_prefix"), 1, p.stdout)
+
+    def stub_systemctl(self, enabled=(), fail_disable=False):
+        """A stand-in systemctl (PVEBAKERY_SYSTEMCTL): <enabled> timers are enabled; every call logged."""
+        self.sc_log = os.path.join(self.d, "systemctl.log")
+        path = os.path.join(self.d, "systemctl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'#!/usr/bin/env bash\necho "$*" >> {self.sc_log}\ncase $1 in\n'
+                    f'  is-enabled) [[ " {" ".join(enabled)} " == *" ${{!#}} "* ]] ;;\n'
+                    f'  disable) exit {1 if fail_disable else 0} ;;\nesac\n')
+        os.chmod(path, 0o755)
+        self.env["PVEBAKERY_SYSTEMCTL"] = path
+
+    def systemctl_calls(self):
+        with open(self.sc_log, encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def other_prefix(self, prefix="kt-other"):
+        """Installed with kt-units, then the config's prefix changed to <prefix>."""
+        self.assertEqual(self.install("1.2.3").returncode, 0)
+        with open(self.env["PVEBAKERY_CONFIG"], "w", encoding="utf-8") as f:
+            f.write(f"naming: {{unit_prefix: {prefix}}}\n")
+
+    def kt_units_lines(self, p):
+        return [x for x in p.stdout.splitlines() + p.stderr.splitlines() if "kt-units" in x]
+
+    def test_another_prefixs_enabled_timers_disabled(self):
+        self.other_prefix()
+        self.stub_systemctl(enabled=("kt-units-daily.timer", "kt-units-summary.timer"))
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        calls = self.systemctl_calls()
+        self.assertIn("disable --now kt-units-daily.timer", calls)
+        self.assertIn("disable --now kt-units-summary.timer", calls)
+        self.assertEqual(calls[-2:], ["daemon-reload", "enable --now kt-other-daily.timer kt-other-summary.timer"])
+        self.assertEqual(self.kt_units_lines(p),
+                         ["install.sh: kt-units-daily.timer kt-units-summary.timer from another naming.unit_prefix: "
+                          "disabled; remove its units (kt-units*)"], "one line a prefix")
+
+    def test_mixed_states_one_line_a_prefix(self):
+        self.other_prefix()
+        self.stub_systemctl(enabled=("kt-units-summary.timer",))
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.kt_units_lines(p)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("kt-units-summary.timer from another naming.unit_prefix: disabled", lines[0])
+
+    def test_a_failed_disable_isnt_fatal(self):
+        self.other_prefix()
+        self.stub_systemctl(enabled=("kt-units-daily.timer",), fail_disable=True)
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("WARNING: kt-units-daily.timer from another naming.unit_prefix couldn't be disabled", p.stderr)
+        self.assertEqual(self.systemctl_calls()[-2:],
+                         ["daemon-reload", "enable --now kt-other-daily.timer kt-other-summary.timer"],
+                         "the new timers enabled all the same")
+
+    def test_with_no_config_another_prefix_only_warns(self):
+        self.assertEqual(self.install("1.2.3").returncode, 0)
+        del self.env["PVEBAKERY_CONFIG"]   # and nothing at the default paths (under the test's directory)
+        self.stub_systemctl(enabled=("kt-units-daily.timer",))
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("WARNING: kt-units-daily.timer from another naming.unit_prefix enabled, and there's no "
+                      "/etc/pve/pvebakery/pvebakery.yaml", p.stderr)
+        self.assertFalse(any(c.startswith("disable") for c in self.systemctl_calls()), "a working site's timers")
+        self.assertIn("they do nothing until /etc/pve/pvebakery/pvebakery.yaml is there", p.stdout)
+
+    def sbin(self, name=""):
+        return os.path.join(self.root, "usr", "local", "sbin", name)
+
+    def changed_release(self, version, wrapper):
+        """Release <version> whose copy of <wrapper> differs from the repository's."""
+        r = release(self.d, version)
+        with open(os.path.join(r, "examples", "secret-sources", wrapper), "a", encoding="utf-8") as f:
+            f.write(f"# {version}\n")
+        return r
+
+    def read(self, path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def test_the_secret_source_wrappers(self):
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for name, src in WRAPPERS.items():
+            self.assertEqual(self.read(self.sbin(name)), self.read(os.path.join(EXAMPLES, src)), name)
+            self.assertEqual(os.stat(self.sbin(name)).st_mode & 0o7777, 0o755, name)
+        self.assertIn("install.sh: secret-source wrappers in", p.stdout)
+        self.assertFalse([f for f in os.listdir(self.sbin()) if f.endswith(".new")])
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("secret-source wrappers in", p.stdout, "nothing to replace")
+
+    def test_wrappers_upgraded_and_copies_made_by_hand_recognised(self):
+        self.assertEqual(self.install("1.2.3").returncode, 0)
+        self.changed_release("1.2.4", "pvebakery-op.sh")
+        p = self.install("1.2.4")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.read(self.sbin("pvebakery-op")).endswith(b"# 1.2.4\n"), "the one it wrote, replaced")
+        # A copy made by hand, as the docs said before install.sh did it: no record, but a release's copy
+        os.remove(os.path.join(self.root, "usr", "local", "lib", "pvebakery", "secret-source-wrappers.sha256"))
+        self.changed_release("1.2.5", "pvebakery-op.sh")
+        p = self.install("1.2.5")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.read(self.sbin("pvebakery-op")).endswith(b"# 1.2.5\n"), p.stdout)
+        self.assertNotIn("left alone", p.stdout)
+
+    def test_a_wrapper_pvebakery_didnt_write_is_left_alone(self):
+        os.makedirs(self.sbin())
+        mine = b"#!/bin/sh\n# my own\n"
+        with open(self.sbin("pvebakery-op"), "wb") as f:
+            f.write(mine)
+        os.symlink("/bin/true", self.sbin("pvebakery-aws"))
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.read(self.sbin("pvebakery-op")), mine)
+        self.assertEqual(os.readlink(self.sbin("pvebakery-aws")), "/bin/true")
+        self.assertTrue(os.path.isfile(self.sbin("pvebakery-op-check")))
+        for name in ("pvebakery-op", "pvebakery-aws"):
+            self.assertIn(f"{self.sbin(name)} isn't one pvebakery wrote (or it was changed): left alone", p.stdout)
+        # One of ours, changed by hand since: left alone at the next upgrade
+        with open(self.sbin("pvebakery-op-check"), "a", encoding="utf-8") as f:
+            f.write("# changed here\n")
+        self.changed_release("1.2.4", "pvebakery-op-check.py")
+        p = self.install("1.2.4")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.read(self.sbin("pvebakery-op-check")).endswith(b"# changed here\n"))
+        self.assertIn(f"{self.sbin('pvebakery-op-check')} isn't one pvebakery wrote", p.stdout)
+
+    def stub_op_install(self):
+        """Stubs of curl (the fixture key, armored, in place of 1Password's, and a debsig policy), dpkg, apt-get and
+        op, first on PATH; every curl and apt-get call logged (self.op_calls)."""
+        bin_ = os.path.join(self.d, "bin")
+        os.makedirs(bin_, exist_ok=True)
+        self.op_log = os.path.join(self.d, "op.log")
+        asc, pol = os.path.join(self.d, "1password.asc"), os.path.join(self.d, "1password.pol")
+        with open(asc, "w", encoding="ascii") as f:
+            f.write(armored(key_bytes()))
+        with open(pol, "w", encoding="utf-8") as f:
+            f.write('<Policy><Origin id="AC2D62742012EA22"/></Policy>\n')
+        stubs = {
+            "curl": f'echo "curl $*" >> {self.op_log}\nwhile (($#)); do case $1 in -o) out=$2; shift 2 ;; '
+                    '--proto|--max-time) shift 2 ;; -*) shift ;; *) url=$1; shift ;; esac; done\n'
+                    f'case $url in */keys/1password.asc) cp {asc} "$out" ;; */debsig/1password.pol) cp {pol} "$out" ;;'
+                    ' *) exit 22 ;; esac\n',
+            "dpkg": "echo amd64\n",
+            "apt-get": f'echo "apt-get $*" >> {self.op_log}\n',
+            "op": "echo 2.42.0\n"}
+        for name, body in stubs.items():
+            with open(os.path.join(bin_, name), "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env bash\n" + body)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        self.env["PATH"] = bin_ + os.pathsep + self.env.get("PATH", "/usr/bin:/bin")
+
+    def op_calls(self):
+        try:
+            with open(self.op_log, encoding="utf-8") as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_with_op(self):
+        self.stub_op_install()
+        self.env["PVEBAKERY_OP_KEY_FPR"] = KEY_FPR   # the fixture key in 1Password's place
+        p = self.install("1.2.3", "--with-op")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        keyring = os.path.join(self.root, "usr", "share", "keyrings", "1password-archive-keyring.gpg")
+        self.assertEqual(self.read(keyring), key_bytes(), "dearmored, for signed-by")
+        debsig = os.path.join(self.root, "usr", "share", "debsig", "keyrings", "AC2D62742012EA22", "debsig.gpg")
+        self.assertEqual(self.read(debsig), key_bytes())
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "etc", "debsig", "policies", "AC2D62742012EA22",
+                                                    "1password.pol")))
+        with open(os.path.join(self.root, "etc", "apt", "sources.list.d", "1password.list"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "deb [arch=amd64 signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] "
+                                       "https://downloads.1password.com/linux/debian/amd64 stable main\n")
+        calls = self.op_calls()
+        self.assertTrue(all("--proto =https" in c for c in calls if c.startswith("curl")), calls)
+        self.assertIn("apt-get install -y -q 1password-cli", calls)
+        self.assertIn("install.sh: op from 1Password's apt repository: 2.42.0", p.stdout)
+
+    def test_with_op_refuses_a_key_that_isnt_the_pinned_one(self):
+        self.stub_op_install()   # the fixture key, against 1Password's real fingerprint
+        p = self.install("1.2.3", "--with-op")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn(f"its fingerprint is {KEY_FPR}, not the pinned {OP_FPR}", p.stderr)
+        self.assertIn("op not installed (above); pvebakery 1.2.3 is installed all the same", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "usr", "share", "keyrings")), "no key trusted")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "etc", "apt")), "no repository")
+        self.assertFalse(any(c.startswith("apt-get") for c in self.op_calls()))
+        self.assertEqual(os.readlink(os.path.join(self.root, "usr", "local", "lib", "pvebakery", "current")), "1.2.3")
 
     def test_the_site_config_it_names(self):
         """With no $PVEBAKERY_CONFIG it looks where pvebakery does (under DESTDIR here): /etc/pve's, then the old
@@ -268,6 +500,47 @@ class Units(unittest.TestCase):
             p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", bakery.SITE_CONFIG, "units", d],
                                capture_output=True, text=True, env=env, timeout=120)
             self.assertEqual(p.returncode, 0, "its own units it rewrites")
+
+
+class PgpKey(unittest.TestCase):
+    """pgpkey.py, which install.sh --with-op runs on 1Password's key: a v4 fingerprint (checked against a real key's
+    published one), the armor's checksum, and the keys it refuses, writing nothing."""
+
+    def check(self, text, fpr=KEY_FPR):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        src, out = os.path.join(d, "key.asc"), os.path.join(d, "key.gpg")
+        with open(src, "w", encoding="ascii") as f:
+            f.write(text)
+        p = subprocess.run([sys.executable, "-I", PGPKEY, src, fpr, out], capture_output=True, text=True, timeout=60)
+        got = None
+        if os.path.exists(out):
+            with open(out, "rb") as f:
+                got = f.read()
+        return p.returncode, p.stderr, got
+
+    def test_a_real_keys_fingerprint(self):
+        self.assertEqual(pgpkey.fingerprint(key_bytes()), KEY_FPR)
+        rc, err, out = self.check(armored(key_bytes()))
+        self.assertEqual((rc, out), (0, key_bytes()), err)
+        rc, err, out = self.check(armored(key_bytes(), crc="none"))
+        self.assertEqual((rc, out), (0, key_bytes()), "the checksum line is optional")
+
+    def test_refused(self):
+        data = key_bytes()
+        secret = bytes([0x95, 0x00, 0x01, 0x04])   # an old-format secret-key packet (tag 5)
+        for text, fpr, why in ((armored(data), OP_FPR, f"its fingerprint is {KEY_FPR}, not the pinned {OP_FPR}"),
+                               (armored(data, crc="wrong"), KEY_FPR, "checksum doesn't match"),
+                               (armored(data + data), KEY_FPR, "not one primary public key"),
+                               (armored(data + secret), KEY_FPR, "secret key"),
+                               (armored(data + bytes([0x9C, 0x01, 0x04])), KEY_FPR, "secret key"),   # tag 7: subkey
+                               (armored(data[:40]), KEY_FPR, "cut short"),
+                               ("not a key\n", KEY_FPR, "not one ASCII-armored public key block"),
+                               (armored(data), "abc", "isn't 40 hex digits")):
+            with self.subTest(why=why):
+                rc, err, out = self.check(text, fpr)
+                self.assertEqual((rc, out), (1, None), err)
+                self.assertIn(why, err)
 
 
 if __name__ == "__main__":

@@ -29,10 +29,13 @@ from pvebakery import parentdefs
 # Loading is strict: one document, no aliases, no key twice, no unknown key, each value checked (ConfigError names
 # the file and line), at most CONFIG_MAX bytes. It's as trusted as the code (its hooks run as root): keep it where
 # only root can write. The environment overrides a few keys (CONFIG_ENV), for tests: PVEBAKERY_<name>.
+# The three paths below take $PVEBAKERY_CONFIG_DEFAULT, _OLD and _MOUNT (the tests: a run of install.sh never reads
+# the node's own /etc/pve).
 CONFIG_NAME = "pvebakery.yaml"
-CONFIG_DEFAULT = "/etc/pve/pvebakery/" + CONFIG_NAME
-CONFIG_OLD = "/etc/pvebakery/" + CONFIG_NAME
-CONFIG_MOUNT = "/etc/pve"   # pmxcfs: an empty directory on the root disk while pve-cluster isn't running
+CONFIG_DEFAULT = os.environ.get("PVEBAKERY_CONFIG_DEFAULT") or "/etc/pve/pvebakery/" + CONFIG_NAME
+CONFIG_OLD = os.environ.get("PVEBAKERY_CONFIG_OLD") or "/etc/pvebakery/" + CONFIG_NAME
+CONFIG_MOUNT = os.environ.get("PVEBAKERY_CONFIG_MOUNT") or "/etc/pve"   # pmxcfs: an empty directory on the root disk
+#                                                                         while pve-cluster isn't running
 CONFIG_MAX = 64 * 1024
 ABS_PATH = re.compile(r"/[^\x00-\x1f\x7f]*")
 ONE_LINE = re.compile(r"[^\x00-\x1f\x7f]+")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install this pvebakery release on a Proxmox VE node, as root, from the unpacked release tarball:
 #
-#   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh [--all-nodes | --this-node]
+#   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh [--all-nodes | --this-node] [--with-op]
 #
 # Run it on one node: it then offers the release to the cluster's other nodes (step 5). Every node needs it (the
 # runner can move; every node runs the timers, and all but the runner exit quietly). Running it again, or a newer
@@ -22,31 +22,51 @@
 #      so two daily runs never start. While /etc/pve isn't mounted (pve-cluster down), pvebakery stops with an error
 #      rather than search on (docs/config.md, "Where it lives"): the timers' runs fail, and so does this script, at
 #      `pvebakery units`.
-#   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
-#      `pvebakery storage` on the runner.
-#   5. Unless --this-node: `pvebakery install-nodes` lists the cluster's other nodes and their releases, and installs
+#   4. Installs the reference secret-source wrappers (docs/secret-sources.md) into /usr/local/sbin, without their
+#      suffix: pvebakery-op, pvebakery-op-check and pvebakery-aws, root's, mode 0755. A file there is replaced only
+#      when pvebakery wrote it: the copy this script last wrote (its sha256 in /usr/local/lib/pvebakery/
+#      secret-source-wrappers.sha256), or one byte for byte the same as a wrapper an installed release ships (a copy
+#      made by hand as the docs said before). Anything else there (a wrapper of your own, a changed copy, a link) is
+#      left alone and named. The provider CLIs aren't installed: they're third-party binaries that run as root.
+#   5. With --with-op: 1Password's op CLI from 1Password's apt repository, as its install guide sets it up: the
+#      signing key from downloads.1password.com, refused unless its fingerprint is the one pinned below (the one
+#      1Password publishes), for apt's signed-by and debsig's keyring; the debsig policy; the repository for this
+#      node's architecture (amd64 or arm64); then apt-get install 1password-cli. If it fails, the release is still
+#      installed and the other nodes are still offered; the exit is 1. AWS's CLI and aws_signing_helper stay a
+#      manual install (docs/secret-sources.md).
+#   6. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, a secret
+#      source's CLI and credential (`pvebakery secret-source set-credential` and `check`), and `pvebakery storage` on
+#      the runner.
+#   7. Unless --this-node: `pvebakery install-nodes` lists the cluster's other nodes and their releases, and installs
 #      this one, over the cluster's root SSH, on each online node with none or an older one: after asking, or on
-#      every one with --all-nodes. With no terminal and no --all-nodes it asks nothing and installs on none of them.
-#      The exit is 1 if any node failed, or if the other nodes couldn't be read (installed here all the same).
+#      every one with --all-nodes. With --with-op, the nodes on this release are offered too, and each runs step 5.
+#      With no terminal and no --all-nodes it asks nothing and installs on none of them. The exit is 1 if any node
+#      failed, or if the other nodes couldn't be read (installed here all the same).
 # Every installed release carries this script: /usr/local/lib/pvebakery/current/install.sh --this-node runs it again
 # on a node that never had the tarball unpacked.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases.
 #
 # DESTDIR=DIR installs under DIR instead of / and skips the package check, systemd and the other nodes (the tests use
-# it).
+# it; there $PVEBAKERY_SYSTEMCTL, when it's set, stands in for systemctl, and --with-op writes under DIR with the
+# downloads, apt-get and dpkg its PATH gives, and $PVEBAKERY_OP_KEY_FPR in place of the pinned fingerprint).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=${DESTDIR:-}
 die() { echo "install.sh: $*" >&2; exit 1; }
 nodes=()   # install-nodes' options; --this-node: none of it
+with_op=
 for arg; do
   case $arg in
     --all-nodes) [[ ${nodes[*]} != none ]] || die "--all-nodes or --this-node, not both"; nodes=(--all-nodes) ;;
     --this-node) [[ ${nodes[*]} != --all-nodes ]] || die "--all-nodes or --this-node, not both"; nodes=(none) ;;
-    *) die "usage: install.sh [--all-nodes | --this-node]" ;;
+    --with-op) with_op=y ;;
+    *) die "usage: install.sh [--all-nodes | --this-node] [--with-op]" ;;
   esac
 done
+# systemd: skipped under DESTDIR unless the tests give a stand-in
+systemctl=systemctl
+[[ -z $root ]] || systemctl=${PVEBAKERY_SYSTEMCTL:-}
 
 version=$(cat "$here/VERSION" 2>/dev/null) || die "no VERSION beside install.sh: run it from the unpacked release"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION says '$version', not X.Y.Z"
@@ -131,29 +151,45 @@ elif [[ -e $root$old_conf ]]; then
 else
   conf=$pve_conf have_conf=
 fi
+# One line per old prefix: its timers disabled, still enabled (no config read), failing to disable, or not enabled
+declare -A off=() left=() failed=() idle=()
+prefixes=()
 for t in "$units"/*-daily.timer "$units"/*-summary.timer; do
   [[ -f $t && " ${timers[*]} " != *" ${t##*/} "* ]] || continue
   name=${t##*/}
   grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$t") || continue
   prefix=${name%-daily.timer}; prefix=${prefix%-summary.timer}
-  if [[ -z $root ]] && systemctl is-enabled --quiet "$name" 2>/dev/null; then
-    if [[ -n $have_conf ]]; then
-      systemctl disable --now "$name"
-      echo "install.sh: $name is from another naming.unit_prefix: disabled; remove its units ($prefix*)"
+  [[ " ${prefixes[*]} " == *" $prefix "* ]] || prefixes+=("$prefix")
+  if [[ -n $systemctl ]] && "$systemctl" is-enabled --quiet "$name" 2>/dev/null; then
+    if [[ -z $have_conf ]]; then
+      left[$prefix]+=" $name"
+    elif "$systemctl" disable --now "$name"; then   # never fatal: the new units are written and must be enabled
+      off[$prefix]+=" $name"
     else
-      echo "install.sh: WARNING: $name is from another naming.unit_prefix and enabled, and there's no $conf: if" \
-        "your site config is elsewhere, run this again with PVEBAKERY_CONFIG set to it; else disable $name and" \
-        "remove its units ($prefix*), or two daily runs start" >&2
+      failed[$prefix]+=" $name"
     fi
-  elif [[ " ${said:-} " != *" $prefix "* ]]; then
+  else
+    idle[$prefix]+=" $name"
+  fi
+done
+for prefix in "${prefixes[@]}"; do
+  if [[ -n ${failed[$prefix]:-} ]]; then
+    echo "install.sh: WARNING:${failed[$prefix]} from another naming.unit_prefix couldn't be disabled (above):" \
+      "disable it by hand and remove its units ($prefix*), or two daily runs start" >&2
+  elif [[ -n ${left[$prefix]:-} ]]; then
+    echo "install.sh: WARNING:${left[$prefix]} from another naming.unit_prefix enabled, and there's no $conf: if" \
+      "your site config is elsewhere, run this again with PVEBAKERY_CONFIG set to it; else disable it and remove" \
+      "its units ($prefix*), or two daily runs start" >&2
+  elif [[ -n ${off[$prefix]:-} ]]; then
+    echo "install.sh:${off[$prefix]} from another naming.unit_prefix: disabled; remove its units ($prefix*)"
+  else
     echo "install.sh: $prefix* units are from another naming.unit_prefix, not enabled: remove them"
   fi
-  said="${said:-} $prefix"
 done
 echo "install.sh: systemd units in $units: $(grep -o '[^/]*$' <<<"$written" | paste -sd' ')"
-if [[ -z $root ]]; then
-  systemctl daemon-reload
-  systemctl enable --now "${timers[@]}"
+if [[ -n $systemctl ]]; then
+  "$systemctl" daemon-reload
+  "$systemctl" enable --now "${timers[@]}"
   if [[ -n $have_conf ]]; then
     echo "install.sh: ${timers[*]} enabled"
   else
@@ -164,6 +200,84 @@ if [[ -z $root ]]; then
   fi
 fi
 
+# The reference secret-source wrappers, in /usr/local/sbin without their suffix (step 4)
+sbin=$root/usr/local/sbin
+record=$lib/secret-source-wrappers.sha256   # "<name> <sha256>" of each wrapper this script last wrote or found
+sha() { sha256sum < "$1" | cut -d' ' -f1; }
+recorded=$(cat "$record" 2>/dev/null || true)
+put=() kept=() lines=()
+for w in pvebakery-op.sh:pvebakery-op pvebakery-op-check.py:pvebakery-op-check pvebakery-aws.py:pvebakery-aws; do
+  src=$dest/examples/secret-sources/${w%%:*} name=${w##*:}
+  to=$sbin/$name
+  [[ -f $src ]] || continue
+  new=$(sha "$src")
+  if [[ -L $to || ( -e $to && ! -f $to ) ]]; then
+    kept+=("$name"); continue
+  elif [[ -f $to ]]; then
+    have=$(sha "$to") ours=
+    if [[ $have == "$new" ]] || grep -qxF "$name $have" <<<"$recorded"; then
+      ours=y
+    else   # a copy made by hand of an installed release's wrapper, as the docs said before this script did it
+      for shipped in "$lib"/*/examples/secret-sources/"${w%%:*}"; do
+        [[ -f $shipped && $(sha "$shipped") == "$have" ]] && { ours=y; break; }
+      done
+    fi
+    [[ -n $ours ]] || { kept+=("$name"); continue; }
+  fi
+  if [[ ! -f $to || $(sha "$to") != "$new" ]]; then
+    install -m 0755 "$src" "$to.new"
+    [[ -n $root ]] || chown root:root "$to.new"
+    mv -T "$to.new" "$to"
+    put+=("$name")
+  fi
+  lines+=("$name $new")
+done
+{ [[ ${#lines[@]} == 0 ]] || printf '%s\n' "${lines[@]}"; } > "$record.new" && mv -T "$record.new" "$record"
+[[ ${#put[@]} == 0 ]] || echo "install.sh: secret-source wrappers in $sbin: ${put[*]}"
+for name in "${kept[@]}"; do
+  echo "install.sh: $sbin/$name isn't one pvebakery wrote (or it was changed): left alone; the reference copy is" \
+    "$dest/examples/secret-sources/ (docs/secret-sources.md)"
+done
+
+# 1Password's op, from its apt repository (step 5): the signing key pinned to the fingerprint 1Password publishes
+# (https://support.1password.com/install-linux/: "signed with the GPG key 3FEF…EA22")
+op_fpr=3FEF9748469ADBE15DA7CA80AC2D62742012EA22
+[[ -z $root ]] || op_fpr=${PVEBAKERY_OP_KEY_FPR:-$op_fpr}
+op_url=https://downloads.1password.com/linux
+op_id=AC2D62742012EA22   # the key's long ID: debsig's policy and keyring directories
+install_op() {   # in a directory of its own, removed again whatever happened
+  local t rc
+  t=$(mktemp -d) || return 1
+  install_op_in "$t"; rc=$?
+  rm -rf "$t"
+  return "$rc"
+}
+install_op_in() {
+  local arch t=$1
+  arch=$(dpkg --print-architecture) || return 1
+  case $arch in amd64|arm64) ;; *) echo "install.sh: --with-op: no op package for $arch" >&2; return 1 ;; esac
+  curl -fsS --proto '=https' --tlsv1.2 --max-time 120 -o "$t/key.asc" "$op_url/keys/1password.asc" &&
+    /usr/bin/python3 -I "$dest/lib/pvebakery/pgpkey.py" "$t/key.asc" "$op_fpr" "$t/key.gpg" &&
+    curl -fsS --proto '=https' --tlsv1.2 --max-time 120 -o "$t/1password.pol" \
+      "$op_url/debian/debsig/1password.pol" || return 1
+  grep -q "$op_id" "$t/1password.pol" ||
+    { echo "install.sh: --with-op: 1password.pol doesn't name the key $op_id" >&2; return 1; }
+  install -D -m 0644 "$t/key.gpg" "$root/usr/share/keyrings/1password-archive-keyring.gpg" &&
+    install -D -m 0644 "$t/key.gpg" "$root/usr/share/debsig/keyrings/$op_id/debsig.gpg" &&
+    install -D -m 0644 "$t/1password.pol" "$root/etc/debsig/policies/$op_id/1password.pol" || return 1
+  echo "deb [arch=$arch signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] $op_url/debian/$arch stable main" \
+    > "$t/1password.list" &&
+    install -D -m 0644 "$t/1password.list" "$root/etc/apt/sources.list.d/1password.list" || return 1
+  apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/1password.list -o Dir::Etc::sourceparts=- \
+    -o APT::Get::List-Cleanup=0 && apt-get install -y -q 1password-cli || return 1
+  echo "install.sh: op from 1Password's apt repository: $(op --version 2>/dev/null || echo 'version unknown')"
+}
+op_failed=
+if [[ -n $with_op ]] && ! install_op; then
+  op_failed=y
+  echo "install.sh: --with-op: op not installed (above); pvebakery $version is installed all the same" >&2
+fi
+
 if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster filesystem"
 else where="the same file on every node"; fi
 cat <<EOF
@@ -172,11 +286,15 @@ Next, once per cluster unless it says otherwise (README.md, "Install"; docs/conf
   - the site config: $conf, $where ($dest/examples/pvebakery.yaml is a full one;
     docs/config.md, "Where it lives")
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
+  - a secret source (docs/secret-sources.md), if guests take secrets: its provider's CLI on every node that can be
+    the runner (install.sh --with-op for 1Password's op), its credential once with pvebakery secret-source
+    set-credential SOURCE, then pvebakery secret-source check --ref SOURCE=REF
   - on the runner: pvebakery storage (the datasets and the Proxmox storage, on every node)
 EOF
 
 # The cluster's other nodes, from the release just installed (it carries its install.sh for them)
 if [[ -z $root && ${nodes[*]} != none ]]; then
   echo
-  /usr/bin/python3 -I "$dest/bin/pvebakery" install-nodes "${nodes[@]}" || exit 1
+  /usr/bin/python3 -I "$dest/bin/pvebakery" install-nodes "${nodes[@]}" ${with_op:+--with-op} || exit 1
 fi
+[[ -z $op_failed ]] || exit 1
