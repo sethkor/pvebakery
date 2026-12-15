@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Install this pvebakery release on a Proxmox VE node, as root, from the unpacked release tarball:
 #
-#   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh
+#   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh [--all-nodes | --this-node]
 #
-# Run it on every node (the runner can move; every node runs the timers, and all but the runner exit quietly).
-# Running it again, or a newer release's, upgrades in place. What it does:
+# Run it on one node: it then offers the release to the cluster's other nodes (step 5). Every node needs it (the
+# runner can move; every node runs the timers, and all but the runner exit quietly). Running it again, or a newer
+# release's, upgrades in place. What it does:
 #   1. Checks this is a Proxmox VE node with python3 3.11 or later, and installs Debian's python3-yaml if it's missing
 #      (pvebakery's only dependency).
 #   2. Copies the release to /usr/local/lib/pvebakery/<version>, then writes the systemd units from it (`pvebakery
@@ -15,14 +16,29 @@
 #      ($PVEBAKERY_CONFIG, else /etc/pvebakery/pvebakery.yaml): before that there's no runner and nothing to do.
 #   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
 #      `pvebakery storage` on the runner.
+#   5. Unless --this-node: `pvebakery install-nodes` lists the cluster's other nodes and their releases, and installs
+#      this one, over the cluster's root SSH, on each online node with none or an older one: after asking, or on
+#      every one with --all-nodes. With no terminal and no --all-nodes it asks nothing and installs on none of them.
+#      The exit is 1 if any node failed, or if the other nodes couldn't be read (installed here all the same).
+# Every installed release carries this script: /usr/local/lib/pvebakery/current/install.sh --this-node runs it again
+# on a node that never had the tarball unpacked.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases.
 #
-# DESTDIR=DIR installs under DIR instead of / and skips the package check and systemd (the tests use it).
+# DESTDIR=DIR installs under DIR instead of / and skips the package check, systemd and the other nodes (the tests use
+# it).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=${DESTDIR:-}
 die() { echo "install.sh: $*" >&2; exit 1; }
+nodes=()   # install-nodes' options; --this-node: none of it
+for arg; do
+  case $arg in
+    --all-nodes) [[ ${nodes[*]} != none ]] || die "--all-nodes or --this-node, not both"; nodes=(--all-nodes) ;;
+    --this-node) [[ ${nodes[*]} != --all-nodes ]] || die "--all-nodes or --this-node, not both"; nodes=(none) ;;
+    *) die "usage: install.sh [--all-nodes | --this-node]" ;;
+  esac
+done
 
 version=$(cat "$here/VERSION" 2>/dev/null) || die "no VERSION beside install.sh: run it from the unpacked release"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION says '$version', not X.Y.Z"
@@ -44,7 +60,7 @@ dest=$lib/$version
 install -d -m 755 "$lib" "$root/usr/local/sbin"
 rm -rf "$dest.new"
 install -d -m 755 "$dest.new"
-for f in bin lib VERSION LICENSE NOTICE README.md docs examples; do
+for f in bin lib install.sh VERSION LICENSE NOTICE README.md docs examples; do
   [[ -e $here/$f ]] && cp -a "$here/$f" "$dest.new/"
 done
 find "$dest.new" -name __pycache__ -prune -exec rm -rf {} +
@@ -104,7 +120,8 @@ if [[ -z $root ]]; then
     systemctl enable --now "${timers[@]}"
     echo "install.sh: ${timers[*]} enabled"
   else
-    echo "install.sh: no $conf yet, so the timers aren't enabled: run install.sh again once it's there"
+    echo "install.sh: no $conf yet, so the timers aren't enabled: run $lib/current/install.sh --this-node once" \
+      "it's there"
   fi
 fi
 
@@ -115,3 +132,9 @@ Next, once per cluster unless it says otherwise (README.md, "Install"; docs/conf
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
   - on the runner: pvebakery storage (the datasets and the Proxmox storage, on every node)
 EOF
+
+# The cluster's other nodes, from the release just installed (it carries its install.sh for them)
+if [[ -z $root && ${nodes[*]} != none ]]; then
+  echo
+  /usr/bin/python3 -I "$dest/bin/pvebakery" install-nodes "${nodes[@]}" || exit 1
+fi
