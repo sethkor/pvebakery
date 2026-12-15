@@ -209,14 +209,16 @@ def forced_drift(lt, name, cur, lxc, log):
         if e.stage == "stopped":
             raise
         log.line(f"{name}: secrets not read ({e.detail}): secret drift not checked")
-    key = secretprints.fingerprint_key() if values else None
+    # None of its own: a template whose secrets were all removed needs no key, only its record's names
+    key = secretprints.fingerprint_key(make=bool(values))
     if values and key is None:   # never a swap for it: no record could be written after, so it would swap each time
         log.line(f"{name}: the secret fingerprint key can't be read or made: secret drift not checked")
-    elif values:
+    elif values or isinstance(cur.get("secrets"), dict):
         secrets = secretprints.secret_drift(lt, cur, values, key)
         changed = {n for n, _ in secrets}
-        log.line(f"{name}: secrets " + ", ".join(f"{n} {'changed' if n in changed else 'unchanged'}"
-                                                 for n in sorted(values)))
+        if values:
+            log.line(f"{name}: secrets " + ", ".join(f"{n} {'changed' if n in changed else 'unchanged'}"
+                                                     for n in sorted(values)))
     if not drift and not secrets:
         log.line(f"{name}: up to date; no template drift" + (" and no secret changed" if values else "")
                  + ", nothing to apply")

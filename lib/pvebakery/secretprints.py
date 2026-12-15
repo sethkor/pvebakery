@@ -113,7 +113,8 @@ def secret_drift(lt, cur, values, key):
     if key is None or cur.get("secrets_key") != key_id(key):
         return sorted([(n, "rekeyed") for n in values] + removed)
     out = [(n, "added" if n not in rec else "changed") for n in sorted(values)
-           if not hmac.compare_digest(str(rec.get(n, "")).encode(), fingerprint(key, lt["name"], n, values[n]).encode())]
+           if not hmac.compare_digest(str(rec.get(n, "")).encode(),
+                                      fingerprint(key, lt["name"], n, values[n]).encode())]
     return sorted(out + removed)
 
 
