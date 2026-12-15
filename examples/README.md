@@ -9,6 +9,9 @@ you can point `tree:` at it to try it, or copy its files into your own tree.
 | [hello-ct](hello-ct/) | Container | `same-identity` | The same for a container, plus a secret written into the guest; and its recipe on Ubuntu, disabled |
 | [github-actions-runner](github-actions-runner/) | VM | `template` and `same-identity` | A real workload: a resolved dependency, an ephemeral runner, a persistent one |
 
+[secret-sources](secret-sources/) isn't a tree: it holds the reference secret-source wrappers, for 1Password and AWS
+([docs/secret-sources.md](../docs/secret-sources.md)).
+
 [pvebakery.yaml](pvebakery.yaml) is a full site config with every default ([docs/config.md](../docs/config.md)), plus
 `runner.node: node1` (the defaults name no runner) and the `sources` the example trees resolve (whose default is none).
 

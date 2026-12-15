@@ -115,6 +115,7 @@ jobs:
       - name: pvebakery check on each example, with the example site config
         run: |
           for t in examples/*/; do
+            [[ $t == examples/secret-sources/ ]] && continue   # wrappers, not a tree
             echo "== $t"
             python3 bin/pvebakery --config examples/pvebakery.yaml --root "$t" check
           done

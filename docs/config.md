@@ -72,7 +72,7 @@ secrets:
       timeout: 30                         # seconds, 1-120; optional, default 30
     aws-prod:                             # per-source settings in argv: one wrapper, many accounts
       type: command
-      argv: [/usr/local/sbin/pvebakery-aws-sm, --region, eu-west-1, "{ref}"]
+      argv: [/usr/local/sbin/pvebakery-aws, secretsmanager, --region, eu-west-1, "{ref}"]
       env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/sources/aws/config}   # optional, non-secret
 ```
 
@@ -93,6 +93,9 @@ secrets:
   the runner's working directory), in an option joined to its value (`-f/path`, `--x=/path`), or as where the word
   resolves to through a symlink when the config is read. Like the `env` checks, it's a guard against mistakes, not a
   boundary: a wrapper can still read anything root can.
+- **Reference wrappers** for 1Password, AWS Secrets Manager and Parameter Store are in
+  [examples/secret-sources/](../examples/secret-sources/), with each provider's setup in
+  [secret-sources.md](secret-sources.md).
 - **The same on every node** that can be the runner, like the rest of `pvebakery.yaml`. A source runs as root, as
   trusted as the config itself.
 
