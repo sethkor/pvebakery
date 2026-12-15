@@ -65,9 +65,28 @@ secrets:
 - **Ref:** 1Password's own secret reference, `op://<vault>/<item>/<field>`, which names one field already (copy it
   from the item's field menu, "Copy Secret Reference").
 - **Machine identity:** a [service account](https://developer.1password.com/docs/service-accounts/), granted read
-  access to the vaults the guests' secrets are in and nothing more. Its token goes in
-  `/etc/pve/priv/pvebakery/sources/op-token`; the wrapper reads it and passes it to `op` in its environment, never on
-  a command line. A user login (a session on one node) isn't used: a runner failover would break it.
+  access to the vaults the guests' secrets are in and nothing more. Its access is per vault, not per item or ref:
+  the token reads every item in those vaults, whatever refs your templates use. So keep a vault for guests' secrets
+  only, and grant only that one; a service account's vaults can't be changed once it's made. The wrapper reads the
+  token and passes it to `op` in its environment, never on a command line. A user login (a session on one node)
+  isn't used: a runner failover would break it.
+- **Putting the token on the cluster:** as root on **any one node**, with a prompt that doesn't echo it:
+
+  ```sh
+  mkdir -p /etc/pve/priv/pvebakery/sources
+  systemd-ask-password -n "1Password service account token:" > /etc/pve/priv/pvebakery/sources/op-token
+  ```
+
+  Paste the token at the prompt and press Enter. Nothing shows on screen or lands in the shell's history, and `-n`
+  leaves out a trailing newline (the wrapper would drop one anyway). Once is enough: `/etc/pve` is the cluster
+  filesystem, so the file is on every node at once, and `/etc/pve/priv` is readable by root only. The cluster must
+  be quorate, since `/etc/pve` is read-only without quorum. There's no place in the Proxmox VE web UI for this: its
+  API tokens are credentials for the Proxmox API that Proxmox generates itself, and the secrets other screens take
+  (storage passwords, ACME credentials) serve only that feature. Then check it with
+  [`pvebakery secret-source test`](config.md#secretssources) from each node that can be the runner.
+- **Rotating the token:** make a new token, write it with the same two commands (they replace the file), run
+  `secret-source test` again, then revoke the old token in 1Password. If a node may have been compromised, revoke
+  the token first, then rotate the secrets in its vaults.
 - **CLI:** `op` version 2 on every node that can be the runner, from 1Password's apt repository
   ([get started](https://developer.1password.com/docs/cli/get-started/)). It runs as root: follow every step there,
   including the signing key and the debsig policy, so apt and dpkg check each package's signature.
