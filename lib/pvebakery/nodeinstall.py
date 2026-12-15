@@ -7,8 +7,8 @@ newer one (a downgrade is a rollback, not an install) is left alone, and an offl
 named. For each node accepted, one at a time: this release, as a tar stream with its sha256, is checked again on that
 node before anything there runs, then that copy's install.sh --this-node installs it, with the site config this run
 read (--config or $PVEBAKERY_CONFIG, as an absolute path) unless it's a default path, which that node finds by
-itself, so its units name the same config. A path outside /etc/pve must be there on that node too. A node that fails doesn't stop the rest; the exit is 1 if any
-failed."""
+itself, so its units name the same config. A path outside /etc/pve must be there on that node too. A node that
+fails doesn't stop the rest; the exit is 1 if any failed."""
 import hashlib
 import io
 import os
