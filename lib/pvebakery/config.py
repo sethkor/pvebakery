@@ -495,11 +495,12 @@ def secret_env_problem(var, value):
 
 def secret_source_paths(src):
     """Every path a secret source's words may name, absolute: each of its argv's words, its env's values and a file
-    source's path as it is (a relative one taken from /, the runner's working directory), and from its first / on
-    (an option joined to its value: -f/path, --x=/path, --x:/path). load_config looks for secrets.dir anywhere in
-    each and in where each resolves to (a symlink): a guard against mistakes, not a boundary."""
+    source's path from its first / on (an option joined to its value: -f/path, --x=/path, --x:/path; first, so an
+    error names the path), and as it is (a relative one taken from /, the runner's working directory). load_config
+    looks for secrets.dir anywhere in each and in where each resolves to (a symlink): a guard against mistakes, not
+    a boundary."""
     words = list(src.get("argv") or []) + list((src.get("env") or {}).values()) + [src.get("path") or ""]
-    return [p for w in words if w for p in [os.path.join("/", w)] + ([w[w.index("/"):]] if "/" in w[1:] else [])]
+    return [p for w in words if w for p in ([w[w.index("/"):]] if "/" in w else []) + [os.path.join("/", w)]]
 
 
 def _cfg_walk(path, loader, node, prefix, out):
