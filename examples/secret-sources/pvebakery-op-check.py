@@ -28,10 +28,13 @@ QUIET = "Using configuration at non-standard location"
 
 
 class Op:
-    """op with the token in its environment only and a config directory of its own."""
+    """op with the token in its environment only and a config directory of its own. Every other OP_* variable in
+    the caller's environment is left out (OP_CONNECT_HOST, OP_ACCOUNT, a session's token), so op signs in with this
+    token alone, as it does under pvebakery, whose sources run in a fixed environment."""
 
     def __init__(self, token, config):
-        self.env = dict(os.environ, HOME=config, OP_CONFIG_DIR=config, OP_SERVICE_ACCOUNT_TOKEN=token)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("OP_")}
+        self.env = dict(env, HOME=config, OP_CONFIG_DIR=config, OP_SERVICE_ACCOUNT_TOKEN=token)
 
     def run(self, *args):
         """(exit status, stdout as bytes, stderr's lines but op's config notice); never raises for op's failures."""

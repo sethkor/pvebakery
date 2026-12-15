@@ -85,17 +85,18 @@ secrets:
   mkdir -p /etc/pve/priv/pvebakery/sources
   cd /etc/pve/priv/pvebakery/sources
   systemd-ask-password --echo=no --timeout=0 -n "1Password service account token:" > op-token.new &&
-    mv op-token.new op-token
+    test -s op-token.new && mv op-token.new op-token
+  rm -f op-token.new
   ```
 
   Paste the token at the prompt and press Enter. `--echo=no` shows nothing, not even a `*` per character; nothing lands
   in the shell's history; `--timeout=0` waits as long as you need; and `-n` leaves out a trailing newline (the wrapper
-  would drop one anyway). The token goes to `op-token.new` and replaces `op-token` only once it's all there, so a prompt
-  that's cancelled or fails leaves the current token as it was. Once is enough: `/etc/pve` is the cluster filesystem, so
-  the file is on every node at once, and `/etc/pve/priv` is readable by root only. The cluster must be quorate, since
-  `/etc/pve` is read-only without quorum. There's no place in the Proxmox VE web UI for this: its API tokens are
-  credentials for the Proxmox API that Proxmox generates itself, and the secrets other screens take (storage passwords,
-  ACME credentials) serve only that feature.
+  would drop one anyway). The token goes to `op-token.new` and replaces `op-token` only once it's all there and not
+  empty, so a cancelled prompt or an empty paste leaves the current token as it was, and the `rm` leaves no `.new`
+  behind. Once is enough: `/etc/pve` is the cluster filesystem, so the file is on every node at once, and
+  `/etc/pve/priv` is readable by root only. The cluster must be quorate, since `/etc/pve` is read-only without quorum.
+  There's no place in the Proxmox VE web UI for this: its API tokens are credentials for the Proxmox API that Proxmox
+  generates itself, and the secrets other screens take (storage passwords, ACME credentials) serve only that feature.
 - **Checking it:** `pvebakery-op-check`, as root on each node that can be the runner (copied there as
   [Installing one](#installing-one) says). It shows the `op` version, which vaults the token reads, its rate limits,
   an item's fields with each one's ref by ID, and each ref's size, never the token or a value; `op` runs with a

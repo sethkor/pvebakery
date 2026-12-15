@@ -257,10 +257,10 @@ class OpCheck(unittest.TestCase):
             f.write(OP_TOKEN + "\n")
         self.log = os.path.join(self.d, "calls")
 
-    def check(self, *args, vaults=1, cli=OP_STUB):
-        """(exit status, stdout and stderr together)."""
-        env = dict(os.environ, PVEBAKERY_OP_TOKEN_FILE=self.token, PVEBAKERY_OP_CLI=cli, OP_STUB_LOG=self.log,
-                   OP_STUB_VAULTS=str(vaults))
+    def check(self, *args, vaults=1, cli=OP_STUB, **extra):
+        """(exit status, stdout and stderr together); extra: more of the caller's environment."""
+        env = dict(os.environ, **extra, PVEBAKERY_OP_TOKEN_FILE=self.token, PVEBAKERY_OP_CLI=cli, STUB_OP_LOG=self.log,
+                   STUB_OP_VAULTS=str(vaults))
         p = subprocess.run([os.path.join(WRAPPERS, "pvebakery-op-check.py"), *args], env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
         text = p.stdout + p.stderr
@@ -333,6 +333,12 @@ class OpCheck(unittest.TestCase):
         rc, text = self.check(cli=os.path.join(self.d, "no-op"))
         self.assertEqual(rc, 1, text)
         self.assertIn("not found (install op", text)
+
+    def test_other_op_settings_in_the_callers_environment_never_reach_op(self):
+        rc, text = self.check("op://example-vault/web/password", OP_CONNECT_HOST="http://connect.example",
+                              OP_CONNECT_TOKEN="example-connect-token", OP_ACCOUNT="example.1password.com")
+        self.assertEqual(rc, 0, text)
+        self.assertNotIn("signed in some other way", text)
 
     def test_a_stray_space_fails_as_it_would_in_the_wrapper(self):
         with open(self.token, "w", encoding="utf-8") as f:

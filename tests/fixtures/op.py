@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """A stand-in for 1Password's op CLI, for the tests of examples/secret-sources/pvebakery-op.sh and
 pvebakery-op-check.py (test_secret_wrappers.py): `op --cache=false read --no-newline -- op://<vault>/<item>/<field>`,
-the way the wrapper calls it, and for the check also `--version`, `vault list --format json` (OP_STUB_VAULTS vaults,
+the way the wrapper calls it, and for the check also `--version`, `vault list --format json` (STUB_OP_VAULTS vaults,
 default 1), `service-account ratelimit` and `item get web --vault <v> --format json`. Each call appends its config
-directory (OP_CONFIG_DIR) to OP_STUB_LOG when that's set. It refuses any other call (exit 2), and one without the
+directory (OP_CONFIG_DIR) to STUB_OP_LOG when that's set. It refuses any other call (exit 2), and one without the
 service account's token; the item picks what happens to a read:
 
     web        its fields password and username          missing    not found, as op says it
@@ -33,7 +33,7 @@ def other(args):
     if args == ["--version"]:
         print("2.42.0")
     elif args == ["vault", "list", "--format", "json"]:
-        n = int(os.environ.get("OP_STUB_VAULTS", "1"))
+        n = int(os.environ.get("STUB_OP_VAULTS", "1"))
         print(json.dumps([{"id": f"vaultid{i}", "name": f"example-vault{i or ''}"} for i in range(n)]))
     elif args == ["service-account", "ratelimit"]:
         print("TYPE       ACTION        LIMIT    USED    REMAINING    RESET")
@@ -50,8 +50,10 @@ def other(args):
 
 
 def main(args):
-    if os.environ.get("OP_STUB_LOG"):
-        with open(os.environ["OP_STUB_LOG"], "a", encoding="utf-8") as f:
+    if any(k.startswith("OP_CONNECT") or k == "OP_ACCOUNT" for k in os.environ):
+        return error("signed in some other way: OP_CONNECT_* or OP_ACCOUNT reached op")
+    if os.environ.get("STUB_OP_LOG"):
+        with open(os.environ["STUB_OP_LOG"], "a", encoding="utf-8") as f:
             f.write(os.environ.get("OP_CONFIG_DIR", "-") + "\n")
     if args[:1] != ["--version"] and os.environ.get("OP_SERVICE_ACCOUNT_TOKEN") != TOKEN:
         return error("authorization prompt dismissed, please try again")
