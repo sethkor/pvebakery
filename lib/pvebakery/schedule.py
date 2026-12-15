@@ -8,7 +8,8 @@ import datetime
 import os
 import sys
 
-from pvebakery import common, config, distribution, dryrun, guest, integrity, parentdefs, pipeline, pve, times
+from pvebakery import (common, config, distribution, dryrun, guest, integrity, nodeinstall, parentdefs, pipeline, pve,
+                       releases, times)
 
 
 # ---- schedules, alerts and the weekly summary ----------------------------------------------------------------
@@ -119,6 +120,13 @@ def daily(tree, now, state_path=None):
         if age > IMAGE_MAX_DAYS:
             warn_once(rec, f"age:{rn}", now, f":warning: image {ms[0]['image']} is {age} days old (the monthly "
                       f"build didn't happen): pvebakery run --dry-run says why")
+    # Release skew: every other node's pvebakery release, for the summary; recorded, never a failure or an alert
+    try:
+        rec["releases"] = releases.check(now)
+    except Exception as e:   # check doesn't raise; if it did, skew mustn't stop the builds
+        rec["releases"] = {"at": times.stamp(now), "release": nodeinstall.release(), "error": type(e).__name__}
+    for line in releases.summary_lines(rec["releases"], nodeinstall.release()):   # the journal's copy
+        print(f"{config.LOG_PREFIX}: {line[2:]}", file=sys.stderr)
     # Written before any build starts: a build writes daily.json too (its testSecrets sources' warnings), and this
     # copy, read at the start, would otherwise overwrite what a quick one recorded.
     common.write_json(daily_path(), rec)
@@ -137,7 +145,8 @@ def daily(tree, now, state_path=None):
 
 def summary(tree, now):
     """Monday's summary (a routine notification): every pipeline's newest image, its age, the versions it resolved
-    (other than its parent) and CVE counts, and every guest's image and last refresh."""
+    (other than its parent) and CVE counts, every guest's image and last refresh, and each node not on the runner's
+    pvebakery release (release skew, from the daily run's record)."""
     lines = []
     manifests = distribution.newest_manifests(tree)
     for name, p in sorted(tree["pipelines"].items()):
@@ -168,6 +177,12 @@ def summary(tree, now):
         lines.append(f"• guest {g}: " + (f"VM {cur.get('active')} on {cur.get('image')}, "
                                          f"refreshed {times.shown_time(cur.get('at'))}" if cur else "not created")
                      + ("" if lt["enabled"] else " (disabled)"))
+    try:   # the daily run's record of every node's release (releases.check)
+        skew = common.load_json(daily_path()).get("releases")
+    except (OSError, ValueError) as e:
+        lines.append(f"• pvebakery releases: daily.json unreadable ({type(e).__name__})")
+    else:
+        lines += releases.summary_lines(skew, nodeinstall.release())
     text = ":calendar: image pipeline, weekly\n" + "\n".join(lines)
     common.slack(text, alert=False)
     return text

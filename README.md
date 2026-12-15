@@ -148,14 +148,14 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery run PIPELINE` | the runner, as root | Build and test one image now (the daily run starts this as a unit) |
 | `pvebakery distribute` | the runner, as root | Every published image on every online node; old builds pruned (never one pinned or still run), the runner's into a recycle bin for `recycleDays` (default 7) |
 | `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, a hold on it released, and a changed or removed secret applied. With no names (the scheduled run), each guest's secrets are also checked as its [`secretRotation`](docs/config.md#secret-rotation) says, and `auto` can swap a guest onto the same image |
-| `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly |
+| `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly. The summary names each node on another pvebakery release than the runner's ([release skew](docs/design.md#release-skew)) |
 | `pvebakery sources` | a node | Resolve every dependency source now, as JSON |
 | `pvebakery secret-source test SOURCE REF` | each node that can be the runner, as root | Read one ref from a secret source as a refresh would, and say how it went, never the value ([config.md](docs/config.md#secrets)) |
 | `pvebakery secret-source set-credential SOURCE [--file NAME]` | any one node, as root | Write a source's credential into `/etc/pve/priv/pvebakery/sources/` (every node at once), from a prompt that doesn't echo or from stdin, never shown ([secret-sources.md](docs/secret-sources.md#setting-one-up)) |
 | `pvebakery secret-source check [SOURCE ...] [--ref SOURCE=REF ...]` | any node, as root | On each node that can be the runner, over the cluster's root SSH: each source's provider CLI and its version, whether its credential is readable, and a test ref's read, never a value ([secret-sources.md](docs/secret-sources.md#setting-one-up)) |
 | `pvebakery secrets status [GUEST] [--recorded]` | a node that can be the runner, as root (`--recorded`: any node) | Each guest's secrets and whether it has the current value (`current`, `changed`, `removed`, `unknown`), never a value; `--recorded` reads no source ([config.md](docs/config.md#secret-rotation)) |
 | `pvebakery units DIR` | a node | Write the systemd units, named for `naming.unit_prefix` (`install.sh` runs it) |
-| `pvebakery install-nodes [--all-nodes] [--with-op]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`--all-nodes`: without; `--with-op`: 1Password's `op` on each too); `install.sh` runs it |
+| `pvebakery install-nodes [NODE ...] [--all-nodes] [--with-op]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`NODE`: only those, without asking; `--all-nodes`: every one, without; `--with-op`: 1Password's `op` on each too); `install.sh` runs it |
 
 `pvebakery --help` lists them with their options, and `--version` says the release.
 
@@ -286,8 +286,8 @@ It goes over the cluster's own root SSH, with the host keys the cluster pins, as
 sends the release it just installed with its sha256, checks that again on the node before anything there runs, and
 runs that copy's `install.sh --this-node`, one node at a time. A node that fails is named at the end and doesn't stop
 the rest. `--all-nodes` installs on every node offered without asking; `--this-node` installs only here, and so does
-a run with no terminal and no `--all-nodes`. A node that was offline gets it later from `pvebakery install-nodes` on
-any node that has it.
+a run with no terminal and no `--all-nodes`. A node that was offline gets it later from `pvebakery install-nodes NODE`
+on any node that has it; until then the weekly summary names it ([release skew](docs/design.md#release-skew)).
 
 On each node, `install.sh` installs `python3-yaml` if it's missing, puts the release in
 `/usr/local/lib/pvebakery/<version>` with `/usr/local/sbin/pvebakery` pointing at it, writes the systemd units
@@ -310,10 +310,11 @@ site config or tree. Then, once:
 2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
 3. **Secret sources**, if guests take secrets from 1Password or AWS: the provider's CLI on every node that can be the
-   runner (`install.sh --with-op`, or `pvebakery install-nodes --all-nodes --with-op` later, installs 1Password's
-   `op` from its apt repository, its signing key pinned; AWS's CLI is a manual install), the credential once with
-   `pvebakery secret-source set-credential SOURCE`, and `pvebakery secret-source check --ref SOURCE=REF` to see each
-   node can read it ([docs/secret-sources.md](docs/secret-sources.md#setting-one-up)).
+   runner (`install.sh --with-op` installs 1Password's `op` from its apt repository, its signing key pinned, here
+   and on the nodes it installs; later, `/usr/local/lib/pvebakery/current/install.sh --this-node --with-op` on this
+   node and `pvebakery install-nodes --all-nodes --with-op` for the other nodes; AWS's CLI is a manual install),
+   the credential once with `pvebakery secret-source set-credential SOURCE`, and `pvebakery secret-source check
+   --ref SOURCE=REF` to see each node can read it ([docs/secret-sources.md](docs/secret-sources.md#setting-one-up)).
 4. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
    `pvebakery cache` fetches the parent images. `pvebakery run --dry-run` says what would build and why.
 
