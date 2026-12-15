@@ -474,11 +474,20 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **Next release** (the site config in `/etc/pve`): nothing to change. The site config's default path is now
-  `/etc/pve/pvebakery/pvebakery.yaml`, one file for every node; `/etc/pvebakery/pvebakery.yaml` is still read when
-  that isn't there. To move it:
-  [README, "Moving the site config to /etc/pve"](../README.md#moving-the-site-config-to-etcpve). The units no
-  longer name a config at a default path, so install this release on every node before moving it.
+- **v0.3.0** (installing on a cluster): nothing to change in the site config or the tree.
+  - **The site config's default path is now `/etc/pve/pvebakery/pvebakery.yaml`,** one file for every node;
+    `/etc/pvebakery/pvebakery.yaml` is still read when that isn't there. To move it:
+    [README, "Moving the site config to /etc/pve"](../README.md#moving-the-site-config-to-etcpve). The units no
+    longer name a config at a default path, so install this release on every node before moving it.
+  - **`install.sh` installs on the cluster's other nodes too,** after asking (`--all-nodes`: without;
+    `--this-node`: only here), through the new `pvebakery install-nodes [NODE ...]`, and enables the timers at once.
+    It needs running again once the site config is written only if that sets `naming.unit_prefix` or
+    `jobs.max_minutes`, or lives outside the default paths (README, Install).
+  - **Secret sources:** `install.sh` installs the reference wrappers into `/usr/local/sbin`; new
+    `pvebakery secret-source set-credential SOURCE` and `pvebakery secret-source check`; `--with-op` adds 1Password's
+    apt repository and `op` ([secret-sources.md](secret-sources.md#setting-one-up)).
+  - **Release skew:** the weekly summary names each node on another pvebakery release than the runner's
+    ([design](design.md#release-skew)).
 - **v0.2.0** (secret sources, phase 1):
   - **A missing `secrets.dir` file now fails a launch or refresh before the guest is touched,** rather than partway
     through.
