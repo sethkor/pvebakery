@@ -273,7 +273,7 @@ had its own names before it moved to pvebakery sets them here, so its images and
 | `log_prefix` | `pvebakery` | Most of pvebakery's errors and warnings start `<log_prefix>: `, and so do the summary lines a caller can grep (a parent cached or an image distributed, and on which nodes; a pipeline due or started; distribution put off). A config error comes before the config is read, so it says `pvebakery:`; a few lines keep their own word (`slack:`, `notify:`, `storage: <node>:`). HA and replication entries' comments say `<guest> (<log_prefix> refresh)`, and a [warm pool](design.md#launch-templates-and-guests) worker's `clean` snapshot `<log_prefix>: <image>, …`. Comments pvebakery wrote before a change keep the old word |
 
 Set these once too. A change doesn't make anything foreign, but what was written under the old name stays as it was: for
-example the systemd units: after changing `unit_prefix`, run `install.sh` again (`/usr/local/lib/pvebakery/current/install.sh --this-node`) and remove the old units it lists. A
+example the systemd units: after changing `unit_prefix`, run `install.sh` again (`/usr/local/lib/pvebakery/current/install.sh --this-node`), which disables the old timers, and remove the old units it lists. A
 container refreshed onto an image built before a `host_key_dropin` change gets the drop-in under the new name while that
 image's baseline skips only the old one, so an audit of running containers reports it as drift until the images are
 rebuilt. `data_label` needs care: a VM's data volume keeps the label it was made with, so after a change every same-

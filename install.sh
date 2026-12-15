@@ -12,8 +12,11 @@
 #      units`, named for the site config's naming.unit_prefix) into /etc/systemd/system; if they can't be written,
 #      it stops there with nothing switched. Then it points /usr/local/lib/pvebakery/current at the release and
 #      /usr/local/sbin/pvebakery at current/bin/pvebakery (a rename each, so a command never sees half of one).
-#   3. Reloads systemd. The daily and weekly-summary timers are enabled only once a site config exists
-#      ($PVEBAKERY_CONFIG, else /etc/pvebakery/pvebakery.yaml): before that there's no runner and nothing to do.
+#   3. Reloads systemd and enables the daily and weekly-summary timers. Until there's a site config they exit quietly
+#      ($PVEBAKERY_CONFIG, else /etc/pvebakery/pvebakery.yaml), as they do on every node that isn't the runner, so
+#      install.sh needn't run again once it's written, unless the units carry something from it: a config kept
+#      elsewhere ($PVEBAKERY_CONFIG), naming.unit_prefix or jobs.max_minutes. Timers pvebakery wrote under another
+#      naming.unit_prefix are disabled when this run read a site config, so two daily runs never start.
 #   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
 #      `pvebakery storage` on the runner.
 #   5. Unless --this-node: `pvebakery install-nodes` lists the cluster's other nodes and their releases, and installs
@@ -100,28 +103,41 @@ for v in "${old[@]}"; do
     { rm -rf "${lib:?}/$v"; echo "install.sh: pvebakery $v removed"; }
 done
 
-# Units pvebakery wrote under another naming.unit_prefix (it was changed): their timers would run beside the new ones
-for t in "$units"/*-daily.timer; do
+# Units pvebakery wrote under another naming.unit_prefix (it was changed, or set only after a first install wrote the
+# default's): their timers would run beside the new ones, so they're disabled, but only when these units came from a
+# site config: a run that read none (PVEBAKERY_CONFIG not set for a config kept elsewhere) only warns, and leaves a
+# working site's timers running. The files are left for you to remove
+conf=${PVEBAKERY_CONFIG:-/etc/pvebakery/pvebakery.yaml}   # the one `units` read
+for t in "$units"/*-daily.timer "$units"/*-summary.timer; do
   [[ -f $t && " ${timers[*]} " != *" ${t##*/} "* ]] || continue
   name=${t##*/}
-  head -c 64 "$t" | grep -q '^# Written by .pvebakery units.' || continue
+  grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$t") || continue
+  prefix=${name%-daily.timer}; prefix=${prefix%-summary.timer}
   if [[ -z $root ]] && systemctl is-enabled --quiet "$name" 2>/dev/null; then
-    echo "install.sh: WARNING: $name is from another naming.unit_prefix and enabled: disable it and remove its" \
-      "units (${name%-daily.timer}*), or two daily runs start" >&2
-  else
-    echo "install.sh: ${name%-daily.timer}* units are from another naming.unit_prefix, not enabled: remove them"
+    if [[ -f $conf ]]; then
+      systemctl disable --now "$name"
+      echo "install.sh: $name is from another naming.unit_prefix: disabled; remove its units ($prefix*)"
+    else
+      echo "install.sh: WARNING: $name is from another naming.unit_prefix and enabled, and there's no $conf: if" \
+        "your site config is elsewhere, run this again with PVEBAKERY_CONFIG set to it; else disable $name and" \
+        "remove its units ($prefix*), or two daily runs start" >&2
+    fi
+  elif [[ " ${said:-} " != *" $prefix "* ]]; then
+    echo "install.sh: $prefix* units are from another naming.unit_prefix, not enabled: remove them"
   fi
+  said="${said:-} $prefix"
 done
 echo "install.sh: systemd units in $units: $(grep -o '[^/]*$' <<<"$written" | paste -sd' ')"
-conf=${PVEBAKERY_CONFIG:-/etc/pvebakery/pvebakery.yaml}   # the one `units` read
 if [[ -z $root ]]; then
   systemctl daemon-reload
+  systemctl enable --now "${timers[@]}"
   if [[ -f $conf ]]; then
-    systemctl enable --now "${timers[@]}"
     echo "install.sh: ${timers[*]} enabled"
   else
-    echo "install.sh: no $conf yet, so the timers aren't enabled: run $lib/current/install.sh --this-node once" \
-      "it's there"
+    echo "install.sh: ${timers[*]} enabled; they do nothing until $conf is there. Keeping the site config" \
+      "elsewhere, or changing naming.unit_prefix or jobs.max_minutes from its default? Once it's written, run" \
+      "$lib/current/install.sh --this-node again on every node (with PVEBAKERY_CONFIG set to it), so the units" \
+      "carry them"
   fi
 fi
 

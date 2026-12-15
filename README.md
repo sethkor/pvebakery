@@ -176,8 +176,9 @@ ZFS option sets up, and:
 
 Run everything as root on the node.
 
-**1. Install** a release, as [Install](#install) says in its first block. Leave the timers off for now (Install's
-step 4), so nothing builds by itself.
+**1. Install** a release, as [Install](#install) says in its first block. Its timers are on, but they do nothing until
+step 2 writes the site config; after that, the daily run at 02:15 and 03:00 builds `hello` when it's due, as step 4
+does by hand.
 
 **2. The site config and the tree.** Copy the example config and the `hello` tree, and make this node the runner and
 the guest's node. The tree drops what this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the
@@ -239,7 +240,7 @@ pvebakery refresh hello
 
 From here, [examples/](examples/) has two more trees: `hello-ct` (a container) and a GitHub Actions runner image. Each
 passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml), and its README says what it shows.
-To build on a schedule, enable the timers (Install's step 4).
+The timers are on already: from here the daily run builds `hello` when it's due.
 
 ## Install
 
@@ -285,22 +286,24 @@ the rest. `--all-nodes` installs on every node offered without asking; `--this-n
 a run with no terminal and no `--all-nodes`. A node that was offline gets it later from `pvebakery install-nodes` on
 any node that has it.
 
-On each node, `install.sh` installs `python3-yaml` if it's missing, puts the release in `/usr/local/lib/pvebakery/<version>` with
-`/usr/local/sbin/pvebakery` pointing at it, writes the systemd units (`pvebakery@<pipeline>.service`,
-`pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your `naming.unit_prefix`) and keeps
-the previous release as a rollback. Running a newer release's `install.sh` upgrades. It never writes your site
-config or tree. Then, once:
+On each node, `install.sh` installs `python3-yaml` if it's missing, puts the release in
+`/usr/local/lib/pvebakery/<version>` with `/usr/local/sbin/pvebakery` pointing at it, writes the systemd units
+(`pvebakery@<pipeline>.service`, `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your
+`naming.unit_prefix`), enables the timers and keeps the previous release as a rollback. Until there's a site config
+the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It never writes your
+site config or tree. Then, once:
 
 1. **The site config**, the same on every node: `/etc/pvebakery/pvebakery.yaml`, root's, mode 0644. Set
    `runner.node` (or `runner.check`) and your storage; [docs/config.md](docs/config.md) has every setting, and
-   [examples/pvebakery.yaml](examples/pvebakery.yaml) is a full one.
+   [examples/pvebakery.yaml](examples/pvebakery.yaml) is a full one. The systemd units carry three things from it:
+   its path, `naming.unit_prefix` and `jobs.max_minutes`. If you keep it elsewhere (`PVEBAKERY_CONFIG`) or change
+   either key from its default, run `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node once
+   it's written, with `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by
+   themselves.
 2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
 3. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
    `pvebakery cache` fetches the parent images. `pvebakery run --dry-run` says what would build and why.
-4. **Then run `install.sh` again** on every node, as `/usr/local/lib/pvebakery/current/install.sh --this-node` (each node has a copy
-   there, unpacked or not), to enable the timers now there's something for them to
-   do (with `PVEBAKERY_CONFIG` set, if your config is elsewhere, as the units will be).
 
 From then on the daily timer builds what's due and refreshes the guests. `pvebakery --help` lists every command.
 

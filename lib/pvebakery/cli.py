@@ -121,6 +121,10 @@ def main(argv=None):
         finally:
             for s, h in previous.items():
                 signal.signal(s, h)
+    if a.cmd in ("daily", "summary") and config.CONFIG_FILE is None:   # the timers, before the site config is written
+        print(f"{config.LOG_PREFIX}: no site config ({config.CONFIG_DEFAULT} or $PVEBAKERY_CONFIG): not running "
+              f"{a.cmd}", file=sys.stderr)
+        return 0
     config.TREE = os.path.abspath(a.root)   # launch hooks too come from this tree
 
     # A build of one pipeline or a refresh (what a unit starts) posts an alert when the tree it read doesn't pass,

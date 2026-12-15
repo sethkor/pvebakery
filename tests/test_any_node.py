@@ -95,6 +95,22 @@ class AnyNode(bakery.BuildBase):
         self.assertEqual(self.posts, [])
         self.assertNotIn("qm", self.calls())
 
+    def test_no_site_config_timers_quiet(self):
+        """install.sh enables the timers before the site config is written: until then they exit 0, read no tree and
+        post nothing, even with no runner configured (which alerts once there is a config)."""
+        self.patch("CONFIG_FILE", None)
+        self.patch("RUNNER_NODE", None)
+        self.patch("RUNNER_CHECK", ())
+        for cmd in ("daily", "summary"):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), mock.patch("sys.stderr", err):
+                rc = pk.main(["--root", os.path.join(self.d, "no-tree"), cmd])
+            self.assertEqual(rc, 0, err.getvalue())
+            self.assertIn(f"no site config ({pk.CONFIG_DEFAULT} or $PVEBAKERY_CONFIG): not running {cmd}",
+                          err.getvalue())
+        self.assertEqual(self.posts, [])
+        self.assertNotIn("qm", self.calls())
+
     def test_runner_node_names_the_runner(self):
         """runner.node: this node's name is the runner's, or it's a plain no (quiet from the timers)."""
         self.patch("RUNNER_CHECK", ())
