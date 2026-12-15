@@ -72,7 +72,7 @@ secrets:
       timeout: 30                         # seconds, 1-120; optional, default 30
     aws-prod:                             # per-source settings in argv: one wrapper, many accounts
       type: command
-      argv: [/usr/local/sbin/pvebakery-aws, secretsmanager, --region, eu-west-1, "{ref}"]
+      argv: [/usr/local/sbin/pvebakery-aws, secretsmanager, --region, eu-west-1, --profile, pvebakery, "{ref}"]
       env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/sources/aws/config}   # optional, non-secret
 ```
 

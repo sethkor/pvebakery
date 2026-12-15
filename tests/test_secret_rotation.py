@@ -416,7 +416,7 @@ class RotationByName(SecretsBase):
             self.assertNotIn(x, out)
 
     def test_secrets_status_reads_no_source_with_recorded_and_is_root_only(self):
-        calls = os.path.join(self.d, "calls")
+        calls = os.path.join(self.d, "op-calls")   # not the stub node's own `calls` log
         cmd = os.path.join(self.d, "op.sh")
         with open(cmd, "w", encoding="utf-8") as f:
             f.write(f'#!/bin/sh\necho "$1" >> {calls}\nprintf "%s" "{VALUE}"\n')
@@ -611,11 +611,27 @@ class ScheduledRotation(SecretsBase):
         self.assertEqual(check.call_count, 0)
         self.assertNotIn("secrets_checked", self.guests()["hello"])
 
+    def test_a_failure_acting_on_drift_warns_and_never_swaps(self):
+        self.enable("hello-same")
+        self.secret("hello-same")
+        self.run_it()
+        self.secret("hello-same", NEW)
+        before, posts = len(self.calls()), len(self.posts)
+        with mock.patch.object(pk, "rotation_held", side_effect=RuntimeError("boom")):
+            out = self.scheduled()
+        self.assertNotIn("status/shutdown", self.calls()[before:])
+        self.assertIn("hello-same: up to date; secrets changed, but acting on it failed (RuntimeError); the next "
+                      "check (within a day) tries", out)
+        self.assertEqual(len(self.posts), posts + 1)
+        self.assertIn("the rotation check failed acting on it (RuntimeError)", self.posts[-1][1])
+
     def test_a_secret_that_cant_be_read_in_the_check_never_skips_the_up_to_date_work(self):
         self.enable("hello-same")
         self.secret("hello-same")
         self.run_it()
         os.remove(os.path.join(self.sec, "test-token"))
+        # Straight into the checked tree, past check_all: only the up-to-date pass's call order matters here.
+        self.tree["launch-templates"]["hello-same"]["githubRunner"] = {"app": "github-app", "register": ["/r.sh"]}
         order, real = [], pk.rotation_check
 
         def check(*a, **kw):
@@ -624,9 +640,10 @@ class ScheduledRotation(SecretsBase):
         before, posts = len(self.calls()), len(self.posts)
         with mock.patch.object(pk.Guest, "sync_files", lambda g: order.append("files")), \
                 mock.patch.object(pk.Guest, "activate", lambda g: order.append("ha")), \
+                mock.patch.object(pk, "reregister", lambda g, log: order.append("runner")), \
                 mock.patch.object(pk, "rotation_check", check):
             out = self.scheduled()
-        self.assertEqual(order, ["ha", "files", "check"], "HA and files first, then the check")
+        self.assertEqual(order, ["ha", "files", "runner", "check"], "HA, files and the runner first, then the check")
         self.assertIn("hello-same: up to date; secrets not read (hello-same: secret test-token: ", out)
         self.assertIn("rotation not checked, the next run tries", out)
         self.assertNotIn("status/shutdown", self.calls()[before:])

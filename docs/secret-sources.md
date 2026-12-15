@@ -69,7 +69,8 @@ secrets:
   `/etc/pve/priv/pvebakery/sources/op-token`; the wrapper reads it and passes it to `op` in its environment, never on
   a command line. A user login (a session on one node) isn't used: a runner failover would break it.
 - **CLI:** `op` version 2 on every node that can be the runner, from 1Password's apt repository
-  ([get started](https://developer.1password.com/docs/cli/get-started/)).
+  ([get started](https://developer.1password.com/docs/cli/get-started/)). It runs as root: follow every step there,
+  including the signing key and the debsig policy, so apt and dpkg check each package's signature.
 - **Current value:** the wrapper runs `op --cache=false read --no-newline`.
 - **Rate limits:** service accounts have hourly and daily request limits, which depend on the plan. A run reads each
   ref once, but the scheduled timer runs twice a day, builds refresh guests too, and the rotation check adds a read a
@@ -126,6 +127,9 @@ secrets:
   a secret through `/aws/reference/secretsmanager/<name>` needs `ssm:GetParameter` on that path as well as
   `secretsmanager:GetSecretValue` on the secret. A missing grant is a permanent failure, as it should be.
 - **CLI:** the AWS CLI version 2 and `aws_signing_helper` on every node that can be the runner, from AWS's installers.
+  Both run as root, so check what you download: the AWS CLI installer's PGP signature (its install guide's "verify
+  the integrity and signature" steps) before running it, and `aws_signing_helper`'s SHA-256 against the one AWS lists
+  next to its download.
   The wrapper runs `aws <options> secretsmanager get-secret-value` or `ssm get-parameter --with-decryption`, always
   fresh from AWS.
 - **Sizes:** a Secrets Manager secret can be 64 KB, above pvebakery's 60 KiB cap: a larger one is refused, never cut

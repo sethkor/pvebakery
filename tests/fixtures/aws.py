@@ -10,11 +10,12 @@ error) and error text:
 
     example/db        a JSON object, {"username": USERNAME, "password": VALUE, "port": 5432}
     example/plain     VALUE                                  example/binary    a binary secret (Secrets Manager)
-    example/missing   not found                              example/denied    access denied
+    example/missing   not found                              example/denied…   access denied, naming it
     example/busy      throttled                              example/offline   no connection
     example/hang      never answers                          example/huge      70 KiB
     example/trailing  VALUE and a newline                    example/nocreds   no credentials: Roles Anywhere
                                                                                  unreachable
+    example/surrogate {"bad": "\\ud800"}, a lone surrogate
 A Secrets Manager ARN reads the secret its name part names; any other name isn't found."""
 import json
 import os
@@ -48,7 +49,8 @@ def main(args):
     ssm = call[0] == "ssm"
     what = name.removeprefix("/") if ssm else name.split(":secret:")[-1].removesuffix("-AbCdEf")
     values = {"example/db": json.dumps({"username": USERNAME, "password": VALUE, "port": 5432}),
-              "example/plain": VALUE, "example/trailing": VALUE + "\n", "example/huge": "x" * 70 * 1024}
+              "example/plain": VALUE, "example/trailing": VALUE + "\n", "example/huge": "x" * 70 * 1024,
+              "example/surrogate": '{"bad": "\\ud800"}'}
     if what in values:
         if ssm:
             doc = {"Parameter": {"Name": name, "Type": "SecureString", "Value": values[what], "Version": 3}}
@@ -69,9 +71,9 @@ def main(args):
               "request failed\ncaused by: Post \"https://rolesanywhere.eu-west-1.amazonaws.com/sessions\": dial tcp: "
               "lookup rolesanywhere.eu-west-1.amazonaws.com: no such host", file=sys.stderr)
         return 255
-    elif what == "example/denied":
+    elif what.startswith("example/denied"):
         return error("AccessDeniedException", operation, "User: arn:aws:sts::123456789012:assumed-role/pvebakery/"
-                     "node1 is not authorized to perform this operation")
+                     f"node1 is not authorized to perform this operation on resource: {name}")
     elif what == "example/hang":
         time.sleep(3600)
     elif ssm:
