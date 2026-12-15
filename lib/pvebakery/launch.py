@@ -197,11 +197,12 @@ def first_creation_failed(e, what):
                        "the next refresh makes it again")
 
 
-def refresh(tree, name, now, log, force=False):
+def refresh(tree, name, now, log, force=False, rotate=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
-    launch template's fields or its secrets have drifted (forced_drift); returns a one-line summary, or None if
-    up to date. Raises BuildFailed (the guest that was running before still runs, or is put back) or another
-    error."""
+    launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
+    and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
+    work); returns a one-line summary, or None if up to date. Raises BuildFailed (the guest that was running before
+    still runs, or is put back) or another error."""
     lt = tree["launch-templates"][name]
     if lt["refresh"] == "warm-pool":
         return pool.refresh_pool(tree, name, now, log)
@@ -218,6 +219,7 @@ def refresh(tree, name, now, log, force=False):
     forced = (configdrift.forced_drift(lt, name, cur, lxc, log)
               if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
     drift, secrets = forced or ([], [])
+    rotating = False   # a scheduled rotation: a swap onto the same image for secret drift alone
     if cur.get("image") == image and not forced:
         # Up to date, but the template's ha/replicate may have changed since the guest was made: activate() brings
         # the guest in line (adds what's missing, removes what it no longer asks for). Best effort: the guest is
@@ -225,6 +227,7 @@ def refresh(tree, name, now, log, force=False):
         # run without an alert, since nothing needs refreshing. So is one the cluster can't place (/cluster/resources
         # failing): nothing is touched, and gone_from_cluster isn't asked.
         active = cur.get("active")
+        alive = False   # ours and running: only then is its secret rotation checked
         try:
             where = guest_node(active) if active else None
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:
@@ -236,6 +239,7 @@ def refresh(tree, name, now, log, force=False):
             g.node = where
             try:
                 if g.ours() and g.status() == "running":
+                    alive = True
                     g.activate()
                     # A guest without the note gets it now, not at its next swap: an audit reads it to know the
                     # image.
@@ -267,6 +271,10 @@ def refresh(tree, name, now, log, force=False):
                     OSError) as e:
                 log.line(f"{name}: up to date; HA/replication or files not checked ({type(e).__name__}); "
                          "the next apply tries")
+            # Last, so a failure in it never skips the work above; never in a build's refreshes (no <rotate>).
+            if rotate and alive and lt["refresh"] in HOLD_KINDS:
+                secrets = secretprints.rotation_check(name, lt, cur, state, now, log) or []
+                rotating = bool(secrets)
         elif active and gone_from_cluster(active):
             # Not an offline node (that comes back): destroyed by hand or lost. Nothing makes it again on this image,
             # since a hand destroy is usually meant; the next image's refresh does.
@@ -276,7 +284,9 @@ def refresh(tree, name, now, log, force=False):
                        f"guests.json, isn't in the cluster. Nothing makes it again until the next image: if it "
                        f"should be there now, its row comes out of guests.json and the next refresh makes it; "
                        f"if not, a PR disables its launch template", log)
-        return None
+        if not rotating:
+            return None
+        forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
     content = "vztmpl" if lxc else "import"
     if lt["node"] not in pve.online_nodes()[0]:   # an HA failover's own case: its cache can't be read, nothing made there
         raise instance.BuildFailed("refresh", "node", f"{lt['node']}, the template's node, is offline or not in the cluster; "
@@ -426,6 +436,7 @@ def refresh(tree, name, now, log, force=False):
                     status = f"unknown ({type(e).__name__})"
                 if status != "absent" and "busy=false" not in status:
                     log.line(f"{name}: not refreshed now, the runner is {status}; " + (
+                        "its secret rotation is tried again at the next day's check" if rotating else
                         f"nothing retries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` again "
                         "once it's idle" if forced else "the next refresh run tries again"))
                     return None
@@ -517,13 +528,18 @@ def refresh(tree, name, now, log, force=False):
                     late.append(f"{what} not done ({type(e).__name__})")
             summary = (f"{name} refreshed: VM {vmid} runs {image} (was {cur.get('image')}), {downtime} s down"
                        + (f"; {configdrift.drift_text(drifted)} applied" if fields else "")
+                       + (f"; {configdrift.UNREAD_FIELDS}" if forced and drifted is None else "")
                        + (f"; {'; '.join(late)}: the next run tries again" if late else ""))
     if secrets:   # its own text, never in drift_text's three-field entries
-        summary += f"; {secretprints.secret_drift_text(secrets)}: applied"
+        summary += f"; {secretprints.secret_drift_text(secrets)}: " + (
+            "rotated (secretRotation auto)" if rotating else "applied")
         applied = getattr(log, "secrets_applied", None)
         if applied is None:
             applied = log.secrets_applied = {}
         applied[name] = sorted(n for n, _ in secrets)
+    if rotating and isinstance(state.get(name), dict):   # read just now: the next check is a day on
+        state[name]["secrets_checked"] = times.stamp(now)
+        written = False
     if not written:
         common.write_json(guest.guests_path(), state)
     log.line(summary + f" ({round(time.monotonic() - t0)} s)")
@@ -670,17 +686,21 @@ def refresh_template_node(tree, name, row, image, now, log):
     return part
 
 
-def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None):
+def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, rotate=False):
     """Every enabled launch template (or the ones named), one after another. Returns the number of failures.
     A template with a refreshWindow (a quiet hour) is skipped outside it unless `force` (a refresh asked for by
-    name), checked by `clock()` when the run reaches it (`now` without one). Slack: ✅ per refresh, ❌ per failure (the
-    old guest's state in the message)."""
+    name), checked by `clock()` when the run reaches it (`now` without one). `rotate`: the scheduled run (`pvebakery
+    refresh` with no names), which checks up-to-date guests' secrets (secretprints.rotation_check); a build's
+    refreshes never do. Slack: ✅ per refresh, ❌ per failure (the old guest's state in the message), and one notice
+    naming the guests whose fingerprints were baselined."""
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
     try:
-        return refresh_each(tree, now, only, log, force, clock or (lambda: now))
+        return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate)
     finally:
+        if getattr(log, "baselined", None):
+            common.slack(f":information_source: {secretprints.baseline_text(log.baselined)}", alert=False)
         secretsrc.report_sources(log, now)   # each secret source's line, and a ⚠️ for one that's down
         if log.read_back:
             twoslots.reapply(log)
@@ -779,7 +799,7 @@ def hold_warning(name, h, now, log):
                f"launch template changes. `{config.hint('refresh', name=name)}` tries it now", log)
 
 
-def refresh_each(tree, now, only, log, force, clock):
+def refresh_each(tree, now, only, log, force, clock, rotate=False):
     # Warm pools after every other guest: a pool follows its dispatcher's active slot and key, so it comes after a
     # refresh of the dispatcher in the same run.
     fails = 0
@@ -806,7 +826,7 @@ def refresh_each(tree, now, only, log, force, clock):
         if h:
             hold_warning(name, h, now, log)
             continue
-        fails += refresh_one(tree, name, lt, now, log, force)
+        fails += refresh_one(tree, name, lt, now, log, force, rotate)
     # A run that began before a window opened and is still going when it does: the scheduled run's start joined it
     # (the refresh unit, <unit_prefix>-refresh.service, already active), so the guests it skipped get their turn now
     # rather than tomorrow.
@@ -819,23 +839,26 @@ def refresh_each(tree, now, only, log, force, clock):
             if h:
                 hold_warning(name, h, at, log)
                 continue
-            fails += refresh_one(tree, name, lt, at, log)
+            fails += refresh_one(tree, name, lt, at, log, rotate=rotate)
         else:
             log.line(f"refresh {name}: outside its window {lt['refreshWindow']}; at the next one")
     return fails
 
 
-def refresh_one(tree, name, lt, now, log, force=False):
+def refresh_one(tree, name, lt, now, log, force=False, rotate=False):
     """One launch template's refresh, its Slack and metrics. Returns 1 for a failure, else 0. A forced swap onto the
     image the guest already runs is never held: nothing tries it again by itself, and a hold
-    would stop its up-to-date pass (files, HA, a runner's registration) until the next image."""
+    would stop its up-to-date pass (files, HA, a runner's registration) until the next image. Nor is a scheduled
+    rotation's (also onto the same image): one that fails in HOLD_STEPS records the digest of the values it tried
+    instead (secretprints.set_rotation_hold), so the next check doesn't try them again."""
     try:
         same = force and (common.load_json(guest.guests_path()).get(name) or {}).get("image") == target_image(tree, lt)
     except (OSError, ValueError, AttributeError):
         same = False
     try:
-        summary = refresh(tree, name, now, log, force)
+        summary = refresh(tree, name, now, log, force, rotate)
     except secretsrc.SecretUnavailable as e:   # nothing changed: no ❌ and no hold, a ⚠️ a day; retried each run
+        rotation = (getattr(log, "rotations", None) or {}).pop(name, None) is not None
         log.line(f"refresh {name}: not refreshed: {e.detail}")
         if not e.temporary:   # a source that's down is one ⚠️ for all its guests, at the run's end (report_sources)
             try:
@@ -843,7 +866,9 @@ def refresh_one(tree, name, lt, now, log, force=False):
             except (OSError, ValueError, AttributeError):
                 ran = False   # only the message: it then doesn't claim a guest still runs
             schedule.daily_warn(name, f"secret:{name}", now, f":warning: guest {name} not refreshed: {e.detail}." + (
-                " The guest that ran before still runs." if ran else "") + " Retried each run.", log)
+                " The guest that ran before still runs." if ran else "") + (
+                " A secret rotation: tried again at the next day's check." if rotation else " Retried each run."),
+                log)
         return 1
     except instance.BuildFailed as e:
         if e.stage == "stopped":   # systemd stopping the run: no further guests
@@ -851,22 +876,31 @@ def refresh_one(tree, name, lt, now, log, force=False):
                   alert=True)
             e.posted = True
             raise
-        hold = (lt["refresh"] in HOLD_KINDS and e.step in HOLD_STEPS and not same
+        digest = (getattr(log, "rotations", None) or {}).pop(name, None)
+        rotation = digest is not None   # a rotation swap is onto the same image: never an image's hold
+        hold = (lt["refresh"] in HOLD_KINDS and e.step in HOLD_STEPS and not same and not rotation
                 and set_hold(tree, name, lt, e.step, now, log))
-        common.slack(f":x: guest {name} not refreshed ({e.step}): {e.detail}" + (
+        stuck = (rotation and e.step in HOLD_STEPS
+                 and secretprints.set_rotation_hold(name, digest, target_image(tree, lt), e.step, now, log))
+        common.slack(f":x: guest {name} not refreshed ({e.step}): {e.detail}" + (" (a secret rotation)" if rotation
+                                                                                 else "") + (
               "" if e.step in ("retire", "state", "launch", "create", "restore", "resume", "image check")
               else ". The current template stays."
               if lt["refresh"] == "template" else ". The guest that ran before still runs.") + (
               f" Held: not tried again on {target_image(tree, lt)} until it or the launch template changes "
-              f"(`{config.hint('refresh', name=name)}` tries it now)." if hold else ""),
+              f"(`{config.hint('refresh', name=name)}` tries it now)." if hold else "") + (
+              f" Not tried again with these values: changed values, a new image or "
+              f"`{config.hint('refresh', name=name)}` try again." if stuck else ""),
               alert=True)
         log.line(f"refresh {name}: FAILED: {e.step}: {e.detail}")
         return 1
     except Exception as e:   # anything else (a TypeError from an API shape) is this guest's ❌, never the run's
+        (getattr(log, "rotations", None) or {}).pop(name, None)
         detail = getattr(e, "stderr", None) or str(e)
         common.slack(f":x: guest {name} not refreshed: {type(e).__name__}: {common.tail(str(detail), 3)}", alert=True)
         log.line(f"refresh {name}: FAILED: {type(e).__name__}: {detail}")
         return 1
+    (getattr(log, "rotations", None) or {}).pop(name, None)
     if summary:   # it did something (a None may be a busy runner's, not a pass): a hold it had ends
         clear_hold(name, log)
         testing = secretsrc.file_sources_used(log, name)

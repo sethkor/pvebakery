@@ -154,6 +154,7 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
     return (f"{name} refreshed: CT {vmid} runs {image} (was {cur.get('image') or 'not recorded'}), {downtime} s down "
             f"({stopped_in} s of it the shutdown); {old} kept as unused0 for rollback"
             + (f"; {configdrift.drift_text(drifted)} applied" if fields else "")
+            + (f"; {configdrift.UNREAD_FIELDS}" if forced and drifted is None else "")
             + (f"; {left[0]} (the rollback before) wasn't on {g.node} and is left on {left[1]}, where HA moved it "
                "from" if left else "") + (f"; {'; '.join(late)}: the next run tries again" if late else ""))
 

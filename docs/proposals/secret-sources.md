@@ -1,9 +1,9 @@
 # Design: secret sources (issue 32)
 
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
-up front, `secretsrc.read_secrets`), A2 (sources), A3 (`pvebakery secret-source test`) and A4 (fingerprints, rotation
-by name and `pvebakery secrets status`; the baseline rule's scheduled half, `secretprints.baseline_record`, is called
-by A5); the rest isn't yet. Each part's user-facing docs move into
+up front, `secretsrc.read_secrets`), A2 (sources), A3 (`pvebakery secret-source test`), A4 (fingerprints, rotation by
+name and `pvebakery secrets status`) and A5 (rotation modes: `secretRotation`, the scheduled check and the baseline
+rule's scheduled half, `secretprints.rotation_check`); the rest isn't yet. Each part's user-facing docs move into
 [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md)
 as it's implemented, and this page goes once the last is in.
 
@@ -144,8 +144,8 @@ A launch template gets `secretRotation`:
 
 | Value | The scheduled refresh run | Default for |
 |---|---|---|
-| `auto` | Checks at most once a day. If a secret changed, it swaps the guest onto the same image, inside `refreshWindow`, and notifies `✅ app: secret db-password rotated: VM 9001 runs it` | `two-slots` |
-| `notify` | Checks at most once a day, never swaps. If a secret changed, one ⚠️ a day: `app: secret db-password changed in op, not applied: <hints.refresh>` | `same-identity` |
+| `auto` | Checks at most once a day. If a secret changed, it swaps the guest onto the same image, inside `refreshWindow`, and notifies `✅ app refreshed: … secret db-password changed: rotated (secretRotation auto)` | `two-slots` |
+| `notify` | Checks at most once a day, never swaps. If a secret changed, one ⚠️ a day: ``guest app: secret db-password changed in op, not applied: `<hints.refresh>` applies it (a swap onto the same image)`` | `same-identity` |
 | `manual` | Never checks. Only `refresh <name>`, or a new image, applies a rotation | — |
 
 **At most once a day:**

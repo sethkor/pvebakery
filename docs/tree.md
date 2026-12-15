@@ -298,12 +298,14 @@ two-slots template may have.
 | `githubRunner.app` | with `githubRunner` | Same-identity VMs only. A name: `/usr/local/lib/<app>/github-app.sh` on the node, a GitHub App helper the site writes and installs, answering `registration-token` and `status` |
 | `githubRunner.register` | with `githubRunner` | An argv list run as root in the guest with a registration token on its stdin, after the launch command; the first item an absolute path; no spaces, quotes or `$`. The launch then waits up to a minute for GitHub to see the runner online. A refresh never stops a runner that is on a job |
 | `refreshWindow` | no | `"HH:MM-HH:MM"`, start and end different, in the site config's `timezone` (else the node's local time). May wrap past midnight. Outside it the daily run leaves the guest alone; a refresh asked for by name ignores it |
+| `secretRotation` | no | `auto`, `notify` or `manual`: what the scheduled run does when one of the guest's secrets changed. `auto` swaps it onto the same image (inside `refreshWindow`), `notify` posts a ⚠️ once a day, `manual` never checks. Default: `auto` for `two-slots`, `notify` for `same-identity` ([config.md](config.md#secret-rotation)) |
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
 Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
 it is reported as drift, and a refresh asked for by name applies it. So does a changed, added or removed secret,
 including a new value in the file or the manager: a refresh by name compares each with the fingerprint recorded
-when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). `ha`, `replicate` and `files` are brought in line
+when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)).
+The scheduled run checks secrets too, once a day, as `secretRotation` says. `ha`, `replicate` and `files` are brought in line
 on every run.
 
 ### warm-pool

@@ -158,20 +158,53 @@ id. A fingerprint is HMAC-SHA256 of `<template>\0<name>\0<value>`, so `guests.js
 without letting anyone guess a weak secret offline; the key is 32 random bytes in
 `<state.records>/sources/.fingerprint-key` (`/etc/pve/priv/pvebakery/sources/.fingerprint-key` by default), made 0600
 on first use. A backup of the whole cluster filesystem holds the key too. Without quorum the key can't be made nor the
-record written: the refresh still succeeds, and the next one records it.
+record written: the refresh still succeeds, and the next one records it. A key file shorter than 32 bytes and over a
+minute old (a run killed while making it) is made again; a longer one is left alone, and the journal says to delete
+it (the next refresh then makes a new key, and every guest's fingerprints are baselined again).
 
 `pvebakery refresh <name>` of a guest already on its target image reads its secrets again (once it knows the guest is
 ours and running) and swaps it onto the same image if any has changed, been added, or been removed from the template
 (a removed secret's file would otherwise stay in the guest): rebuild, don't patch. A guest with no record yet, or one
 made with another key (lost or replaced), counts as changed and swaps once. The journal says `<guest>: secrets
-db-password changed, api-key unchanged`, and the ✅ says `secret db-password changed: applied`; the refresh's
-`metrics.jsonl` line gets `"secrets": [names]`. Never a value, a fingerprint or the key. Only a refresh by name, or a
-new image, applies a rotation for now: the scheduled run doesn't check secrets. A secret that can't be read then,
-or a fingerprint key that can't be read or made, is a journal line and no secret drift: the refresh goes on with the
-template drift (whose swap reads the secrets again, and fails as any refresh does) or the up-to-date pass.
+api-key unchanged, db-password changed` (sorted by name), and the ✅ says `secret db-password changed: applied`; the
+refresh's `metrics.jsonl` line gets `"secrets": [names]`. Never a value, a fingerprint or the key. A secret that can't
+be read then, or a fingerprint key that can't be read or made, is a journal line and no secret drift: the refresh goes
+on with the template drift (whose swap reads the secrets again, and fails as any refresh does) or the up-to-date pass.
+If the guest's config can't be read again just before a same-identity swap, the secrets are still applied, and the ✅
+says `template drift not checked nor applied`.
+
+**The scheduled run and `secretRotation`.** The scheduled run (`pvebakery refresh` with no names) also checks each
+up-to-date guest's secrets, after the rest of its up-to-date pass (HA and replication, its note, `files`, a runner's
+registration), so a secret that can't be read never skips that work. What it does is the launch template's
+`secretRotation` ([tree.md](tree.md#launch-templates)):
+
+| `secretRotation` | The scheduled run | Default for |
+|---|---|---|
+| `auto` | Checks at most once a day. If a secret changed, swaps the guest onto the same image inside its `refreshWindow`, as `refresh <name>` would, and posts the ✅ with `secret db-password changed: rotated (secretRotation auto)` | `two-slots` (cattle: a new slot, no downtime; a bad value fails the new slot and the old one keeps running) |
+| `notify` | Checks at most once a day and never swaps. If a secret changed, one ⚠️ a day: ``guest app: secret db-password changed in op, not applied: `<hints.refresh>` applies it (a swap onto the same image)`` | `same-identity` (pets: a swap stops the guest, and a bad value means two outages) |
+| `manual` | Never checks, and calls no source. Only `refresh <name>`, or a new image, applies a rotation | — |
+
+- **Once a day.** Each guest's row records when its secrets were last read for the check (`secrets_checked`); the
+  check is skipped if that was under 20 hours ago. A check that can't read a secret records nothing, so the next run
+  tries again (a ⚠️ once a day for the guest, or once a day per source for one that's down).
+- **Never in a build's refreshes.** A build refreshes its own recipe's guests onto the new image, nothing more.
+- **A row with no record, or one made with another key** (an upgrade, or a lost key) gets a baseline: its
+  fingerprints are recorded with no swap and no warning, and the run posts one notice naming every guest it
+  baselined: `fingerprints recorded for app, web: refresh them by name to be sure they match`. A baseline can't prove
+  the guest has those values.
+- **A rotation that fails isn't retried with the same values.** If the new slot or root fails its checks, the ❌ says
+  `(a secret rotation)` and `Not tried again with these values`, never `Held`, and the guest's `holds.json` entry
+  records `rotation: <digest of the fingerprints tried>`. The check then skips the guest while the values are the
+  same, with one ⚠️ a day. Changed values, a new image, or `refresh <name>` try again. A failure before the swap (a
+  node offline, a runner on a job) is tried at the next day's check.
+- **What a rotation costs.** A two-slots rotation destroys the idle slot, the rollback to the previous image: after
+  it, the rollback is the same image with the old values. With `readBack` it runs the handover and
+  `hooks.after_readback`, as any refresh does. A same-identity rotation drops the older root disks it had kept. Any
+  template drift the guest has is applied with it, as a refresh by name would.
 
 Make the old and new values overlap: between rotating in the manager and the guest's swap, the guest holds the old
-value. Revoke the old one only once `pvebakery secrets status` shows every guest on the new one. A two-slots guest's
+value, for up to a day with `auto`, and until you refresh it with `notify` or `manual`. Revoke the old one only once
+`pvebakery secrets status` shows every guest on the new one. A two-slots guest's
 stopped rollback slot, and a same-identity guest's parked root, keep the old values until the next refresh deletes
 them; a rollback to either brings the old value back.
 
@@ -179,8 +212,10 @@ them; a rollback to either brings the old value back.
 (disabled ones too) or whose guest records some, each
 secret's source and ref and whether the guest has the current value: `current`, `changed`, `removed` (recorded, no
 longer in the template: the guest still has its file) or `unknown` with the reason (`no guest`, `no record`,
-`another key`, `no key`, `not recorded`, or `not read`, whose reason goes to the journal). It reads each secret as a
-refresh would; `--recorded` reads no source and only says what's recorded. It never makes the key, nor prints a value
+`another key`, `no key`, `unreadable key`, `not recorded`, or `not read`, whose reason goes to the journal). It reads
+each secret as a refresh would, so run it on a node that can be the runner, where the sources' commands and
+credentials are: anywhere else every source's row is likely `unknown (not read)`. `--recorded` reads no source and
+only says what's recorded, so it runs on any node. It never makes the key, nor prints a value
 or a fingerprint. It exits 0, 1 when `guests.json` can't be read, and 2 for a name that isn't a launch template or
 when not run as root.
 
@@ -383,6 +418,13 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **Next release** (secret sources, phase 1; not released yet):
+  - **`two-slots` guests default to `secretRotation: auto`, and `same-identity` ones to `notify`.** This includes
+    plain `secrets.dir` files: a changed file is now applied, or warned about, by the scheduled run
+    ([Secret rotation](#secret-rotation)). Set `secretRotation: manual` on a launch template to keep today's
+    behaviour.
+  - **The first scheduled run records baselines** for existing guests, with one notice and no swaps. Before
+    upgrading, or right after, refresh by name any guest whose secrets may have changed since it was last refreshed.
 - **v0.1.3**: one thing may need changing.
   - **A `dataVolume.mountPoint` over the system's own directories** (on or under `/bin`, `/boot`, `/dev`, `/etc`,
     `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr` and a few under `/var`, or on

@@ -148,6 +148,11 @@ def config_args(values):
             + (["--delete", ",".join(gone)] if gone else []))
 
 
+# A forced swap's summary when swap_drift couldn't read the config again: any template drift forced_drift found is
+# not applied, only the secrets
+UNREAD_FIELDS = "template drift not checked nor applied (the config couldn't be read again before the swap)"
+
+
 def swap_drift(lt, name, g, lxc, log, forced, secrets_changed=False):
     """drift_config() on the running guest's config (current=1) just before its swap. A config it can't read or make
     sense of applies nothing: a new image's swap goes on as before (the up-to-date check warns again), but a forced
@@ -156,7 +161,8 @@ def swap_drift(lt, name, g, lxc, log, forced, secrets_changed=False):
     fails before the stop and runs as before. A forced one whose drift has gone since forced_drift read it (fixed by
     hand) returns None: nothing to apply, no swap. With <secrets_changed> (a forced one for secret drift, which the swap
     applies whatever the config says) neither: the swap goes on with whatever fields it could read, or none; a
-    container with a data volume whose config can't be read still fails before the stop."""
+    container with a data volume whose config can't be read still fails before the stop. A config it couldn't read
+    returns ({}, {}, None): the summary of a forced swap then says its fields weren't applied (UNREAD_FIELDS)."""
     try:
         new = drift_config(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
@@ -170,7 +176,7 @@ def swap_drift(lt, name, g, lxc, log, forced, secrets_changed=False):
             raise instance.BuildFailed("refresh", "drift", f"CT {g.vmid}'s config couldn't be read before the swap, so its "
                               "data volume's mount path couldn't be checked against the template: not stopped, it "
                               "runs as before") from None
-        return {}, {}, []
+        return {}, {}, None
     if forced and not new[0] and not secrets_changed:
         log.line(f"{name}: up to date; the template drift has gone since it was read (fixed by hand?): nothing to "
                  "apply, not swapped")

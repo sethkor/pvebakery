@@ -573,7 +573,7 @@ def _check_all(root, found):
                           "enabled"), ("description", "dataVolume", "secrets", "pin", "ha", "replicate",
                                        "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
-                                       "handoverCheck", "hostname", "swapMiB"))
+                                       "handoverCheck", "hostname", "swapMiB", "secretRotation"))
             # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
             check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
             check_health(doc, w)
@@ -682,6 +682,8 @@ def _check_all(root, found):
                 want(not config.CODE_DIR.fullmatch(name), w,
                      f"secrets: {name} is named like a directory of code (bin, sbin, lib, lib32, lib64, libx32, "
                      f"libexec), which the integrity baseline never skips: every audit would report it")
+            want(doc.get("secretRotation") is None or doc["secretRotation"] in ROTATION_MODES, w,
+                 "secretRotation: auto, notify or manual (left out: auto for two-slots, notify for same-identity)")
             check_files(doc.get("files"), w)
             rb = doc.get("readBack") or []
             want(isinstance(rb, list), w, "readBack: a list")
@@ -903,6 +905,8 @@ def ipv4(a, prefix=False):
     return bool(m) and all(int(x) <= 255 for x in m.groups()[:4]) and (not prefix or int(m.group(5)) <= 32)
 
 
+# A launch template's secretRotation: what the scheduled run does when a secret changed (secretprints.rotation_check)
+ROTATION_MODES = ("auto", "notify", "manual")
 FLAT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")                            # a file in SECRETS_DIR
 SECRET_REF_MAX = 1024   # characters of a source entry's ref
 # Under it: no .., no dot first
