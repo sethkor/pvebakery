@@ -301,7 +301,8 @@ site config or tree. Then, once:
    a full one. The systemd units carry two things from it, `naming.unit_prefix` and `jobs.max_minutes`, and its
    path if you keep it elsewhere (`PVEBAKERY_CONFIG`, a file that must then be at that path on every node). If you
    do either, run `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node once it's written, with
-   `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by themselves.
+   `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by themselves. While
+   `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
 2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
 3. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then

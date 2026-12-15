@@ -604,6 +604,18 @@ def config_defaults():
     return (CONFIG_DEFAULT, CONFIG_OLD)
 
 
+def cluster_fs_down():
+    """Whether CONFIG_MOUNT is there but not the cluster filesystem: a plain directory (pve-cluster stopped), or a
+    mount stat can't read (a crashed pmxcfs leaves one: ENOTCONN). No CONFIG_MOUNT at all (not a node): False."""
+    try:
+        os.stat(CONFIG_MOUNT)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return not os.path.ismount(CONFIG_MOUNT)
+
+
 def config_path(argv, environ):
     """The config file: --config PATH or --config=PATH as <argv>'s first argument, else $PVEBAKERY_CONFIG (either must
     exist), else the first of config_defaults() that's there, else None (the defaults)."""
@@ -613,9 +625,9 @@ def config_path(argv, environ):
         return argv[1].split("=", 1)[1]
     if environ.get("PVEBAKERY_CONFIG"):
         return environ["PVEBAKERY_CONFIG"]
-    if os.path.isdir(CONFIG_MOUNT) and not os.path.ismount(CONFIG_MOUNT):   # a search would miss CONFIG_DEFAULT
-        raise ConfigError(f"{CONFIG_MOUNT} isn't mounted (is pve-cluster running?): can't tell whether "
-                          f"{CONFIG_DEFAULT} is there")
+    if cluster_fs_down():   # a search would miss CONFIG_DEFAULT
+        raise ConfigError(f"{CONFIG_MOUNT} isn't mounted or can't be read (is pve-cluster running?): can't tell "
+                          f"whether {CONFIG_DEFAULT} is there")
     return next((p for p in config_defaults() if os.path.exists(p)), None)
 
 

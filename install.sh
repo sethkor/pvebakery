@@ -19,7 +19,9 @@
 #      must then be there on every node), naming.unit_prefix or jobs.max_minutes. The config the search finds isn't
 #      named in the units: they find it as pvebakery does, so it can move to /etc/pve without installing again.
 #      Timers pvebakery wrote under another naming.unit_prefix are disabled when this run read a site config,
-#      so two daily runs never start.
+#      so two daily runs never start. While /etc/pve isn't mounted (pve-cluster down), pvebakery stops with an error
+#      rather than search on (docs/config.md, "Where it lives"): the timers' runs fail, and so does this script, at
+#      `pvebakery units`.
 #   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
 #      `pvebakery storage` on the runner.
 #   5. Unless --this-node: `pvebakery install-nodes` lists the cluster's other nodes and their releases, and installs
@@ -112,7 +114,8 @@ done
 # working site's timers running. The files are left for you to remove
 # The one `units` read, found as pvebakery finds it (config.config_path): $PVEBAKERY_CONFIG, else the cluster
 # filesystem's, else the per-node one older releases used, else none (named as the cluster filesystem's, where to
-# write it). Under DESTDIR the two default paths are looked for under it (the tests)
+# write it). No mount check here: `units` above already stopped if /etc/pve isn't mounted. Under DESTDIR the two
+# default paths are looked for under it (the tests)
 pve_conf=/etc/pve/pvebakery/pvebakery.yaml old_conf=/etc/pvebakery/pvebakery.yaml
 if [[ -n ${PVEBAKERY_CONFIG:-} ]]; then
   conf=$PVEBAKERY_CONFIG have_conf=

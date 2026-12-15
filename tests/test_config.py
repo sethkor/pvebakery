@@ -305,7 +305,7 @@ class Config(ConfigBase):
         os.mkdir(unmounted)
         with mock.patch.object(pk, "CONFIG_MOUNT", unmounted), mock.patch.object(pk, "CONFIG_OLD", old), \
                 mock.patch.object(pk, "CONFIG_DEFAULT", os.path.join(unmounted, "pvebakery", "pvebakery.yaml")):
-            with self.assertRaisesRegex(pk.ConfigError, f"{unmounted} isn't mounted"):
+            with self.assertRaisesRegex(pk.ConfigError, f"{unmounted} isn't mounted or can't be read"):
                 pk.config_path(["pvebakery", "daily"], {})
             self.assertEqual("/e", pk.config_path([], {"PVEBAKERY_CONFIG": "/e"}))
             self.assertEqual("/c", pk.config_path(["pvebakery", "--config", "/c", "daily"], {}))
@@ -315,6 +315,16 @@ class Config(ConfigBase):
         with mock.patch.object(pk, "CONFIG_MOUNT", os.path.join(self.d, "none")), \
                 mock.patch.object(pk, "CONFIG_OLD", old):
             self.assertEqual(old, pk.config_path([], {}), "no /etc/pve at all (not a node): the search goes on")
+        real_stat = os.stat
+
+        def dead(path, *a, **kw):   # a crashed pmxcfs: its mount point answers ENOTCONN
+            if path == "/dead-pve":
+                raise OSError(107, "Transport endpoint is not connected")
+            return real_stat(path, *a, **kw)
+        with mock.patch.object(pk, "CONFIG_MOUNT", "/dead-pve"), mock.patch.object(pk, "CONFIG_OLD", old), \
+                mock.patch("os.stat", dead):
+            with self.assertRaisesRegex(pk.ConfigError, "/dead-pve isn't mounted or can't be read"):
+                pk.config_path([], {})
 
     def test_cli_config_option(self):
         with open(bakery.SITE_CONFIG, encoding="utf-8") as f:   # the fixture tree's sources

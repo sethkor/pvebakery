@@ -14,7 +14,8 @@ lives](#where-it-lives)). pvebakery reads `--config FILE` or `--config=FILE` (on
 read, so an existing install keeps working); with none, every setting is its default. A file named by `--config` or
 `$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
 document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
-file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as root: keep it where only root can write.
+file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
+root: keep it where only root can write.
 
 ## Where it lives
 
@@ -34,9 +35,10 @@ node, so the copies can't drift. What that means for the site config:
 - **Quorum:** a node without quorum sees the filesystem read-only. pvebakery only reads the site config, so reading
   it works; writing it waits for quorum, as do pvebakery's own records in `/etc/pve` (`state.records`,
   `secrets.dir`).
-- **Not mounted:** while pve-cluster isn't running, `/etc/pve` is an empty directory. pvebakery then stops with an
-  error (exit 2: the timers' runs fail) rather than reading the old per-node path or every default, unless
-  `--config` or `$PVEBAKERY_CONFIG` names the file.
+- **Not mounted:** while pve-cluster isn't running, `/etc/pve` is an empty directory (or, after a crash, a mount
+  that can't be read). Every pvebakery command then stops with an error, exit 2, rather than reading the old
+  per-node path or every default: the timers' runs fail, and so do `check` and `install.sh`. `--config` or
+  `$PVEBAKERY_CONFIG` names the file and skips the search.
 - **Size:** the whole cluster filesystem is held in memory and capped at 128 MiB; the site config's own limit,
   64 KiB, is far below what one file there may hold.
 - **No symlinks:** pmxcfs has none, so `/etc/pve/pvebakery/pvebakery.yaml` must be the file itself. Write it with
