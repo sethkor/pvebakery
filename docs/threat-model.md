@@ -19,8 +19,9 @@ that code for the first release.
 | Asset | Where it lives | Why it matters |
 |---|---|---|
 | The tree (components, recipes, pipelines, launch templates, launch hooks) | A checkout on every node (`tree`) | It is code that runs as root: in build instances, in guests, and (launch hooks, `githubRunner.app`'s helper) on the nodes |
-| The site config (`pvebakery.yaml`) | Every node (`/etc/pvebakery/pvebakery.yaml` by default) | Says where things are stored, which commands run as hooks, where notifications go, and which upstream repositories and apt indexes (`sources`) builds take versions and checksums from |
+| The site config (`pvebakery.yaml`) | Every node (`/etc/pvebakery/pvebakery.yaml` by default) | Says where things are stored, which commands run as hooks and as secret sources, where notifications go, and which upstream repositories and apt indexes (`sources`) builds take versions and checksums from |
 | Secrets for guests | `secrets.dir` (by default in `/etc/pve/priv`, root-only, the cluster filesystem) | Credentials the guests need |
+| A secret source's credential | `/etc/pve/priv/pvebakery/sources/` by convention, root-only; deliberately outside `secrets.dir`, so no template can push it into a guest (the config is refused if a source names a path in `secrets.dir`) | A service account token, certificate or role secret: it reaches whatever the manager account can read, and works off the cluster too |
 | The Slack webhook files | `notify.slack.dir` | Anyone with them can post as pvebakery |
 | Images, manifests, baselines | Every node's dataset (`storage.dataset`: `store`, `lib`) | What every guest boots from, and what it's checked against |
 | State (guests, holds, back-offs, run record) | `state.dir`, the cluster filesystem, root-only | Decides what is refreshed and what is left alone |
@@ -168,7 +169,8 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
 | A file in the storage that pvebakery didn't publish | Before any import, its sha512 must be its published manifest's; a pin with no manifest is refused; a refusal holds (a file that can't be read now is retried instead) | `distribution.verify_image`, `launch.check_image` |
 | A bad image reaching guests | Test phases and health checks in a fresh instance from the exported artefact; publish only on pass. The CVE scan is recorded, never blocking | `pipeline.build`, `integrity.cve_scan` |
 | A refresh that breaks a guest | Health check after refresh; same-identity puts the old root back; two-slots keeps the old slot; failures are held, not retried in a loop | `guest.Guest.healthy`, `recovery`, `launch.set_hold` |
-| A secret that can't be read breaking a guest | Every secret is read before the guest is changed; one that can't be read fails the launch or refresh with nothing touched, naming the secret, its file and the error's type, never the error's text or the value | `secretsrc.read_secrets`, `launch.refresh` |
+| A secret that can't be read breaking a guest | Every secret, from a file or a source, is read before the guest is changed, with no fallback value; one that can't be read fails the launch or refresh with nothing touched, naming the secret, its file or source and ref, and the error's type, never the error's text, a command's output or the value | `secretsrc.read_secrets`, `launch.refresh` |
+| A secret source's command hanging or flooding the runner | A fixed environment, a timeout, a new session whose whole process group is killed, at most 60 KiB of output; a source that times out or exits 75 isn't run again in that run | `secretsrc` |
 | A refresh interrupted half-way | A same-identity swap writes a marker before the stop; the next run puts the old root back first. Two-slots is reconciled from what runs | `launch.refresh`, `recovery.resume_swap` |
 | Secrets in an image | Secrets go into guests at launch, never at build; test secrets only into the test instance's tmpfs, which is always destroyed; the seal clears machine ID, host keys and `/tmp` | `pipeline.build` (`SEAL`), `instance.SEAL_LXC` |
 | Destroying something pvebakery doesn't own | Only instances with the build tag in a build range, and guests with the guest tag and their template's `lt-<name>`; storage deletes only match pvebakery's own names | `instance.destroy_vm`, `guest.Guest.ours`, `distribution.remove_file` |
@@ -205,6 +207,16 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
 - **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077 (a new `config_dir`
   above it 0755, a new `secrets` 0700); an existing file or directory in the image keeps its mode, so an image that
   ships `<config_dir>/secrets` with loose modes loosens them.
+- **A secret source's token outlives the cluster.** Root on any node can already read every guest's secrets, so a
+  token scoped to them adds no reader on the cluster; but a stolen token keeps working elsewhere, and gets each new
+  value after a rotation. Use a dedicated vault, a read-only account that sees only it, the manager's network
+  restrictions where it has them, and rotate the token itself. Providers without a machine identity (a CLI that logs
+  in as a user, with a master password) are out of scope.
+- **A tree author can name any ref a source's token reaches** and have it written into a guest they define. They can
+  do the same today with any file in `secrets.dir`, so this adds no capability: the token's scope bounds it. A
+  source's `env` checks are a guard against mistakes, not a boundary: the config is trusted as code.
+- **A secret source is a dependency of every launch and refresh that uses it,** never of a guest that's already
+  running: an outage fails those before any change, and they are retried each run.
 - **A data volume, by design, survives refresh**, and so does anything planted on it.
 - **The baseline's skips.** It skips `guest.config_dir/*` and `<config_dir>/secrets/*` (a launch writes there), the
   `config_dir` entry itself (a launch makes it and sets its mode), and

@@ -330,7 +330,7 @@ class Guest(instance.Instance):
         values read before the guest was touched (secret_values)."""
         values = self.secret_values()
         for s in self.lt.get("secrets") or []:
-            name = schema.secret_source(s)[1]
+            name = schema.secret_source(s)[-1]
             self.write_file(f"{GUEST_SECRETS}/{name}", values[name])
             self.log.line(f"{self.name}: secret {name} pushed")
 
@@ -834,7 +834,7 @@ class CtGuest(Guest):
             values = self.secret_values()
             self.write_rootfs(root, "chmod", GUEST_SECRETS, "700", what=GUEST_SECRETS)
         for s in sec:
-            name = schema.secret_source(s)[1]
+            name = schema.secret_source(s)[-1]
             self.write_rootfs(root, "write", GUEST_SECRETS, name, "600", content=values[name], what=f"secret {name}")
             self.log.line(f"{self.name}: secret {name} written")
         for f in self.lt.get("files") or []:

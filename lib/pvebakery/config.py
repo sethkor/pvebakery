@@ -119,6 +119,13 @@ SOURCE_TYPES = {
     "apt": (("index", "package"), (), ("version",)),
     "github-release": (("repo", "asset"), ("notes_sha",), ("version", "sha256")),
 }
+# A secret source's type: (required keys, optional keys). command: an argv run as root with the ref, printing the
+# value; file: a YAML file of ref: value, for testing only (it warns wherever it's used).
+SECRET_SOURCE_TYPES = {"command": (("argv",), ("timeout", "env")), "file": (("path",), ())}
+SECRET_TIMEOUT = 30        # seconds, a command's default
+SECRET_TIMEOUT_MAX = 120
+SECRET_ENV_FIXED = ("PATH", "HOME", "LANG")   # secretsrc's fixed environment, which env can't override
+SECRET_ENV_CREDENTIAL = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL", re.I)
 SOURCE_VALUES = {
     "index": (re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/%+-]*"), "an https URL"),
     "package": (re.compile(r"[a-z0-9][a-z0-9+.-]+"), "a Debian package name"),
@@ -144,6 +151,9 @@ CONFIG = {
     "state.dir": ("/etc/pve/priv/pvebakery/lib", "path"),
     "state.records": ("/etc/pve/priv/pvebakery", "path"),
     "secrets.dir": ("/etc/pve/priv/pvebakery/secrets", "path"),
+    # Secret sources (SECRET_SOURCE_TYPES), by name: what a launch template's {source, ref, as} secrets are read from
+    # instead of a file in secrets.dir (secretsrc); none by default.
+    "secrets.sources": ({}, "secret_sources"),
     # Images are <image_prefix>-<recipe>-<x.y.z>-<build>; a guest's notes say "<note_prefix>-image: <image>" (and
     # "<note_prefix>-rollback: …"), which an audit of running guests can read too. Build instances carry tags.build
     # (nothing else is ever destroyed), guests tags.guest, template VMs tags.template. snippet: the cloud-init user
@@ -311,16 +321,7 @@ def _cfg_check(path, key, node, value):
             raise _cfg_err(path, node, f"{key}: an IANA zone name (Europe/Berlin, UTC), not {value!r}") from None
         return value
     if kind == "argv":
-        if (not isinstance(value, list) or not value
-                or not all(isinstance(a, str) and ONE_LINE.fullmatch(a) for a in value)):
-            raise _cfg_err(path, node, f"{key}: a command as a list of strings ([/path/to/cmd, arg, …]) or null")
-        if not os.path.isabs(value[0]):
-            raise _cfg_err(path, node, f"{key}: the command's first word must be an absolute path, not {value[0]!r}")
-        fields = {f for a in value for f in re.findall(r"{([^{}]*)}", a)}
-        if fields - set(check[2]):
-            raise _cfg_err(path, node, f"{key}: unknown field(s) {', '.join(sorted(fields - set(check[2])))} "
-                                       f"(known: {', '.join(check[2]) or 'none'})")
-        return value
+        return _cfg_argv(path, key, node, value, check[2], "or null")
     if kind == "no_line":
         try:
             rx = re.compile(value) if isinstance(value, str) else None
@@ -340,6 +341,21 @@ def _cfg_check(path, key, node, value):
                                        f"{', '.join('{' + f + '}' for f in check[1:]) or 'none'}")
         return value
     raise AssertionError(key)
+
+
+def _cfg_argv(path, key, node, value, known, alt):
+    """<value> checked as a command: a list of one-line strings, an absolute path first, fields only from <known>.
+    <alt>: what else the key takes, for the message."""
+    if (not isinstance(value, list) or not value
+            or not all(isinstance(a, str) and ONE_LINE.fullmatch(a) for a in value)):
+        raise _cfg_err(path, node, f"{key}: a command as a list of strings ([/path/to/cmd, arg, …]) {alt}".rstrip())
+    if not os.path.isabs(value[0]):
+        raise _cfg_err(path, node, f"{key}: the command's first word must be an absolute path, not {value[0]!r}")
+    fields = {f for a in value for f in re.findall(r"{([^{}]*)}", a)}
+    if fields - set(known):
+        raise _cfg_err(path, node, f"{key}: unknown field(s) {', '.join(sorted(fields - set(known)))} "
+                                   f"(known: {', '.join(known) or 'none'})")
+    return value
 
 
 def _cfg_pairs(path, node, where):
@@ -403,6 +419,87 @@ def _cfg_sources(path, loader, node):
     return out
 
 
+def _cfg_secret_sources(path, loader, node):
+    """`secrets.sources`: {name: {type, …}}, each checked against SECRET_SOURCE_TYPES; raises ConfigError. A command's
+    argv has {ref} as a whole argument at least once (a ref is never split or pasted into another word) and may have
+    {guest}; its env adds non-secret variables only (SECRET_ENV_*): a guard against mistakes, not a boundary."""
+    if isinstance(node, yaml.ScalarNode) and loader.construct_object(node) is None:
+        return {}
+    out = {}
+    for knode, name, vnode in _cfg_pairs(path, node, "secrets.sources"):
+        w = f"secrets.sources.{name}"
+        if not NAME.fullmatch(name):
+            raise _cfg_err(path, knode, f"{w}: a secret source's name is lower-case letters, digits and -")
+        spec = {k: (kn, vn) for kn, k, vn in _cfg_pairs(path, vnode, w)}
+        if "type" not in spec:
+            raise _cfg_err(path, vnode, f"{w}: missing type (one of {', '.join(SECRET_SOURCE_TYPES)})")
+        kind = loader.construct_object(spec["type"][1])
+        if not isinstance(kind, str) or kind not in SECRET_SOURCE_TYPES:
+            raise _cfg_err(path, spec["type"][1], f"{w}.type: one of {', '.join(SECRET_SOURCE_TYPES)}, not {kind!r}")
+        required, optional = SECRET_SOURCE_TYPES[kind]
+        missing = [k for k in required if k not in spec]
+        if missing:
+            raise _cfg_err(path, vnode, f"{w}: missing {', '.join(missing)} (type {kind})")
+        src = {"type": kind}
+        if kind == "command":
+            src.update(timeout=SECRET_TIMEOUT, env={})
+        for k, (kn, vn) in spec.items():
+            if k == "type":
+                continue
+            if k not in required + optional:
+                raise _cfg_err(path, kn, f"unknown key {w}.{k} (type {kind} has: "
+                                         f"{', '.join(('type',) + required + optional)})")
+            value = loader.construct_object(vn, deep=True)
+            if k == "argv":
+                _cfg_argv(path, f"{w}.argv", vn, value, ("ref", "guest"), "")
+                if "{ref}" not in value[1:] or any("{ref}" in a and a != "{ref}" for a in value) \
+                        or "{" in value[0]:
+                    raise _cfg_err(path, vn, f"{w}.argv: {{ref}} as a whole argument at least once, never inside "
+                                             f"another word, and no field in the command's first word")
+            elif k == "timeout":
+                if type(value) is not int or not 1 <= value <= SECRET_TIMEOUT_MAX:
+                    raise _cfg_err(path, vn, f"{w}.timeout: a whole number of seconds (1-{SECRET_TIMEOUT_MAX}), "
+                                             f"not {value!r}")
+            elif k == "env":
+                value = {} if value is None else value
+                if not isinstance(value, dict):
+                    raise _cfg_err(path, vn, f"{w}.env: a mapping of variable: value")
+                for var, v in value.items():
+                    why = secret_env_problem(var, v)
+                    if why:
+                        raise _cfg_err(path, vn, f"{w}.env.{var}: {why}")
+            elif k == "path":
+                if not isinstance(value, str) or not ABS_PATH.fullmatch(value) or len(value) < 2:
+                    raise _cfg_err(path, vn, f"{w}.path: an absolute path, not {value!r}")
+            src[k] = value
+        out[name] = src
+    return out
+
+
+def secret_env_problem(var, value):
+    """Why <var>=<value> can't be in a secret source's env, or None if it can. Not a security boundary (the config is
+    trusted as code): pvebakery.yaml isn't in /etc/pve/priv, and often lives in git, so no credential goes in it."""
+    if not isinstance(var, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", var):
+        return "a variable's name is letters, digits and _"
+    if not isinstance(value, str) or not ONE_LINE.fullmatch(value):
+        return "a value is one line of text"
+    if var in SECRET_ENV_FIXED or var.startswith("LD_"):
+        return f"{var} is part of the fixed environment (PATH, HOME, LANG) or the loader's (LD_*): it can't be set"
+    if SECRET_ENV_CREDENTIAL.search(var) and not (ABS_PATH.fullmatch(value) and len(value) > 1):
+        return (f"{var} looks like a credential: only an absolute path to a file holding it may go here (the command "
+                f"reads its credential itself, from a file under /etc/pve/priv/pvebakery/sources/)")
+    if re.search(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s]*@", value):
+        return "a URL with a user or password in it: pvebakery.yaml is no place for a credential"
+    return None
+
+
+def secret_source_paths(src):
+    """Every absolute path a secret source names: its argv's words (and an option's value, --x=/path), its env's
+    values and a file source's path."""
+    words = list(src.get("argv") or []) + list((src.get("env") or {}).values()) + [src.get("path") or ""]
+    return [p for w in words for p in (w, w.split("=", 1)[-1]) if p.startswith("/")]
+
+
 def _cfg_walk(path, loader, node, prefix, out):
     if not isinstance(node, yaml.MappingNode):
         raise _cfg_err(path, node, f"{prefix.rstrip('.') or 'the file'}: expected a mapping (key: value lines)")
@@ -415,6 +512,8 @@ def _cfg_walk(path, loader, node, prefix, out):
         seen.add(k)
         if key in CONFIG and CONFIG[key][1] == "sources":
             out[key] = _cfg_sources(path, loader, vnode)
+        elif key in CONFIG and CONFIG[key][1] == "secret_sources":
+            out[key] = _cfg_secret_sources(path, loader, vnode)
         elif key in CONFIG:
             out[key] = _cfg_check(path, key, vnode, loader.construct_object(vnode, deep=True))
         elif any(c.startswith(key + ".") for c in CONFIG):
@@ -457,6 +556,15 @@ def load_config(path):
         raise ConfigError(f"{path}: runner: node or check, not both")
     if out["runner.no_line"] and not out["runner.check"]:
         raise ConfigError(f"{path}: runner.no_line goes with runner.check")
+    # A source's own credential outside secrets.dir: a template can push anything in it into a guest.
+    sdir = os.path.normpath(out["secrets.dir"])
+    for name, src in out["secrets.sources"].items():
+        for p in secret_source_paths(src):
+            n = os.path.normpath(p)
+            if n == sdir or n.startswith(sdir + "/"):
+                raise ConfigError(f"{path}: secrets.sources.{name}: {p} is in secrets.dir ({sdir}), whose files any "
+                                  f"launch template can push into a guest: keep a source's credential outside it "
+                                  f"(by convention in /etc/pve/priv/pvebakery/sources/)")
     return _cfg_derived(out)
 
 
@@ -618,6 +726,8 @@ GUEST_CONFIG_DIR = CFG["guest.config_dir"]
 # The site's sources (pvebakery.yaml's `sources`, SOURCE_TYPES): a github-release is read from GITHUB_API.
 SOURCES = CFG["sources"]
 GITHUB_API = "https://api.github.com/repos/"
+# The secret sources launch templates' {source, ref, as} secrets name (secretsrc), by name.
+SECRET_SOURCES = CFG["secrets.sources"]
 # Usable as {resolve: <source>[, field: <field>]} in a recipe: each source's fields, version first (the default).
 RESOLVABLE = {name: SOURCE_TYPES[s["type"]][2] for name, s in SOURCES.items()}
 

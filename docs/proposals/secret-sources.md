@@ -1,9 +1,9 @@
 # Design: secret sources (issue 32)
 
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
-up front, `secretsrc.read_secrets`); the rest isn't yet. Once it is, the user-facing parts move into
-[config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md),
-and this page goes.
+up front, `secretsrc.read_secrets`) and A2 (sources); the rest isn't yet. Each part's user-facing docs move into
+[config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md)
+as it's implemented, and this page goes once the last is in.
 
 ## Summary
 
@@ -55,241 +55,38 @@ Non-goals, for now:
 - **Changing anything inside the guest.** The path (`<config_dir>/secrets/<name>`), the owner (root) and the modes
   (the directory 0700, each file 0600) stay as they are.
 
-## Site config: `secrets.sources`
+## Site config, the entry form, the contract and the `file` type (done in A2)
 
-The sources go under the existing `secrets` key, so everything about secrets is in one place:
-
-```yaml
-secrets:
-  dir: /etc/pve/priv/pvebakery/secrets
-  sources:
-    op:                                   # the name entries use (lower-case letters, digits, -)
-      type: command
-      argv: [/usr/local/sbin/pvebakery-op, "{ref}"]
-      timeout: 30                         # seconds, 1-120; optional, default 30
-    aws-prod:                             # per-source settings in argv: one wrapper, many accounts
-      type: command
-      argv: [/usr/local/sbin/pvebakery-aws-sm, --region, eu-west-1, --profile, pvebakery, "{ref}"]
-      env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/sources/aws/config}   # optional, non-secret
-```
-
-- **Checked like the other keys.** `config.CONFIG` gains `"secrets.sources": ({}, "secret_sources")`, checked in
-  `_cfg_secret_sources` the same way `_cfg_sources` checks `sources`: strict keys, a name matching `config.NAME`,
-  and a `type` from `SECRET_SOURCE_TYPES`. The type is `command`, or `file` for testing
-  ([below](#the-built-in-file-type-for-testing)).
-- **`argv` follows the `hooks.*` rules.** It uses the existing `argv` check: an absolute path first, one-line
-  strings, and two fields:
-  - `{ref}`, which must appear at least once and as a whole argument, so a ref is never split or pasted into
-    another word;
-  - `{guest}`, the launch template's or pipeline's name, for the manager's audit log.
-
-  Fields are substituted in one pass over each argument, so a ref that happens to contain the text `{guest}` stays
-  literal.
-- **`env` is optional:** non-secret variables added to the fixed environment, such as config paths
-  (`AWS_CONFIG_FILE`, `AZURE_CONFIG_DIR`, `VAULT_ADDR`) and a proxy (`HTTPS_PROXY`). It is a guard against mistakes,
-  not a security boundary: the config is trusted as code. `check` refuses:
-  - a name that overrides the fixed environment (`PATH`, `HOME`, `LANG`) or the loader (`LD_*`);
-  - a name that looks like a credential (it contains `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `KEY` or
-    `CREDENTIAL`), unless its value is an absolute path, as in `SOPS_AGE_KEY_FILE` or
-    `GOOGLE_APPLICATION_CREDENTIALS`;
-  - a value with credentials in a URL (`scheme://user:pass@…`, in `HTTPS_PROXY` for example).
-
-  The point is that `pvebakery.yaml` isn't in `/etc/pve/priv`, and it often lives in git.
-- **Source credentials live outside `secrets.dir`:** by convention in `/etc/pve/priv/pvebakery/sources/`. Anything
-  in `secrets.dir` can be pushed into a guest by a template entry (`secrets: [op-token]` would pass `check`), so
-  `check` refuses any absolute path in a source's `argv` or `env` that is in or under `secrets.dir`.
-- **The same on every node.** `pvebakery.yaml` is per node (`/etc/pvebakery/`), so `secrets.sources` must be the same
-  on every node that can be the runner. That's the same rule the config's other keys already live with.
-- **Trusted as code.** Like `hooks.*` and `notify.command`, a source runs as root and is as trusted as the config
-  itself.
-
-## Tree: the new entry form
-
-```yaml
-# launch-templates/app.yml
-secrets:
-  - app.env                                          # a file in secrets.dir, as today
-  - {from: deploy/app-key, as: deploy_key}           # a file under secrets.dir, as today
-  - {source: op, ref: "op://<vault>/<item>/<field>", as: db-password}
-secretRotation: auto                                 # optional; default by refresh strategy
-
-# pipelines/app.yml
-testSecrets:
-  - test-token                                       # a file in secrets.dir, as today
-  - {source: op, ref: "op://<vault>/<test-item>/<field>", as: api-token}
-```
-
-`schema.secret_source(s)` returns a small tuple in place of today's `(path, name)`: either `("file", path, name)` or
-`("source", source, ref, name)`.
-
-`check` refuses:
-
-- a `source` that isn't in `secrets.sources`. This works the way `check` already refuses a recipe's `resolve:` that
-  names an unknown `sources` entry, and it has the same consequence: `check` in CI needs the site config;
-- a `ref` that isn't one line, is longer than 1024 characters, holds control characters, or **starts with `-`**
-  (which could be read as an option by a wrapper that doesn't use `--`);
-- an `as` that breaks today's name rules: `FLAT_NAME`, not named like a directory of code, each name once.
-
-`check` never runs a source. It doesn't look for `secrets.dir` files today either.
-
-## The `command` contract
-
-| | |
-|---|---|
-| Runs | As root on the node running pvebakery (the runner, for refreshes and builds), with its fields filled in. No shell. In a **new session**: on a timeout the **whole process group** is killed, so a wrapper's `op` or `aws` child never outlives it |
-| Environment | A fixed one: `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root` and `LANG=C.UTF-8`, plus the source's `env`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
-| Success | Exit 0 with the value on stdout, taken **verbatim**. Nothing is trimmed, so the command must leave out any trailing newline the guest's software doesn't want. The value must be non-empty, **strictly** UTF-8 (output that isn't valid UTF-8 is a failure, not a replacement character) and at most 60 KiB ([the cap](#the-cap)) |
-| Current value | The value as the provider holds it now, never a CLI's local copy or an agent's cache. Otherwise a rotation is missed silently |
-| Temporary failure | Exit 75 (`EX_TEMPFAIL`), or a timeout: the manager is unreachable or rate-limited |
-| Permanent failure | Any other exit, empty output, too much output, or output that isn't UTF-8: the ref is wrong, revoked or not readable |
-| stderr | To the journal only (its last 3 lines, prefixed with the source's name), never to a notification. The journal can also be read by the `adm` and `systemd-journal` groups, not only by root, so the command must never print the value there |
-| Its own credential | The command fetches it itself, from a file under `/etc/pve/priv/pvebakery/sources/`. pvebakery doesn't pass it in |
-
-The runner is its own small function, not `common.run_capped`. `run_capped` decodes with `errors="replace"` and, on
-a timeout, kills only the direct child. Both are fine for a build log, and neither is right here.
-
-In practice every provider needs a wrapper, for at least one of these reasons:
-- to drop a trailing newline;
-- to pick one field out of a JSON value;
-- to fetch its own credential;
-- to tell "try again" from "wrong", which it does from stderr.
-
-[secret-sources-providers.md](secret-sources-providers.md) works them through for each provider. The token sits in
-the environment of the wrapper's process, which lives for a second. Only root can read that process's
-`/proc/<pid>/environ`, and root can read the token file anyway. Because the process group is killed on a timeout, no
-process holding the token outlives the call.
-
-### The cap
-
-The 60 KiB cap applies to **values from sources** and bounds what pvebakery holds and writes per secret. Values from
-`secrets.dir` files are not capped, as today, so existing sites can't break.
-
-Whether 60 KiB is actually needed for a VM is unconfirmed. Secrets are written with
-`qm guest exec --pass-stdin`, and it isn't known whether that path shares the API's 64 KiB `input-data` limit. It
-may allow more. The live validation settles it with a near-cap value written into a VM.
-
-## The built-in `file` type, for testing
-
-A source that reads its values from a local file instead of a manager:
-
-```yaml
-secrets:
-  sources:
-    op:                                   # the same name the tree uses in production
-      type: file
-      path: /etc/pve/priv/pvebakery/sources/test-secrets.yaml
-```
-
-```yaml
-# test-secrets.yaml: ref -> value, the refs exactly as the tree writes them
-"op://<vault>/<item>/password": not-a-real-password
-"op://<vault>/<item>/app.env": |
-  DB_HOST=db.example.com
-  DB_USER=app
-```
-
-What it's for:
-
-- **A test cluster runs the production tree unchanged.** The refs in the mapping can be any strings, so a test
-  cluster's config maps the production source's name to a file.
-- **It exercises the whole source path without a manager or a wrapper:** resolving up front, the memo, fingerprints
-  and rotation (edit the file, then `refresh <name>`), and `testSecrets`. pvebakery's own tests use it for the same
-  reasons, alongside a stub `command` for the exit codes.
-- **It's a way to try sources out** before choosing a manager.
-
-How it behaves:
-
-- **Read on every resolve,** so an edit counts as a rotation.
-- **Loaded the way `pvebakery.yaml` is:** one document, no aliases, no key twice, at most 1 MiB. Each value is a
-  string held to the same cap and UTF-8 rule as a command's output.
-- **Every failure is permanent,** whether the file is missing, the ref is missing, others can read the file, or it
-  doesn't parse. A parse error is reported by **file and line only, never the YAML error's own text**, because that
-  text quotes the offending line, which can be a value.
-- **It refuses a file that group or others can read.** pvebakery doesn't check `secrets.dir`'s modes, but a test file
-  is the kind most likely to have been made carelessly.
-
-**It warns, because it isn't for production.** A file source brings back the second copy of every credential that
-sources exist to remove. It warns in three places:
-
-- **`check`** prints one `warning:` line per `file` source the tree uses, through the same mechanism as
-  `schema.memory_warnings`. It never fails the check.
-- **The journal** gets a line each time a launch or refresh resolves from one:
-  `app: secret db-password from file source op (testing only)`.
-- **The ✅ notification** for that refresh ends with `secrets from file source op: testing only`.
-
-No switch silences these. A switch to silence them is exactly what would get copied into a production config.
-
-## When and where secrets are resolved
-
-**Once per guest per run, up front, and in one place:** `launch.refresh`.
-
-- **What resolve returns.** `secretsrc.read_secrets(lt, log)` returns `{name: value}` for both kinds of entry, so a
-  missing `secrets.dir` file is caught at the same point as a failing source.
-- **Where the values go.** `launch.refresh` passes them to the guest object (`g.values`), and on to
-  `containers.launch_ct` and `refresh_ct`. `push_secrets` and `push_identity` read `g.values[name]` instead of
-  opening the file.
-- **What's never kept.** Values are never written to disk on the node: no temp file, no state, no log line.
+Now in the docs:
+- **`secrets.sources`,** its `command` and `file` types, `env`'s checks, a source's credential outside `secrets.dir`,
+  the command contract and the cap: [config.md](../config.md#secretssources).
+- **The `{source, ref, as}` entry** and its checks: [tree.md](../tree.md#launch-templates).
+- **Where secrets are read:** [design.md](../design.md#launch-templates-and-guests). Each path reads them just before
+  its own first change to the guest: the two-slots path in `launch.refresh`, a same-identity VM's in
+  `launch.refresh`, and a container's in `containers.launch_ct` and `refresh_ct`. The rows below for refresh by name,
+  the scheduled check and `testSecrets` come with A4, A5 and A6.
 
 | Path | Resolved | Before |
 |---|---|---|
-| A refresh onto a new image (two-slots, same-identity VM, container) or a first launch | After the "up to date" return | The two-slots idle slot's destroy, the same-identity swap marker and stop, and a container's create or swap marker |
-| A refresh by name on the same image | Beside `configdrift.forced_drift` | Deciding whether to swap ([Rotation](#rotation-fingerprints-and-refresh-by-name)) |
-| The scheduled run's check of an up-to-date guest | Only for `secretRotation: auto` or `notify`, at most once a day per guest, after the up-to-date pass's own work (HA, notes, `sync_files`, the runner's registration) | Deciding whether to swap or warn. A failure here never skips that other work |
-| `testSecrets` | In `pipeline.build`, where the files are read today | Any instance is made (as today) |
-| Warm pools, template VMs | Never: they take no secrets | — |
+| A refresh by name on the same image (A4) | Beside `configdrift.forced_drift` | Deciding whether to swap ([Rotation](#rotation-fingerprints-and-refresh-by-name)) |
+| The scheduled run's check of an up-to-date guest (A5) | Only for `secretRotation: auto` or `notify`, at most once a day per guest, after the up-to-date pass's own work (HA, notes, `sync_files`, the runner's registration) | Deciding whether to swap or warn. A failure here never skips that other work |
+| `testSecrets` (A6) | In `pipeline.build`, where the files are read today | Any instance is made (as today) |
 
-**Moving the read up front fixed a gap (done in A1).** A same-identity VM read its `secrets.dir` files in
-`prepare()`, after the stop, so a missing file meant downtime and a put-back. Now each path reads them just before
-its first change to the guest, after any return that changes nothing, and the guest keeps running untouched. Other
-`secrets.dir` reads (a `files` entry's `from`, a container's `hostKey`) still happen later; they aren't secrets
-entries.
+**What A2 does on a failure,** for A6 to match: a temporary failure (exit 75, a timeout, or a source skipped as down
+for the rest of the run) posts one ⚠️ a day per source keyed `secret-source:<name>`, naming the guests blocked, from
+`secretsrc.report_sources` at the run's end; a permanent one posts one ⚠️ a day per guest keyed `secret:<guest>`, from
+`launch.refresh_one`. Neither is a ❌ or a hold. A `secrets.dir` file that can't be read stays a ❌, as in A1.
 
-**One call per ref per run.**
-- **The memo.** It's keyed by `(source, ref)` and kept on the run's log object (`RunLog`, and the build's log).
-  It's dropped when the run ends.
-- **Sources that use `{guest}`** are memoised per guest and ref instead, so every guest's read is its own. That
-  matters for dynamic credentials (Vault database secrets), where guests that share a cached read would also share
-  one credential.
-- **Runs that each call the source.** Each run has its own memo. The scheduled timer fires twice (02:15 and 03:00,
-  `units.py:72`), and each build refreshes its own guests (`pipeline.py:809`), so a ref can be read a few times a
-  day. The rate-limit advice in the providers file is sized for that.
-
-**A source that's down is skipped for the rest of the run.** After a source's first temporary failure in a run, its
-remaining refs fail at once as temporary, without being run. Without that, 40 refs behind an unreachable host would
-hold the run for 40 timeouts in a row.
-
-**No batching in v1.** There's one invocation per distinct ref. See [Deferred](#deferred).
-
-## Failure behaviour
-
-A resolve failure happens before anything changes, so it is never held. Holding would only reduce repeat alerts, and
-it would block recovery after a fix in the manager. Repeat alerts are deduplicated instead:
-
-- **The guest is left untouched.** A failure is raised as
-  `BuildFailed("refresh", "secret source", "<as>: source <name>, ref <ref>: exit <n>; the journal has its stderr")`.
-  It never carries the value, the command's output or an exception's text.
-- **`secretsrc` catches everything inside itself.** Every error, including YAML, Unicode and OS errors and a
-  `TypeError`, becomes that sanitised `BuildFailed`. Otherwise the catch-alls in `refresh_one` (`launch.py:839-843`)
-  and `build_locked` (`pipeline.py:755-760`) would put `str(e)` into Slack and `metrics.jsonl`.
-- **Temporary failures alert once a day per source,** through `schedule.daily_warn` keyed `secret-source:<name>`.
-  The key is namespaced so it never collides with a build source's `source:<name>`. The alert names the guests
-  blocked: `secret source op unavailable: app, web, db not refreshed; retried each run`. After
-  `warn.source_down_days`, the text says how long it has been down.
-- **Permanent failures alert once a day per guest,** keyed `secret:<guest>`, naming the ref. Each one is a different
-  thing to fix. The next run tries again; nothing waits on a hold.
-- **No fallback to the last value.** Falling back would hide a revoked credential, and would mean keeping values on
-  disk. There is one way an old value comes back by design: a same-identity put-back restores the old root, and the
-  old secrets are on it.
-- **`testSecrets`:**
-  - **A temporary failure** is a setup back-off: `"test secrets source"` joins `config.BACKOFF_STEPS`.
-  - **A permanent failure** is recorded like a missing file, but the source entries' refs go in a **sidecar file**
-    beside `backoff.json`, not in `state.json`'s failure record. `check_state` uses strict keys, so a new key there
-    would stop an older pvebakery from reading the state after a rollback.
-  - **`plan()` retries** when the pipeline's refs differ from the sidecar's.
-  - **What reports which entries.** `secrets_present` and `record_failure`'s `testSecrets` map cover file entries
-    only. Today `record_failure` iterates every entry (`pipeline.py:647`).
-  - **A fix in the manager alone needs `pvebakery run <name>`,** because neither `plan()` nor the dry run ever calls
-    a source.
+**`testSecrets` (A6):**
+- **A temporary failure** is a setup back-off: `"test secrets source"` joins `config.BACKOFF_STEPS`.
+- **A permanent failure** is recorded like a missing file, but the source entries' refs go in a **sidecar file**
+  beside `backoff.json`, not in `state.json`'s failure record. `check_state` uses strict keys, so a new key there
+  would stop an older pvebakery from reading the state after a rollback.
+- **`plan()` retries** when the pipeline's refs differ from the sidecar's.
+- **What reports which entries.** `secrets_present` and `record_failure`'s `testSecrets` map cover file entries
+  only. Today `record_failure` iterates every entry (`pipeline.py:647`).
+- **A fix in the manager alone needs `pvebakery run <name>`,** because neither `plan()` nor the dry run ever calls
+  a source.
 
 ## Rotation: fingerprints and refresh by name
 
@@ -445,28 +242,10 @@ These are the rules today's secret writes already follow, extended to cover sour
   - **Naming the guest.** A source whose `argv` uses `{guest}` lets its wrapper tag a request wherever the provider
     records a client-supplied tag. The manager's log then names the guest.
 
-## Threat model changes
+## Threat model changes (done in A2)
 
-- **Assets: a new row, "A secret source's credential."**
-  - **What it is.** A service account token, a certificate and key, or a role's secret.
-  - **Where it lives.** `/etc/pve/priv/pvebakery/sources/`, root-only, deliberately outside `secrets.dir`, so no
-    template can push it into a guest. `check` refuses a source that reads its credential from `secrets.dir`.
-  - **Why it matters.** It reaches whatever the manager account can read, and it works off the cluster too.
-- **Residual risks: a new item, "A source's token outlives the cluster."**
-  - Root on any node can already read every guest secret, so a token scoped to the guests' secrets adds no reader
-    on the cluster.
-  - But a stolen token keeps working elsewhere, and gets each new value after a rotation.
-  - The advice: a dedicated vault, a read-only account that sees only it, network restrictions where the manager
-    offers them, and rotating the token itself.
-- **A tree author can name any ref the token reaches,** and have it written into a guest they define. Today they can
-  do the same with any file in `secrets.dir`, so this adds no capability. What bounds it is the token's scope.
-- **The `env` checks are a guard against mistakes,** not a boundary: the config is trusted as code.
-- **Providers without a machine identity are out of scope.** A CLI that logs in as a user (Bitwarden's `bw`) needs a
-  master password and a session on each node.
-- **Availability.** The manager becomes a dependency of every launch and refresh that uses it, but never of a guest
-  that's already running. An outage fails those launches and refreshes before any change, and they are retried.
-- **Mitigations table: a new row.** "A secret that can't be resolved breaking a guest: resolved before any change,
-  no fallback value. Code: `secretsrc.read_secrets`, `launch.refresh`."
+Now in [threat-model.md](../threat-model.md): the asset row for a source's credential, the residual risks (a token
+that outlives the cluster, a tree author naming any ref, `env`'s checks, availability) and the mitigation rows.
 
 ## Implementation plan
 

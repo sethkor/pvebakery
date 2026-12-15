@@ -664,14 +664,21 @@ def _check_all(root, found):
             sec = doc.get("secrets") or []
             want(isinstance(sec, list), w, "secrets: a list")
             for s in sec:
-                if isinstance(s, dict):
+                if isinstance(s, dict) and "source" in s:
+                    keys(s, f"{w}: secret", ("source", "ref", "as"))
+                    want(isinstance(s.get("source"), str) and s["source"] in config.SECRET_SOURCES, w,
+                         f"secrets: source {s.get('source')!r} isn't one of pvebakery.yaml's secrets.sources "
+                         f"({', '.join(sorted(config.SECRET_SOURCES)) or 'it declares none'})")
+                    want(secret_ref_problem(s.get("ref")) is None, w,
+                         f"secrets: {s.get('as')}'s ref {secret_ref_problem(s.get('ref'))}")
+                elif isinstance(s, dict):
                     keys(s, f"{w}: secret", ("from", "as"))
                 want(secret_source(s) is not None, w,
-                     f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}), "
-                     "never values")
-            want(len({secret_source(s)[1] for s in sec}) == len(sec), w, "secrets: each name in the guest once")
+                     f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}, or "
+                     "{source: <secrets.sources name>, ref: <ref>, as: <name>}), never values")
+            want(len({secret_source(s)[-1] for s in sec}) == len(sec), w, "secrets: each name in the guest once")
             for s in sec:   # the baseline skips <config_dir>/secrets/*, but never an entry named like code (match_skip)
-                name = secret_source(s)[1]
+                name = secret_source(s)[-1]
                 want(not config.CODE_DIR.fullmatch(name), w,
                      f"secrets: {name} is named like a directory of code (bin, sbin, lib, lib32, lib64, libx32, "
                      f"libexec), which the integrity baseline never skips: every audit would report it")
@@ -897,6 +904,7 @@ def ipv4(a, prefix=False):
 
 
 FLAT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")                            # a file in SECRETS_DIR
+SECRET_REF_MAX = 1024   # characters of a source entry's ref
 # Under it: no .., no dot first
 SECRET_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*")
 GUEST_PATH = re.compile(r"(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+")                        # absolute; safe inside single quotes
@@ -917,15 +925,49 @@ HOST_NAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z
 
 
 def secret_source(s):
-    """A launch template's secret: a name in SECRETS_DIR, or {from: <path under it>, as: <name in the guest>} (a
-    secret kept in a subdirectory, such as a repository's read-only deploy key). Returns (path under SECRETS_DIR,
-    name in GUEST_SECRETS), or None if it's not one."""
+    """A launch template's secret: a name in SECRETS_DIR, {from: <path under it>, as: <name in the guest>} (a secret
+    kept in a subdirectory, such as a repository's read-only deploy key), or {source: <a secrets.sources name>, ref:
+    <what the source reads>, as: <name in the guest>}. Returns ("file", path under SECRETS_DIR, name in GUEST_SECRETS)
+    or ("source", source, ref, name in GUEST_SECRETS), or None if it's not one: its name is always the last item."""
     if isinstance(s, str):
-        return (s, s) if FLAT_NAME.fullmatch(s) else None
-    if isinstance(s, dict) and SECRET_PATH.fullmatch(str(s.get("from", ""))) \
-            and FLAT_NAME.fullmatch(str(s.get("as", ""))):
-        return str(s["from"]), str(s["as"])
+        return ("file", s, s) if FLAT_NAME.fullmatch(s) else None
+    if not isinstance(s, dict) or not FLAT_NAME.fullmatch(str(s.get("as", ""))):
+        return None
+    if "source" in s:
+        if set(s) != {"source", "ref", "as"} or not isinstance(s["source"], str) \
+                or not config.NAME.fullmatch(s["source"]) or secret_ref_problem(s.get("ref")):
+            return None
+        return "source", s["source"], s["ref"], str(s["as"])
+    if SECRET_PATH.fullmatch(str(s.get("from", ""))):
+        return "file", str(s["from"]), str(s["as"])
     return None
+
+
+def secret_ref_problem(ref):
+    """Why <ref> can't be a source entry's ref, or None if it can: one line, at most SECRET_REF_MAX characters, no
+    control characters, and never starting with - (which a wrapper that doesn't use -- could read as an option)."""
+    if not isinstance(ref, str) or not ref:
+        return "must be a string"
+    if len(ref) > SECRET_REF_MAX:
+        return f"is longer than {SECRET_REF_MAX} characters"
+    if re.search(r"[\x00-\x1f\x7f-\x9f]", ref):
+        return "holds a control character or a line break"
+    if ref.startswith("-"):
+        return "starts with -, which a command could read as an option"
+    return None
+
+
+def file_source_warnings(t):
+    """`check`'s warnings for the loaded tree <t>: one per `file` secret source its launch templates use, which is for
+    testing only (a second copy of every credential it holds). Never a failure, and nothing silences it."""
+    used = {}
+    for name, lt in sorted(t["launch-templates"].items()):
+        for s in lt.get("secrets") or []:
+            src = secret_source(s)
+            if src and src[0] == "source" and (config.SECRET_SOURCES.get(src[1]) or {}).get("type") == "file":
+                used.setdefault(src[1], {})[name] = None   # each template once, in order
+    return [f"secrets.sources.{src}: a file source, for testing only, used by {', '.join(names)}"
+            for src, names in sorted(used.items())]
 
 
 def check_files(files, w):

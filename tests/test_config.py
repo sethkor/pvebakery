@@ -28,7 +28,7 @@ DEFAULTS = {
     "storage.dataset": "rpool/pvebakery", "storage.base": None, "storage.quota": "50G", "storage.pve_id": "pvebakery",
     "storage.disk": "local-zfs",
     "state.dir": "/etc/pve/priv/pvebakery/lib", "state.records": "/etc/pve/priv/pvebakery",
-    "secrets.dir": "/etc/pve/priv/pvebakery/secrets",
+    "secrets.dir": "/etc/pve/priv/pvebakery/secrets", "secrets.sources": {},
     "naming.image_prefix": "img", "naming.note_prefix": "pvebakery", "naming.tags.build": "pvebakery-build",
     "naming.tags.guest": "pvebakery-guest", "naming.tags.template": "pvebakery-template",
     "naming.snippet": "pvebakery-user.yml", "naming.component_dir": "/tmp/pvebakery-components",

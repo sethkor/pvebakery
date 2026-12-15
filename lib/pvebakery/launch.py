@@ -671,6 +671,7 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None):
     try:
         return refresh_each(tree, now, only, log, force, clock or (lambda: now))
     finally:
+        secretsrc.report_sources(log, now)   # each secret source's line, and a ⚠️ for one that's down
         if log.read_back:
             twoslots.reapply(log)
 
@@ -824,6 +825,16 @@ def refresh_one(tree, name, lt, now, log, force=False):
         same = False
     try:
         summary = refresh(tree, name, now, log, force)
+    except secretsrc.SecretUnavailable as e:   # nothing changed: no ❌ and no hold, a ⚠️ a day; retried each run
+        log.line(f"refresh {name}: not refreshed: {e.detail}")
+        if not e.temporary:   # a source that's down is one ⚠️ for all its guests, at the run's end (report_sources)
+            try:
+                ran = bool(common.load_json(guest.guests_path()).get(name))
+            except (OSError, ValueError, AttributeError):
+                ran = False   # only the message: it then doesn't claim a guest still runs
+            schedule.daily_warn(name, f"secret:{name}", now, f":warning: guest {name} not refreshed: {e.detail}." + (
+                " The guest that ran before still runs." if ran else "") + " Retried each run.", log)
+        return 1
     except instance.BuildFailed as e:
         if e.stage == "stopped":   # systemd stopping the run: no further guests
             common.slack(f":x: guest refresh stopped at {name}: {e.detail}. Guests not reached keep their image.",
@@ -848,7 +859,9 @@ def refresh_one(tree, name, lt, now, log, force=False):
         return 1
     if summary:   # it did something (a None may be a busy runner's, not a pass): a hold it had ends
         clear_hold(name, log)
-        common.slack(f":white_check_mark: {summary}", alert=False)
+        testing = secretsrc.file_sources_used(log, name)
+        common.slack(f":white_check_mark: {summary}" + (
+            f"; secrets from file source {', '.join(testing)}: testing only" if testing else ""), alert=False)
         pipeline.metrics({"event": "refresh", "guest": name, "summary": summary, "at": times.stamp(now)})
     return 0
 

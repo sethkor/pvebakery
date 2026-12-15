@@ -323,10 +323,14 @@ cores, memory, disk, network (bridge, VLAN, MAC, address), secrets and files to 
 the root disk, and when refreshes may happen (`refreshWindow`, in the site's `timezone`).
 
 **Secrets** are named, not stored in the tree: a launch template lists names, and pvebakery reads each value from the
-site's secrets directory (`secrets.dir`: root-only, in the cluster filesystem) and writes it into the guest under
-`<guest.config_dir>/secrets`, mode 0600. Images carry no secrets. A launch or refresh reads all of a guest's secrets
-before it changes anything (before the idle slot's destroy, a swap's marker and stop, or a container's create), so a
-missing or unreadable one fails it with the running guest untouched; it isn't held, and the next run tries again.
+site's secrets directory (`secrets.dir`: root-only, in the cluster filesystem), or from a secret source (a secrets
+manager, through a command in `secrets.sources`: [config.md](config.md#secretssources)), and writes it into the guest
+under `<guest.config_dir>/secrets`, mode 0600. Images carry no secrets. Each path through a launch or refresh reads all
+of a guest's secrets (`secretsrc.read_secrets`) just before its own first change to the guest (the idle slot's destroy
+in `launch.refresh`, a same-identity VM's create or swap marker, a container's create or swap marker in
+`containers.launch_ct` and `refresh_ct`), after any return that changes nothing. So a missing file or a failing source
+fails it with the running guest untouched; it isn't held, and the next run tries again. Values live only in memory:
+never on the node's disk, in a log line or in an error.
 
 **Before a guest is made or refreshed from an image,** pvebakery checks that the file on that node is the published
 one: its sha512 must be what the image's manifest records. A file it didn't publish (planted in the storage, a pin
