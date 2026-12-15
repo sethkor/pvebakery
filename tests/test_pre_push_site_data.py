@@ -16,6 +16,8 @@ TOOLS = os.path.join(HERE, "..", "tools")
 HOOK = os.path.join(TOOLS, "pre-push-site-data.sh")
 ZERO = "0" * 40
 WORD = "zebrafinch"   # the test denylist's one entry
+ORIGIN = "git@example.com:o/r.git"
+SIG = "-" * 5 + "%s SSH SIGNATURE" + "-" * 5   # split, so this file holds no armour line of its own
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "CLAUDECODE"} | {
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.org", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
@@ -65,10 +67,10 @@ class PrePushSiteData(unittest.TestCase):
             self.git("tag", "-a", "-m", msg, name, at, **env)
         return self.git("rev-parse", f"refs/tags/{name}")
 
-    def push(self, *refs, **env):
-        """Runs the hook with one stdin line per (ref, sha), as `git push origin <ref>` would."""
+    def push(self, *refs, remote="origin", url=ORIGIN, **env):
+        """Runs the hook with one stdin line per (ref, sha), as `git push <remote> <ref>` would."""
         lines = "".join(f"{ref} {sha} {ref} {ZERO}\n" for ref, sha in refs)
-        r = subprocess.run(["sh", HOOK, "origin", "git@example.com:o/r.git"], cwd=self.d, input=lines,
+        r = subprocess.run(["sh", HOOK, remote, url], cwd=self.d, input=lines,
                            env=ENV | {"PVEBAKERY_DENYLIST": self.deny} | env, capture_output=True, text=True,
                            check=False)
         return r.returncode, r.stdout + r.stderr
@@ -139,6 +141,42 @@ class PrePushSiteData(unittest.TestCase):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         code, out = self.push(("refs/tags/v0.1.0", self.tag("v0.1.0", self.side, "pvebakery v0.1.0")))
         self.assertEqual(code, 0, out)
+
+    def test_another_remote_never_uses_origins_default_branch(self):
+        """A remote with no default branch of its own: origin/main having the commit says nothing about it."""
+        sha = self.tag("v0.1.0", self.main, "pvebakery v0.1.0")
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "none found", remote="fork", url="git@example.com:f/r.git")
+
+    def test_another_remotes_own_main_is_its_default_branch(self):
+        self.git("update-ref", "refs/remotes/fork/main", self.main)
+        sha = self.tag("v0.1.0", self.main, "pvebakery v0.1.0")
+        code, out = self.push(("refs/tags/v0.1.0", sha), remote="fork", url="git@example.com:f/r.git")
+        self.assertEqual(code, 0, out)
+
+    def test_a_push_to_origins_url_uses_origins_default_branch(self):
+        self.git("remote", "add", "origin", ORIGIN)
+        sha = self.tag("v0.1.0", self.main, "pvebakery v0.1.0")
+        code, out = self.push(("refs/tags/v0.1.0", sha), remote=ORIGIN, url=ORIGIN)
+        self.assertEqual(code, 0, out)
+
+    def test_a_signature_block_quoted_in_the_message_hides_nothing_after_it(self):
+        msg = f"pvebakery v0.1.0\n\n{SIG % 'BEGIN'}\nAAAA\n{SIG % 'END'}\n\nbuilt at {WORD}"
+        sha = self.tag("v0.1.0", self.main, msg)
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
+
+    def test_a_trailing_block_that_isnt_base64_is_scanned(self):
+        """A line no signature holds (base64 has no spaces), so the block is the message's, and scanned."""
+        sha = self.tag("v0.1.0", self.main, f"pvebakery v0.1.0\n\n{SIG % 'BEGIN'}\nbuilt at {WORD}\n{SIG % 'END'}")
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
+
+    def test_a_nul_in_the_message_doesnt_hide_it(self):
+        """A NUL would make the scan skip the tag text as binary; it's stripped, as the log's are."""
+        body = (f"object {self.main}\ntype commit\ntag v0.1.0\ntagger t <t@example.org> 0 +0000\n\n"
+                f"pvebakery v0.1.0\0 built at {WORD}\n").encode()
+        sha = subprocess.run(["git", "-C", self.d, "hash-object", "-t", "tag", "-w", "--literally", "--stdin"],
+                             input=body, env=ENV, check=True, capture_output=True).stdout.decode().strip()
+        self.git("update-ref", "refs/tags/v0.1.0", sha)
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
 
     def test_a_tag_of_a_tag_is_refused(self):
         self.tag("inner", self.main, "inner")
