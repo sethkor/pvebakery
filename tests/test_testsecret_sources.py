@@ -106,7 +106,7 @@ class TestSecretsBuild(Helpers, bakery.BuildBase):
 
     def assert_nothing_made(self):
         self.assertNotIn("qm create", self.calls(), "no instance before the read")
-        self.assertEqual(self.node()["vms"], {})
+        self.assertEqual(self.node().get("vms", {}), {})
         self.assertFalse([t for _, t in self.posts if t.startswith(":x:")], "never a ❌ on its own")
 
     def assert_no_leak(self, out):
