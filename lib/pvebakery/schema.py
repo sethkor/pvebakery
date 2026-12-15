@@ -535,8 +535,19 @@ def _check_all(root, found):
             want(len(inst) <= 63, w, f"its build instances' names ({inst}) would pass 63 characters: shorten the "
                                      f"pipeline's name or naming.instance_prefix")
             ts = doc.get("testSecrets") or []
-            want(isinstance(ts, list) and all(isinstance(x, str) and FLAT_NAME.fullmatch(x) for x in ts), w,
-                 f"testSecrets: names of files in {guest.SECRETS_DIR}/, never values")
+            want(isinstance(ts, list), w, "testSecrets: a list")
+            for s in ts:   # checked as a launch template's secrets are, but no {from, as} form
+                if isinstance(s, dict) and "source" in s:
+                    keys(s, f"{w}: testSecrets entry", ("source", "ref", "as"))
+                    want(isinstance(s.get("source"), str) and s["source"] in config.SECRET_SOURCES, w,
+                         f"testSecrets: source {s.get('source')!r} isn't one of pvebakery.yaml's secrets.sources "
+                         f"({', '.join(sorted(config.SECRET_SOURCES)) or 'it declares none'})")
+                    want(secret_ref_problem(s.get("ref")) is None, w,
+                         f"testSecrets: {s.get('as')}'s ref {secret_ref_problem(s.get('ref'))}")
+                want(testsecret_entry(s) is not None, w,
+                     f"testSecrets: names of files in {guest.SECRETS_DIR}/ (or {{source: <secrets.sources name>, "
+                     "ref: <ref>, as: <name>}), never values")
+            want(len({testsecret_entry(s)[-1] for s in ts}) == len(ts), w, "testSecrets: each name once")
             rn, _, rv = str(doc["recipe"]).partition("/")
             skip_if_failed(f"recipes/{rn}", f"recipes/{rn}/{rv}.yml", f"infrastructure/{doc['infrastructure']}.yml",
                            f"distribution/{doc['distribution']}.yml")
@@ -947,6 +958,13 @@ def secret_source(s):
     return None
 
 
+def testsecret_entry(s):
+    """A pipeline's testSecrets entry: a name in SECRETS_DIR, or {source, ref, as} (no {from, as} form). Returns
+    secret_source's tuple, or None if it's not one."""
+    entry = secret_source(s)
+    return entry if entry and (entry[0] == "source" or isinstance(s, str)) else None
+
+
 def secret_ref_problem(ref):
     """Why <ref> can't be a source entry's ref, or None if it can: one line, at most SECRET_REF_MAX characters, no
     control characters, and never starting with - (which a wrapper that doesn't use -- could read as an option)."""
@@ -962,14 +980,20 @@ def secret_ref_problem(ref):
 
 
 def file_source_warnings(t):
-    """`check`'s warnings for the loaded tree <t>: one per `file` secret source its launch templates use, which is for
-    testing only (a second copy of every credential it holds). Never a failure, and nothing silences it."""
+    """`check`'s warnings for the loaded tree <t>: one per `file` secret source its launch templates (or pipelines'
+    testSecrets) use, which is for testing only (a second copy of every credential it holds). Never a failure, and
+    nothing silences it."""
     used = {}
     for name, lt in sorted(t["launch-templates"].items()):
         for s in lt.get("secrets") or []:
             src = secret_source(s)
             if src and src[0] == "source" and (config.SECRET_SOURCES.get(src[1]) or {}).get("type") == "file":
                 used.setdefault(src[1], {})[name] = None   # each template once, in order
+    for name, p in sorted(t["pipelines"].items()):
+        for s in p.get("testSecrets") or []:
+            src = testsecret_entry(s)
+            if src and src[0] == "source" and (config.SECRET_SOURCES.get(src[1]) or {}).get("type") == "file":
+                used.setdefault(src[1], {})[f"pipeline {name}"] = None
     return [f"secrets.sources.{src}: a file source, for testing only, used by {', '.join(names)}"
             for src, names in sorted(used.items())]
 
