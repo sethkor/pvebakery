@@ -564,7 +564,7 @@ class ScheduledRotation(SecretsBase):
         out += again
         self.assertIn("not applied (secretRotation notify)", again, "checked")
         self.assertEqual(len(self.posts), posts + 1, "one ⚠️ a day")
-        out += self.scheduled(self.day(1))
+        out += self.scheduled(NOW + datetime.timedelta(hours=23))   # 21 hours after the last check, the next day
         self.assertEqual(len(self.posts), posts + 2, "and again the next day")
         self.assertNotIn("status/shutdown", self.calls()[before:])
         self.assert_nothing_leaks(out)
@@ -587,8 +587,8 @@ class ScheduledRotation(SecretsBase):
         self.assertTrue(os.path.exists(calls), "the launch read it")
         os.remove(calls)
         self.tree["launch-templates"]["hello"]["secretRotation"] = "manual"
-        self.scheduled()
-        self.assertFalse(os.path.exists(calls), "manual: no source called")
+        out = self.scheduled()
+        self.assertFalse(os.path.exists(calls), f"manual: no source called\n{out}\n{self.guests()}")
         self.assertNotIn("secrets_checked", self.guests()["hello"])
         self.tree["launch-templates"]["hello"]["secretRotation"] = "auto"
         out = self.scheduled()
