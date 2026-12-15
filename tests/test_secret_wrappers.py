@@ -1,0 +1,232 @@
+"""The reference secret-source wrappers (examples/secret-sources/) against stubs of their providers' CLIs
+(tests/fixtures/op.py and aws.py): each run through `pvebakery secret-source test`, as a site checks one, so its
+checks of the output (UTF-8, the cap, the newline warning, the exit's class, the timeout) run too, and run directly
+where the value itself must be compared. The sources are set as pvebakery.yaml's are once loaded: the config's own
+checks of a source are test_secret_sources.py's.
+
+Each wrapper: success, a field of a JSON value (1Password's own field, for op), not found, throttled, unreachable, a
+hang (ended by the source's timeout, never a sleep race), too much output, and a newline in the value, left in.
+Run: tests/run.sh tests/test_secret_wrappers.py"""
+import contextlib
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import bakery
+from bakery import pk
+
+WRAPPERS = os.path.join(bakery.REPO, "examples", "secret-sources")
+OP_STUB = os.path.join(bakery.FIXTURES, "op.py")
+AWS_STUB = os.path.join(bakery.FIXTURES, "aws.py")
+# The stubs' own: their docstrings say which ref gives which
+VALUE = "correct-horse-battery-staple"
+USERNAME = "web-admin"
+OP_TOKEN = "example-service-account-token"
+
+
+class WrapperCases:
+    """The cases every wrapper passes. A subclass sets REFS (case: ref) and source() (the spec), and adds its own."""
+
+    REFS = {}
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def use(self, timeout=10):
+        """Make the wrapper's spec pvebakery.yaml's source "src"; return the spec."""
+        spec = dict(self.source(), type="command", timeout=timeout)
+        bakery.patch(self, "SECRET_SOURCES", {"src": spec})
+        return spec
+
+    def tried(self, case, timeout=10):
+        """pvebakery secret-source test src <the case's ref>: (exit status, the terminal's text, the journal's)."""
+        self.use(timeout)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(pk.module("secretsrc").syslog, "syslog") as sl, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = pk.main(["secret-source", "test", "src", self.REFS[case]])
+        text, journal = out.getvalue() + err.getvalue(), "\n".join(c.args[1] for c in sl.call_args_list)
+        for where in (text, journal):
+            self.assertNotIn(VALUE, where, "the value is never shown or logged")
+        return rc, text, journal
+
+    def direct(self, case):
+        """The wrapper run as the source runner runs it (its argv, the fixed environment plus env, in /): the
+        CompletedProcess, stdout as bytes."""
+        spec = self.use()
+        argv = [self.REFS[case] if a == "{ref}" else a for a in spec["argv"]]
+        return subprocess.run(argv, env=dict(pk.SOURCE_ENV, **spec["env"]), cwd="/", stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=30, check=False)
+
+    def assert_ok(self, case, value):
+        rc, text, _ = self.tried(case)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("ok in ", text)
+        self.assertIn(f"a value of {len(value.encode())} bytes, UTF-8, not shown", text)
+        p = self.direct(case)
+        self.assertEqual((p.returncode, p.stdout), (0, value.encode()), p.stderr)
+
+    def assert_fails(self, case, rc, why):
+        got, text, journal = self.tried(case)
+        self.assertEqual(got, rc, text)
+        self.assertIn("temporary failure" if rc == 75 else "permanent failure", text)
+        self.assertIn(why, text + journal)
+        return journal
+
+    def test_the_value_exactly_with_no_newline_added(self):
+        self.assert_ok("ok", VALUE)
+
+    def test_a_field(self):
+        self.assert_ok("field", USERNAME)
+
+    def test_not_found_is_permanent(self):
+        self.assert_fails("missing", 1, "exit 1")
+
+    def test_throttled_is_temporary(self):
+        self.assert_fails("busy", 75, "exit 75")
+
+    def test_unreachable_is_temporary(self):
+        self.assert_fails("offline", 75, "exit 75")
+
+    def test_a_hang_ends_at_the_sources_timeout(self):
+        rc, text, _ = self.tried("hang", timeout=1)
+        self.assertEqual(rc, 75, text)
+        self.assertIn("no answer in 1 s", text)
+
+    def test_too_much_output_is_refused_not_cut_short(self):
+        self.assert_fails("huge", 1, "more than 60 KiB")
+
+    def test_a_newline_in_the_value_is_left_in(self):
+        rc, text, _ = self.tried("trailing")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("warning: the value ends in a newline", text)
+        p = self.direct("trailing")
+        self.assertEqual((p.returncode, p.stdout), (0, (VALUE + "\n").encode()), p.stderr)
+
+
+class OnePassword(WrapperCases, unittest.TestCase):
+    """pvebakery-op.sh: op read through a service account whose token is in a root-only file."""
+
+    REFS = {"ok": "op://example-vault/web/password", "field": "op://example-vault/web/username",
+            "missing": "op://example-vault/gone/password", "busy": "op://example-vault/busy/password",
+            "offline": "op://example-vault/offline/password", "hang": "op://example-vault/hang/password",
+            "huge": "op://example-vault/huge/password", "trailing": "op://example-vault/trailing/password"}
+
+    def setUp(self):
+        super().setUp()
+        self.token = os.path.join(self.d, "op-token")
+        with open(self.token, "w", encoding="utf-8") as f:
+            f.write(OP_TOKEN + "\n")
+        os.chmod(self.token, 0o600)
+
+    cli = OP_STUB
+
+    def source(self):
+        return {"argv": [os.path.join(WRAPPERS, "pvebakery-op.sh"), "{ref}"],
+                "env": {"PVEBAKERY_OP_TOKEN_FILE": self.token, "PVEBAKERY_OP_CLI": self.cli}}
+
+    def test_not_found_is_permanent(self):
+        journal = self.assert_fails("missing", 1, "exit 1")
+        self.assertIn("\"gone\" isn't an item in the \"example-vault\" vault", journal, "op's stderr, in the journal")
+
+    def test_a_quoted_name_never_makes_it_temporary(self):
+        self.REFS = dict(self.REFS, named="op://example-vault/timeout-settings/password")
+        self.assertIn("timeout-settings", self.assert_fails("named", 1, "exit 1"))
+
+    def test_no_token_file_is_permanent_and_op_isnt_run(self):
+        self.cli = os.path.join(self.d, "no-op")   # run, it would say so
+        os.remove(self.token)
+        journal = self.assert_fails("ok", 1, "exit 1")
+        self.assertIn("can't read the token file", journal)
+        self.assertNotIn("no-op", journal, "op never run")
+        with open(self.token, "w", encoding="utf-8"):
+            pass
+        journal = self.assert_fails("ok", 1, "exit 1")
+        self.assertIn("is empty", journal)
+        self.assertNotIn("no-op", journal, "op never run")
+
+    def test_a_wrong_token_is_permanent(self):
+        with open(self.token, "w", encoding="utf-8") as f:
+            f.write("example-other-account-token")
+        self.assertIn("authorization", self.assert_fails("ok", 1, "exit 1"))
+
+
+class AwsCases(WrapperCases):
+    """pvebakery-aws.py, either service: the region and profile passed through to the CLI."""
+
+    SERVICE = None
+    cli = AWS_STUB
+
+    def source(self):
+        return {"argv": [os.path.join(WRAPPERS, "pvebakery-aws.py"), self.SERVICE, "--region", "eu-west-1",
+                         "--profile", "pvebakery", "{ref}"],
+                "env": {"PVEBAKERY_AWS_CLI": self.cli}}
+
+    def test_a_non_string_field_is_its_json(self):
+        self.REFS = dict(self.REFS, port=self.REFS["field"].replace("#username", "#port"))
+        self.assert_ok("port", "5432")
+
+    def test_a_missing_key_or_a_value_thats_not_json_is_permanent_and_never_quoted(self):
+        self.REFS = dict(self.REFS, nokey=self.REFS["field"].replace("#username", "#nope"),
+                         notjson=self.REFS["ok"] + "#password", empty=self.REFS["ok"] + "#")
+        self.assertIn("not a JSON object with the key nope", self.assert_fails("nokey", 1, "exit 1"))
+        self.assertIn("not a JSON object with the key password", self.assert_fails("notjson", 1, "exit 1"))
+        self.assertIn("a name, then optionally # and a JSON key", self.assert_fails("empty", 1, "exit 1"))
+
+    def test_a_name_in_the_message_never_makes_it_temporary(self):
+        self.REFS = dict(self.REFS, named=self.REFS["missing"].replace("missing", "timeout-settings"))
+        self.assert_fails("named", 1, "exit 1")
+
+    def test_no_credentials_while_roles_anywhere_is_unreachable_is_temporary(self):
+        self.REFS = dict(self.REFS, nocreds=self.REFS["missing"].replace("missing", "nocreds"))
+        self.assertIn("custom-process", self.assert_fails("nocreds", 75, "exit 75"))
+
+    def test_a_cli_that_isnt_there_is_permanent(self):
+        self.cli = os.path.join(self.d, "no-aws")
+        self.assertIn("can't run", self.assert_fails("ok", 1, "exit 1"))
+
+    def test_access_denied_is_permanent(self):
+        self.REFS = dict(self.REFS, denied=self.REFS["missing"].replace("missing", "denied"))
+        self.assertIn("AccessDeniedException", self.assert_fails("denied", 1, "exit 1"))
+
+
+class AwsSecretsManager(AwsCases, unittest.TestCase):
+    SERVICE = "secretsmanager"
+    REFS = {"ok": "example/plain", "field": "example/db#username", "missing": "example/missing",
+            "busy": "example/busy", "offline": "example/offline", "hang": "example/hang", "huge": "example/huge",
+            "trailing": "example/trailing"}
+
+    def test_not_found_is_permanent(self):
+        self.assertIn("ResourceNotFoundException", self.assert_fails("missing", 1, "exit 1"))
+
+    def test_an_arn_and_a_binary_secret(self):
+        arn = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:example/{}-AbCdEf"
+        self.REFS = dict(self.REFS, binary="example/binary", binkey="example/binary#password",
+                         arn=arn.format("plain"), arnkey=arn.format("db") + "#username")
+        self.assertIn("a binary secret: store it as base64 text", self.assert_fails("binary", 1, "exit 1"))
+        self.assertIn("a binary secret", self.assert_fails("binkey", 1, "exit 1"))
+        self.assert_ok("arn", VALUE)
+        self.assert_ok("arnkey", USERNAME)
+
+    def test_the_call_wrong(self):
+        self.SERVICE = "kms"
+        self.assertIn("usage: pvebakery-aws secretsmanager|ssm", self.assert_fails("ok", 1, "exit 1"))
+
+
+class AwsParameterStore(AwsCases, unittest.TestCase):
+    SERVICE = "ssm"
+    REFS = {"ok": "/example/plain", "field": "/example/db#username", "missing": "/example/missing",
+            "busy": "/example/busy", "offline": "/example/offline", "hang": "/example/hang", "huge": "/example/huge",
+            "trailing": "/example/trailing"}
+
+    def test_not_found_is_permanent(self):
+        self.assertIn("ParameterNotFound", self.assert_fails("missing", 1, "exit 1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

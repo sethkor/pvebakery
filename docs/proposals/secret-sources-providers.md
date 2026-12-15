@@ -52,7 +52,7 @@ again". No provider needs pvebakery to know its API. Three things in the first d
 | CLI | `op` | `aws` | `aws` | `az`, or `curl` to the REST API | `az`, or `curl` |
 | Machine identity | Service account (read-only, scoped to chosen vaults) | IAM Roles Anywhere (an X.509 certificate), or an access key | Same as Secrets Manager | A service principal with a certificate; Azure Arc's managed identity | Same as Key Vault |
 | Where that credential lives | A token file in `sources/`* | Certificate and key in `sources/`; the AWS config file via `env` | Same as Secrets Manager | Certificate in `sources/`; a per-source az config directory via `env` | Same as Key Vault |
-| Ref | `op://<vault>/<item>/<field>` (native) | `<secret id or ARN>[#<json key>]` | `<parameter name>` | `<vault>/<secret>[/<version>]` | `<store>/<key>[@<label>]` |
+| Ref | `op://<vault>/<item>/<field>` (native) | `<secret id or ARN>[#<json key>]` | `<parameter name>[#<json key>]` | `<vault>/<secret>[/<version>]` | `<store>/<key>[@<label>]` |
 | Size limit | Generous | 64 KB: **above pvebakery's 60 KiB cap**, refused clearly | 4 KB, or 8 KB for advanced parameters | 25 KB | 10 KB |
 | Trailing newline | Avoidable (`--no-newline`) | Added by `--output text` | Added by `--output text` | Added by `-o tsv` | Added by `-o tsv` |
 | Fresh value every call | Yes | Yes | Yes | Yes | Yes, but a Key Vault reference must be followed |
@@ -64,130 +64,13 @@ again". No provider needs pvebakery to know its API. Three things in the first d
 `secrets.dir`, so no launch template can push a source's credential into a guest. `check` refuses a source whose
 `argv` or `env` names a path in `secrets.dir`.
 
-## 1Password
+## 1Password, AWS Secrets Manager and Parameter Store (phase 1: done)
 
-```yaml
-secrets:
-  sources:
-    op:
-      type: command
-      argv: [/usr/local/sbin/pvebakery-op, "{ref}"]
-```
-
-```sh
-#!/bin/sh
-# Prints 1Password ref $1 exactly. Exit 75: 1Password unreachable or rate-limited.
-set -u
-OP_SERVICE_ACCOUNT_TOKEN=$(cat /etc/pve/priv/pvebakery/sources/op-token) || exit 1
-export OP_SERVICE_ACCOUNT_TOKEN
-err=$(mktemp) || exit 75
-trap 'rm -f "$err"' EXIT
-op read --no-newline -- "$1" 2>"$err" && exit 0
-cat "$err" >&2
-grep -qiE 'rate limit|too many requests|timed? ?out|connection (refused|reset)|no such host|EOF|(status|http)[^0-9]{0,3}5[0-9]{2}' "$err" && exit 75
-exit 1
-```
-
-- **Holds cleanly.** A service account is read-only and sees only the vaults it's granted, which is exactly what
-  the threat model advises.
-- **Rate limits.** Service accounts have hourly and daily request limits, which depend on the plan. The per-run memo
-  keeps each run to one call per distinct ref. But the scheduled timer fires twice a day, builds run refreshes of
-  their own, and a once-a-day rotation check adds more, so budget for a few calls per ref per day.
-- **Caching.** Unconfirmed: recent `op` versions have a `--cache` option and a cache daemon. If yours does, the
-  wrapper passes `--cache=false`. That keeps to "current, not cached", and leaves no long-lived process holding the
-  token.
-- **Errors.** `op` exits 1 for everything, so the wrapper reads stderr to choose 75.
-- **Install.** `op` is a single binary. 1Password publishes an apt repository; it must be on every node that can be
-  the runner.
-
-## AWS Secrets Manager
-
-```yaml
-    aws-prod:
-      type: command
-      argv: [/usr/local/sbin/pvebakery-aws-sm, --region, eu-west-1, --profile, pvebakery, "{ref}"]
-      env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/sources/aws/config}
-```
-
-The AWS config file (in `/etc/pve/priv`, so every node has it) gets its credentials from IAM Roles Anywhere. The
-certificate and key sit beside it, so there is no long-lived access key:
-
-```ini
-[profile pvebakery]
-credential_process = /usr/local/bin/aws_signing_helper credential-process --certificate /etc/pve/priv/pvebakery/sources/aws/node.pem --private-key /etc/pve/priv/pvebakery/sources/aws/node.key --trust-anchor-arn <arn> --profile-arn <arn> --role-arn <arn>
-```
-
-This is the hardest of the common wrappers, so here it is in full: it shows everything a wrapper may have to do.
-
-```python
-#!/usr/bin/python3 -I
-"""pvebakery secret source: AWS Secrets Manager. argv: [aws options…] <ref>, ref <secret id or ARN>[#<json key>].
-Prints the value exactly; exit 75 when AWS is unreachable or throttling, 1 for anything else."""
-import json
-import subprocess
-import sys
-
-TEMPORARY = ("Throttling", "TooManyRequests", "RequestLimitExceeded", "ServiceUnavailable", "InternalServiceError",
-             "Could not connect to the endpoint URL", "Connect timeout", "Read timeout")
-
-
-def main(args):
-    *opts, ref = args
-    secret_id, _, key = ref.partition("#")
-    try:
-        p = subprocess.run(["aws", *opts, "secretsmanager", "get-secret-value", f"--secret-id={secret_id}",
-                            "--output", "json"], capture_output=True, text=True, timeout=25, check=False)
-    except subprocess.TimeoutExpired:
-        return 75
-    if p.returncode != 0:   # 254 for any service error, 255 for a connection error: stderr says which
-        sys.stderr.write(p.stderr[-2000:])
-        return 75 if any(t in p.stderr for t in TEMPORARY) else 1
-    try:
-        doc = json.loads(p.stdout)
-        value = doc["SecretString"]
-        if key:
-            value = json.loads(value)[key]
-    except (ValueError, KeyError, TypeError):   # never the exception's text: it could quote the secret
-        print(f"{ref}: not a string secret{' with that key' if key else ''} (a binary one: store it base64)",
-              file=sys.stderr)
-        return 1
-    sys.stdout.write(value if isinstance(value, str) else json.dumps(value))
-    return 0
-
-
-sys.exit(main(sys.argv[1:]))
-```
-
-- **Several sources, one wrapper.** Two AWS accounts are two entries with different `--profile` and `--region`
-  options. The argv carries per-source settings, which is something the draft hadn't tested.
-- **Picking a field.** `#<json key>` picks one field of a key/value secret. Every wrapper whose provider stores JSON
-  should use the same convention: `<native id>[#<field>]`.
-- **Binary secrets.** `SecretBinary` is refused. The contract is UTF-8 text, so a binary secret is stored as base64
-  text and the guest decodes it. See [the open point on binary](#what-carries-over-to-any-provider).
-- **Size.** A secret over 60 KiB (the limit is 64 KB) is refused by pvebakery's cap, with a clear error, never cut
-  short.
-- **Errors.** Exit 254 covers throttling, access denied and not found alike (connection errors are 255), so the
-  decision is made on stderr.
-
-## AWS Systems Manager Parameter Store
-
-```yaml
-    ssm-prod:
-      type: command
-      argv: [/usr/local/sbin/pvebakery-aws-ssm, --region, eu-west-1, --profile, pvebakery, "{ref}"]
-      env: {AWS_CONFIG_FILE: /etc/pve/priv/pvebakery/sources/aws/config}
-```
-
-It's the same wrapper as Secrets Manager, with the call changed to
-`aws ssm get-parameter --name=<ref> --with-decryption --output json`, reading `Parameter.Value` and with no
-`#<key>`.
-
-- **Holds.** The ref is the parameter's path (`/app/prod/db-password`).
-- **Permissions.** A `SecureString` also needs `kms:Decrypt` on its key: a missing grant shows up as a permanent
-  failure, which is right.
-- **Secrets Manager through Parameter Store.** `/aws/reference/secretsmanager/<name>` reads a Secrets Manager secret
-  through this source.
-- **Sizes and limits.** Values are small (4 or 8 KB). The default throughput limit is ample with the per-run memo.
+Their wrappers are in [examples/secret-sources/](../../examples/secret-sources/), tested against stubs of `op` and
+`aws`, and their setup (the machine identity, the CLI on each node, refs, limits and how "try again" is judged) is in
+[docs/secret-sources.md](../secret-sources.md). Two things changed from this page's first draft: one AWS wrapper
+serves both services (its first argument picks one), and Parameter Store takes `#<json key>` too, as every provider
+storing JSON should.
 
 ## Azure Key Vault (phase 3)
 
@@ -341,7 +224,8 @@ reference wrappers do:
 2. **Choose the machine identity.** Prefer one that is read-only, scoped to the guests' secrets, and stored as a
    file in `/etc/pve/priv/pvebakery/sources/`, so every node has it and no template can push it into a guest. Avoid a user login with a session kept on each node: a runner failover
    breaks it.
-3. **Write the wrapper**, starting from the AWS one above:
+3. **Write the wrapper**, starting from the closest one in
+   [examples/secret-sources/](../../examples/secret-sources/):
    - print exactly the value, with no trailing newline;
    - read the current value, never a cache;
    - exit 75 for throttling, timeouts, 5xx errors and network errors, and 1 for anything else;
@@ -356,7 +240,8 @@ reference wrappers do:
    - whether the output is non-empty, UTF-8 and within 60 KiB;
    - a warning if the output ends in a newline.
 6. **Optionally, contribute it** to `examples/secret-sources/`, with a stub of the provider's CLI for the tests:
-   success, a JSON field, not found, throttled, a hang, and oversized output.
+   success, a JSON field, not found, throttled, a hang, oversized output and a newline left in, as
+   `tests/test_secret_wrappers.py` does for the reference ones.
 
 ## What carries over to any provider
 
@@ -364,9 +249,10 @@ These are the general findings behind the amendments to secret-sources.md:
 
 - **A wrapper is normal**, so pvebakery ships tested reference wrappers and a contract test, rather than promising
   one line of config.
-- **"Try again" is the wrapper's judgment, from stderr.** Getting it wrong is safe: either way the failure changes
-  nothing, is retried at the next run, and is alerted about once a day. Only the wording of the alert differs:
-  "source unavailable" per source, or "ref failed" per guest.
+- **"Try again" is the wrapper's judgment, from stderr.** Getting it wrong changes nothing in the guest, and it's
+  retried at the next run. But a false "try again" also skips the source's other refs for that run and is alerted
+  about per source ("source unavailable") rather than per guest ("ref failed"), so a wrapper counts only a clear
+  sign, and never a name its CLI's message quotes.
 - **"Current, not cached" goes into the contract.** A CLI that keeps a local copy, or a caching agent in front of
   the provider, would otherwise miss a rotation silently.
 - **Per-source settings go in argv** (region, profile, tenant) **and `env`** (config paths, a proxy). Secrets go in

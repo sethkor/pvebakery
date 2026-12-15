@@ -3,7 +3,8 @@
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
 up front, `secretsrc.read_secrets`), A2 (sources), A3 (`pvebakery secret-source test`), A4 (fingerprints, rotation by
 name and `pvebakery secrets status`) and A5 (rotation modes: `secretRotation`, the scheduled check and the baseline
-rule's scheduled half, `secretprints.rotation_check`); the rest isn't yet. Each part's user-facing docs move into
+rule's scheduled half, `secretprints.rotation_check`) and B1 (the 1Password and AWS wrappers,
+[secret-sources.md](../secret-sources.md)); the rest isn't yet. Each part's user-facing docs move into
 [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md)
 as it's implemented, and this page goes once the last is in.
 
@@ -35,7 +36,9 @@ What it takes:
   - changes in `config`, `schema`, `guest`, `launch`, `containers`, `configdrift`, `pipeline`, `dryrun`,
     `schedule` and `cli`.
 - **Not added:** no manager API client, and nothing from pip. Each provider is a small wrapper script; the reference
-  ones are in [secret-sources-providers.md](secret-sources-providers.md).
+  ones are in [examples/secret-sources/](../../examples/secret-sources/), set up as
+  [secret-sources.md](../secret-sources.md) says, and the later phases' in
+  [secret-sources-providers.md](secret-sources-providers.md).
 
 ## Goals and non-goals
 
@@ -422,7 +425,8 @@ the changes that check led to, already made above:
 - **The contract requires the current value,** never a cache.
 - **JSON refs share one convention:** `<native id>[#<field>]`.
 - **Wrappers judge "try again" from stderr,** because no provider's CLI separates throttling from "not found" by
-  exit code. A wrong judgment is safe: either way the guest is untouched, retried, and alerted about once a day.
+  exit code. A wrong judgment leaves the guest untouched and is retried, but a false "try again" also skips the
+  source's other refs for that run, so wrappers count only a clear sign.
 - **The CLI must be on every node that can be the runner,** and `secret-source test` checks it.
 - **A provider needs a machine identity.**
 

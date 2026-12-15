@@ -300,6 +300,7 @@ systemctl daemon-reload
 - [Design](docs/design.md): concepts, the build and refresh lifecycle, state, scheduling
 - [Threat model](docs/threat-model.md): what pvebakery trusts, what it protects, and what it doesn't
 - [Configuration](docs/config.md): the site config, `pvebakery.yaml`
+- [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
 - [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image
 
 ## Support
