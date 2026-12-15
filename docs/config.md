@@ -51,14 +51,16 @@ an empty tree (`check` says `ok: 0 components, …`), so check the count after c
 | Key | Default | Meaning |
 |---|---|---|
 | `dir` | `/etc/pve/priv/pvebakery/secrets` | One file per secret, named as a launch template's `secrets` or a pipeline's `testSecrets` names it. Images never hold secrets: they are written into a guest when it is launched or refreshed |
-| `sources` | none | Secret sources, by name: what a launch template's `{source, ref, as}` secrets are read from instead of a file in `dir` ([below](#secretssources)) |
+| `sources` | none | Secret sources, by name: what a launch template's `{source, ref, as}` secrets, and a pipeline's `testSecrets` ones, are read from instead of a file in `dir` ([below](#secretssources)) |
 
 ### `secrets.sources`
 
 A secret source reads a value from a secrets manager (1Password, AWS Secrets Manager, Vault, …), so the manager holds
 the only copy of each credential. A launch template names it with `{source: <name>, ref: <ref>, as: <name in the
 guest>}` ([tree.md](tree.md#launch-templates)); pvebakery reads the value once per launch or refresh, before anything
-about the guest changes, and writes it into the guest exactly as a `dir` file is written.
+about the guest changes, and writes it into the guest exactly as a `dir` file is written. A pipeline's `testSecrets`
+take the same entry ([tree.md](tree.md#pipelines)): read once per build before any instance is made, and written only
+into the test instance.
 
 ```yaml
 secrets:
@@ -76,7 +78,8 @@ secrets:
 
 - **`type: command`.** `argv` is a command as `hooks.*` take one (an absolute path first, one-line strings), with two
   fields: `{ref}`, which must appear at least once and only as a whole argument, so a ref is never split or pasted
-  into another word; and `{guest}`, the launch template's name, for the manager's audit log. Fields are filled in one
+  into another word; and `{guest}`, the launch template's name (for a pipeline's `testSecrets`, its test instance's,
+  `<naming.instance_prefix>-<pipeline>-<build>-test`), for the manager's audit log. Fields are filled in one
   pass, so a ref holding the text `{guest}` stays as it is.
 - **`env`** adds non-secret variables to the fixed environment: config paths (`AWS_CONFIG_FILE`, `VAULT_ADDR`), a
   proxy. pvebakery.yaml isn't in `/etc/pve/priv` and often lives in git, so it refuses: a name in the fixed
@@ -117,6 +120,12 @@ permanent one posts one ⚠️ a day per guest. Each run that used a source logs
 failed, <s> s` and adds `{"event": "secret-source", "source", "refs", "failed", "temporary", "seconds", "at"}` to
 `metrics.jsonl`.
 
+In a build, for `testSecrets`, the same failures change nothing either: the build stops before any instance is made. A
+temporary one backs the pipeline off for 6 hours rather than retrying each run, and the source's ⚠️ names it (`pipeline
+<name> not built, retried after 6 h`); a permanent one is recorded, so the build isn't started again with the same refs,
+and posts one ⚠️ for the pipeline (at most one a day). Neither is a ❌. A fix made in the manager alone needs `pvebakery
+run <name>` ([tree.md](tree.md#pipelines)).
+
 **`type: file`, for testing.** `path` is a YAML file of `ref: value`, so a test cluster can run the production tree
 unchanged by mapping the production source's name to a file:
 
@@ -134,7 +143,8 @@ failure is permanent, and a parse error names the file and line only, never the 
 second copy of every credential that sources exist to remove, so it warns wherever it's used, with no switch to
 silence it: `check` prints a `warning:` line per file source the tree uses, the journal says
 `<template>: secret <name> from file source <source> (testing only)`, and the refresh's ✅ ends
-`secrets from file source <source>: testing only`.
+`secrets from file source <source>: testing only` (a build's, `test secrets from file source <source>: testing
+only`).
 
 **Checking a source: `pvebakery secret-source test <source> <ref> [--guest <template>]`.** Run it as root on each
 node that can be the runner, after installing or changing a wrapper (or the provider's CLI). It reads the ref once,
@@ -422,6 +432,11 @@ change it. One run of `check` names every key a release no longer accepts, in ev
 entry below says what to change; read it before you deploy that release.
 
 - **Next release** (secret sources, phase 1; not released yet):
+  - **A missing `secrets.dir` file now fails a launch or refresh before the guest is touched,** rather than partway
+    through.
+  - **A refresh by name now applies a changed or removed `secrets.dir` file,** swapping the guest onto the same
+    image ([Secret rotation](#secret-rotation)). A guest with no fingerprint record yet swaps once on its first
+    refresh by name.
   - **`two-slots` guests default to `secretRotation: auto`, and `same-identity` ones to `notify`.** This includes
     plain `secrets.dir` files: a changed file is now applied, or warned about, by the scheduled run
     ([Secret rotation](#secret-rotation)). Set `secretRotation: manual` on a launch template to keep today's

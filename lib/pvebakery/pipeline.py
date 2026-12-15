@@ -21,7 +21,7 @@ import tarfile
 import time
 
 from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
-                       parents, pve, recycle, schema, times, upstream)
+                       parents, pve, recycle, schedule, schema, secretsrc, times, upstream)
 
 
 def component_entry(tree, c, resolved):
@@ -374,7 +374,7 @@ def build(tree, name, state, now, commit=""):
     # adding the file (or fixing its permissions) starts a build at the next run. They only ever go into the test
     # instance, on its tmpfs, never into the build instance or the image.
     test_secrets = {}
-    for sec in p.get("testSecrets") or []:
+    for sec in testsecret_files(p):
         try:
             with open(os.path.join(guest.SECRETS_DIR, sec), encoding="utf-8") as f:
                 test_secrets[sec] = f.read()
@@ -384,6 +384,23 @@ def build(tree, name, state, now, commit=""):
                                            "adding it or making it readable starts a build at the next run")
             record_failure(state, name, p, versions, fixes, now, missing, log, unread=(sec,), baked=baked)
             raise missing from None
+    # Then the {source, ref, as} entries, from their secret sources, as a launch template's are (the runner, the memo,
+    # the sanitised errors), {guest} being the test instance's name. Neither is a ❌ (build_locked): a temporary
+    # failure is a setup back-off and the source's ⚠️ once a day (report_sources, here: this run's sources are done);
+    # a permanent one is recorded, its refs an input (the sidecar, plan()), and the pipeline's ⚠️ once a day.
+    if testsecret_refs(p):
+        try:
+            test_secrets.update(secretsrc.read_testsecrets(p, name, f"{config.INSTANCE_PREFIX}-{name}-{n}-test", log))
+        except secretsrc.SecretUnavailable as e:
+            if not e.temporary:
+                record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
+                schedule.daily_warn(name, f"test-secrets:{name}", now,
+                                    f":warning: image pipeline {name} not built: {e.detail.split(': ', 1)[1]}. "
+                                    f"A changed testSecrets entry retries; a fix in the manager alone needs "
+                                    f"`pvebakery run {name}`", log)
+            raise
+        finally:
+            secretsrc.report_sources(log, now)
     out_file = os.path.join(staging, image + ext)
     instances = []
     stage = "setup"
@@ -634,17 +651,19 @@ def fetch_image(node, out_file, log):
 def record_failure(state, name, p, versions, fixes, now, e, log, unread=(), baked=None):
     """The inputs that failed (security: the fixes waiting, {pkg: version}; testSecrets: which of the pipeline's
     secret files build() could read, {name: present}, as secrets_present says, a read that just failed counting as
-    absent), so the next run doesn't start the same build again (plan() says 'failed'). A back-off from an
-    earlier setup failure no longer applies."""
+    absent; its source entries' refs, in the sidecar: testSecretRefs), so the next run doesn't start the same build
+    again (plan() says 'failed'). A back-off from an earlier setup failure no longer applies."""
     e.recorded = True
     state.setdefault(name, {}).pop("backoff", None)
     f = {"recipe": p["recipe"], "sources": versions, "security": fixes,
          "at": times.stamp(now), "stage": f"{e.stage} {e.step}"}
-    if p.get("testSecrets"):
+    if p.get("testSecrets"):   # its files' presence ({} with none: a file entry added later retries)
         # unread: the secret whose read just failed is absent, whatever a second look says (one added in between
         # would otherwise be recorded present and never start a build)
         seen = secrets_present(p) or {}
-        f["testSecrets"] = {sec: seen.get(sec, False) and sec not in unread for sec in p["testSecrets"]}
+        f["testSecrets"] = {sec: seen.get(sec, False) and sec not in unread for sec in testsecret_files(p)}
+    # beside backoff.json, never in state.json (save_state); {} with none, so a source entry added later retries
+    state[name]["testSecretRefs"] = testsecret_refs(p)
     if baked is not None:   # the launch templates' baked checks it ran, or would have
         f["baked"] = baked
     state.setdefault(name, {})["failed"] = f
@@ -663,17 +682,36 @@ def secrets_dir_searchable():
     return os.access(guest.SECRETS_DIR, os.X_OK)
 
 
+def testsecret_files(p):
+    """The names of pipeline <p>'s testSecrets that are files in SECRETS_DIR (not {source, ref, as}), in order."""
+    return [e[1] for e in map(schema.testsecret_entry, p.get("testSecrets") or []) if e and e[0] == "file"]
+
+
+def testsecret_refs(p):
+    """{name in the test instance: {source, ref}} for pipeline <p>'s {source, ref, as} testSecrets: an input of a
+    failed build (the sidecar, plan()), as secrets_present is for its files. Names and refs, never values."""
+    return {e[3]: {"source": e[1], "ref": e[2]} for e in map(schema.testsecret_entry, p.get("testSecrets") or [])
+            if e and e[0] == "source"}
+
+
+def testsecret_file_sources(p):
+    """The `file` secret sources pipeline <p>'s testSecrets name, sorted (its ✅ says they're for testing only)."""
+    return sorted({e[1] for e in map(schema.testsecret_entry, p.get("testSecrets") or [])
+                   if e and e[0] == "source" and (config.SECRET_SOURCES.get(e[1]) or {}).get("type") == "file"})
+
+
 def secrets_present(p):
-    """{name: present} for the pipeline's testSecrets: whether build() could read each file in SECRETS_DIR now, by the
+    """{name: present} for the pipeline's testSecrets files (testsecret_files: its source entries are refs, compared
+    by plan() through the sidecar): whether build() could read each file in SECRETS_DIR now, by the
     same open() (opened and closed, never read: no content in the state). An input of a failed build (record_failure,
     plan()): a file added, or one whose permissions or I/O are fixed, flips False → True and starts a build. None
     when SECRETS_DIR exists but the caller can't search it (a dry run without root: /etc/pve/priv is root-only):
     then plan() can't tell and counts the secrets as unchanged, as it does the fixes without a security index.
     SECRETS_DIR missing altogether is a real answer, every secret absent."""
-    if p.get("testSecrets") and not secrets_dir_searchable():
+    if testsecret_files(p) and not secrets_dir_searchable():
         return None
     out = {}
-    for sec in p.get("testSecrets") or []:
+    for sec in testsecret_files(p):
         try:
             with open(os.path.join(guest.SECRETS_DIR, sec), encoding="utf-8"):
                 out[sec] = True
@@ -750,6 +788,9 @@ def build_locked(tree, name, p, now, commit, state_path):
         save_state(state_path, state, now)
         result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
         metrics(result)
+        if isinstance(e, secretsrc.SecretUnavailable):   # a testSecrets source: build() posted its ⚠️ a day, no ❌
+            print(f"{config.LOG_PREFIX}: {e.detail}. {retry}", file=sys.stderr)
+            return 1
         common.slack(f":x: image pipeline {name} failed at {e.stage} ({e.step}) on {pve.here()}: "
               f"nothing published, running guests unchanged. {retry}, or by hand: "
               f"pvebakery run {name}\n```{common.tail(e.detail, 10).replace('```', '')}```", alert=True)
@@ -799,7 +840,9 @@ def build_locked(tree, name, p, now, commit, state_path):
     common.slack(f":white_check_mark: image {m['image']} built and tested "
           f"(parent {m['parent']['source']} {m['parent']['version']}, {len(m['packages'])} packages, "
           f"{cve_text}{reset_text}, {round((time.monotonic() - t) / 60)} min, commit {(commit or '?')[:7]}); "
-          f"{'on ' + nodes_line.split(' on ', 1)[1] if nodes_line else 'distribution: see the log'}", alert=False)
+          f"{'on ' + nodes_line.split(' on ', 1)[1] if nodes_line else 'distribution: see the log'}"
+          + (f"; test secrets from file source {', '.join(testsecret_file_sources(p))}: testing only"
+             if testsecret_file_sources(p) else ""), alert=False)
     stopped_early = any(x.startswith("distribute: stopped") for x in lines)
     try:   # guests made from this recipe move to the new image (two slots: no downtime)
         mine = [g for g, lt in tree["launch-templates"].items() if lt["enabled"] and lt["recipe"] == m["recipe"]]
@@ -845,9 +888,17 @@ def backoff_path(state_path):
     return os.path.join(os.path.dirname(state_path), "backoff.json")
 
 
+def refs_sidecar_path(state_path):
+    """A failed build's testSecrets refs ({pipeline: testsecret_refs}, plan()'s input) beside state.json, not in its
+    failure record, for the same reason as backoff_path: check_state's strict keys would stop an older pvebakery
+    reading the state after a rollback."""
+    return os.path.join(os.path.dirname(state_path), "testsecret-refs.json")
+
+
 def load_state(path):
-    """state.json, checked, with each pipeline's back-off (if any) added as rec["backoff"]. An unreadable or malformed
-    backoff.json is ignored with a line on stderr: that fails open (builds go ahead as if nothing were backed off)."""
+    """state.json, checked, with each pipeline's back-off (if any) added as rec["backoff"] and a failed build's
+    testSecrets refs as rec["testSecretRefs"] (load_refs_sidecar). An unreadable or malformed backoff.json is ignored
+    with a line on stderr: that fails open (builds go ahead as if nothing were backed off)."""
     try:
         with open(path, encoding="utf-8") as f:
             state = json.load(f)
@@ -855,6 +906,7 @@ def load_state(path):
         state = {}
     else:
         schema.check_state(state, path)
+    load_refs_sidecar(path, state)
     bp = backoff_path(path)
     try:
         with open(bp, encoding="utf-8") as f:
@@ -873,11 +925,39 @@ def load_state(path):
     return state
 
 
+def load_refs_sidecar(path, state):
+    """The sidecar's refs added to <state> as rec["testSecretRefs"] for each pipeline whose failure is recorded. An
+    unreadable or malformed sidecar is ignored with a line on stderr: plan() then counts the refs as unchanged, as for
+    a failure recorded before they were an input."""
+    sp = refs_sidecar_path(path)
+    try:
+        with open(sp, encoding="utf-8") as f:
+            refs = json.load(f)
+        schema.want(isinstance(refs, dict), sp, "a mapping")
+        for name, r in refs.items():
+            schema.want(isinstance(r, dict) and all(isinstance(v, dict) and set(v) == {"source", "ref"}
+                                                    and all(isinstance(x, str) for x in v.values())
+                                                    for v in r.values()), f"{sp}: {name}", "{name: {source, ref}}")
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, config.Invalid) as e:
+        print(f"{config.LOG_PREFIX}: {sp} ignored ({type(e).__name__}: {e})", file=sys.stderr)
+        return
+    for name, r in refs.items():
+        if (state.get(name) or {}).get("failed"):
+            state[name]["testSecretRefs"] = r
+
+
 def save_state(path, state, now):
-    """state.json, then backoff.json, each from its part of <state> (load_state's shape); back-offs over by <now> are
-    dropped, so the file doesn't keep them. Raises OSError (its filename says which file)."""
+    """state.json, then backoff.json, then the refs sidecar (only once there's something in it, or to empty it), each
+    from its part of <state> (load_state's shape); back-offs over by <now> are dropped, so the file doesn't keep them,
+    and refs whose failure a good build cleared. Raises OSError (its filename says which file)."""
     backoffs = {n: rec["backoff"] for n, rec in state.items() if rec.get("backoff")
                 and times.as_utc(now) < times.read_time(rec["backoff"]["at"]) + config.BACKOFF}
-    common.write_json(path, {n: {k: v for k, v in rec.items() if k != "backoff"} for n, rec in state.items()
-                      if set(rec) - {"backoff"}})
+    side = ("backoff", "testSecretRefs")
+    common.write_json(path, {n: {k: v for k, v in rec.items() if k not in side} for n, rec in state.items()
+                      if set(rec) - set(side)})
     common.write_json(backoff_path(path), backoffs)
+    refs = {n: rec["testSecretRefs"] for n, rec in state.items() if rec.get("failed") and "testSecretRefs" in rec}
+    if refs or os.path.exists(refs_sidecar_path(path)):
+        common.write_json(refs_sidecar_path(path), refs)

@@ -2,9 +2,10 @@
 
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
 up front, `secretsrc.read_secrets`), A2 (sources), A3 (`pvebakery secret-source test`), A4 (fingerprints, rotation by
-name and `pvebakery secrets status`) and A5 (rotation modes: `secretRotation`, the scheduled check and the baseline
-rule's scheduled half, `secretprints.rotation_check`) and B1 (the 1Password and AWS wrappers,
-[secret-sources.md](../secret-sources.md)); the rest isn't yet. Each part's user-facing docs move into
+name and `pvebakery secrets status`), A5 (rotation modes: `secretRotation`, the scheduled check and the baseline
+rule's scheduled half, `secretprints.rotation_check`), A6 (`testSecrets` sources, `secretsrc.read_testsecrets`, and
+the refs sidecar) and B1 (the 1Password and AWS wrappers, [secret-sources.md](../secret-sources.md)); the rest (B2 to
+B4 and the release) isn't yet. Each part's user-facing docs move into
 [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md)
 as it's implemented, and this page goes once the last is in.
 
@@ -69,7 +70,8 @@ Now in the docs:
 - **Where secrets are read:** [design.md](../design.md#launch-templates-and-guests). Each path reads them just before
   its own first change to the guest: the two-slots path in `launch.refresh`, a same-identity VM's in
   `launch.refresh`, and a container's in `containers.launch_ct` and `refresh_ct`. The rows below for refresh by name,
-  the scheduled check and `testSecrets` come with A4, A5 and A6.
+  the scheduled check and `testSecrets` came with A4, A5 and A6: [config.md](../config.md#secret-rotation) and
+  [tree.md](../tree.md#pipelines).
 
 | Path | Resolved | Before |
 |---|---|---|
