@@ -150,6 +150,46 @@ ignored by one without it. A stop or a closed ssh session still kills the comman
 a temporary failure, 1 for a permanent one, and 2, said on stderr, for a source that isn't in `secrets.sources` or
 a missing `--guest`.
 
+### Secret rotation
+
+**Fingerprints and `pvebakery refresh <name>`.** On each successful launch or refresh, the guest's row in
+`guests.json` records a keyed fingerprint of each secret it was given (file and source entries alike) and the key's
+id. A fingerprint is HMAC-SHA256 of `<template>\0<name>\0<value>`, so `guests.json` can be pasted into a bug report
+without letting anyone guess a weak secret offline; the key is 32 random bytes in
+`<state.records>/sources/.fingerprint-key` (`/etc/pve/priv/pvebakery/sources/.fingerprint-key` by default), made 0600
+on first use. A backup of the whole cluster filesystem holds the key too. Without quorum the key can't be made nor the
+record written: the refresh still succeeds, and the next one records it.
+
+`pvebakery refresh <name>` of a guest already on its target image reads its secrets again (once it knows the guest is
+ours and running) and swaps it onto the same image if any has changed, been added, or been removed from the template
+(a removed secret's file would otherwise stay in the guest): rebuild, don't patch. A guest with no record yet, or one
+made with another key (lost or replaced), counts as changed and swaps once. The journal says `<guest>: secrets
+db-password changed, api-key unchanged`, and the ✅ says `secret db-password changed: applied`; the refresh's
+`metrics.jsonl` line gets `"secrets": [names]`. Never a value, a fingerprint or the key. Only a refresh by name, or a
+new image, applies a rotation for now: the scheduled run doesn't check secrets. A secret that can't be read then,
+or a fingerprint key that can't be read or made, is a journal line and no secret drift: the refresh goes on with the
+template drift (whose swap reads the secrets again, and fails as any refresh does) or the up-to-date pass.
+
+Make the old and new values overlap: between rotating in the manager and the guest's swap, the guest holds the old
+value. Revoke the old one only once `pvebakery secrets status` shows every guest on the new one. A two-slots guest's
+stopped rollback slot, and a same-identity guest's parked root, keep the old values until the next refresh deletes
+them; a rollback to either brings the old value back.
+
+**`pvebakery secrets status [<guest>] [--recorded]`** (root) prints, for each launch template with secrets
+(disabled ones too) or whose guest records some, each
+secret's source and ref and whether the guest has the current value: `current`, `changed`, `removed` (recorded, no
+longer in the template: the guest still has its file) or `unknown` with the reason (`no guest`, `no record`,
+`another key`, `no key`, `not recorded`, or `not read`, whose reason goes to the journal). It reads each secret as a
+refresh would; `--recorded` reads no source and only says what's recorded. It never makes the key, nor prints a value
+or a fingerprint. It exits 0, 1 when `guests.json` can't be read, and 2 for a name that isn't a launch template or
+when not run as root.
+
+```
+guest  secret       source       ref                      state
+app    db-password  op           op://vault/db/password   changed
+app    tls-key      secrets.dir  app-tls.key              current
+```
+
 ## `naming`
 
 | Key | Default | Meaning |

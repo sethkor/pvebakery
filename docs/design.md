@@ -332,6 +332,14 @@ in `launch.refresh`, a same-identity VM's create or swap marker, a container's c
 fails it with the running guest untouched; it isn't held, and the next run tries again. Values live only in memory:
 never on the node's disk, in a log line or in an error.
 
+**Rotation by name.** A successful launch or refresh records a keyed fingerprint of each secret in the guest's
+`guests.json` row (`secrets: {name: HMAC-SHA256}`, `secrets_key: <key id>`, module `secretprints`), in the same write
+that records `active` and `image`. `pvebakery refresh <name>` of a guest on its target image reads its secrets beside
+the template drift check (`configdrift.forced_drift`), and a changed, added or removed secret, or a row with no record
+or another key's, swaps it onto the same image like template drift does (`swap_drift`'s `secrets_changed`). Secret
+drift is its own value, said separately in the summary; it never joins the template drift list. A guest that isn't
+ours or isn't running isn't swapped for it.
+
 **Before a guest is made or refreshed from an image,** pvebakery checks that the file on that node is the published
 one: its sha512 must be what the image's manifest records. A file it didn't publish (planted in the storage, a pin
 with no manifest, a damaged copy) is refused, and the guest keeps running what it runs.
@@ -383,7 +391,7 @@ How a refresh fails:
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
   next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running.
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
-  at the next refresh, or now with `pvebakery refresh <name>`.
+  at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret.
 
 ## State and coordination
 

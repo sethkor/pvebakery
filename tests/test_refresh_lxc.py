@@ -396,6 +396,28 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertIn("not read (FileNotFoundError); nothing changed", alerts[0])
         self.assertNotIn("hello-ct", self.holds(), "never held")
 
+    def test_a_changed_secret_swaps_a_container_by_name_and_is_recorded(self):
+        path = self.ct_token()
+        self.assertEqual(self.run_it()[0], 0)
+        key = pk.fingerprint_key(make=False)
+        self.assertEqual(self.guests()["hello-ct"]["secrets"]["ct-token"],
+                         pk.fingerprint(key, "hello-ct", "ct-token", "ct-s3cr3t"))
+        before = len(self.calls())
+        self.assertIn("no template drift and no secret changed, nothing to apply", self.refresh(force=True)[1])
+        self.assertNotIn("/lxc/9011/status/shutdown", self.calls()[before:])
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("ct-rotated")
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 0, out)
+        self.assertIn("/lxc/9011/status/shutdown", self.calls()[before:])
+        self.assertIn("secret ct-token changed: applied", self.posts[-1][1])
+        vol = self.ct()["cfg"]["rootfs"].split(",")[0].split(":")[1]   # the new root filesystem
+        with open(os.path.join(self.d, f"disk-{vol}", "etc", "pvebakery", "secrets", "ct-token")) as f:
+            self.assertEqual(f.read(), "ct-rotated", "the new root filesystem has the new value")
+        self.assertEqual(self.guests()["hello-ct"]["secrets"]["ct-token"],
+                         pk.fingerprint(key, "hello-ct", "ct-token", "ct-rotated"))
+        self.assertNotIn("ct-rotated", out + "".join(t for _, t in self.posts))
+
     def test_a_missing_secret_fails_a_container_launch_before_it_is_created(self):
         os.remove(self.ct_token())
         self.run_it()

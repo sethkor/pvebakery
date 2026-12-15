@@ -7,7 +7,7 @@ call, which is where tests patch it.
 import re
 import subprocess
 
-from pvebakery import config, guest, instance, launch, pve, schedule
+from pvebakery import config, guest, instance, launch, pve, schedule, secretprints, secretsrc
 
 
 def net_settings(line):
@@ -148,19 +148,21 @@ def config_args(values):
             + (["--delete", ",".join(gone)] if gone else []))
 
 
-def swap_drift(lt, name, g, lxc, log, forced):
+def swap_drift(lt, name, g, lxc, log, forced, secrets_changed=False):
     """drift_config() on the running guest's config (current=1) just before its swap. A config it can't read or make
     sense of applies nothing: a new image's swap goes on as before (the up-to-date check warns again), but a forced
     one onto the same image (<forced>) would change nothing, so it fails before the stop. So does a container with a
     data volume: its mount path may be what has to change with the image, and swapping without it only stops the guest for a put-back (the hook or check refuses), so it
     fails before the stop and runs as before. A forced one whose drift has gone since forced_drift read it (fixed by
-    hand) returns None: nothing to apply, no swap."""
+    hand) returns None: nothing to apply, no swap. With <secrets_changed> (a forced one for secret drift, which the swap
+    applies whatever the config says) neither: the swap goes on with whatever fields it could read, or none; a
+    container with a data volume whose config can't be read still fails before the stop."""
     try:
         new = drift_config(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
             AttributeError) as e:
         log.line(f"{name}: template drift not read before the swap ({type(e).__name__}); its fields not applied")
-        if forced:
+        if forced and not secrets_changed:
             raise instance.BuildFailed("refresh", "drift", f"{g.word} {g.vmid}'s template drift couldn't be read again before "
                               "the swap, so a swap onto the same image would apply nothing: not stopped, it runs as "
                               "before") from None
@@ -169,7 +171,7 @@ def swap_drift(lt, name, g, lxc, log, forced):
                               "data volume's mount path couldn't be checked against the template: not stopped, it "
                               "runs as before") from None
         return {}, {}, []
-    if forced and not new[0]:
+    if forced and not new[0] and not secrets_changed:
         log.line(f"{name}: up to date; the template drift has gone since it was read (fixed by hand?): nothing to "
                  "apply, not swapped")
         return None
@@ -177,9 +179,11 @@ def swap_drift(lt, name, g, lxc, log, forced):
 
 
 def forced_drift(lt, name, cur, lxc, log):
-    """A refresh asked for by name (hints.refresh, force) of a guest already on its target image: the template
-    drift that makes it swap onto the same image to apply it, or None (nothing differs,
-    or it can't tell: the up-to-date path runs then, as on any apply)."""
+    """A refresh asked for by name (hints.refresh, force) of a guest already on its target image: (template drift,
+    secret drift) that make it swap onto the same image to apply them, or None (nothing differs, or it can't tell:
+    the up-to-date path runs then, as on any apply). The secrets are read here, once the guest is known to be ours and
+    running: one that can't be read raises (secretsrc.read_secrets), before anything changed. A row with no
+    fingerprint record, or one made with another key, counts as changed, so the guest swaps once (decision 2)."""
     active = cur.get("active")
     try:
         where = launch.guest_node(active) if active else None
@@ -194,16 +198,32 @@ def forced_drift(lt, name, cur, lxc, log):
             AttributeError) as e:
         log.line(f"{name}: up to date; template drift not read ({type(e).__name__}), so not swapped")
         return None
-    if not drift:
-        log.line(f"{name}: up to date; no template drift, nothing to apply")
-        return None
-    if drift[0][0] == "vmids":
+    if drift and drift[0][0] == "vmids":
         log.line(f"{name}: {g.word} {active} is no longer in the template's vmids: a refresh can't apply that; "
                  "not swapped")
         return None
-    log.line(f"{name}: up to date, but {drift_text(drift)}: swapped onto the same image to apply them (asked for "
-             "by name)")
-    return drift
+    secrets, values = [], {}
+    try:
+        values = secretsrc.read_secrets(lt, log)
+    except instance.BuildFailed as e:   # the swap reads them again, and fails there if it swaps at all
+        if e.stage == "stopped":
+            raise
+        log.line(f"{name}: secrets not read ({e.detail}): secret drift not checked")
+    key = secretprints.fingerprint_key() if values else None
+    if values and key is None:   # never a swap for it: no record could be written after, so it would swap each time
+        log.line(f"{name}: the secret fingerprint key can't be read or made: secret drift not checked")
+    elif values:
+        secrets = secretprints.secret_drift(lt, cur, values, key)
+        changed = {n for n, _ in secrets}
+        log.line(f"{name}: secrets " + ", ".join(f"{n} {'changed' if n in changed else 'unchanged'}"
+                                                 for n in sorted(values)))
+    if not drift and not secrets:
+        log.line(f"{name}: up to date; no template drift" + (" and no secret changed" if values else "")
+                 + ", nothing to apply")
+        return None
+    what = "; ".join(x for x in (drift_text(drift), secretprints.secret_drift_text(secrets)) if x)
+    log.line(f"{name}: up to date, but {what}: swapped onto the same image to apply them (asked for by name)")
+    return drift, secrets
 
 
 def drift_warning(lt, name, g, lxc, image, now, log):
