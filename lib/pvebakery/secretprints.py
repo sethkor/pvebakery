@@ -301,11 +301,14 @@ def rotation_check(name, lt, cur, state, now, log):
         return None
     try:
         return _act_on_drift(name, lt, cur, mode, drift, digest, now, log)
-    except Exception as e:   # its type only, as above; the drift is found again next run
+    except Exception as e:   # its type only, as above; secrets_checked is written, so the next check is a day on
         if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
             raise
-        log.line(f"{name}: up to date; secrets changed, but acting on it failed ({type(e).__name__}); the next run "
-                 "tries")
+        log.line(f"{name}: up to date; secrets changed, but acting on it failed ({type(e).__name__}); the next check "
+                 "(within a day) tries")
+        schedule.daily_warn(name, f"rotation-error:{name}", now, f":warning: guest {name}: its secrets changed, but "
+                            f"the rotation check failed acting on it ({type(e).__name__}); the next check (within a "
+                            "day) tries", log)
         return None
 
 

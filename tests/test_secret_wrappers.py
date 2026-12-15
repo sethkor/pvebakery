@@ -138,6 +138,14 @@ class OnePassword(WrapperCases, unittest.TestCase):
         self.REFS = dict(self.REFS, named="op://example-vault/timeout-settings/password")
         self.assertIn("timeout-settings", self.assert_fails("named", 1, "exit 1"))
 
+    def test_a_name_in_single_quotes_never_makes_it_temporary(self):
+        self.REFS = dict(self.REFS, sq="op://example-vault/sq-timeout-settings/password")
+        self.assertIn("sq-timeout-settings", self.assert_fails("sq", 1, "exit 1"))
+
+    def test_contractions_never_hide_a_temporary_word(self):
+        self.REFS = dict(self.REFS, flaky="op://example-vault/flaky/password")
+        self.assertIn("timed out", self.assert_fails("flaky", 75, "exit 75"))
+
     def test_the_ref_unquoted_never_makes_it_temporary(self):
         self.REFS = dict(self.REFS, bare="op://example-vault/bare-timeout-settings/password")
         self.assertIn("bare-timeout-settings", self.assert_fails("bare", 1, "exit 1"))

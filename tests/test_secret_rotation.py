@@ -611,11 +611,26 @@ class ScheduledRotation(SecretsBase):
         self.assertEqual(check.call_count, 0)
         self.assertNotIn("secrets_checked", self.guests()["hello"])
 
+    def test_a_failure_acting_on_drift_warns_and_never_swaps(self):
+        self.enable("hello-same")
+        self.secret("hello-same")
+        self.run_it()
+        self.secret("hello-same", NEW)
+        before, posts = len(self.calls()), len(self.posts)
+        with mock.patch.object(pk, "rotation_held", side_effect=RuntimeError("boom")):
+            out = self.scheduled()
+        self.assertNotIn("status/shutdown", self.calls()[before:])
+        self.assertIn("hello-same: up to date; secrets changed, but acting on it failed (RuntimeError); the next "
+                      "check (within a day) tries", out)
+        self.assertEqual(len(self.posts), posts + 1)
+        self.assertIn("the rotation check failed acting on it (RuntimeError)", self.posts[-1][1])
+
     def test_a_secret_that_cant_be_read_in_the_check_never_skips_the_up_to_date_work(self):
         self.enable("hello-same")
         self.secret("hello-same")
         self.run_it()
         os.remove(os.path.join(self.sec, "test-token"))
+        # Straight into the checked tree, past check_all: only the up-to-date pass's call order matters here.
         self.tree["launch-templates"]["hello-same"]["githubRunner"] = {"app": "github-app", "register": ["/r.sh"]}
         order, real = [], pk.rotation_check
 

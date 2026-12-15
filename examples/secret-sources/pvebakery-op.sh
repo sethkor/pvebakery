@@ -29,11 +29,12 @@ temporary="$temporary|no such host|network is unreachable|temporary failure in n
 temporary="$temporary|\\(5[0-9][0-9]\\)|status:? 5[0-9][0-9]"
 # The ref and quoted text are left out: op names the ref and quotes its vault and item names, in double or single
 # quotes or none, and those mustn't sway it ("timeout-settings"). The ref is removed as literal text (awk's index,
-# not a pattern), then anything in either kind of quotes.
+# not a pattern), then anything in either kind of quotes; a single quote opens only after a non-letter, so the
+# apostrophes of "couldn't" and "isn't" aren't read as a pair around the words between them.
 if printf '%s\n' "$err" \
   | PVEBAKERY_OP_REF=$1 awk '{ r = ENVIRON["PVEBAKERY_OP_REF"]
       while (r != "" && (i = index($0, r)) > 0) $0 = substr($0, 1, i - 1) substr($0, i + length(r)); print }' \
-  | sed "s/\"[^\"]*\"//g; s/'[^']*'//g" | grep -qiE "$temporary"; then
+  | sed -E "s/\"[^\"]*\"//g; s/(^|[^[:alnum:]])'[^']*'/\\1/g" | grep -qiE "$temporary"; then
   exit 75
 fi
 exit 1
