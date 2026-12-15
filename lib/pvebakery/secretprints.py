@@ -15,22 +15,32 @@ when the row has no record or one made with another key, every name (a refresh b
 the scheduled check records a baseline instead: baseline_record). Without quorum the key can't be made nor the record
 written: the refresh succeeds and the next one records it.
 
+rotation_check() is the scheduled run's check of an up-to-date guest (secretRotation: auto swaps it onto the same
+image, notify warns once a day, manual never checks), at most once per SECRETS_CHECK_GAP. A rotation that failed its
+checks records the digest of the values it tried in the guest's holds.json entry (set_rotation_hold), so the same
+values aren't tried again on the same image.
+
 A name used from another of pvebakery's modules is read as that module's attribute at each call, which is where tests
 patch it (FINGERPRINT_KEY here).
 
 secrets_status() is `pvebakery secrets status`: each guest's secrets and whether it has the current value, never a
 value or a fingerprint.
 """
+import datetime
 import hashlib
 import hmac
 import os
 import sys
+import time
 
-from pvebakery import common, config, guest, instance, schema, secretsrc
+from pvebakery import common, config, guest, instance, launch, schedule, schema, secretsrc, times
 
 FINGERPRINT_KEY = config.env("FINGERPRINT_KEY",
                              os.path.join(config.CFG["state.records"], "sources", ".fingerprint-key"))
 FINGERPRINT_KEY_BYTES = 32
+# The gap between two of a guest's scheduled secret checks (rotation_check)
+SECRETS_CHECK_GAP = datetime.timedelta(hours=20)
+KEY_REMAKE_AFTER = 60   # seconds: a short key file younger than this may be another run's, still being written
 KEY_ID_TEXT = b"pvebakery fingerprint key"
 # secret_drift's reasons, in the order the summaries say them, and their words
 DRIFT_WORDS = (("changed", "changed"), ("added", "added"), ("removed", "removed"),
@@ -39,16 +49,46 @@ DRIFT_WORDS = (("changed", "changed"), ("added", "added"), ("removed", "removed"
 
 def fingerprint_key(make=True):
     """FINGERPRINT_KEY's 32 bytes; made on first use when <make> (32 random bytes, 0600, O_EXCL, so two runs can't
-    make two keys). None when it can't be read or made (the cluster filesystem read-only without quorum, or a file
-    that isn't 32 bytes): then nothing is fingerprinted."""
+    make two keys). A file shorter than 32 bytes and over KEY_REMAKE_AFTER old (a run killed between _make_key's create
+    and its write) is made again when <make>: no record can have used it. None when it can't be read or made (the
+    cluster filesystem read-only without quorum, or a file of another size: fingerprint_key_problem says which), and
+    then nothing is fingerprinted."""
     try:
         with open(FINGERPRINT_KEY, "rb") as f:
             key = f.read(FINGERPRINT_KEY_BYTES + 1)
+            age = time.time() - os.fstat(f.fileno()).st_mtime
     except FileNotFoundError:
         return _make_key() if make else None
     except OSError:
         return None
-    return key if len(key) == FINGERPRINT_KEY_BYTES else None
+    if len(key) == FINGERPRINT_KEY_BYTES:
+        return key
+    if make and len(key) < FINGERPRINT_KEY_BYTES and age > KEY_REMAKE_AFTER:   # a fresh one may still be being written
+        try:
+            os.unlink(FINGERPRINT_KEY)
+        except FileNotFoundError:   # another run removed it first: its make or ours wins (O_EXCL)
+            pass
+        except OSError:
+            return None
+        return _make_key()
+    return None
+
+
+def fingerprint_key_problem():
+    """Why fingerprint_key() is None, for a log line or `secrets status`: "no key", "unreadable key" (a file of
+    another size, or one that can't be read: its fix is said too), or None when it isn't."""
+    try:
+        size = os.stat(FINGERPRINT_KEY).st_size
+    except FileNotFoundError:
+        return "no key"
+    except OSError:
+        return "unreadable key"
+    if size == FINGERPRINT_KEY_BYTES:
+        return None if fingerprint_key(make=False) is not None else "unreadable key"
+    if size < FINGERPRINT_KEY_BYTES:   # half-written: fingerprint_key makes it again once it's a minute old
+        return "unreadable key (too short: the next refresh over a minute from its write makes it again)"
+    return (f"unreadable key (too long: delete {FINGERPRINT_KEY} and the next refresh makes a new one, which "
+            "baselines every guest's fingerprints again)")
 
 
 def _make_key():
@@ -90,8 +130,10 @@ def secret_record(lt, values, log):
     try:
         key = fingerprint_key()
         if key is None:
-            log.line(f"{lt['name']}: secret fingerprints not recorded (the key can't be read or made); the next "
-                     "refresh records them")
+            why = fingerprint_key_problem() or ""
+            log.line(f"{lt['name']}: secret fingerprints not recorded" + (
+                f": {why}" if why.startswith("unreadable key (") else " (the key can't be read or made); the next "
+                "refresh records them"))
             return {}
         return {"secrets": {n: fingerprint(key, lt["name"], n, v) for n, v in sorted(values.items())},
                 "secrets_key": key_id(key)}
@@ -144,6 +186,152 @@ def baseline_text(names):
     return (f"fingerprints recorded for {', '.join(sorted(names))}: refresh them by name to be sure they match")
 
 
+def rotation_mode(lt):
+    """<lt>'s secretRotation: as set, else auto for two-slots (cattle: a new slot, no downtime) and notify for
+    same-identity (pets: a swap with downtime, so rotated deliberately)."""
+    return lt.get("secretRotation") or ("auto" if lt["refresh"] == "two-slots" else "notify")
+
+
+def rotation_digest(fingerprints):
+    """The digest of {name: fingerprint} a rotation tried, for its guest's holds.json entry: changed values change it.
+    Made from keyed fingerprints, so it says nothing about a value."""
+    return hashlib.sha256("\0".join(f"{n}\0{fingerprints[n]}" for n in sorted(fingerprints)).encode()).hexdigest()[:16]
+
+
+def set_rotation_hold(name, digest, image, step, now, log):
+    """A rotation that failed in one of HOLD_STEPS (the new slot or root failed its checks): its guest's holds.json
+    entry becomes {rotation: <digest>, image, step, at}, so rotation_check doesn't try the same values again on the
+    same image. No `template`, so held() never takes it for an image's hold. True if written."""
+    try:
+        try:
+            holds = common.load_json(launch.holds_path())
+        except ValueError:
+            log.line(f"refresh {name}: holds.json unreadable; replaced")
+            holds = {}
+        holds[name] = {"rotation": digest, "image": image, "step": step, "at": times.stamp(now)}
+        common.write_json(launch.holds_path(), holds)
+        return True
+    except (OSError, ValueError) as e:
+        log.line(f"refresh {name}: the failed rotation not recorded ({type(e).__name__}); the next check tries again")
+        return False
+
+
+def rotation_held(name, digest, image):
+    """<name>'s failed-rotation entry if it tried these values (<digest>) on <image>, else None (an unreadable
+    holds.json holds nothing)."""
+    try:
+        h = common.load_json(launch.holds_path()).get(name)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return h if isinstance(h, dict) and h.get("rotation") == digest and h.get("image") == image else None
+
+
+def rotation_check(name, lt, cur, state, now, log):
+    """The scheduled run's check of an up-to-date guest's secrets (refresh, rotate): after the up-to-date pass's own
+    work, at most once per SECRETS_CHECK_GAP (`secrets_checked` in its guests.json row, written once its secrets were
+    read), never in a build's refreshes and never for secretRotation manual (no source called). A row with no
+    record, or one made with another key, gets one (baseline_record): no swap and no warning, and the run posts one
+    notice naming the guests baselined (log.baselined). Otherwise secret_drift decides: nothing differs, nothing
+    happens; notify posts one ⚠️ a day; auto returns the drift for refresh to swap onto the same image (log.rotations
+    records the digest of the values tried, for refresh_one). Values a rotation already failed with on this image
+    (rotation_held) aren't tried again: one ⚠️ a day. Returns the drift to apply, or None. Never raises but for a
+    stop: a secret that can't be read is a log line (and a ⚠️ a day for a guest's own, as a refresh's), and the next
+    run tries again."""
+    mode = rotation_mode(lt)
+    if mode == "manual" or not (lt.get("secrets") or isinstance(cur.get("secrets"), dict)):
+        return None
+    try:
+        last = times.read_time(cur["secrets_checked"]) if cur.get("secrets_checked") else None
+    except (TypeError, ValueError):
+        last = None
+    if last is not None and times.as_utc(now) - last < SECRETS_CHECK_GAP:
+        return None
+    try:
+        values = secretsrc.read_secrets(lt, log)
+    except instance.BuildFailed as e:
+        if e.stage == "stopped":
+            raise
+        log.line(f"{name}: up to date; secrets not read ({e.detail}): rotation not checked, the next run tries")
+        if not getattr(e, "temporary", False):   # a source that's down: one ⚠️ for its guests (report_sources)
+            schedule.daily_warn(name, f"secret:{name}", now, f":warning: guest {name}: its secrets weren't read for "
+                                f"the rotation check: {e.detail}. Retried each run", log)
+        return None
+    except Exception as e:   # its type only: it handled a value
+        log.line(f"{name}: up to date; secrets not read ({type(e).__name__}): rotation not checked, the next run "
+                 "tries")
+        return None
+    try:
+        key = fingerprint_key(make=bool(values))
+        if values and key is None:   # no record could be written: it would swap or warn every day
+            why = fingerprint_key_problem() or "the key can't be read or made"
+            log.line(f"{name}: up to date; the secret fingerprint key: {why}: rotation not checked")
+            schedule.daily_warn(name, "fingerprint-key", now, f":warning: secret rotation not checked: the "
+                                f"fingerprint key: {why}", log)
+            return None
+        drift, digest = [], None
+        base = baseline_record(lt, cur, values, log)
+        if base:
+            cur.update(base)
+        else:
+            drift = secret_drift(lt, cur, values, key)
+            if drift:
+                digest = rotation_digest({n: fingerprint(key, lt["name"], n, v) for n, v in values.items()})
+        del values
+    except Exception as e:   # its type only: it handled a value
+        log.line(f"{name}: up to date; secret drift not checked ({type(e).__name__}); the next run tries")
+        return None
+    cur["secrets_checked"] = times.stamp(now)
+    try:
+        common.write_json(guest.guests_path(), state)
+    except OSError as e:   # no quorum: checked again next run, and a baseline recorded then
+        log.line(f"{name}: up to date; secrets_checked not recorded ({type(e).__name__}); the next run checks again")
+        if base:
+            return None
+    if base:
+        log.line(f"{name}: up to date; secret fingerprints recorded as a baseline (no record before, or another "
+                 "key's): no swap")
+        if getattr(log, "baselined", None) is None:
+            log.baselined = []
+        log.baselined.append(name)
+        return None
+    if not drift:
+        log.line(f"{name}: up to date; secrets checked, none changed")
+        return None
+    text = secret_drift_text(drift)
+    where = sorted({src for n, _ in drift for src in [secret_where(lt).get(n)] if src})
+    h = rotation_held(name, digest, cur.get("image"))
+    if h:
+        log.line(f"{name}: up to date, but {text}: a rotation to these values failed at {h.get('step')} "
+                 f"({times.shown_time(h.get('at'))}); not tried again")
+        schedule.daily_warn(name, f"rotation-failed:{name}", now, f":warning: guest {name}: {text}"
+                            + (f" in {', '.join(where)}" if where else "") + f", but its rotation failed at "
+                            f"{h.get('step')} ({times.shown_time(h.get('at'))}) and isn't tried again with these "
+                            f"values. Changed values, a new image or `{config.hint('refresh', name=name)}` try again",
+                            log)
+        return None
+    if mode == "notify":
+        log.line(f"{name}: up to date, but {text}: not applied (secretRotation notify)")
+        schedule.daily_warn(name, f"rotation:{name}", now, f":warning: guest {name}: {text}"
+                            + (f" in {', '.join(where)}" if where else "") + ", not applied: "
+                            f"`{config.hint('refresh', name=name)}` applies it (a swap onto the same image)", log)
+        return None
+    log.line(f"{name}: up to date, but {text}: swapping onto the same image to apply them (secretRotation auto)")
+    if getattr(log, "rotations", None) is None:
+        log.rotations = {}
+    log.rotations[name] = digest
+    return drift
+
+
+def secret_where(lt):
+    """{name in the guest: where its value comes from}: a source's name, or secrets.dir for a file."""
+    out = {}
+    for s in lt.get("secrets") or []:
+        e = schema.secret_source(s)
+        if e is not None:
+            out[e[-1]] = "secrets.dir" if e[0] == "file" else e[1]
+    return out
+
+
 def secrets_status(tree, name=None, recorded=False, out=print, err=None, log=None):
     """pvebakery secrets status [<name>] [--recorded]: one line per guest and secret (guest, secret, source, ref,
     state), for each launch template with secrets or a guest whose row records some. State: current or changed (the
@@ -174,7 +362,8 @@ def secrets_status(tree, name=None, recorded=False, out=print, err=None, log=Non
         entries = [schema.secret_source(s) for s in lt.get("secrets") or []]
         if not entries and not rec:
             continue
-        why = ("no guest" if not cur else "no record" if rec is None else "no key" if kid is None
+        why = ("no guest" if not cur else "no record" if rec is None
+               else (fingerprint_key_problem() or "unreadable key").split(" (")[0] if kid is None
                else "another key" if cur.get("secrets_key") != kid else None)
         listed = set()
         for s, e in zip(lt.get("secrets") or [], entries):

@@ -340,6 +340,17 @@ or another key's, swaps it onto the same image like template drift does (`swap_d
 drift is its own value, said separately in the summary; it never joins the template drift list. A guest that isn't
 ours or isn't running isn't swapped for it.
 
+**Rotation modes.** The scheduled run (`pvebakery refresh` with no names; `launch.refresh_all`'s `rotate`) checks an
+up-to-date guest's secrets once its up-to-date pass is done (`secretprints.rotation_check`), at most once every 20
+hours (`secrets_checked` in its row), and never in a build's refreshes. The template's `secretRotation` decides:
+`auto` (two-slots' default, cattle) swaps it onto the same image through the same path as a refresh by name, `notify`
+(same-identity's default, pets) posts a ⚠️ a day, `manual` never reads a source. A row with no record or another
+key's gets a baseline, with one notice for the run, so an upgrade or a lost key is never a mass swap. A rotation swap
+is onto the image the guest runs, so `held()` can't hold it: one that fails its checks records the digest of the
+fingerprints it tried in the guest's `holds.json` entry (`rotation`, with no `template`, so `held()` never takes it
+for an image's hold), and the check doesn't try those values again on that image. Applying a value in place, without
+a swap, is left out: it's patching, and with no old value kept there's no way back from a failed reload.
+
 **Before a guest is made or refreshed from an image,** pvebakery checks that the file on that node is the published
 one: its sha512 must be what the image's manifest records. A file it didn't publish (planted in the storage, a pin
 with no manifest, a damaged copy) is refused, and the guest keeps running what it runs.
