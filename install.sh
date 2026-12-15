@@ -13,10 +13,15 @@
 #      it stops there with nothing switched. Then it points /usr/local/lib/pvebakery/current at the release and
 #      /usr/local/sbin/pvebakery at current/bin/pvebakery (a rename each, so a command never sees half of one).
 #   3. Reloads systemd and enables the daily and weekly-summary timers. Until there's a site config they exit quietly
-#      ($PVEBAKERY_CONFIG, else /etc/pvebakery/pvebakery.yaml), as they do on every node that isn't the runner, so
-#      install.sh needn't run again once it's written, unless the units carry something from it: a config kept
-#      elsewhere ($PVEBAKERY_CONFIG), naming.unit_prefix or jobs.max_minutes. Timers pvebakery wrote under another
-#      naming.unit_prefix are disabled when this run read a site config, so two daily runs never start.
+#      ($PVEBAKERY_CONFIG, else /etc/pve/pvebakery/pvebakery.yaml, else the per-node /etc/pvebakery/pvebakery.yaml
+#      older releases used), as they do on every node that isn't the runner, so install.sh needn't run again once
+#      it's written, unless the units carry something from it: a config kept elsewhere ($PVEBAKERY_CONFIG, which
+#      must then be there on every node), naming.unit_prefix or jobs.max_minutes. The config the search finds isn't
+#      named in the units: they find it as pvebakery does, so it can move to /etc/pve without installing again.
+#      Timers pvebakery wrote under another naming.unit_prefix are disabled when this run read a site config,
+#      so two daily runs never start. While /etc/pve isn't mounted (pve-cluster down), pvebakery stops with an error
+#      rather than search on (docs/config.md, "Where it lives"): the timers' runs fail, and so does this script, at
+#      `pvebakery units`.
 #   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
 #      `pvebakery storage` on the runner.
 #   5. Unless --this-node: `pvebakery install-nodes` lists the cluster's other nodes and their releases, and installs
@@ -107,14 +112,32 @@ done
 # default's): their timers would run beside the new ones, so they're disabled, but only when these units came from a
 # site config: a run that read none (PVEBAKERY_CONFIG not set for a config kept elsewhere) only warns, and leaves a
 # working site's timers running. The files are left for you to remove
-conf=${PVEBAKERY_CONFIG:-/etc/pvebakery/pvebakery.yaml}   # the one `units` read
+# The one `units` read, found as pvebakery finds it (config.config_path): $PVEBAKERY_CONFIG, else the cluster
+# filesystem's, else the per-node one older releases used, else none (named as the cluster filesystem's, where to
+# write it). No mount check here: `units` above already stopped if /etc/pve isn't mounted. Under DESTDIR the two
+# default paths are looked for under it (the tests)
+pve_conf=/etc/pve/pvebakery/pvebakery.yaml old_conf=/etc/pvebakery/pvebakery.yaml
+if [[ -n ${PVEBAKERY_CONFIG:-} ]]; then
+  conf=$PVEBAKERY_CONFIG have_conf=
+  [[ ! -e $conf ]] || have_conf=y
+elif [[ -e $root$pve_conf ]]; then
+  conf=$pve_conf have_conf=y
+  [[ ! -e $root$old_conf ]] || echo "install.sh: WARNING: $old_conf is never read while $pve_conf is there:" \
+    "remove it, on every node" >&2
+elif [[ -e $root$old_conf ]]; then
+  conf=$old_conf have_conf=y
+  echo "install.sh: the site config is $old_conf, on this node only: to keep one copy for every node, move it to" \
+    "$pve_conf (README.md, \"Moving the site config to /etc/pve\")"
+else
+  conf=$pve_conf have_conf=
+fi
 for t in "$units"/*-daily.timer "$units"/*-summary.timer; do
   [[ -f $t && " ${timers[*]} " != *" ${t##*/} "* ]] || continue
   name=${t##*/}
   grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$t") || continue
   prefix=${name%-daily.timer}; prefix=${prefix%-summary.timer}
   if [[ -z $root ]] && systemctl is-enabled --quiet "$name" 2>/dev/null; then
-    if [[ -f $conf ]]; then
+    if [[ -n $have_conf ]]; then
       systemctl disable --now "$name"
       echo "install.sh: $name is from another naming.unit_prefix: disabled; remove its units ($prefix*)"
     else
@@ -131,20 +154,23 @@ echo "install.sh: systemd units in $units: $(grep -o '[^/]*$' <<<"$written" | pa
 if [[ -z $root ]]; then
   systemctl daemon-reload
   systemctl enable --now "${timers[@]}"
-  if [[ -f $conf ]]; then
+  if [[ -n $have_conf ]]; then
     echo "install.sh: ${timers[*]} enabled"
   else
     echo "install.sh: ${timers[*]} enabled; they do nothing until $conf is there. Keeping the site config" \
-      "elsewhere, or changing naming.unit_prefix or jobs.max_minutes from its default? Once it's written, run" \
-      "$lib/current/install.sh --this-node again on every node (with PVEBAKERY_CONFIG set to it), so the units" \
-      "carry them"
+      "outside /etc/pve, or changing naming.unit_prefix or jobs.max_minutes from its default? Once it's written," \
+      "run $lib/current/install.sh --this-node again on every node (with PVEBAKERY_CONFIG set to it if it's" \
+      "elsewhere), so the units carry them"
   fi
 fi
 
+if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster filesystem"
+else where="the same file on every node"; fi
 cat <<EOF
 
 Next, once per cluster unless it says otherwise (README.md, "Install"; docs/config.md):
-  - the site config, the same on every node: $conf (root's, 0644; $dest/examples/pvebakery.yaml is a full one)
+  - the site config: $conf, $where ($dest/examples/pvebakery.yaml is a full one;
+    docs/config.md, "Where it lives")
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
   - on the runner: pvebakery storage (the datasets and the Proxmox storage, on every node)
 EOF

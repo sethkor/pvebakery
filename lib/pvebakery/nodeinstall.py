@@ -5,9 +5,10 @@ after installing here).
 Each online node's release is read first; a node with none or an older one is offered, a node on this release or a
 newer one (a downgrade is a rollback, not an install) is left alone, and an offline or unreachable node is skipped and
 named. For each node accepted, one at a time: this release, as a tar stream with its sha256, is checked again on that
-node before anything there runs, then that copy's install.sh --this-node installs it, with this node's
-$PVEBAKERY_CONFIG, so its units name the same config. A node that fails doesn't stop the rest; the exit is 1 if any
-failed."""
+node before anything there runs, then that copy's install.sh --this-node installs it, with the site config this run
+read (--config or $PVEBAKERY_CONFIG, as an absolute path) unless it's a default path, which that node finds by
+itself, so its units name the same config. A path outside /etc/pve must be there on that node too. A node that
+fails doesn't stop the rest; the exit is 1 if any failed."""
 import hashlib
 import io
 import os
@@ -72,8 +73,8 @@ def remote_install(node, version, data):
     """Run this release's install.sh --this-node on <node> from <data>, checked against its sha256 there first.
     Returns (ok, output)."""
     sha = hashlib.sha256(data).hexdigest()
-    conf = os.environ.get("PVEBAKERY_CONFIG")
-    env = f"PVEBAKERY_CONFIG={shlex.quote(conf)} " if conf else ""
+    conf = config.CONFIG_FILE
+    env = "" if not conf or config.is_default(conf) else f"PVEBAKERY_CONFIG={shlex.quote(os.path.abspath(conf))} "
     script = ("set -e; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; cat > \"$t/r.tar\"; "
               f"echo \"{sha}  $t/r.tar\" | sha256sum -c --quiet; tar -xf \"$t/r.tar\" -C \"$t\"; "
               f"{env}\"$t/pvebakery-v{version}/install.sh\" --this-node")

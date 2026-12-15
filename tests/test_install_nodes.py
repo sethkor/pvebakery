@@ -44,6 +44,8 @@ class InstallNodes(unittest.TestCase):
         bakery.patch(self, "INSTALL_LIB", self.lib)
         bakery.patch(self, "RELEASE", release(self.d, "1.2.3"))
         bakery.patch(self, "is_root", lambda: True)
+        bakery.patch(self, "CONFIG_FILE", conf)   # the config this run read (--config or $PVEBAKERY_CONFIG)
+        self.conf = conf
         self.stub.in_process(self, pk)
 
     def main(self, *argv, tty=False, answer=None):
@@ -74,7 +76,30 @@ class InstallNodes(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.lib, "1.2.3", "install.sh")),
                         "an installed release carries its install.sh, for the next node")
         self.assertTrue(os.path.isfile(os.path.join(self.root, "etc", "systemd", "system", "kt-units-daily.timer")),
-                        "the node's units are named from this node's PVEBAKERY_CONFIG, passed on the command line")
+                        "the node's units are named from the config this run read, passed on the command line")
+
+    def timers(self):
+        units = os.path.join(self.root, "etc", "systemd", "system")
+        return sorted(f for f in os.listdir(units) if f.endswith(".timer"))
+
+    def test_config_given_relative_is_passed_absolute(self):
+        """--config site.yaml (relative, not in the environment): the other node is given its absolute path."""
+        os.environ.pop("PVEBAKERY_CONFIG")
+        bakery.patch(self, "CONFIG_FILE", "site.yaml")
+        cwd = os.getcwd()
+        os.chdir(self.d)
+        self.addCleanup(os.chdir, cwd)
+        rc, out = self.main("--all-nodes")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.timers(), ["kt-units-daily.timer", "kt-units-summary.timer"], out)
+
+    def test_config_at_a_default_path_isnt_passed(self):
+        """A config at a default path: the other node finds it by itself, so the command line names none (that node's
+        units are the default's here, as it has no config at either default path)."""
+        bakery.patch(self, "CONFIG_DEFAULT", self.conf)
+        rc, out = self.main("--all-nodes")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.timers(), ["pvebakery-daily.timer", "pvebakery-summary.timer"], out)
 
     def test_no_terminal_and_no_all_installs_nothing(self):
         rc, out = self.main()

@@ -180,17 +180,18 @@ Run everything as root on the node.
 step 2 writes the site config; after that, the daily run at 02:15 and 03:00 builds `hello` when it's due, as step 4
 does by hand.
 
-**2. The site config and the tree.** Copy the example config and the `hello` tree, and make this node the runner and
-the guest's node. The tree drops what this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the
-`hello-same` guest, which needs a fixed address on your network.
+**2. The site config and the tree.** Copy the example config into the cluster filesystem, where every node reads
+it, and the `hello` tree onto this node, and make this node the runner and the guest's node. The tree drops what
+this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the `hello-same` guest, which needs a fixed
+address on your network.
 
 ```sh
-mkdir -p /etc/pvebakery
-cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pvebakery/
+mkdir -p /etc/pve/pvebakery /etc/pvebakery
+cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pve/pvebakery/
 cp -r /usr/local/lib/pvebakery/current/examples/hello /etc/pvebakery/tree
 cd /etc/pvebakery/tree
 rm -r README.md recipes/hello-ubuntu pipelines/hello-ubuntu.yml launch-templates/hello-same.yml
-sed -i "s/node: node1/node: $(hostname -s)/" /etc/pvebakery/pvebakery.yaml launch-templates/hello.yml
+sed -i "s/node: node1/node: $(hostname -s)/" /etc/pve/pvebakery/pvebakery.yaml launch-templates/hello.yml
 pvebakery check
 ```
 
@@ -293,13 +294,15 @@ On each node, `install.sh` installs `python3-yaml` if it's missing, puts the rel
 the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It never writes your
 site config or tree. Then, once:
 
-1. **The site config**, the same on every node: `/etc/pvebakery/pvebakery.yaml`, root's, mode 0644. Set
-   `runner.node` (or `runner.check`) and your storage; [docs/config.md](docs/config.md) has every setting, and
-   [examples/pvebakery.yaml](examples/pvebakery.yaml) is a full one. The systemd units carry three things from it:
-   its path, `naming.unit_prefix` and `jobs.max_minutes`. If you keep it elsewhere (`PVEBAKERY_CONFIG`) or change
-   either key from its default, run `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node once
-   it's written, with `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by
-   themselves.
+1. **The site config**, once, on any node: `/etc/pve/pvebakery/pvebakery.yaml`, in the cluster filesystem, so every
+   node reads the same file and no copy can drift (`mkdir -p /etc/pve/pvebakery` first; writing it needs quorum).
+   Set `runner.node` (or `runner.check`) and your storage; [docs/config.md](docs/config.md#where-it-lives) has every
+   setting and what the cluster filesystem means for it, and [examples/pvebakery.yaml](examples/pvebakery.yaml) is
+   a full one. The systemd units carry two things from it, `naming.unit_prefix` and `jobs.max_minutes`, and its
+   path if you keep it elsewhere (`PVEBAKERY_CONFIG`, a file that must then be at that path on every node). If you
+   do either, run `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node once it's written, with
+   `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by themselves. While
+   `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
 2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
 3. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
@@ -307,9 +310,29 @@ site config or tree. Then, once:
 
 From then on the daily timer builds what's due and refreshes the guests. `pvebakery --help` lists every command.
 
+### Moving the site config to /etc/pve
+
+pvebakery 0.2.0 and earlier read `/etc/pvebakery/pvebakery.yaml`, a copy on every node; it's still read when
+`/etc/pve/pvebakery/pvebakery.yaml` isn't there, so an existing install keeps working. To move to the one shared
+file, first install a later release on every node (its units find the config by themselves; 0.2.0's named
+`/etc/pvebakery/pvebakery.yaml`), then on one node (a copy and a remove rather than `mv`, which tries to keep the
+file's owner and mode, and the cluster filesystem sets those itself):
+
+```sh
+mkdir -p /etc/pve/pvebakery
+cp /etc/pvebakery/pvebakery.yaml /etc/pve/pvebakery/ && rm /etc/pvebakery/pvebakery.yaml
+pvebakery check
+```
+
+and remove `/etc/pvebakery/pvebakery.yaml` on every other node: while the `/etc/pve` one is there, the others are
+never read, and `pvebakery check` and `install.sh` warn about a copy left behind. A node can't tell whether its copy
+matched the one you moved, so compare them before removing them if you're not sure they were the same.
+
 **Rolling back** to the release before, on every node: point the links back and rewrite the units from it (the units
 run a release's own path, so `current` alone isn't enough), with the site config the install used (a unit's
-`Environment=PVEBAKERY_CONFIG` line names it, if it isn't the default), then reload systemd:
+`Environment=PVEBAKERY_CONFIG` line names it, if it isn't at a default path), then reload systemd. Rolling back to
+0.2.0 or earlier means putting a copy back in `/etc/pvebakery` on every node first: they don't read
+`/etc/pve/pvebakery/pvebakery.yaml`.
 
 ```sh
 old=X.Y.Z   # the previous release, still in /usr/local/lib/pvebakery

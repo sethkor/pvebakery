@@ -7,12 +7,53 @@ pvebakery has two kinds of configuration:
 - **The site config**, `pvebakery.yaml`: where things live on *this* cluster, which node does the work, and how it
   tells you. This page is about this file.
 
-The same file goes on every node: root-owned, mode 0644. pvebakery reads `--config FILE` or `--config=FILE` (only as
-the first argument), else `$PVEBAKERY_CONFIG` (empty counts as unset), else `/etc/pvebakery/pvebakery.yaml` if it
-exists; with none, every setting is its default. A file named by `--config` or `$PVEBAKERY_CONFIG` must exist: a
-missing one is an error, not the defaults. It is loaded strictly: one YAML document, no aliases, no key twice, at most
-64 KiB, and **an unknown key or a bad value fails closed**, naming the file (and the line, for a single key's value),
-so a typo never silently falls back to a default. Its hooks run as root: keep it where only root can write.
+One file serves every node: `/etc/pve/pvebakery/pvebakery.yaml`, in the cluster filesystem ([Where it
+lives](#where-it-lives)). pvebakery reads `--config FILE` or `--config=FILE` (only as the first argument), else
+`$PVEBAKERY_CONFIG` (empty counts as unset), else the first of these that exists:
+`/etc/pve/pvebakery/pvebakery.yaml`, then `/etc/pvebakery/pvebakery.yaml` (the per-node copy 0.2.0 and earlier
+read, so an existing install keeps working); with none, every setting is its default. A file named by `--config` or
+`$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
+document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
+file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
+root: keep it where only root can write.
+
+## Where it lives
+
+`/etc/pve` is the Proxmox cluster filesystem (pmxcfs): a file written there on one node is the same file on every
+node, so the copies can't drift. What that means for the site config:
+
+- **Who can read it:** every file there is owned by root, group `www-data`, and only root can write; outside
+  `/etc/pve/priv` the `www-data` group (the Proxmox web UI's and API's processes) can read it too, and its mode can't
+  be changed. The site config holds no secret: credentials live in files it names (`secrets.dir` and the secret
+  sources' credentials under `/etc/pve/priv`, root-only; the Slack webhook files in `notify.slack.dir`), never in
+  the file itself. Keep it that way: never put a token in a hook's or a source's command words, or in a source's
+  `env` (they'd be readable there, and in every process listing anyway).
+- **Who can change it:** root on any node, which is no change: root on one node is already root on the others over
+  the cluster's SSH. Its hooks run as root on the runner, so it is as trusted as the code.
+- **Who can run pvebakery:** root. A user outside the `www-data` group can't read the file there, so a command
+  run as one stops on "can't read it".
+- **Quorum:** a node without quorum sees the filesystem read-only. pvebakery only reads the site config, so reading
+  it works; writing it waits for quorum, as do pvebakery's own records in `/etc/pve` (`state.records`,
+  `secrets.dir`).
+- **Not mounted:** while pve-cluster isn't running, `/etc/pve` is an empty directory (or, after a crash, a mount
+  that can't be read). Every pvebakery command then stops with an error, exit 2, rather than reading the old
+  per-node path or every default: the timers' runs fail, and so do `check` and `install.sh`. `--config` or
+  `$PVEBAKERY_CONFIG` names the file and skips the search.
+- **Size:** the whole cluster filesystem is held in memory and capped at 128 MiB; the site config's own limit,
+  64 KiB, is far below what one file there may hold.
+- **No symlinks:** pmxcfs has none, so `/etc/pve/pvebakery/pvebakery.yaml` must be the file itself. Write it with
+  `cp` or an editor; `mv` or `cp -a` from another filesystem tries to keep the owner and mode and may fail.
+- **Both paths present:** `/etc/pve/pvebakery/pvebakery.yaml` wins and `/etc/pvebakery/pvebakery.yaml` is never
+  read; `pvebakery check` and `install.sh` warn that it's left behind. Moving an existing install:
+  [README, "Moving the site config to /etc/pve"](../README.md#moving-the-site-config-to-etcpve).
+- **Kept elsewhere** (`--config` or `$PVEBAKERY_CONFIG`): the file must be at that path on every node, and the units
+  name it, so `install.sh` runs again with `PVEBAKERY_CONFIG` set ([README, "Install"](../README.md#install)). The
+  config the search finds isn't named in the units: they find it as pvebakery does.
+
+The tree isn't in `/etc/pve`: it's usually a git checkout, with symlinks and more files than belong in the cluster
+filesystem, so it stays on each node (`tree`, below).
+
+## Environment
 
 `$PVEBAKERY_CONFIG` is the only environment variable for operators. The others pvebakery reads (`PVEBAKERY_ROOT`,
 `PVEBAKERY_BASE`, `PVEBAKERY_NODE`, `PVEBAKERY_MOUNTS` and more) are hooks for its test suite: they override the
@@ -431,6 +472,11 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **Next release** (the site config in `/etc/pve`): nothing to change. The site config's default path is now
+  `/etc/pve/pvebakery/pvebakery.yaml`, one file for every node; `/etc/pvebakery/pvebakery.yaml` is still read when
+  that isn't there. To move it:
+  [README, "Moving the site config to /etc/pve"](../README.md#moving-the-site-config-to-etcpve). The units no
+  longer name a config at a default path, so install this release on every node before moving it.
 - **v0.2.0** (secret sources, phase 1):
   - **A missing `secrets.dir` file now fails a launch or refresh before the guest is touched,** rather than partway
     through.

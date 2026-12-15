@@ -1,11 +1,12 @@
 """README.md's "Try it" walkthrough on the stand-in Proxmox VE (tests/stubpve), so it can't go stale: every line of
 the ```sh blocks under "## Try it", in order.
 
-- Shell lines run in bash, with /etc/pvebakery mapped to a temporary directory, the installed release
-  (/usr/local/lib/pvebakery/current) to this repository, and a `hostname` that says node2: this node's name here, so
-  the walkthrough's sed must change the example's node1 (checked). `cd DIR` sets where the next shell lines run.
+- Shell lines run in bash, with /etc/pve/pvebakery and /etc/pvebakery mapped to temporary directories, the installed
+  release (/usr/local/lib/pvebakery/current) to this repository, and a `hostname` that says node2: this node's name
+  here, so the walkthrough's sed must change the example's node1 (checked). `cd DIR` sets where the next shell
+  lines run.
 - `pvebakery check` runs the real CLI in a process with the site config and the tree the walkthrough wrote (the
-  test gives their paths as --config and --root: the README's are under /etc/pvebakery).
+  test gives their paths as --config and --root: the README's are under /etc/pve/pvebakery and /etc/pvebakery).
 - The other `pvebakery` commands run in this process with the test suite's site config (tests/fixtures/pvebakery.yaml)
   and the tree the walkthrough wrote: the test checks the written config differs from the fixture's only in
   runner.node, which it then uses, and in sources. `storage` and `cache` run on a stub cluster (stubpve's cluster
@@ -31,6 +32,7 @@ from stubpve import Stub
 
 README = os.path.join(bakery.REPO, "README.md")
 ETC = "/etc/pvebakery"
+PVE_ETC = "/etc/pve/pvebakery"   # the site config's directory: mapped before ETC, which it doesn't contain
 RELEASE = "/usr/local/lib/pvebakery/current"
 ON_CLUSTER = ("storage", "cache")
 NODE = "node2"   # this node, as `hostname -s` says it: not the example's node1, so the walkthrough's sed is tested
@@ -73,6 +75,8 @@ class Walkthrough(bakery.RefreshBase):
         env.start()
         self.addCleanup(env.stop)
         self.etc = os.path.join(self.d, "etc-pvebakery")
+        self.pve_etc = os.path.join(self.d, "etc-pve-pvebakery")
+        self.site_config = os.path.join(self.pve_etc, "pvebakery.yaml")
         self.patch("TREE", os.path.join(self.etc, "tree"))   # the site config's tree: the commands' default --root
         self.cluster = Stub.for_test(self, kind="cluster", state={"nodes": {NODE: "online"}, "files": {}})
         shim = os.path.join(self.d, "shim")
@@ -86,7 +90,7 @@ class Walkthrough(bakery.RefreshBase):
         self.configured = False
 
     def mapped(self, text):
-        return text.replace(RELEASE, bakery.REPO).replace(ETC, self.etc)
+        return text.replace(RELEASE, bakery.REPO).replace(PVE_ETC, self.pve_etc).replace(ETC, self.etc)
 
     def main(self, args):
         out = io.StringIO()
@@ -114,7 +118,7 @@ class Walkthrough(bakery.RefreshBase):
     def written_config(self):
         """The site config the walkthrough wrote, against the fixture's that pk runs with: only runner.node and the
         sources may differ. Sets pk's runner from it."""
-        conf = os.path.join(self.etc, "pvebakery.yaml")
+        conf = self.site_config
         with open(conf, encoding="utf-8") as f:
             self.assertIn(f"node: {NODE}", f.read())
         mine, fixture = pk.load_config(conf), pk.load_config(bakery.SITE_CONFIG)
@@ -139,7 +143,7 @@ class Walkthrough(bakery.RefreshBase):
             self.written_config()
             self.configured = True
         if args[0] == "check":   # the real CLI and the site config the walkthrough wrote
-            p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", os.path.join(self.etc, "pvebakery.yaml"),
+            p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", self.site_config,
                                 "--root", os.path.join(self.etc, "tree"), *args], env=self.env, capture_output=True,
                                text=True, timeout=120, check=False)
             rc, out = p.returncode, p.stdout + p.stderr
@@ -162,8 +166,8 @@ class Walkthrough(bakery.RefreshBase):
                 calls = len(self.calls())
             out = self.do(line)
             if line.startswith("sed -i") and "hostname" in line:   # this node is the runner and the guest's node
-                for f in ("pvebakery.yaml", "tree/launch-templates/hello.yml"):
-                    with open(os.path.join(self.etc, f), encoding="utf-8") as fh:
+                for f in (self.site_config, os.path.join(self.etc, "tree/launch-templates/hello.yml")):
+                    with open(f, encoding="utf-8") as fh:
                         self.assertIn(f"node: {NODE}", fh.read(), f)
             if line.startswith("pvebakery check"):
                 self.assertTrue(out.startswith("ok: "), out)
