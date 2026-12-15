@@ -1028,7 +1028,7 @@ class Refresh(bakery.RefreshBase):
         self.enable("hello", "hello-same")
         real = pk.refresh
 
-        def refresh(tree, name, now, log, force=False):
+        def refresh(tree, name, now, log, force=False, rotate=False):
             if name == "hello":
                 raise TypeError("'NoneType' object is not subscriptable")
             return real(tree, name, now, log)

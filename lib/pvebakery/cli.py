@@ -220,8 +220,9 @@ def main(argv=None):
                 if jobs.take_lock(lock, "refresh", "refresh"):
                     return 1
                 try:
+                    # With no names, the scheduled run: it checks up-to-date guests' secrets too (secretRotation)
                     fails = launch.refresh_all(tree, times.utc_now(), a.guests, force=bool(a.guests),
-                                               clock=times.utc_now)
+                                               clock=times.utc_now, rotate=not a.guests)
                     # `distribute` gives way to whoever holds run.lock; a build distributes when it's done, and so
                     # does a refresh, still holding it, so images a `distribute` skipped during a long refresh aren't
                     # left uncopied until the next one.

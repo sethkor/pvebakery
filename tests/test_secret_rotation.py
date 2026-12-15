@@ -1,9 +1,12 @@
-"""Secret fingerprints and rotation by name (secretprints): the keyed record in guests.json and its key file,
-secret_drift (changed, added, removed, no record, another key), a refresh by name that swaps for secret drift alone
-(two-slots and same-identity VMs; a container's is in test_refresh_lxc), its summary text and metrics, the baseline
-rule, and `pvebakery secrets status`. A fingerprint and the key never reach the journal, a notification or metrics.
+"""Secret fingerprints and rotation (secretprints): the keyed record in guests.json and its key file, secret_drift
+(changed, added, removed, no record, another key), a refresh by name that swaps for secret drift alone (two-slots and
+same-identity VMs; a container's is in test_refresh_lxc), its summary text and metrics, the baseline rule,
+`pvebakery secrets status`, and the scheduled run's rotation check (secretRotation auto, notify and manual, once a day,
+the baseline on an upgrade, a failed rotation not tried again with the same values, never in a build's refreshes). A
+fingerprint and the key never reach the journal, a notification or metrics.
 Run: tests/run.sh tests/test_secret_rotation.py"""
 import contextlib
+import datetime
 import hashlib
 import hmac
 import io
@@ -18,7 +21,7 @@ from unittest import mock
 import bakery
 from bakery import NOW, pk
 
-VALUE, NEW = "s3cr3t-one", "s3cr3t-two"
+VALUE, NEW, THIRD = "s3cr3t-one", "s3cr3t-two", "s3cr3t-three"
 IMG1 = "img-hello-1.0.0-1.qcow2"
 
 
@@ -58,7 +61,39 @@ class KeyAndDrift(unittest.TestCase):
         os.makedirs(os.path.dirname(pk.FINGERPRINT_KEY))
         with open(pk.FINGERPRINT_KEY, "wb") as f:
             f.write(b"short")
+        self.assertIsNone(pk.fingerprint_key(), "a fresh short file may be another run's, still being written")
+
+    def test_a_short_key_file_left_by_a_killed_run_is_made_again_and_a_long_one_is_said(self):
+        os.makedirs(os.path.dirname(pk.FINGERPRINT_KEY))
+        with open(pk.FINGERPRINT_KEY, "wb"):
+            pass   # empty: killed between _make_key's O_EXCL create and its write
+        old = os.stat(pk.FINGERPRINT_KEY).st_mtime - 3600
+        os.utime(pk.FINGERPRINT_KEY, (old, old))
+        self.assertIsNone(pk.fingerprint_key(make=False), "only made again when asked to make one")
+        key = pk.fingerprint_key()
+        self.assertEqual(len(key), 32)
+        self.assertEqual(pk.fingerprint_key(make=False), key, "written whole")
+        self.assertIsNone(pk.fingerprint_key_problem())
+        with open(pk.FINGERPRINT_KEY, "wb") as f:
+            f.write(os.urandom(40))   # too long: not a half-written key, so never replaced by itself
+        os.utime(pk.FINGERPRINT_KEY, (old, old))
         self.assertIsNone(pk.fingerprint_key())
+        self.assertEqual(os.stat(pk.FINGERPRINT_KEY).st_size, 40)
+        why = pk.fingerprint_key_problem()
+        self.assertTrue(why.startswith(f"unreadable key (too long: delete {pk.FINGERPRINT_KEY} and the next "
+                                       "refresh makes a new one"), why)
+        log = Log()
+        self.assertEqual(pk.secret_record(self.lt, {"a": VALUE}, log), {})
+        self.assertEqual(log.lines, [f"app: secret fingerprints not recorded: {why}"])
+        os.remove(pk.FINGERPRINT_KEY)
+        self.assertEqual(pk.fingerprint_key_problem(), "no key")
+
+    def test_rotation_mode_defaults_and_digest(self):
+        self.assertEqual(pk.rotation_mode({"refresh": "two-slots"}), "auto")
+        self.assertEqual(pk.rotation_mode({"refresh": "same-identity"}), "notify")
+        self.assertEqual(pk.rotation_mode({"refresh": "two-slots", "secretRotation": "manual"}), "manual")
+        self.assertEqual(pk.rotation_digest({"a": "1", "b": "2"}), pk.rotation_digest({"b": "2", "a": "1"}))
+        self.assertNotEqual(pk.rotation_digest({"a": "1"}), pk.rotation_digest({"a": "2"}))
 
     def test_a_key_made_by_another_run_first_is_that_ones(self):
         theirs = os.urandom(32)
@@ -118,8 +153,8 @@ class KeyAndDrift(unittest.TestCase):
                          "fingerprints recorded for app, web: refresh them by name to be sure they match")
 
 
-class RotationByName(bakery.RefreshBase):
-    """A refresh by name of a guest on its target image swaps for secret drift alone."""
+class SecretsBase(bakery.RefreshBase):
+    """RefreshBase with SECRETS_DIR in the test directory and helpers for secrets."""
 
     def setUp(self):
         super().setUp()
@@ -131,6 +166,13 @@ class RotationByName(bakery.RefreshBase):
         with open(os.path.join(self.sec, name), "w", encoding="utf-8") as f:
             f.write(value)
         self.tree["launch-templates"][lt]["secrets"] = [name]
+
+    def scheduled(self, now=NOW, rc=0, clock=None):
+        """The scheduled run (`pvebakery refresh` with no names): every enabled guest, its secrets checked."""
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(pk.module("secretsrc").syslog, "syslog"):
+            self.assertEqual(pk.refresh_all(self.tree, now, clock=clock, rotate=True), rc, out.getvalue())
+        return out.getvalue()
 
     def forced(self, name, rc=0):
         out = io.StringIO()
@@ -155,8 +197,20 @@ class RotationByName(bakery.RefreshBase):
         except FileNotFoundError:
             metrics = ""
         said = out + "".join(t for _, t in self.posts) + metrics
-        for x in [VALUE, NEW, key.hex(), *prints]:
+        for x in [VALUE, NEW, THIRD, key.hex(), *prints]:
             self.assertNotIn(x, said)
+        for path in (pk.GUESTS, pk.holds_path(), pk.daily_path()):   # the state files: never a value
+            try:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+            except FileNotFoundError:
+                continue
+            for x in (VALUE, NEW, THIRD):
+                self.assertNotIn(x, text, path)
+
+
+class RotationByName(SecretsBase):
+    """A refresh by name of a guest on its target image swaps for secret drift alone."""
 
     def test_a_launch_records_keyed_fingerprints_with_active_and_image(self):
         self.enable("hello")
@@ -305,6 +359,8 @@ class RotationByName(bakery.RefreshBase):
         self.assertIn("template drift not read before the swap (ValueError); its fields not applied", out)
         self.assertIn("qemu/9003/status/shutdown", self.calls()[before:], "the secret is still applied")
         self.assertIn("secret test-token changed: applied", self.posts[-1][1])
+        self.assertIn("; template drift not checked nor applied (the config couldn't be read again before the swap)",
+                      self.posts[-1][1], "the ✅ says what wasn't applied")
 
     # ---- pvebakery secrets status
     def status(self, recorded=False, name=None):
@@ -348,6 +404,10 @@ class RotationByName(bakery.RefreshBase):
         rc, out = self.status(name="hello", recorded=True)
         self.assertEqual(self.row(out, "hello", "test-token"), "recorded")
         self.assertEqual(self.status(name="nope")[0], 2)
+        with open(pk.FINGERPRINT_KEY, "wb") as f:
+            f.write(b"short")
+        rc, out = self.status(name="hello")
+        self.assertEqual(self.row(out, "hello", "test-token"), "unknown (unreadable key)")
         os.remove(pk.FINGERPRINT_KEY)
         rc, out = self.status(name="hello")
         self.assertEqual(self.row(out, "hello", "test-token"), "unknown (no key)")
@@ -385,6 +445,204 @@ class RotationByName(bakery.RefreshBase):
         with mock.patch.object(pk, "secrets_root", return_value=False), contextlib.redirect_stderr(err):
             self.assertEqual(pk.main(["--root", bakery.TREE, "secrets", "status"]), 2)
         self.assertIn("secrets status: run it as root", err.getvalue())
+
+
+class ScheduledRotation(SecretsBase):
+    """The scheduled run's check of an up-to-date guest's secrets (secretRotation)."""
+
+    def day(self, n):
+        return NOW + datetime.timedelta(hours=21 * n)
+
+    def test_an_upgrade_baselines_with_one_notice_and_no_swap(self):
+        self.enable("hello", "hello-same")
+        self.secret("hello")
+        self.secret("hello-same")
+        self.run_it()
+        for n in ("hello", "hello-same"):   # rows from before A4
+            self.edit_row(n, lambda r: (r.pop("secrets"), r.pop("secrets_key")))
+        before, posts = len(self.calls()), len(self.posts)
+        out = self.scheduled()
+        self.assertNotIn("status/shutdown", self.calls()[before:])
+        self.assertIsNone(self.vm(9002), "no new slot")
+        self.assertEqual(self.posts[posts:], [(False, ":information_source: fingerprints recorded for hello, "
+                                                      "hello-same: refresh them by name to be sure they match")])
+        for n in ("hello", "hello-same"):
+            self.assertIn("secrets", self.guests()[n])
+            self.assertEqual(self.guests()[n]["secrets_checked"], pk.stamp(NOW))
+        posts = len(self.posts)
+        self.scheduled(self.day(1))
+        self.assertEqual(self.posts[posts:], [], "baselined: nothing changed since")
+        self.assert_nothing_leaks(out)
+
+    def test_auto_swaps_inside_the_window_once_a_day_and_not_outside_it(self):
+        self.enable("hello")
+        self.secret("hello")
+        self.run_it()
+        self.tree["launch-templates"]["hello"]["refreshWindow"] = "03:00-04:00"
+        self.secret("hello", NEW)
+        out = self.scheduled(clock=lambda: datetime.datetime(2026, 10, 17, 2, 50))
+        self.assertIn("refresh hello: outside its window 03:00-04:00; at the next one", out)
+        self.assertIsNone(self.vm(9002))
+        self.assertNotIn("secrets_checked", self.guests()["hello"], "not checked outside its window")
+        out += self.scheduled(clock=lambda: datetime.datetime(2026, 10, 17, 3, 30))
+        self.assertIn("hello: up to date, but secret test-token changed: swapping onto the same image to apply them "
+                      "(secretRotation auto)", out)
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG1))
+        self.assertEqual(self.node()["files"]["/etc/pvebakery/secrets/test-token"], NEW)
+        row = self.guests()["hello"]
+        self.assertEqual((row["active"], row["image"], row["secrets_checked"]), (9002, IMG1, pk.stamp(NOW)))
+        self.assertTrue(self.posts[-1][1].startswith(":white_check_mark: hello refreshed: VM 9002 runs " + IMG1))
+        self.assertTrue(self.posts[-1][1].endswith("; secret test-token changed: rotated (secretRotation auto)"),
+                        self.posts[-1])
+        self.assertFalse(self.posts[-1][0])
+        with open(os.path.join(pk.LOGS, "metrics.jsonl"), encoding="utf-8") as f:
+            self.assertEqual([json.loads(x) for x in f if '"refresh"' in x][-1]["secrets"], ["test-token"])
+        self.secret("hello", THIRD)
+        out += self.scheduled(NOW + datetime.timedelta(hours=19), clock=lambda: datetime.datetime(2026, 10, 18, 3, 30))
+        self.assertEqual(self.guests()["hello"]["active"], 9002, "checked under 20 hours ago: not again")
+        out += self.scheduled(self.day(1), clock=lambda: datetime.datetime(2026, 10, 18, 3, 30))
+        self.assertEqual(self.guests()["hello"]["active"], 9001, "a day on: rotated again")
+        self.assert_nothing_leaks(out)
+
+    def test_a_failed_auto_rotation_isnt_retried_with_the_same_values_but_is_with_new_ones(self):
+        self.enable("hello")
+        self.secret("hello")
+        self.run_it()
+        self.secret("hello", NEW)
+        self.node(fail=["9002|systemctl is-active -q hello.service"])   # the new value fails the health check
+        out = self.scheduled(rc=1)
+        self.assertEqual(self.vm(9001)["status"], "running", "the old slot never stopped")
+        self.assertIsNone(self.vm(9002))
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest hello not refreshed (health check)", text)
+        self.assertIn("(a secret rotation)", text)
+        self.assertIn("Not tried again with these values: changed values, a new image or `", text)
+        self.assertNotIn("Held", text, "not an image's hold")
+        hold = self.holds()["hello"]
+        self.assertEqual((hold["image"], hold["step"]), (IMG1, "health check"))
+        self.assertNotIn("template", hold, "held() never takes it for an image's hold")
+        self.assertEqual(hold["rotation"], pk.rotation_digest(
+            {"test-token": pk.fingerprint(pk.fingerprint_key(make=False), "hello", "test-token", NEW)}))
+        posts = len(self.posts)
+        out += self.scheduled(self.day(1))
+        self.assertIsNone(self.vm(9002), "the same values: not tried again")
+        self.assertIn("hello: up to date, but secret test-token changed: a rotation to these values failed at health "
+                      "check", out)
+        warned = [t for a, t in self.posts[posts:]]
+        self.assertEqual(len(warned), 1, warned)
+        self.assertIn(":warning: guest hello: secret test-token changed in secrets.dir, but its rotation failed at "
+                      "health check", warned[0])
+        out += self.scheduled(self.day(1) + datetime.timedelta(hours=1))
+        self.assertEqual(len(self.posts), posts + 1, "under a day: not checked again")
+        self.secret("hello", THIRD)
+        self.node(fail=[])
+        out += self.scheduled(self.day(2))
+        self.assertEqual(self.guests()["hello"]["active"], 9002, "new values: tried again")
+        self.assertNotIn("hello", self.holds(), "a rotation that worked ends it")
+        self.assert_nothing_leaks(out)
+
+    def test_notify_warns_once_a_day_and_never_swaps(self):
+        self.enable("hello-same")
+        self.secret("hello-same")
+        self.run_it()
+        self.secret("hello-same", NEW)
+        before, posts = len(self.calls()), len(self.posts)
+        out = self.scheduled()
+        self.assertNotIn("status/shutdown", self.calls()[before:])
+        self.assertIn("hello-same: up to date, but secret test-token changed: not applied (secretRotation notify)",
+                      out)
+        self.assertEqual(len(self.posts), posts + 1)
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertTrue(text.startswith(":warning: guest hello-same: secret test-token changed in secrets.dir, not "
+                                        "applied: `"), text)
+        out += self.scheduled(NOW + datetime.timedelta(hours=1))
+        self.assertEqual(len(self.posts), posts + 1, "checked under 20 hours ago: not again")
+        self.edit_row("hello-same", lambda r: r.pop("secrets_checked"))   # checked again the same day
+        again = self.scheduled(NOW + datetime.timedelta(hours=2))
+        out += again
+        self.assertIn("not applied (secretRotation notify)", again, "checked")
+        self.assertEqual(len(self.posts), posts + 1, "one ⚠️ a day")
+        out += self.scheduled(NOW + datetime.timedelta(hours=23))   # 21 hours after the last check, the next day
+        self.assertEqual(len(self.posts), posts + 2, "and again the next day")
+        self.assertNotIn("status/shutdown", self.calls()[before:])
+        self.assert_nothing_leaks(out)
+
+    def source(self):
+        """hello's one secret from a command source that records each call; returns the calls file (not the stub
+        node's own `calls` log, beside it)."""
+        calls = os.path.join(self.d, "op-calls")
+        cmd = os.path.join(self.d, "op.sh")
+        with open(cmd, "w", encoding="utf-8") as f:
+            f.write(f'#!/bin/sh\necho "$1" >> {calls}\nprintf "%s" "{VALUE}"\n')
+        os.chmod(cmd, 0o755)
+        self.patch("SECRET_SOURCES", {"op": {"type": "command", "argv": [cmd, "{ref}"], "timeout": 2, "env": {}}})
+        self.tree["launch-templates"]["hello"]["secrets"] = [{"source": "op", "ref": "op://v/i/f", "as": "pw"}]
+        return calls
+
+    def test_manual_never_calls_a_source(self):
+        self.enable("hello")
+        calls = self.source()
+        self.run_it()
+        self.assertTrue(os.path.exists(calls), "the launch read it")
+        os.remove(calls)
+        self.tree["launch-templates"]["hello"]["secretRotation"] = "manual"
+        out = self.scheduled()
+        self.assertFalse(os.path.exists(calls), f"manual: no source called\n{out}")
+        self.assertNotIn("secrets_checked", self.guests()["hello"])
+        self.tree["launch-templates"]["hello"]["secretRotation"] = "auto"
+        out = self.scheduled()
+        self.assertTrue(os.path.exists(calls), "auto: read")
+        self.assertIn("hello: up to date; secrets checked, none changed", out)
+        self.assertIsNone(self.vm(9002))
+
+    def test_a_build_run_never_checks(self):
+        self.enable("hello")
+        self.secret("hello")
+        self.run_it()
+        self.secret("hello", NEW)
+        real, seen = pk.refresh_all, []
+        with mock.patch.object(pk, "rotation_check", return_value=None) as check, \
+                mock.patch.object(pk, "refresh_all", lambda *a, **kw: seen.append(kw) or real(*a, **kw)):
+            self.run_it()
+        self.assertTrue(seen, "the build refreshed its guests")
+        self.assertFalse(any(kw.get("rotate") for kw in seen), seen)
+        self.assertEqual(check.call_count, 0)
+        self.assertNotIn("secrets_checked", self.guests()["hello"])
+
+    def test_a_secret_that_cant_be_read_in_the_check_never_skips_the_up_to_date_work(self):
+        self.enable("hello-same")
+        self.secret("hello-same")
+        self.run_it()
+        os.remove(os.path.join(self.sec, "test-token"))
+        order, real = [], pk.rotation_check
+
+        def check(*a, **kw):
+            order.append("check")
+            return real(*a, **kw)
+        before, posts = len(self.calls()), len(self.posts)
+        with mock.patch.object(pk.Guest, "sync_files", lambda g: order.append("files")), \
+                mock.patch.object(pk.Guest, "activate", lambda g: order.append("ha")), \
+                mock.patch.object(pk, "rotation_check", check):
+            out = self.scheduled()
+        self.assertEqual(order, ["ha", "files", "check"], "HA and files first, then the check")
+        self.assertIn("hello-same: up to date; secrets not read (hello-same: secret test-token: ", out)
+        self.assertIn("rotation not checked, the next run tries", out)
+        self.assertNotIn("status/shutdown", self.calls()[before:])
+        self.assertNotIn("secrets_checked", self.guests()["hello-same"], "the next run tries again")
+        warned = [t for a, t in self.posts[posts:]]
+        self.assertEqual(len(warned), 1, warned)
+        self.assertIn(":warning: guest hello-same: its secrets weren't read for the rotation check", warned[0])
+
+    def test_secret_rotation_is_checked(self):
+        tc = bakery.TreeCase()
+        tc.setUp()
+        self.addCleanup(tc.doCleanups)
+        tc.edit(os.path.join("launch-templates", "hello.yml"), lambda doc: doc.update(secretRotation="sometimes"))
+        with self.assertRaises(pk.Invalid) as cm:
+            pk.check_all(tc.root)
+        self.assertIn("secretRotation: auto, notify or manual", str(cm.exception))
 
 
 if __name__ == "__main__":
