@@ -181,8 +181,9 @@ step 2 writes the site config; after that, the daily run at 02:15 and 03:00 buil
 does by hand.
 
 **2. The site config and the tree.** Copy the example config into the cluster filesystem, where every node reads
-it, and the `hello` tree onto this node, and make this node the runner and the guest's node. The tree drops what this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the
-`hello-same` guest, which needs a fixed address on your network.
+it, and the `hello` tree onto this node, and make this node the runner and the guest's node. The tree drops what
+this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the `hello-same` guest, which needs a fixed
+address on your network.
 
 ```sh
 mkdir -p /etc/pve/pvebakery /etc/pvebakery

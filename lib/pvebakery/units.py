@@ -43,9 +43,9 @@ HEADER = "# Written by `pvebakery units`"   # a unit file without it is someone 
 def render(prefix=None, bin_path=None, config_file=False):
     """{file name: content} of every unit, for naming.unit_prefix <prefix> and the entry <bin_path>. Each service runs
     with the site config the names came from (<config_file>, default the one this run read: --config,
-    $PVEBAKERY_CONFIG or a default path), so the units and their names never come from different files. A default
-    path gets no Environment line: the service searches as this run did, so moving the config from
-    /etc/pvebakery to /etc/pve needs no new units."""
+    $PVEBAKERY_CONFIG or a default path), so the units and their names never come from different files. The path the
+    search finds (config.is_default) gets no Environment line: the service searches as this run did, so moving the
+    config from /etc/pvebakery to /etc/pve needs no new units."""
     p, exe = prefix or config.UNIT_PREFIX, bin_path or entry()
     if any(c.isspace() or c in '%$"\'\\' for c in exe):   # ExecStart splits on spaces, expands % and $
         raise ValueError(f"{exe!r}: pvebakery's path has a space, %, quote or backslash; install it elsewhere")

@@ -184,9 +184,17 @@ class Units(unittest.TestCase):
             with self.subTest(unit=name):
                 self.assertEqual('Environment="PVEBAKERY_CONFIG=/srv/site.yaml"\n' in text, name.endswith(".service"))
         self.assertNotIn("Environment=", "".join(pk.render("kt-units", "/x", None).values()), "no file: no line")
-        for default in ("/etc/pve/pvebakery/pvebakery.yaml", "/etc/pvebakery/pvebakery.yaml"):
-            self.assertNotIn("Environment=", "".join(pk.render("kt-units", "/x", default).values()),
-                             f"{default}: found by the service itself, so the config can move between them")
+        with tempfile.TemporaryDirectory() as d:
+            pve, old = os.path.join(d, "pve.yaml"), os.path.join(d, "old.yaml")
+            with mock.patch.object(pk, "CONFIG_DEFAULT", pve), mock.patch.object(pk, "CONFIG_OLD", old):
+                for path in (old, pve):   # the old one alone, then both: each time the one the search finds
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write("{}\n")
+                    self.assertNotIn("Environment=", "".join(pk.render("kt-units", "/x", path).values()),
+                                     f"{path}: found by the service itself, so the config can move")
+                self.assertIn(f'Environment="PVEBAKERY_CONFIG={old}"\n',
+                              pk.render("kt-units", "/x", old)["kt-units@.service"],
+                              "the old path named outright while /etc/pve's would be found instead")
         self.assertIn('Environment="PVEBAKERY_CONFIG=/srv/100%%/site.yaml"\n',
                       pk.render("kt-units", "/x", "/srv/100%/site.yaml")["kt-units@.service"], "% is a specifier")
         for bad in ('/srv/a"b.yaml', "/srv/a\\b.yaml", "/srv/a\nb.yaml"):

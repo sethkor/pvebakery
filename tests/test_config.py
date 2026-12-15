@@ -288,10 +288,33 @@ class Config(ConfigBase):
             self.assertEqual([], pk.config_warnings(old), "the old one read: nothing beside it")
             self.assertEqual([], pk.config_warnings(None))
             self.assertEqual([], pk.config_warnings(os.path.join(self.d, "elsewhere.yaml")))
-            self.assertTrue(pk.is_default(pve) and pk.is_default(old))
+            self.assertTrue(pk.is_default(pve))
+            self.assertFalse(pk.is_default(old), "not what the search finds while the other is there")
             self.assertFalse(pk.is_default(os.path.join(self.d, "elsewhere.yaml")) or pk.is_default(None))
             os.remove(old)
             self.assertEqual([], pk.config_warnings(pve), "only the cluster filesystem's")
+            os.remove(pve)
+            self.write("", "old.yaml")
+            self.assertTrue(pk.is_default(old), "the old path alone: what the search finds")
+
+    def test_cluster_filesystem_not_mounted(self):
+        """/etc/pve as an empty directory (pve-cluster down): an error, never the old path's copy or the defaults,
+        unless --config or $PVEBAKERY_CONFIG names the file."""
+        old = self.write("", "old.yaml")
+        unmounted = os.path.join(self.d, "pve")
+        os.mkdir(unmounted)
+        with mock.patch.object(pk, "CONFIG_MOUNT", unmounted), mock.patch.object(pk, "CONFIG_OLD", old), \
+                mock.patch.object(pk, "CONFIG_DEFAULT", os.path.join(unmounted, "pvebakery", "pvebakery.yaml")):
+            with self.assertRaisesRegex(pk.ConfigError, f"{unmounted} isn't mounted"):
+                pk.config_path(["pvebakery", "daily"], {})
+            self.assertEqual("/e", pk.config_path([], {"PVEBAKERY_CONFIG": "/e"}))
+            self.assertEqual("/c", pk.config_path(["pvebakery", "--config", "/c", "daily"], {}))
+            self.assertFalse(pk.is_default(old), "named in the units, then")
+        with mock.patch.object(pk, "CONFIG_MOUNT", "/"), mock.patch.object(pk, "CONFIG_OLD", old):
+            self.assertEqual(old, pk.config_path([], {}), "a mounted filesystem: the search goes on")
+        with mock.patch.object(pk, "CONFIG_MOUNT", os.path.join(self.d, "none")), \
+                mock.patch.object(pk, "CONFIG_OLD", old):
+            self.assertEqual(old, pk.config_path([], {}), "no /etc/pve at all (not a node): the search goes on")
 
     def test_cli_config_option(self):
         with open(bakery.SITE_CONFIG, encoding="utf-8") as f:   # the fixture tree's sources

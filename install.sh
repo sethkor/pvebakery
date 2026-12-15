@@ -16,9 +16,9 @@
 #      ($PVEBAKERY_CONFIG, else /etc/pve/pvebakery/pvebakery.yaml, else the per-node /etc/pvebakery/pvebakery.yaml
 #      older releases used), as they do on every node that isn't the runner, so install.sh needn't run again once
 #      it's written, unless the units carry something from it: a config kept elsewhere ($PVEBAKERY_CONFIG, which
-#      must then be there on every node), naming.unit_prefix or jobs.max_minutes. A config at either default path
-#      isn't named in the units: they find it as pvebakery does, so it can move to /etc/pve without installing
-#      again. Timers pvebakery wrote under another naming.unit_prefix are disabled when this run read a site config,
+#      must then be there on every node), naming.unit_prefix or jobs.max_minutes. The config the search finds isn't
+#      named in the units: they find it as pvebakery does, so it can move to /etc/pve without installing again.
+#      Timers pvebakery wrote under another naming.unit_prefix are disabled when this run read a site config,
 #      so two daily runs never start.
 #   4. Prints what's left: the site config (docs/config.md; examples/pvebakery.yaml is a full one), the tree, and
 #      `pvebakery storage` on the runner.
@@ -161,11 +161,13 @@ if [[ -z $root ]]; then
   fi
 fi
 
+if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster filesystem"
+else where="the same file on every node"; fi
 cat <<EOF
 
 Next, once per cluster unless it says otherwise (README.md, "Install"; docs/config.md):
-  - the site config: $conf, once for every node in the cluster filesystem ($dest/examples/pvebakery.yaml is a
-    full one; docs/config.md, "Where it lives")
+  - the site config: $conf, $where ($dest/examples/pvebakery.yaml is a full one;
+    docs/config.md, "Where it lives")
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
   - on the runner: pvebakery storage (the datasets and the Proxmox storage, on every node)
 EOF

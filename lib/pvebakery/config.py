@@ -32,6 +32,7 @@ from pvebakery import parentdefs
 CONFIG_NAME = "pvebakery.yaml"
 CONFIG_DEFAULT = "/etc/pve/pvebakery/" + CONFIG_NAME
 CONFIG_OLD = "/etc/pvebakery/" + CONFIG_NAME
+CONFIG_MOUNT = "/etc/pve"   # pmxcfs: an empty directory on the root disk while pve-cluster isn't running
 CONFIG_MAX = 64 * 1024
 ABS_PATH = re.compile(r"/[^\x00-\x1f\x7f]*")
 ONE_LINE = re.compile(r"[^\x00-\x1f\x7f]+")
@@ -612,13 +613,21 @@ def config_path(argv, environ):
         return argv[1].split("=", 1)[1]
     if environ.get("PVEBAKERY_CONFIG"):
         return environ["PVEBAKERY_CONFIG"]
+    if os.path.isdir(CONFIG_MOUNT) and not os.path.ismount(CONFIG_MOUNT):   # a search would miss CONFIG_DEFAULT
+        raise ConfigError(f"{CONFIG_MOUNT} isn't mounted (is pve-cluster running?): can't tell whether "
+                          f"{CONFIG_DEFAULT} is there")
     return next((p for p in config_defaults() if os.path.exists(p)), None)
 
 
 def is_default(path):
-    """Whether <path> is one of the searched paths, which a node finds by itself: a unit or another node needn't be
-    told it."""
-    return path is not None and os.path.abspath(path) in config_defaults()
+    """Whether <path> is the one the search finds (neither --config nor $PVEBAKERY_CONFIG), as a unit or another node
+    would find it by itself, so it needn't be told: not CONFIG_OLD while CONFIG_DEFAULT is there."""
+    if path is None:
+        return False
+    try:
+        return os.path.abspath(path) == config_path([], {})
+    except ConfigError:   # /etc/pve not mounted: name the path
+        return False
 
 
 def config_warnings(path):
@@ -635,8 +644,8 @@ def env(name, default):
 
 
 # Read once, at start: the constants below are made from it. Imported (the tests): $PVEBAKERY_CONFIG or the default.
-CONFIG_FILE = config_path(pvebakery.ARGV or [], os.environ)   # pvebakery.ARGV: the entry's sys.argv, run as a program
 try:
+    CONFIG_FILE = config_path(pvebakery.ARGV or [], os.environ)   # pvebakery.ARGV: the entry's sys.argv, as a program
     CFG = config_env(load_config(CONFIG_FILE), os.environ)
 except ConfigError as e:
     if pvebakery.ARGV is None:
