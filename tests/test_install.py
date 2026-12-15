@@ -40,7 +40,9 @@ class Install(unittest.TestCase):
         self.env.update(DESTDIR=self.root, PVEBAKERY_CONFIG=conf)
 
     def install(self, version, *args):
-        return subprocess.run(["bash", os.path.join(release(self.d, version), "install.sh"), *args],
+        r = os.path.join(self.d, f"pvebakery-v{version}")   # made once: a test may install it again
+        return subprocess.run(["bash", os.path.join(r if os.path.isdir(r) else release(self.d, version), "install.sh"),
+                               *args],
                               capture_output=True, text=True, env=self.env, timeout=120)
 
     def test_its_options(self):
