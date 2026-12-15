@@ -82,7 +82,9 @@ while read -r _lref lsha rref _rsha; do
       # message) with only the signature dropped, which the scan would take for key material; a lightweight tag has
       # only its name. The signature is what git takes it to be, the last BEGIN … SIGNATURE line to the end, and only
       # when that block ends the object with an END line and holds nothing but base64 between: a block quoted in
-      # the message, or anything after it, is scanned. NULs stripped first, as for the log
+      # the message, anything after it, or a line base64 can't be (a space, say) is scanned. Lines of bare letters
+      # and digits in a trailing block do pass unscanned, as a real signature's must. NULs stripped first, as for
+      # the log
       if ! { rm -rf "$tmp/tag" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
       { printf 'tag %s\n' "${rref#refs/tags/}"
         if [ "$(git cat-file -t "$lsha")" = tag ]; then

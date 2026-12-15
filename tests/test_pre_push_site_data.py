@@ -165,7 +165,8 @@ class PrePushSiteData(unittest.TestCase):
         self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
 
     def test_a_trailing_block_that_isnt_base64_is_scanned(self):
-        sha = self.tag("v0.1.0", self.main, f"pvebakery v0.1.0\n\n{SIG % 'BEGIN'}\n{WORD}\n{SIG % 'END'}")
+        """A line no signature holds (base64 has no spaces), so the block is the message's, and scanned."""
+        sha = self.tag("v0.1.0", self.main, f"pvebakery v0.1.0\n\n{SIG % 'BEGIN'}\nbuilt at {WORD}\n{SIG % 'END'}")
         self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
 
     def test_a_nul_in_the_message_doesnt_hide_it(self):
