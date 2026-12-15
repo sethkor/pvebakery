@@ -431,7 +431,7 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **Next release** (secret sources, phase 1; not released yet):
+- **v0.2.0** (secret sources, phase 1):
   - **A missing `secrets.dir` file now fails a launch or refresh before the guest is touched,** rather than partway
     through.
   - **A refresh by name now applies a changed or removed `secrets.dir` file,** swapping the guest onto the same
