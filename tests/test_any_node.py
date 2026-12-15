@@ -106,7 +106,8 @@ class AnyNode(bakery.BuildBase):
             with redirect_stdout(out), mock.patch("sys.stderr", err):
                 rc = pk.main(["--root", os.path.join(self.d, "no-tree"), cmd])
             self.assertEqual(rc, 0, err.getvalue())
-            self.assertIn(f"no site config ({pk.CONFIG_DEFAULT} or $PVEBAKERY_CONFIG): not running {cmd}",
+            self.assertIn(f"no site config ({pk.CONFIG_DEFAULT}, {pk.CONFIG_OLD} or $PVEBAKERY_CONFIG): "
+                          f"not running {cmd}",
                           err.getvalue())
         self.assertEqual(self.posts, [])
         self.assertNotIn("qm", self.calls())

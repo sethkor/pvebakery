@@ -20,9 +20,8 @@
     pvebakery run PIPELINE                       root on the runner node: build and test one image now
     pvebakery units DIR                          the systemd units (named for naming.unit_prefix) into DIR
     pvebakery install-nodes [--all-nodes]        root: this release onto the cluster's other online nodes that have
-                                                 none or an older one, over root SSH, after asking (--all-nodes:
-                                                 without);
-                                                 install.sh runs it
+                                                 none or an older one, over root SSH, after asking
+                                                 (--all-nodes: without); install.sh runs it
     pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
                                                  the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
@@ -32,7 +31,9 @@
                                                  (current, changed, removed or unknown), never a value; --recorded
                                                  reads no source
     pvebakery --config FILE <command> ...        the site config (default: $PVEBAKERY_CONFIG, else
-                                                 /etc/pvebakery/pvebakery.yaml if it's there, else every default)
+                                                 /etc/pve/pvebakery/pvebakery.yaml, else the older
+                                                 /etc/pvebakery/pvebakery.yaml, the first that's there, else every
+                                                 default)
     pvebakery --version                          the release (the VERSION file beside lib/)
 
 The tree is --root, else the site config's `tree`. Only the runner node (runner.node or runner.check in the site
@@ -64,8 +65,8 @@ def main(argv=None):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"pvebakery {version()}")
     ap.add_argument("--config", help=f"the site config, read at start, so only as the first argument (default: "
-                                     f"$PVEBAKERY_CONFIG, else {config.CONFIG_DEFAULT} if it's there, else every "
-                                     "default)")
+                                     f"$PVEBAKERY_CONFIG, else {config.CONFIG_DEFAULT}, else {config.CONFIG_OLD}, "
+                                     "the first that's there, else every default)")
     ap.add_argument("--root", default=config.TREE, help="the tree (default: the site config's tree)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
@@ -122,8 +123,8 @@ def main(argv=None):
             for s, h in previous.items():
                 signal.signal(s, h)
     if a.cmd in ("daily", "summary") and config.CONFIG_FILE is None:   # the timers, before the site config is written
-        print(f"{config.LOG_PREFIX}: no site config ({config.CONFIG_DEFAULT} or $PVEBAKERY_CONFIG): not running "
-              f"{a.cmd}", file=sys.stderr)
+        print(f"{config.LOG_PREFIX}: no site config ({config.CONFIG_DEFAULT}, {config.CONFIG_OLD} or "
+              f"$PVEBAKERY_CONFIG): not running {a.cmd}", file=sys.stderr)
         return 0
     config.TREE = os.path.abspath(a.root)   # launch hooks too come from this tree
 
@@ -151,7 +152,8 @@ def main(argv=None):
     if a.cmd == "check":
         n = {k: sum(map(len, d.values())) if k in ("components", "recipes") else len(d) for k, d in tree.items()}
         print("ok: " + ", ".join(f"{n[k]} {k}" for k in tree))
-        for line in schema.memory_warnings(tree) + schema.file_source_warnings(tree):
+        for line in (config.config_warnings(config.CONFIG_FILE) + schema.memory_warnings(tree)
+                     + schema.file_source_warnings(tree)):
             print(f"warning: {line}", file=sys.stderr)
         return 0
     if a.cmd == "secrets":   # root only: guests.json and the fingerprint key are in /etc/pve/priv

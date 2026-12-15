@@ -23,12 +23,15 @@ from pvebakery import parentdefs
 # tags, the zone refreshWindow is read in, and the ties to the rest of a site (which node runs the jobs, a command
 # after a key is read back, the journal export before a disk is deleted, where notifications go), as hooks and
 # commands. Every key is optional; one left out takes the default below. The file: --config PATH (first on the
-# command line), else $PVEBAKERY_CONFIG, else CONFIG_DEFAULT if it exists, else none (every default).
+# command line), else $PVEBAKERY_CONFIG, else the first of CONFIG_DEFAULTS that exists, else none (every default):
+# CONFIG_DEFAULT, in the cluster filesystem (one file for every node), then CONFIG_OLD, the per-node path of releases
+# before it, so an existing install keeps working. With both there, CONFIG_DEFAULT wins and `check` warns.
 # Loading is strict: one document, no aliases, no key twice, no unknown key, each value checked (ConfigError names
 # the file and line), at most CONFIG_MAX bytes. It's as trusted as the code (its hooks run as root): keep it where
 # only root can write. The environment overrides a few keys (CONFIG_ENV), for tests: PVEBAKERY_<name>.
 CONFIG_NAME = "pvebakery.yaml"
-CONFIG_DEFAULT = "/etc/pvebakery/" + CONFIG_NAME
+CONFIG_DEFAULT = "/etc/pve/pvebakery/" + CONFIG_NAME
+CONFIG_OLD = "/etc/pvebakery/" + CONFIG_NAME
 CONFIG_MAX = 64 * 1024
 ABS_PATH = re.compile(r"/[^\x00-\x1f\x7f]*")
 ONE_LINE = re.compile(r"[^\x00-\x1f\x7f]+")
@@ -595,16 +598,35 @@ def config_env(cfg, environ):
     return cfg
 
 
+def config_defaults():
+    """The paths searched when neither --config nor $PVEBAKERY_CONFIG names one, in order."""
+    return (CONFIG_DEFAULT, CONFIG_OLD)
+
+
 def config_path(argv, environ):
     """The config file: --config PATH or --config=PATH as <argv>'s first argument, else $PVEBAKERY_CONFIG (either must
-    exist), else CONFIG_DEFAULT if it's there, else None (the defaults)."""
+    exist), else the first of config_defaults() that's there, else None (the defaults)."""
     if len(argv) > 2 and argv[1] == "--config":
         return argv[2]
     if len(argv) > 1 and argv[1].startswith("--config="):
         return argv[1].split("=", 1)[1]
     if environ.get("PVEBAKERY_CONFIG"):
         return environ["PVEBAKERY_CONFIG"]
-    return CONFIG_DEFAULT if os.path.exists(CONFIG_DEFAULT) else None
+    return next((p for p in config_defaults() if os.path.exists(p)), None)
+
+
+def is_default(path):
+    """Whether <path> is one of the searched paths, which a node finds by itself: a unit or another node needn't be
+    told it."""
+    return path is not None and os.path.abspath(path) in config_defaults()
+
+
+def config_warnings(path):
+    """What `check` and install.sh say about the config <path> this run read: a CONFIG_OLD left beside CONFIG_DEFAULT
+    (never read, so an edit there does nothing)."""
+    if path is not None and os.path.abspath(path) == CONFIG_DEFAULT and os.path.exists(CONFIG_OLD):
+        return [f"{CONFIG_OLD} is never read while {CONFIG_DEFAULT} is there: remove it, on every node"]
+    return []
 
 
 def env(name, default):

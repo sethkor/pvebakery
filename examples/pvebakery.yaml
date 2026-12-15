@@ -1,7 +1,8 @@
-# /etc/pvebakery/pvebakery.yaml: the site config, the same on every node (root-owned, 0644). Every setting is shown
-# with its default, except runner.node (the defaults name no runner) and sources, which has none built in; delete what
-# you don't change. What each setting does:
-# docs/config.md. CI loads this file (tests/test_config.py) and checks it against the loader's defaults.
+# /etc/pve/pvebakery/pvebakery.yaml: the site config, one file for every node in the cluster filesystem (written by
+# root on any node; it holds no secret: docs/config.md, "Where it lives"). Every setting is shown with its default,
+# except runner.node (the defaults name no runner) and sources, which has none built in; delete what you don't
+# change. What each setting does: docs/config.md. CI loads this file (tests/test_config.py) and checks it against
+# the loader's defaults.
 
 # Where the declarative tree lives: components/, recipes/, pipelines/, infrastructure/, distribution/,
 # launch-templates/, launch-hooks/. Normally a git checkout. `pvebakery --root DIR` overrides it.

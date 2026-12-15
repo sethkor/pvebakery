@@ -266,13 +266,32 @@ class Config(ConfigBase):
         self.assertEqual("/c.yaml", pk.config_path(["pvebakery", "--config=/c.yaml", "check"], {}))
         self.assertEqual("/e", pk.config_path(["pvebakery", "check", "--config", "/c.yaml"],
                                               {"PVEBAKERY_CONFIG": "/e"}), "only as the first argument")
-        there = self.write("", "default.yaml")
-        with mock.patch.object(pk, "CONFIG_DEFAULT", there):
-            self.assertEqual(there, pk.config_path(["pvebakery", "check"], {}))
-            self.assertEqual(there, pk.config_path([], {"PVEBAKERY_CONFIG": ""}))
-        with mock.patch.object(pk, "CONFIG_DEFAULT", os.path.join(self.d, "none.yaml")):
-            self.assertIsNone(pk.config_path(["pvebakery", "check"], {}), "no file: every default")
-        self.assertEqual("/etc/pvebakery/pvebakery.yaml", pk.CONFIG_DEFAULT)
+        pve, old, none = (os.path.join(self.d, n) for n in ("pve.yaml", "old.yaml", "none.yaml"))
+        self.write("", "pve.yaml")
+        self.write("", "old.yaml")
+        for default, older, want, why in ((pve, old, pve, "both: the cluster filesystem's"),
+                                          (none, old, old, "only the old per-node path: still read"),
+                                          (pve, none, pve, "only the cluster filesystem's"),
+                                          (none, none, None, "no file: every default")):
+            with mock.patch.object(pk, "CONFIG_DEFAULT", default), mock.patch.object(pk, "CONFIG_OLD", older):
+                self.assertEqual(want, pk.config_path(["pvebakery", "check"], {}), why)
+                self.assertEqual(want, pk.config_path([], {"PVEBAKERY_CONFIG": ""}), why)
+                self.assertEqual("/e", pk.config_path([], {"PVEBAKERY_CONFIG": "/e"}), "the environment first")
+        self.assertEqual(("/etc/pve/pvebakery/pvebakery.yaml", "/etc/pvebakery/pvebakery.yaml"),
+                         (pk.CONFIG_DEFAULT, pk.CONFIG_OLD))
+
+    def test_config_warnings_and_defaults(self):
+        pve, old = self.write("", "pve.yaml"), self.write("", "old.yaml")
+        with mock.patch.object(pk, "CONFIG_DEFAULT", pve), mock.patch.object(pk, "CONFIG_OLD", old):
+            self.assertEqual([f"{old} is never read while {pve} is there: remove it, on every node"],
+                             pk.config_warnings(pve), "both there")
+            self.assertEqual([], pk.config_warnings(old), "the old one read: nothing beside it")
+            self.assertEqual([], pk.config_warnings(None))
+            self.assertEqual([], pk.config_warnings(os.path.join(self.d, "elsewhere.yaml")))
+            self.assertTrue(pk.is_default(pve) and pk.is_default(old))
+            self.assertFalse(pk.is_default(os.path.join(self.d, "elsewhere.yaml")) or pk.is_default(None))
+            os.remove(old)
+            self.assertEqual([], pk.config_warnings(pve), "only the cluster filesystem's")
 
     def test_cli_config_option(self):
         with open(bakery.SITE_CONFIG, encoding="utf-8") as f:   # the fixture tree's sources

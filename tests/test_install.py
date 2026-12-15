@@ -53,6 +53,37 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.count("kt-units* units are from another naming.unit_prefix"), 1, p.stdout)
 
+    def test_the_site_config_it_names(self):
+        """With no $PVEBAKERY_CONFIG it looks where pvebakery does (under DESTDIR here): /etc/pve's, then the old
+        per-node path, saying which and warning when both are there; with neither it names /etc/pve's."""
+        del self.env["PVEBAKERY_CONFIG"]
+        pve = os.path.join(self.root, "etc", "pve", "pvebakery", "pvebakery.yaml")
+        old = os.path.join(self.root, "etc", "pvebakery", "pvebakery.yaml")
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("the site config: /etc/pve/pvebakery/pvebakery.yaml, once for every node", p.stdout)
+        self.assertNotIn("WARNING", p.stderr)
+        os.makedirs(os.path.dirname(old))
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("the site config is /etc/pvebakery/pvebakery.yaml, on this node only: to keep one copy for "
+                      "every node, move it to /etc/pve/pvebakery/pvebakery.yaml", p.stdout)
+        self.assertNotIn("WARNING", p.stderr)
+        os.makedirs(os.path.dirname(pve))
+        with open(pve, "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("WARNING: /etc/pvebakery/pvebakery.yaml is never read while /etc/pve/pvebakery/pvebakery.yaml "
+                      "is there: remove it, on every node", p.stderr)
+        self.assertNotIn("on this node only", p.stdout)
+        os.remove(old)
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("WARNING", p.stderr)
+
     def test_its_options(self):
         p = self.install("1.2.3", "--other")
         self.assertEqual(p.returncode, 1)
@@ -153,6 +184,9 @@ class Units(unittest.TestCase):
             with self.subTest(unit=name):
                 self.assertEqual('Environment="PVEBAKERY_CONFIG=/srv/site.yaml"\n' in text, name.endswith(".service"))
         self.assertNotIn("Environment=", "".join(pk.render("kt-units", "/x", None).values()), "no file: no line")
+        for default in ("/etc/pve/pvebakery/pvebakery.yaml", "/etc/pvebakery/pvebakery.yaml"):
+            self.assertNotIn("Environment=", "".join(pk.render("kt-units", "/x", default).values()),
+                             f"{default}: found by the service itself, so the config can move between them")
         self.assertIn('Environment="PVEBAKERY_CONFIG=/srv/100%%/site.yaml"\n',
                       pk.render("kt-units", "/x", "/srv/100%/site.yaml")["kt-units@.service"], "% is a specifier")
         for bad in ('/srv/a"b.yaml', "/srv/a\\b.yaml", "/srv/a\nb.yaml"):
