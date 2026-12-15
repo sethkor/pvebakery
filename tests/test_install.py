@@ -45,6 +45,14 @@ class Install(unittest.TestCase):
                                *args],
                               capture_output=True, text=True, env=self.env, timeout=120)
 
+    def test_another_prefixs_units_named_once(self):
+        self.assertEqual(self.install("1.2.3").returncode, 0)
+        with open(self.env["PVEBAKERY_CONFIG"], "w", encoding="utf-8") as f:
+            f.write("naming: {unit_prefix: kt-other}\n")
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.count("kt-units* units are from another naming.unit_prefix"), 1, p.stdout)
+
     def test_its_options(self):
         p = self.install("1.2.3", "--other")
         self.assertEqual(p.returncode, 1)
