@@ -25,11 +25,13 @@ On **every node that can be the runner** (a source runs on whichever node is the
    ```sh
    cd /usr/local/lib/pvebakery/current/examples/secret-sources
    install -o root -g root -m 0755 pvebakery-op.sh /usr/local/sbin/pvebakery-op
+   install -o root -g root -m 0755 pvebakery-op-check.py /usr/local/sbin/pvebakery-op-check
    install -o root -g root -m 0755 pvebakery-aws.py /usr/local/sbin/pvebakery-aws
    ```
 
 3. Check it: `pvebakery secret-source test <source> <ref>`, as root. It reads the ref as a refresh would and reports
-   everything but the value ([config.md](config.md#secretssources)).
+   everything but the value ([config.md](config.md#secretssources)). For 1Password, `pvebakery-op-check` also checks
+   the token and which vaults it reads, with nothing in `pvebakery.yaml` yet ([1Password](#1password)).
 
 The provider's credential goes once in `/etc/pve/priv/pvebakery/sources/`: `/etc/pve/priv` is root-only and on every
 node already, and it's outside `secrets.dir`, so no launch template can push it into a guest (`check` refuses a
@@ -63,13 +65,20 @@ secrets:
 ```
 
 - **Ref:** 1Password's own secret reference, `op://<vault>/<item>/<field>`, which names one field already (copy it
-  from the item's field menu, "Copy Secret Reference").
-- **Machine identity:** a [service account](https://developer.1password.com/docs/service-accounts/), granted read
-  access to the vaults the guests' secrets are in and nothing more. Its access is per vault, not per item or ref:
-  the token reads every item in those vaults, whatever refs your templates use. So keep a vault for guests' secrets
-  only, and grant only that one; a service account's vaults can't be changed once it's made. The wrapper reads the
-  token and passes it to `op` in its environment, never on a command line. A user login (a session on one node)
-  isn't used: a runner failover would break it.
+  from the item's field menu, "Copy Secret Reference"). Prefer the IDs form, `op://<vault id>/<item id>/<field id>`
+  (`pvebakery-op-check --item` lists them): 1Password counts about three requests for a read by names and one by
+  IDs, against limits that can be shared by the whole account.
+- **Machine identity:** a [service account](https://developer.1password.com/docs/service-accounts/) with read
+  access to one vault, kept for guests' secrets alone (next point). The wrapper reads its token and passes it to
+  `op` in its environment, never on a command line. A user login (a session on one node) isn't used: a runner
+  failover would break it.
+- **A vault of its own, for guests' secrets only.** A service account's access is granted per vault, never per
+  item, field or ref: its token reads **every item in every vault it's granted**, whatever refs your launch
+  templates name. And the token sits in `/etc/pve/priv`, so root on any node can copy it and use it from anywhere
+  until it's revoked. Grant it a vault that also holds other credentials (admin passwords, signing keys, other
+  systems' API keys) and a compromised node gives all of those away too. With a vault of its own, the most it can
+  give away is what the guests are given anyway. A service account's vaults can't be changed once it's made, so
+  choose before creating it; `pvebakery-op-check` (below) warns when a token reads more than one.
 - **Putting the token on the cluster:** as root on **any one node**, with a prompt that doesn't echo it:
 
   ```sh
@@ -82,10 +91,21 @@ secrets:
   filesystem, so the file is on every node at once, and `/etc/pve/priv` is readable by root only. The cluster must
   be quorate, since `/etc/pve` is read-only without quorum. There's no place in the Proxmox VE web UI for this: its
   API tokens are credentials for the Proxmox API that Proxmox generates itself, and the secrets other screens take
-  (storage passwords, ACME credentials) serve only that feature. Then check it with
-  [`pvebakery secret-source test`](config.md#secretssources) from each node that can be the runner.
+  (storage passwords, ACME credentials) serve only that feature.
+- **Checking it:** `pvebakery-op-check`, as root on each node that can be the runner (copied there as
+  [Installing one](#installing-one) says). It shows the `op` version, which vaults the token reads, its rate limits,
+  an item's fields with each one's ref by ID, and each ref's size, never the token or a value; `op` runs with a
+  throwaway config directory, removed again. It needs nothing in `pvebakery.yaml`, so it works before the source is
+  set up:
+
+  ```sh
+  pvebakery-op-check --item '<item>' --vault '<vault>' 'op://<vault>/<item>/<field>'
+  ```
+
+  Once the source is in `pvebakery.yaml`, [`pvebakery secret-source test`](config.md#secretssources) checks a ref
+  through pvebakery itself.
 - **Rotating the token:** make a new token, write it with the same two commands (they replace the file), run
-  `secret-source test` again, then revoke the old token in 1Password. If a node may have been compromised, revoke
+  `pvebakery-op-check` again, then revoke the old token in 1Password. If a node may have been compromised, revoke
   the token first, then rotate the secrets in its vaults.
 - **CLI:** `op` version 2 on every node that can be the runner, from 1Password's apt repository
   ([get started](https://developer.1password.com/docs/cli/get-started/)). It runs as root: follow every step there,

@@ -247,3 +247,98 @@ class AwsParameterStore(AwsCases, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpCheck(unittest.TestCase):
+    """pvebakery-op-check.py: the setup checked as a site runs it on a node, against the op stub. It never prints the
+    token or a value, and its throwaway config directory is gone afterwards."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.token = os.path.join(self.d, "op-token")
+        with open(self.token, "w", encoding="utf-8") as f:
+            f.write(OP_TOKEN + "\n")
+        self.log = os.path.join(self.d, "calls")
+
+    def check(self, *args, vaults=1, cli=OP_STUB):
+        """(exit status, stdout and stderr together)."""
+        env = dict(os.environ, PVEBAKERY_OP_TOKEN_FILE=self.token, PVEBAKERY_OP_CLI=cli, OP_STUB_LOG=self.log,
+                   OP_STUB_VAULTS=str(vaults))
+        p = subprocess.run([os.path.join(WRAPPERS, "pvebakery-op-check.py"), *args], env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+        text = p.stdout + p.stderr
+        for secret in (VALUE, USERNAME, OP_TOKEN):
+            self.assertNotIn(secret, text, "never the token or a value")
+        return p.returncode, text
+
+    def configs(self):
+        with open(self.log, encoding="utf-8") as f:
+            return set(f.read().split())
+
+    def test_all_ok(self):
+        rc, text = self.check("--item", "web", "--vault", "example-vault", "op://example-vault/web/password")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("ok    op 2.42.0", text)
+        self.assertIn("the token reads one vault: example-vault (vaultid0)", text)
+        self.assertIn("959", text, "the rate limits shown")
+        self.assertIn("password  CONCEALED  op://vaultid0/itemid/password", text)
+        self.assertIn("username  STRING  op://vaultid0/itemid/fieldid", text)
+        self.assertIn(f"op://example-vault/web/password: {len(VALUE)} bytes, UTF-8, not shown", text)
+
+    def test_the_config_directory_is_a_throwaway_one_removed_afterwards(self):
+        self.check("op://example-vault/web/password")
+        dirs = self.configs()
+        self.assertEqual(len(dirs), 1, dirs)
+        d = dirs.pop()
+        self.assertIn("pvebakery-op-check.", d)
+        self.assertFalse(os.path.exists(d), "removed")
+
+    def test_more_than_one_vault_warns_but_passes(self):
+        rc, text = self.check(vaults=2)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("WARN  the token reads 2 vaults", text)
+        self.assertIn("readable by root on any node", text)
+
+    def test_no_vault_fails(self):
+        rc, text = self.check(vaults=0)
+        self.assertEqual(rc, 1, text)
+        self.assertIn("reads no vault", text)
+
+    def test_a_bad_ref_fails_and_the_others_are_still_checked(self):
+        rc, text = self.check("op://example-vault/gone/password", "op://example-vault/web/username")
+        self.assertEqual(rc, 1, text)
+        self.assertIn("FAIL  op://example-vault/gone/password", text)
+        self.assertIn("isn't an item", text, "op's reason")
+        self.assertIn(f"op://example-vault/web/username: {len(USERNAME)} bytes", text)
+
+    def test_over_the_cap_and_a_trailing_newline(self):
+        rc, text = self.check("op://example-vault/huge/password", "op://example-vault/trailing/password")
+        self.assertEqual(rc, 1, text)
+        self.assertIn("over pvebakery's 61440-byte cap", text)
+        self.assertIn("ends in a newline", text)
+
+    def test_a_wrong_token_fails_at_the_vault_list(self):
+        with open(self.token, "w", encoding="utf-8") as f:
+            f.write("example-other-account-token")
+        rc, text = self.check("op://example-vault/web/password")
+        self.assertEqual(rc, 1, text)
+        self.assertIn("can't list its vaults", text)
+        self.assertNotIn("bytes", text, "no read tried")
+
+    def test_no_token_file_and_no_op(self):
+        os.remove(self.token)
+        rc, text = self.check()
+        self.assertEqual(rc, 1, text)
+        self.assertIn("can't read the token file", text)
+        self.assertFalse(os.path.exists(self.log), "op never run")
+        with open(self.token, "w", encoding="utf-8") as f:
+            f.write(OP_TOKEN)
+        rc, text = self.check(cli=os.path.join(self.d, "no-op"))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("not found (install op", text)
+
+    def test_item_and_vault_go_together(self):
+        rc, text = self.check("--item", "web")
+        self.assertEqual(rc, 2, text)
+        self.assertIn("--item and --vault go together", text)
