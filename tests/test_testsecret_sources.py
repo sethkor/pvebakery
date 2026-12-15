@@ -165,7 +165,8 @@ class TestSecretsBuild(Helpers, bakery.BuildBase):
             "retries; a fix in the manager alone needs `pvebakery run hello`"])
         state = self.state()
         self.assertEqual(state["hello"]["failed"]["stage"], "setup test secrets source")
-        self.assertNotIn("testSecrets", state["hello"]["failed"], "no file entries: no presence map")
+        self.assertEqual(state["hello"]["failed"]["testSecrets"], {}, "no file entries: an empty presence map, "
+                         "so a file entry added later retries")
         pk.check_state(state, "state")   # no new key in state.json: an older pvebakery still reads it
         self.assertEqual(self.sidecar(), {"hello": {"api-token": {"source": "op", "ref": "op://ci/hello/token"}}})
         self.assertNotIn("hello", self.backoffs(), "recorded, not backed off")
