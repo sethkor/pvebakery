@@ -295,8 +295,11 @@ site config or tree. Then, once:
 
 1. **The site config**, the same on every node: `/etc/pvebakery/pvebakery.yaml`, root's, mode 0644. Set
    `runner.node` (or `runner.check`) and your storage; [docs/config.md](docs/config.md) has every setting, and
-   [examples/pvebakery.yaml](examples/pvebakery.yaml) is a full one. If you set `naming.unit_prefix`, run
-   `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node afterwards, so the units take its names.
+   [examples/pvebakery.yaml](examples/pvebakery.yaml) is a full one. The systemd units carry three things from it:
+   its path, `naming.unit_prefix` and `jobs.max_minutes`. If you keep it elsewhere (`PVEBAKERY_CONFIG`) or change
+   either key from its default, run `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node once
+   it's written, with `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by
+   themselves.
 2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
 3. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
