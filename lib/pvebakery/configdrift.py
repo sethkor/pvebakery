@@ -202,18 +202,19 @@ def forced_drift(lt, name, cur, lxc, log):
         log.line(f"{name}: {g.word} {active} is no longer in the template's vmids: a refresh can't apply that; "
                  "not swapped")
         return None
-    secrets, values = [], {}
+    secrets, values, read = [], {}, True
     try:
         values = secretsrc.read_secrets(lt, log)
     except instance.BuildFailed as e:   # the swap reads them again, and fails there if it swaps at all
         if e.stage == "stopped":
             raise
         log.line(f"{name}: secrets not read ({e.detail}): secret drift not checked")
+        read = False   # never "every secret removed"
     # None of its own: a template whose secrets were all removed needs no key, only its record's names
     key = secretprints.fingerprint_key(make=bool(values))
     if values and key is None:   # never a swap for it: no record could be written after, so it would swap each time
         log.line(f"{name}: the secret fingerprint key can't be read or made: secret drift not checked")
-    elif values or isinstance(cur.get("secrets"), dict):
+    elif read and (values or isinstance(cur.get("secrets"), dict)):
         secrets = secretprints.secret_drift(lt, cur, values, key)
         changed = {n for n, _ in secrets}
         if values:
