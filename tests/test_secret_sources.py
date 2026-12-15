@@ -3,9 +3,12 @@ config's checks, the tree's, the command runner's contract (a new session whose 
 environment, strict UTF-8, the cap, exit 75), the file source, the run's memo and a source that's down, the
 sanitised errors, the once-a-day warnings, the metrics line, and a leak grep: a known value appears nowhere it
 mustn't. Run: tests/run.sh tests/test_secret_sources.py"""
+import contextlib
+import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -100,6 +103,22 @@ class SourcesConfig(ConfigBase):
         self.fails("secrets:\n  dir: /srv/sec\n  sources:\n    t:\n      type: file\n      path: /srv/sec\n",
                    "/srv/sec is in secrets.dir")
         pk.load_config(self.write(self.CMD.replace('"{ref}"', f'--x, {d}-other/token, "{{ref}}"')))   # beside it: fine
+
+    def test_secrets_dir_is_found_relative_joined_or_through_a_symlink(self):
+        """A relative word (the runner's cwd is /), an option joined to its path, and a symlink into secrets.dir."""
+        d = "/etc/pve/priv/pvebakery/secrets"
+        for word in (f"{d[1:]}/op-token", f"-f{d}/op-token", f"--token:{d}/op-token", f"x={d}", f"./{d}/../secrets/t"):
+            with self.subTest(word=word):
+                self.fails(f'secrets:\n  sources:\n    op:\n      type: command\n      argv: [/usr/local/sbin/op, '
+                           f'"{word}", "{{ref}}"]\n', "is in secrets.dir")
+        sdir = os.path.join(self.d, "sec")
+        os.makedirs(sdir)
+        link = os.path.join(self.d, "creds")
+        os.symlink(os.path.join(sdir, "token"), link)
+        self.fails(f"secrets:\n  dir: {sdir}\n  sources:\n    t:\n      type: file\n      path: {link}\n",
+                   "is in secrets.dir")
+        pk.load_config(self.write(f"secrets:\n  dir: {sdir}\n  sources:\n    t:\n      type: file\n      path: "
+                                  f"{self.d}/other.yaml\n"))   # beside it: fine
 
 
 class SourcesTree(bakery.TreeCase):
@@ -353,6 +372,157 @@ class Runner(unittest.TestCase):
         self.setUp()
         bakery.patch(self, "SECRET_SOURCES", {"op": {"type": "file", "path": os.path.join(self.d, "none.yaml")}})
         self.fails({"source": "op", "ref": "r", "as": "a"}, why="not read (FileNotFoundError)")
+
+
+class SecretSourceTest(unittest.TestCase):
+    """pvebakery secret-source test: one read as a resolve's, reported without the value; nothing else written."""
+
+    setUp, source, ran = Runner.setUp, Runner.source, Runner.ran
+
+    def cli(self, *argv):
+        """pvebakery secret-source test <argv>: (exit status, stdout and stderr), with syslog's lines in
+        self.journal."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(pk.module("secretsrc").syslog, "syslog") as sl, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = pk.main(["secret-source", "test", *argv])
+        self.journal = [c.args[1] for c in sl.call_args_list]
+        return rc, out.getvalue() + err.getvalue()
+
+    def assert_nothing_leaks(self, out):
+        """The known value in none of: the terminal, the journal, the command lines, any file written."""
+        self.assertNotIn(VALUE, out)
+        self.assertNotIn(VALUE, "\n".join(self.journal))
+        self.assertNotIn(VALUE, "\n".join(self.ran()), "never on a command line")
+        for root, _, files in os.walk(self.d):
+            for f in files:
+                with open(os.path.join(root, f), "rb") as fh:
+                    if not f.endswith((".sh", ".yaml")):   # the stub and the file source hold it on purpose
+                        self.assertNotIn(VALUE.encode(), fh.read(), f)
+
+    def test_ok_says_the_length_and_warns_of_a_trailing_newline(self):
+        self.source(f'echo progress >&2; printf "{VALUE}\\n"')
+        rc, out = self.cli("op", "op://v/i/f")
+        self.assertEqual(rc, 0)
+        self.assertRegex(out, r"^secret source op, ref op://v/i/f: ok in \d+\.\d s of its 5 s timeout: a value of 24 "
+                              r"bytes, UTF-8, not shown\nwarning: the value ends in a newline")
+        self.assertEqual(self.ran(), ["op://v/i/f"], "read once")
+        self.assertEqual(self.journal, ["secret source op: progress"], "stderr to the journal, not the terminal")
+        self.assert_nothing_leaks(out)
+        self.source(f'printf "{VALUE}"')
+        rc, out = self.cli("op", "r")
+        self.assertEqual(rc, 0)
+        self.assertIn("a value of 23 bytes", out)
+        self.assertNotIn("warning", out)
+        self.assert_nothing_leaks(out)
+
+    def test_failures_say_their_class_and_sanitised_reason(self):
+        for body, rc, why in ((f'echo "{VALUE}"; echo "bad {VALUE}" >&2; exit 1',
+                               1, r"permanent failure after [\d.]+ s of its 5 s timeout: exit 1; the journal has its "
+                                  r"stderr$"),
+                              ("exit 75", 75, r"temporary failure after [\d.]+ s of its 5 s timeout: exit 75 \(try"),
+                              ("true", 1, r"permanent failure after [\d.]+ s of its 5 s timeout: empty output$"),
+                              ("printf '\\377'", 1, r"permanent failure after .*: not UTF-8$")):
+            with self.subTest(body=body):
+                self.setUp()
+                self.source(body)
+                got, out = self.cli("op", "r")
+                self.assertEqual(got, rc)
+                self.assertRegex(out.strip(), r"^secret source op, ref r: " + why)
+                self.assertNotIn(VALUE, out)
+                self.assertFalse(any(VALUE in x for x in self.journal if not x.startswith("secret source op: bad")))
+        self.setUp()
+        self.source(f'echo "{VALUE}"; sleep 30', timeout=1)
+        rc, out = self.cli("op", "r")
+        self.assertEqual(rc, 75)
+        self.assertIn("temporary failure after 1.", out)
+        self.assertIn("no answer in 1 s", out)
+        self.assert_nothing_leaks(out)
+
+    def test_the_call_wrong_a_bad_ref_or_the_guest(self):
+        path = self.source('printf "%s" "$1"')
+        self.assertEqual(self.cli("vault", "r")[0], 2)
+        self.assertIn("not in pvebakery.yaml's secrets.sources (known: op)", self.cli("vault", "r")[1])
+        self.assertEqual(pk.try_source("op", "-rf", out=lambda x: None), 1, "refused as a resolve refuses it")
+        self.assertEqual(self.ran(), [])
+        self.source('printf "%s" "$1"', argv=[path, "{guest}", "{ref}"])
+        rc, out = self.cli("op", "r")
+        self.assertEqual(rc, 2)
+        self.assertIn("give --guest", out)
+        self.assertEqual(self.cli("op", "r", "--guest", "web")[0], 0)
+        self.assertEqual(self.ran(), ["web r"])
+
+    def test_a_file_source(self):
+        path = os.path.join(self.d, "test.yaml")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'r: "{VALUE}"\n')
+        os.chmod(path, 0o600)
+        bakery.patch(self, "SECRET_SOURCES", {"t": {"type": "file", "path": path}})
+        rc, out = self.cli("t", "r")
+        self.assertEqual(rc, 0)
+        self.assertRegex(out, r"^file source t \(testing only\), ref r: ok in \d+\.\d s: a value of 23 bytes")
+        self.assert_nothing_leaks(out)
+        os.chmod(path, 0o644)
+        rc, out = self.cli("t", "r")
+        self.assertEqual(rc, 1)
+        self.assertIn("is open to group or others", out)
+
+    def test_anything_unexpected_is_its_type_only_and_a_stop_passes(self):
+        self.source("printf x")
+        with mock.patch.object(pk.module("secretsrc").selectors, "DefaultSelector",
+                               side_effect=OSError(f"bad {VALUE}")):
+            rc, out = self.cli("op", "r")
+        self.assertEqual(rc, 1)
+        self.assertIn("permanent failure after", out)
+        self.assertIn("not read (OSError)", out)
+        self.assert_nothing_leaks(out)
+        stop = mock.patch.object(pk.module("secretsrc"), "_command_value",
+                                 side_effect=pk.BuildFailed("stopped", "stop", "systemd stopped the run"))
+        with stop, self.assertRaises(pk.BuildFailed) as cm:
+            pk.try_source("op", "r", out=lambda x: None, log=Log())
+        self.assertEqual(cm.exception.stage, "stopped")
+
+    def test_a_sigterm_unwinds_and_kills_the_whole_group(self):
+        """A stop (or a closed ssh session's SIGHUP) ends pvebakery through the runner's finally, so the command's
+        own session dies with it; the CLI's handlers are put back afterwards."""
+        pidfile = os.path.join(self.d, "pid")
+        # The stop once the runner reads (a signal inside Popen itself, before the runner's try, isn't covered).
+        self.source(f"sleep 60 & echo $! > {pidfile}; sleep 0.5; kill -TERM $PPID; wait", timeout=30)
+        before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
+        t = time.monotonic()
+        with self.assertRaises(SystemExit) as cm:
+            self.cli("op", "r")
+        self.assertEqual(cm.exception.code, 128 + signal.SIGTERM)
+        self.assertLess(time.monotonic() - t, 10, "not left to the timeout")
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)), before)
+        with open(pidfile, encoding="utf-8") as f:
+            pid = int(f.read())
+        for _ in range(50):   # reparented and reaped, or a zombie at worst: never still running
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+                    if f.read().split(")")[-1].split()[0] == "Z":
+                        break
+            except FileNotFoundError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("the command's child outlived the stop")
+
+
+class ReportSources(unittest.TestCase):
+    """report_sources never fails the run, except for a stop, which must end it."""
+
+    def test_a_stop_passes_and_anything_else_is_its_type(self):
+        log = Log()
+        pk.source_run(log).stats["op"] = {"refs": 1, "failed": 0, "temporary": 0, "seconds": 0.1}
+        with mock.patch.object(pk.module("pipeline"), "metrics", side_effect=OSError(f"bad {VALUE}")):
+            pk.report_sources(log, bakery.NOW)
+        self.assertEqual(log.lines[-1], "secret sources: not reported (OSError)")
+        stop = pk.BuildFailed("stopped", "stop", "systemd stopped the run")
+        with mock.patch.object(pk.module("pipeline"), "metrics", side_effect=stop), \
+                self.assertRaises(pk.BuildFailed) as cm:
+            pk.report_sources(log, bakery.NOW)
+        self.assertEqual(cm.exception.stage, "stopped")
 
 
 class SourcesRefresh(bakery.RefreshBase):

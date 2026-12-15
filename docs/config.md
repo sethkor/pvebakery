@@ -85,8 +85,11 @@ secrets:
   (`SOPS_AGE_KEY_FILE`); and a URL with a user or password in it. This is a guard against mistakes, not a boundary:
   the config is trusted as code.
 - **A source's own credential lives outside `dir`,** by convention in `/etc/pve/priv/pvebakery/sources/`, root-only.
-  Any file in `dir` can be pushed into a guest by a template, so the config is refused if a source's `argv` (a word,
-  or an option's `--x=/path`), `env` or `path` names a path in or under `dir`.
+  Any file in `dir` can be pushed into a guest by a template, so the config is refused if `dir` (or where it
+  resolves to) appears in a word of a source's `argv`, `env` or `path`: as the word (a relative one taken from `/`,
+  the runner's working directory), in an option joined to its value (`-f/path`, `--x=/path`), or as where the word
+  resolves to through a symlink when the config is read. Like the `env` checks, it's a guard against mistakes, not a
+  boundary: a wrapper can still read anything root can.
 - **The same on every node** that can be the runner, like the rest of `pvebakery.yaml`. A source runs as root, as
   trusted as the config itself.
 
@@ -129,6 +132,23 @@ second copy of every credential that sources exist to remove, so it warns wherev
 silence it: `check` prints a `warning:` line per file source the tree uses, the journal says
 `<template>: secret <name> from file source <source> (testing only)`, and the refresh's ✅ ends
 `secrets from file source <source>: testing only`.
+
+**Checking a source: `pvebakery secret-source test <source> <ref> [--guest <template>]`.** Run it as root on each
+node that can be the runner, after installing or changing a wrapper (or the provider's CLI). It reads the ref once,
+as a refresh would (the same checks, environment, runner and timeout; no memo, nothing recorded), and reports
+everything but the value:
+
+```
+secret source op, ref op://vault/item/password: ok in 0.8 s of its 30 s timeout: a value of 24 bytes, UTF-8, not shown
+warning: the value ends in a newline, which the guest gets too (it's taken verbatim): have the command leave it out unless the guest's software wants it
+```
+
+or, on a failure, `temporary` or `permanent failure after <s> s of its <n> s timeout: <reason>` (a file source has
+no timeout part), with the same sanitised reason a refresh logs. The command's stderr goes to the journal (syslog), as a refresh's does, never to the
+terminal. `--guest` fills `{guest}` for a source whose `argv` has it (any name: it isn't checked against the tree), and is
+ignored by one without it. A stop or a closed ssh session still kills the command's whole process group. It exits 0 when the value would be taken, 75 for
+a temporary failure, 1 for a permanent one, and 2, said on stderr, for a source that isn't in `secrets.sources` or
+a missing `--guest`.
 
 ## `naming`
 

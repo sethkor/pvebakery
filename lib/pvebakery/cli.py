@@ -19,6 +19,10 @@
     pvebakery run --due                          root: the enabled pipelines due a build, one per line
     pvebakery run PIPELINE                       root on the runner node: build and test one image now
     pvebakery units DIR                          the systemd units (named for naming.unit_prefix) into DIR
+    pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
+          [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
+                                                 the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
+                                                 wrong call)
     pvebakery --config FILE <command> ...        the site config (default: $PVEBAKERY_CONFIG, else
                                                  /etc/pvebakery/pvebakery.yaml if it's there, else every default)
     pvebakery --version                          the release (the VERSION file beside lib/)
@@ -34,7 +38,7 @@ import signal
 import sys
 
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, parents, pipeline, pve,
-                       schedule, schema, storage, times, units)
+                       schedule, schema, secretsrc, storage, times, units)
 
 
 def version():
@@ -71,6 +75,12 @@ def main(argv=None):
     c.add_argument("--parents", default=config.PARENTS_RECORD, help="the record of cached parent images")
     u = sub.add_parser("units", help="write the systemd units, named for naming.unit_prefix")
     u.add_argument("dir", help="where (install.sh: /etc/systemd/system)")
+    ss = sub.add_parser("secret-source", help="check a secret source (pvebakery.yaml's secrets.sources)")
+    sst = ss.add_subparsers(dest="secret_cmd", required=True).add_parser(
+        "test", help="read a ref once, as a refresh would, and report everything but the value")
+    sst.add_argument("source", help="a name in secrets.sources")
+    sst.add_argument("ref", help="the ref, as a launch template's secrets entry gives it")
+    sst.add_argument("--guest", help="the launch template whose name fills {guest}, for a source whose argv has it")
     a = ap.parse_args(argv)
     if a.config is not None and a.config != config.CONFIG_FILE:   # given after another argument, or to main() (tests)
         print(f"{config.LOG_PREFIX}: --config must be the first argument (read at start: {config.CONFIG_FILE or 'none'})",
@@ -78,6 +88,18 @@ def main(argv=None):
         return 2
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
+    if a.cmd == "secret-source":   # the site config's sources only: no tree, no storage, any node
+        # A stop or a dropped ssh session unwinds (SystemExit) rather than killing pvebakery outright, so the
+        # runner's finally kills the command's process group, which is in its own session, as a refresh's stop does
+        # (all but a signal in the moment Popen starts it, before the runner's try).
+        def unwind(signum, frame):
+            raise SystemExit(128 + signum)
+        previous = {s: signal.signal(s, unwind) for s in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            return secretsrc.try_source(a.source, a.ref, a.guest)
+        finally:
+            for s, h in previous.items():
+                signal.signal(s, h)
     config.TREE = os.path.abspath(a.root)   # launch hooks too come from this tree
 
     # A build of one pipeline or a refresh (what a unit starts) posts an alert when the tree it read doesn't pass,
