@@ -151,9 +151,11 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly |
 | `pvebakery sources` | a node | Resolve every dependency source now, as JSON |
 | `pvebakery secret-source test SOURCE REF` | each node that can be the runner, as root | Read one ref from a secret source as a refresh would, and say how it went, never the value ([config.md](docs/config.md#secrets)) |
+| `pvebakery secret-source set-credential SOURCE [--file NAME]` | any one node, as root | Write a source's credential into `/etc/pve/priv/pvebakery/sources/` (every node at once), from a prompt that doesn't echo or from stdin, never shown ([secret-sources.md](docs/secret-sources.md#setting-one-up)) |
+| `pvebakery secret-source check [SOURCE ...] [--ref SOURCE=REF ...]` | any node, as root | On each node that can be the runner, over the cluster's root SSH: each source's provider CLI and its version, whether its credential is readable, and a test ref's read, never a value ([secret-sources.md](docs/secret-sources.md#setting-one-up)) |
 | `pvebakery secrets status [GUEST] [--recorded]` | a node that can be the runner, as root (`--recorded`: any node) | Each guest's secrets and whether it has the current value (`current`, `changed`, `removed`, `unknown`), never a value; `--recorded` reads no source ([config.md](docs/config.md#secret-rotation)) |
 | `pvebakery units DIR` | a node | Write the systemd units, named for `naming.unit_prefix` (`install.sh` runs it) |
-| `pvebakery install-nodes [--all-nodes]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`--all-nodes`: without); `install.sh` runs it |
+| `pvebakery install-nodes [--all-nodes] [--with-op]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`--all-nodes`: without; `--with-op`: 1Password's `op` on each too); `install.sh` runs it |
 
 `pvebakery --help` lists them with their options, and `--version` says the release.
 
@@ -290,8 +292,10 @@ any node that has it.
 On each node, `install.sh` installs `python3-yaml` if it's missing, puts the release in
 `/usr/local/lib/pvebakery/<version>` with `/usr/local/sbin/pvebakery` pointing at it, writes the systemd units
 (`pvebakery@<pipeline>.service`, `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your
-`naming.unit_prefix`), enables the timers and keeps the previous release as a rollback. Until there's a site config
-the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It never writes your
+`naming.unit_prefix`), enables the timers, installs the reference
+[secret-source wrappers](docs/secret-sources.md) into `/usr/local/sbin` (never over a file there it didn't write)
+and keeps the previous release as a rollback. Until there's a site config the timers exit quietly, so nothing builds
+yet. Running a newer release's `install.sh` upgrades. It never writes your
 site config or tree. Then, once:
 
 1. **The site config**, once, on any node: `/etc/pve/pvebakery/pvebakery.yaml`, in the cluster filesystem, so every
@@ -305,7 +309,12 @@ site config or tree. Then, once:
    `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
 2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
-3. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
+3. **Secret sources**, if guests take secrets from 1Password or AWS: the provider's CLI on every node that can be the
+   runner (`install.sh --with-op`, or `pvebakery install-nodes --all-nodes --with-op` later, installs 1Password's
+   `op` from its apt repository, its signing key pinned; AWS's CLI is a manual install), the credential once with
+   `pvebakery secret-source set-credential SOURCE`, and `pvebakery secret-source check --ref SOURCE=REF` to see each
+   node can read it ([docs/secret-sources.md](docs/secret-sources.md#setting-one-up)).
+4. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
    `pvebakery cache` fetches the parent images. `pvebakery run --dry-run` says what would build and why.
 
 From then on the daily timer builds what's due and refreshes the guests. `pvebakery --help` lists every command.

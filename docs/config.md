@@ -187,8 +187,10 @@ silence it: `check` prints a `warning:` line per file source the tree uses, the 
 `secrets from file source <source>: testing only` (a build's, `test secrets from file source <source>: testing
 only`).
 
-**Checking a source: `pvebakery secret-source test <source> <ref> [--guest <template>]`.** Run it as root on each
-node that can be the runner, after installing or changing a wrapper (or the provider's CLI). It reads the ref once,
+**Checking a source: `pvebakery secret-source test <source> <ref> [--guest <template>]`.** (To check every node
+that can be the runner at once, with each one's provider CLI and credential file, `pvebakery secret-source check`;
+to write a credential, `set-credential`: [secret-sources.md](secret-sources.md#setting-one-up).) Run it as root on
+each node that can be the runner, after installing or changing a wrapper (or the provider's CLI). It reads the ref once,
 as a refresh would (the same checks, environment, runner and timeout; no memo, nothing recorded), and reports
 everything but the value:
 

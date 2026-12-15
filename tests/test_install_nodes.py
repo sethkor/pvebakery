@@ -14,7 +14,7 @@ from unittest import mock
 import bakery
 from bakery import pk
 from stubpve import Stub
-from test_install import release
+from test_install import release, search_env
 
 
 class InstallNodes(unittest.TestCase):
@@ -37,7 +37,8 @@ class InstallNodes(unittest.TestCase):
                     f'exec {self.stub.path("local-ssh")} "$@"\n')
         os.chmod(self.ssh, 0o755)
         self.stub.activate(self)
-        env = mock.patch.dict(os.environ, {"DESTDIR": self.root, "PVEBAKERY_CONFIG": conf, "PVEBAKERY_NODE": "node1"})
+        env = mock.patch.dict(os.environ, {"DESTDIR": self.root, "PVEBAKERY_CONFIG": conf, "PVEBAKERY_NODE": "node1",
+                                           **search_env(self.d, self.root)})
         env.start()
         self.addCleanup(env.stop)
         bakery.patch(self, "SSH", self.ssh)
@@ -132,6 +133,37 @@ class InstallNodes(unittest.TestCase):
             self.assertEqual(rc, 0, out)
             self.assertRegex(out, rf"node2\s+{have}\s+{what}")
             self.assertNotIn("== node2", out, "nothing sent")
+
+    def test_with_op_offers_the_nodes_on_this_release_too(self):
+        """--with-op: each node's install.sh runs with it, and a node already on this release is offered, for op (the
+        remote install recorded, not run: its --with-op would download)."""
+        os.makedirs(os.path.join(self.lib, "1.2.3"))
+        with open(os.path.join(self.lib, "1.2.3", "VERSION"), "w", encoding="utf-8") as f:
+            f.write("1.2.3\n")
+        os.symlink("1.2.3", os.path.join(self.lib, "current"))
+        sent = []
+        bakery.patch(self, "remote_install", lambda node, version, data, with_op=False:
+                     sent.append((node, version, with_op)) or (True, "install.sh: ok\n"))
+        rc, out = self.main("--all-nodes", "--with-op")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"node2\s+1\.2\.3\s+up to date: install\.sh --with-op, for op")
+        self.assertEqual(sent, [("node2", "1.2.3", True)])
+        sent.clear()
+        rc, out = self.main("--all-nodes")
+        self.assertRegex(out, r"node2\s+1\.2\.3\s+up to date\n")
+        self.assertEqual(sent, [], "without --with-op, nothing to do there")
+
+    def test_with_op_reaches_the_nodes_install_sh(self):
+        """The remote script runs install.sh --this-node --with-op."""
+        scripts = []
+
+        def run(argv, **kw):
+            scripts.append(argv[-1])
+            return mock.Mock(returncode=0, stdout=b"install.sh: ok\n")
+        with mock.patch.object(pk.module("nodeinstall").subprocess, "run", run):
+            ok, _ = pk.remote_install("node2", "1.2.3", b"data", with_op=True)
+        self.assertTrue(ok)
+        self.assertTrue(scripts[0].endswith('/pvebakery-v1.2.3/install.sh" --this-node --with-op'), scripts[0])
 
     def test_older_release_upgraded(self):
         os.makedirs(os.path.join(self.lib, "1.2.0"))
