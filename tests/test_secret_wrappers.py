@@ -245,10 +245,6 @@ class AwsParameterStore(AwsCases, unittest.TestCase):
         self.assertIn("ParameterNotFound", self.assert_fails("missing", 1, "exit 1"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class OpCheck(unittest.TestCase):
     """pvebakery-op-check.py: the setup checked as a site runs it on a node, against the op stub. It never prints the
     token or a value, and its throwaway config directory is gone afterwards."""
@@ -338,7 +334,18 @@ class OpCheck(unittest.TestCase):
         self.assertEqual(rc, 1, text)
         self.assertIn("not found (install op", text)
 
+    def test_a_stray_space_fails_as_it_would_in_the_wrapper(self):
+        with open(self.token, "w", encoding="utf-8") as f:
+            f.write(OP_TOKEN + " \n")   # only the newline goes, as $(cat) drops it
+        rc, text = self.check()
+        self.assertEqual(rc, 1, text)
+        self.assertIn("can't list its vaults", text)
+
     def test_item_and_vault_go_together(self):
         rc, text = self.check("--item", "web")
         self.assertEqual(rc, 2, text)
         self.assertIn("--item and --vault go together", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

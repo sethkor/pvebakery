@@ -49,7 +49,7 @@ class Op:
 def read_token():
     try:
         with open(TOKEN_FILE, encoding="utf-8") as f:
-            token = f.read().strip()
+            token = f.read().rstrip("\n")   # as pvebakery-op.sh's $(cat): only trailing newlines
     except OSError as e:
         sys.exit(f"can't read the token file {TOKEN_FILE}: {e.strerror} (run as root; docs/secret-sources.md says "
                  "how to put it there)")
