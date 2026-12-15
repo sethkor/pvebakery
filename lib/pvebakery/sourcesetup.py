@@ -328,15 +328,15 @@ def check_remote(node, names, refs, guest, timeout):
         return None, "unreachable: no root SSH to it"
     try:
         got = json.loads(p.stdout)
-        if not isinstance(got, list):
-            raise ValueError
-        return got, None
     except ValueError:
-        tail = _clean(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "", 200)
-        if "invalid choice" in p.stderr or "unrecognized arguments" in p.stderr:
-            return None, ("its pvebakery has no secret-source check: install this release there "
-                          "(pvebakery install-nodes)")
-        return None, f"pvebakery there exit {p.returncode}" + (f": {tail}" if tail else "")
+        got = None
+    if isinstance(got, list):
+        return got, None
+    # Not a JSON list: why, from its stderr
+    tail = _clean(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "", 200)
+    if "invalid choice" in p.stderr or "unrecognized arguments" in p.stderr:
+        return None, "its pvebakery has no secret-source check: install this release there (pvebakery install-nodes)"
+    return None, f"pvebakery there exit {p.returncode}" + (f": {tail}" if tail else "")
 
 
 def render(res):
