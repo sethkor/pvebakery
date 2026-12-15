@@ -39,9 +39,22 @@ class Install(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("PVEBAKERY_")}
         self.env.update(DESTDIR=self.root, PVEBAKERY_CONFIG=conf)
 
-    def install(self, version):
-        return subprocess.run(["bash", os.path.join(release(self.d, version), "install.sh")], capture_output=True,
-                              text=True, env=self.env, timeout=120)
+    def install(self, version, *args):
+        return subprocess.run(["bash", os.path.join(release(self.d, version), "install.sh"), *args],
+                              capture_output=True, text=True, env=self.env, timeout=120)
+
+    def test_its_options(self):
+        p = self.install("1.2.3", "--other")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("usage: install.sh [--all-nodes | --this-node]", p.stderr)
+        self.assertFalse(os.path.exists(self.root), "nothing installed")
+        p = self.install("1.2.3", "--all-nodes", "--this-node")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("--all-nodes or --this-node, not both", p.stderr)
+        for opt in ("--this-node", "--all-nodes"):
+            p = self.install("1.2.3", opt)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("Other nodes", p.stdout, "under DESTDIR, never the other nodes")
 
     def test_a_release_its_links_and_its_units(self):
         p = self.install("1.2.3")

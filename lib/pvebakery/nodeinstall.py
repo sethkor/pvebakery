@@ -1,0 +1,172 @@
+"""`pvebakery install-nodes`: this node's release onto the cluster's other nodes, over the cluster's root SSH (pinned
+host keys, as `distribute` uses), so a release is installed once rather than by hand on every node (install.sh runs it
+after installing here).
+
+Each online node's release is read first; a node with none or an older one is offered, a node on this release or a
+newer one (a downgrade is a rollback, not an install) is left alone, and an offline or unreachable node is skipped and
+named. For each node accepted, one at a time: this release, as a tar stream with its sha256, is checked again on that
+node before anything there runs, then that copy's install.sh --this-node installs it, with this node's
+$PVEBAKERY_CONFIG, so its units name the same config. A node that fails doesn't stop the rest; the exit is 1 if any
+failed."""
+import hashlib
+import io
+import os
+import shlex
+import subprocess
+import sys
+import tarfile
+
+from pvebakery import config, pve
+
+# Where install.sh puts releases (tests: under DESTDIR)
+INSTALL_LIB = config.env("INSTALL_LIB", "/usr/local/lib/pvebakery")
+RELEASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # this copy: bin/, lib/ …
+FILES = ("bin", "lib", "install.sh", "VERSION", "LICENSE", "NOTICE", "README.md", "docs", "examples")
+
+
+def release():
+    """The release in RELEASE (its VERSION file), the one sent: "unknown" when it can't be read."""
+    try:
+        with open(os.path.join(RELEASE, "VERSION"), encoding="utf-8") as f:
+            return f.read().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
+def vkey(v):
+    """X.Y.Z as a tuple to compare, None for anything else ("none", "unknown")."""
+    parts = v.split(".")
+    return tuple(int(p) for p in parts) if len(parts) == 3 and all(p.isdigit() for p in parts) else None
+
+
+def probe(node):
+    """<node>'s installed release ("none" when it has none), or None when it can't be reached."""
+    cmd = f"cat {shlex.quote(INSTALL_LIB + '/current/VERSION')} 2>/dev/null || echo none"
+    try:
+        p = subprocess.run(pve.node_ssh(node, f"root@{node}", cmd), capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
+    return p.stdout.strip() or "none" if p.returncode == 0 else None
+
+
+def tarball(version):
+    """This release as an uncompressed tar, every file root's, under pvebakery-v<version>/, as the release tarball
+    unpacks; compiled caches left out."""
+    buf = io.BytesIO()
+
+    def own(ti):
+        if "__pycache__" in ti.name.split("/"):
+            return None
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = "root"
+        return ti
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
+        for f in FILES:
+            src = os.path.join(RELEASE, f)
+            if os.path.lexists(src):
+                t.add(src, arcname=f"pvebakery-v{version}/{f}", filter=own)
+    return buf.getvalue()
+
+
+def remote_install(node, version, data):
+    """Run this release's install.sh --this-node on <node> from <data>, checked against its sha256 there first.
+    Returns (ok, output)."""
+    sha = hashlib.sha256(data).hexdigest()
+    conf = os.environ.get("PVEBAKERY_CONFIG")
+    env = f"PVEBAKERY_CONFIG={shlex.quote(conf)} " if conf else ""
+    script = ("set -e; t=$(mktemp -d); trap 'rm -rf \"$t\"' EXIT; cat > \"$t/r.tar\"; "
+              f"echo \"{sha}  $t/r.tar\" | sha256sum -c --quiet; tar -xf \"$t/r.tar\" -C \"$t\"; "
+              f"{env}\"$t/pvebakery-v{version}/install.sh\" --this-node")
+    try:
+        p = subprocess.run(pve.node_ssh(node, f"root@{node}", script), input=data, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=900)
+    except subprocess.TimeoutExpired:
+        return False, ("no answer after 15 minutes: its install.sh may still be running; check its "
+                       f"{INSTALL_LIB}/current before installing again")
+    return p.returncode == 0, p.stdout.decode(errors="replace")
+
+
+def ask(nodes, version):
+    try:
+        answer = input(f"Install pvebakery {version} on {', '.join(nodes)}? [y/N] ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def is_root():
+    return os.geteuid() == 0
+
+
+def install_nodes(all_nodes=False, interactive=None):
+    """Offer this release to the cluster's other nodes (every one with all_nodes, else after asking when there's a
+    terminal, else none). 0 when every node accepted installed, 1 when any failed or the cluster can't be read."""
+    if not is_root():
+        print(f"{config.LOG_PREFIX}: install-nodes needs root (the cluster's root SSH)", file=sys.stderr)
+        return 1
+    version = release()
+    if vkey(version) is None:
+        print(f"{config.LOG_PREFIX}: this copy's release is {version!r}, not X.Y.Z: install-nodes runs from an "
+              "installed release", file=sys.stderr)
+        return 1
+    me = pve.here()
+    try:
+        online, offline = pve.online_nodes()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+        print(f"{config.LOG_PREFIX}: can't list the cluster's nodes (pvesh get /nodes): {e}", file=sys.stderr)
+        return 1
+    rows, offer = [], []
+    for node in online:
+        if node == me:
+            continue
+        have = probe(node)
+        if have is None:
+            rows.append((node, "unreachable", "skipped: no root SSH to it"))
+        elif have == "none":
+            rows.append((node, "not installed", "install"))
+            offer.append(node)
+        elif vkey(have) is not None and vkey(have) < vkey(version):
+            rows.append((node, have, "upgrade"))
+            offer.append(node)
+        elif have == version:
+            rows.append((node, have, "up to date"))
+        elif vkey(have) is None:
+            rows.append((node, have[:15], "left alone: its current release isn't X.Y.Z; check it"))
+        else:
+            rows.append((node, have, "left alone: not older than this release"))
+    rows += [(node, "offline", "skipped: run install-nodes again once it's back") for node in offline if node != me]
+    if not rows:
+        print(f"{config.LOG_PREFIX}: no other nodes in the cluster")
+        return 0
+    print(f"Other nodes in the cluster (this one, {me}, has {version}):")
+    width = max(len(r[0]) for r in rows)
+    for node, have, what in rows:
+        print(f"  {node:<{width}}  {have:<15} {what}")
+    if not offer:
+        return 0
+    if interactive is None:
+        interactive = sys.stdin.isatty()
+    if not all_nodes and not (interactive and ask(offer, version)):
+        how = "pvebakery install-nodes" + ("" if interactive else " --all-nodes")
+        print(f"{config.LOG_PREFIX}: not installed on {', '.join(offer)}: to install it there, run {how}")
+        return 0
+    data = tarball(version)
+    failed = []
+    for node in offer:
+        print(f"== {node}: installing pvebakery {version}")
+        ok, out = remote_install(node, version, data)
+        # Its install.sh's own lines when it worked (not the what's-next text, which is this node's to say); all of
+        # it when it didn't
+        for line in (out.splitlines() if not ok else [x for x in out.splitlines() if x.startswith("install.sh:")]):
+            print(f"   {node}: {line}")
+        if not ok:
+            failed.append(node)
+    done = [n for n in offer if n not in failed]
+    if done:
+        print(f"{config.LOG_PREFIX}: pvebakery {version} installed on {', '.join(done)}")
+    if failed:
+        print(f"{config.LOG_PREFIX}: FAILED on {', '.join(failed)} (above): fix it and run pvebakery install-nodes "
+              "again", file=sys.stderr)
+        return 1
+    return 0

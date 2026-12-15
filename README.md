@@ -153,6 +153,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery secret-source test SOURCE REF` | each node that can be the runner, as root | Read one ref from a secret source as a refresh would, and say how it went, never the value ([config.md](docs/config.md#secrets)) |
 | `pvebakery secrets status [GUEST] [--recorded]` | a node that can be the runner, as root (`--recorded`: any node) | Each guest's secrets and whether it has the current value (`current`, `changed`, `removed`, `unknown`), never a value; `--recorded` reads no source ([config.md](docs/config.md#secret-rotation)) |
 | `pvebakery units DIR` | a node | Write the systemd units, named for `naming.unit_prefix` (`install.sh` runs it) |
+| `pvebakery install-nodes [--all-nodes]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`--all-nodes`: without); `install.sh` runs it |
 
 `pvebakery --help` lists them with their options, and `--version` says the release.
 
@@ -242,7 +243,7 @@ To build on a schedule, enable the timers (Install's step 4).
 
 ## Install
 
-On **every node**, as root, from a pinned release: the version and the tarball's sha256 from the
+On **one node**, as root, from a pinned release: the version and the tarball's sha256 from the
 [releases page](https://github.com/sethkor/pvebakery/releases) (each release's notes and its `SHA256SUMS`).
 
 ```sh
@@ -266,7 +267,25 @@ gh attestation verify pvebakery-v$v.tar.gz --bundle pvebakery-v$v.tar.gz.sigstor
 The release's tag is signed with the maintainer's SSH key too (`git verify-tag` in a clone, against a copy of the
 key you keep yourself; CONTRIBUTING.md, "Releasing").
 
-`install.sh` installs `python3-yaml` if it's missing, puts the release in `/usr/local/lib/pvebakery/<version>` with
+Once it has installed the release on this node, `install.sh` lists the cluster's other nodes with the release each
+has, and offers to install this one on every online node that has none or an older one:
+
+```text
+Other nodes in the cluster (this one, node1, has 1.4.0):
+  node2  not installed   install
+  node3  1.3.2           upgrade
+  node4  offline         skipped: run install-nodes again once it's back
+Install pvebakery 1.4.0 on node2, node3? [y/N]
+```
+
+It goes over the cluster's own root SSH, with the host keys the cluster pins, as `distribute` copies images: it
+sends the release it just installed with its sha256, checks that again on the node before anything there runs, and
+runs that copy's `install.sh --this-node`, one node at a time. A node that fails is named at the end and doesn't stop
+the rest. `--all-nodes` installs on every node offered without asking; `--this-node` installs only here, and so does
+a run with no terminal and no `--all-nodes`. A node that was offline gets it later from `pvebakery install-nodes` on
+any node that has it.
+
+On each node, `install.sh` installs `python3-yaml` if it's missing, puts the release in `/usr/local/lib/pvebakery/<version>` with
 `/usr/local/sbin/pvebakery` pointing at it, writes the systemd units (`pvebakery@<pipeline>.service`,
 `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your `naming.unit_prefix`) and keeps
 the previous release as a rollback. Running a newer release's `install.sh` upgrades. It never writes your site
@@ -279,8 +298,9 @@ config or tree. Then, once:
    recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
 3. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
    `pvebakery cache` fetches the parent images. `pvebakery run --dry-run` says what would build and why.
-4. **Then run `install.sh` again** on every node, to enable the timers now there's something for them to do (with
-   `PVEBAKERY_CONFIG` set, if your config is elsewhere, as the units will be).
+4. **Then run `install.sh` again** on every node, as `/usr/local/lib/pvebakery/current/install.sh --this-node` (each node has a copy
+   there, unpacked or not), to enable the timers now there's something for them to
+   do (with `PVEBAKERY_CONFIG` set, if your config is elsewhere, as the units will be).
 
 From then on the daily timer builds what's due and refreshes the guests. `pvebakery --help` lists every command.
 

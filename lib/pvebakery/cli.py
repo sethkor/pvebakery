@@ -19,6 +19,10 @@
     pvebakery run --due                          root: the enabled pipelines due a build, one per line
     pvebakery run PIPELINE                       root on the runner node: build and test one image now
     pvebakery units DIR                          the systemd units (named for naming.unit_prefix) into DIR
+    pvebakery install-nodes [--all-nodes]        root: this release onto the cluster's other online nodes that have
+                                                 none or an older one, over root SSH, after asking (--all-nodes:
+                                                 without);
+                                                 install.sh runs it
     pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
                                                  the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
@@ -41,8 +45,8 @@ import os
 import signal
 import sys
 
-from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, parents, pipeline, pve,
-                       schedule, schema, secretprints, secretsrc, storage, times, units)
+from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, nodeinstall, parents,
+                       pipeline, pve, schedule, schema, secretprints, secretsrc, storage, times, units)
 
 
 def version():
@@ -83,6 +87,8 @@ def main(argv=None):
     c.add_argument("--parents", default=config.PARENTS_RECORD, help="the record of cached parent images")
     u = sub.add_parser("units", help="write the systemd units, named for naming.unit_prefix")
     u.add_argument("dir", help="where (install.sh: /etc/systemd/system)")
+    ni = sub.add_parser("install-nodes", help="this release onto the cluster's other nodes")
+    ni.add_argument("--all-nodes", action="store_true", help="every node offered, without asking")
     ss = sub.add_parser("secret-source", help="check a secret source (pvebakery.yaml's secrets.sources)")
     sst = ss.add_subparsers(dest="secret_cmd", required=True).add_parser(
         "test", help="read a ref once, as a refresh would, and report everything but the value")
@@ -101,6 +107,8 @@ def main(argv=None):
         return 2
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
+    if a.cmd == "install-nodes":   # no tree either: install.sh runs it, before there may be one
+        return nodeinstall.install_nodes(all_nodes=a.all_nodes)
     if a.cmd == "secret-source":   # the site config's sources only: no tree, no storage, any node
         # A stop or a dropped ssh session unwinds (SystemExit) rather than killing pvebakery outright, so the
         # runner's finally kills the command's process group, which is in its own session, as a refresh's stop does
