@@ -296,6 +296,9 @@ elif me == "ssh":
     if host in st.get("unreachable", []):
         print("ssh: connect: no route", file=sys.stderr)
         sys.exit(255)
+    if cmd.startswith("cat ") and cmd.endswith("/current/VERSION 2>/dev/null || echo none"):   # its release (probe)
+        print(st.get("releases", {}).get(host, "none"))
+        sys.exit(0)
     root = os.path.join(d, "nodes", host, "import")
     os.makedirs(root, exist_ok=True)
     cmd = cmd.replace(st["import_dir"], root)

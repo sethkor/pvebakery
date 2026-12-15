@@ -443,9 +443,40 @@ node that became the runner while the old one was still busy waits for it.
 ## Schedules and notifications
 
 `install.sh` writes the units (`pvebakery units`): the daily timer at 02:15 and 03:00 (resolve sources, start due
-builds, warn on stale images and unreachable sources, refresh due guests), the weekly summary on Mondays at 09:00
-(each pipeline's image, its age and resolved versions), and a template unit per pipeline build plus one for the
-refresh run, which the daily run starts. Every node runs the timers; each node that isn't the runner exits quietly.
+builds, warn on stale images and unreachable sources, refresh due guests, read each node's release), the weekly
+summary on Mondays at 09:00 (each pipeline's image, its age and resolved versions, each guest's image, and any node
+on another pvebakery release), and a template unit per pipeline build plus one for the refresh run, which the daily
+run starts. Every node runs the timers; each node that isn't the runner exits quietly.
+
+### Release skew
+
+A node can be left on another pvebakery release than the rest, most often one that was offline while a release was
+installed. The runner's daily run reads every other node's installed release the way `install-nodes` does: `cat` of
+its `/usr/local/lib/pvebakery/current/VERSION` over the cluster's root SSH, with the host keys the cluster pins. It
+records what it found in `daily.json` (in `/etc/pve/priv`), and the weekly summary names each node not on the
+runner's release, with the fix:
+
+```text
+• pvebakery release skew: node3 unreachable (offline), not the runner's 1.4.0 (checked 2026-12-14T16:15Z): once it's back, pvebakery install-nodes node3
+• pvebakery release skew: node4 on 1.3.2, not the runner's 1.4.0 (checked 2026-12-14T16:15Z): pvebakery install-nodes node4
+```
+
+With every node on the runner's release it's one line, `• pvebakery 1.4.0 on every node`. An offline node, or one
+online that doesn't answer over SSH, is "unreachable", never a guess at what it has; one whose answer isn't a release
+(`X.Y.Z`, or none installed) is "release unreadable", with the start of what it said; a node on a newer release than
+the runner's names the runner's upgrade from that node as the fix (`pvebakery install-nodes <runner>`, run there), as
+`install-nodes` never downgrades. A runner whose own release can't be read says so, in one line, rather than call
+every node skewed.
+
+It reads each node live rather than a file each node writes, because a node's own record goes stale exactly when it
+matters: it says what the node had when it last wrote, not what it has. Without quorum the reads still work (SSH, and
+the host keys in `/etc/pve/nodes`, which stay readable), but `daily.json` can't be written, so the daily run fails
+(as it always has without quorum) and the summary shows the last check that was recorded, with its time.
+
+Skew is reported, never acted on: it doesn't fail the daily run, alert, or hold a build, and a skewed node can still
+be or become the runner (`runner.node` or `runner.check`). That node's own daily run then compares the others with its release, so the
+summary names the rest; and a summary whose record came from a runner on another release says so rather than compare
+the wrong two.
 
 Notifications go through one interface with two levels (`info` and `alert`) and a backend: `none` (the default: the
 journal only), `slack` (webhooks), or `command` (JSON on stdin, for anything else). The journal always has every

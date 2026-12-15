@@ -1,6 +1,7 @@
 """`pvebakery install-nodes`: this node's release onto the cluster's other nodes, over the cluster's root SSH (pinned
 host keys, as `distribute` uses), so a release is installed once rather than by hand on every node (install.sh runs it
-after installing here).
+after installing here). Given node names, only those, without asking (the weekly summary names one this way when it's
+on another release).
 
 Each online node's release is read first; a node with none or an older one is offered, a node on this release or a
 newer one (a downgrade is a rollback, not an install) is left alone, and an offline or unreachable node is skipped and
@@ -44,7 +45,8 @@ def probe(node):
     """<node>'s installed release ("none" when it has none), or None when it can't be reached."""
     cmd = f"cat {shlex.quote(INSTALL_LIB + '/current/VERSION')} 2>/dev/null || echo none"
     try:
-        p = subprocess.run(pve.node_ssh(node, f"root@{node}", cmd), capture_output=True, text=True, timeout=30)
+        p = subprocess.run(pve.node_ssh(node, f"root@{node}", cmd), stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=30)
     except subprocess.TimeoutExpired:
         return None
     return p.stdout.strip() or "none" if p.returncode == 0 else None
@@ -100,10 +102,12 @@ def is_root():
     return os.geteuid() == 0
 
 
-def install_nodes(all_nodes=False, interactive=None, with_op=False):
+def install_nodes(all_nodes=False, interactive=None, with_op=False, only=()):
     """Offer this release to the cluster's other nodes (every one with all_nodes, else after asking when there's a
     terminal, else none); with_op: install.sh --with-op on each, and the nodes on this release are offered too, for
-    op. 0 when every node accepted installed, 1 when any failed or the cluster can't be read."""
+    op. <only>: just these nodes, and naming them is the yes (the weekly summary's fix for release skew). 0 when every
+    node accepted installed, 1 when any failed, a name isn't another node of the cluster, or the cluster can't be
+    read."""
     if not is_root():
         print(f"{config.LOG_PREFIX}: install-nodes needs root (the cluster's root SSH)", file=sys.stderr)
         return 1
@@ -118,9 +122,14 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False):
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
         print(f"{config.LOG_PREFIX}: can't list the cluster's nodes (pvesh get /nodes): {e}", file=sys.stderr)
         return 1
+    unknown = sorted(set(only) - (set(online) | set(offline)) | ({me} & set(only)))
+    if unknown:
+        print(f"{config.LOG_PREFIX}: not another node of this cluster: {', '.join(unknown)} (this one is {me}: "
+              "install.sh installs here)", file=sys.stderr)
+        return 1
     rows, offer = [], []
     for node in online:
-        if node == me:
+        if node == me or only and node not in only:
             continue
         have = probe(node)
         if have is None:
@@ -140,7 +149,8 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False):
             rows.append((node, have[:15], "left alone: its current release isn't X.Y.Z; check it"))
         else:
             rows.append((node, have, "left alone: not older than this release"))
-    rows += [(node, "offline", "skipped: run install-nodes again once it's back") for node in offline if node != me]
+    rows += [(node, "offline", "skipped: run install-nodes again once it's back") for node in offline
+             if node != me and (not only or node in only)]
     if not rows:
         print(f"{config.LOG_PREFIX}: no other nodes in the cluster")
         return 0
@@ -152,7 +162,7 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False):
         return 0
     if interactive is None:
         interactive = sys.stdin.isatty()
-    if not all_nodes and not (interactive and ask(offer, version)):
+    if not all_nodes and not only and not (interactive and ask(offer, version)):
         how = ("pvebakery install-nodes" + ("" if interactive else " --all-nodes")
                + (" --with-op" if with_op else ""))
         print(f"{config.LOG_PREFIX}: not installed on {', '.join(offer)}: to install it there, run {how}")

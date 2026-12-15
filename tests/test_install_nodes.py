@@ -194,6 +194,27 @@ class InstallNodes(unittest.TestCase):
         self.assertIsNone(self.installed(), "install.sh never ran")
         self.assertIn("FAILED on node2", out)
 
+    def test_a_named_node_installs_without_asking(self):
+        """The weekly summary's fix for release skew: `pvebakery install-nodes NODE`, with no terminal."""
+        rc, out = self.main("node2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.installed(), "1.2.3", out)
+        self.assertIn("installed on node2", out)
+        self.assertNotRegex(out, r"node[34]\s", "only the node named")
+
+    def test_a_named_node_offline_is_skipped(self):
+        rc, out = self.main("node3")
+        self.assertEqual(rc, 0, out)
+        self.assertIsNone(self.installed(), out)
+        self.assertRegex(out, r"node3\s+offline\s+skipped")
+
+    def test_a_name_that_isnt_another_node_is_refused(self):
+        for name in ("node1", "node9"):
+            rc, out = self.main("node2", name)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"not another node of this cluster: {name}", out)
+            self.assertIsNone(self.installed(), "nothing installed")
+
 
 if __name__ == "__main__":
     unittest.main()

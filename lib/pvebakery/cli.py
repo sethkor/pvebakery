@@ -14,16 +14,17 @@
     pvebakery refresh [GUEST ...]                root on the runner node: each enabled launch template's guest onto its
                                                  target image (newest build, or its pin)
     pvebakery daily                              root on the runner node (its timer): sources, due builds, stale-image
-                                                 and unreachable-source warnings, refreshes
-    pvebakery summary                            the weekly summary (its timer)
+                                                 and unreachable-source warnings, refreshes, each node's release
+    pvebakery summary                            the weekly summary (its timer), naming any node on another release
     pvebakery run --due                          root: the enabled pipelines due a build, one per line
     pvebakery run PIPELINE                       root on the runner node: build and test one image now
     pvebakery units DIR                          the systemd units (named for naming.unit_prefix) into DIR
-    pvebakery install-nodes [--all-nodes] [--with-op]
+    pvebakery install-nodes [NODE ...] [--all-nodes] [--with-op]
                                                  root: this release onto the cluster's other online nodes that have
                                                  none or an older one, over root SSH, after asking
-                                                 (--all-nodes: without; --with-op: 1Password's op too, on the nodes
-                                                 on this release as well); install.sh runs it
+                                                 (NODE: only those, without asking; --all-nodes: every one, without;
+                                                 --with-op: 1Password's op too, on the nodes on this release as
+                                                 well); install.sh runs it
     pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
                                                  the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
@@ -100,6 +101,8 @@ def main(argv=None):
     u = sub.add_parser("units", help="write the systemd units, named for naming.unit_prefix")
     u.add_argument("dir", help="where (install.sh: /etc/systemd/system)")
     ni = sub.add_parser("install-nodes", help="this release onto the cluster's other nodes")
+    ni.add_argument("nodes", nargs="*", metavar="NODE", help="only these nodes, without asking (default: every other "
+                                                            "node, after asking)")
     ni.add_argument("--all-nodes", action="store_true", help="every node offered, without asking")
     ni.add_argument("--with-op", action="store_true",
                     help="install.sh --with-op on each node: 1Password's apt repository and op (on the nodes on this "
@@ -134,7 +137,7 @@ def main(argv=None):
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
     if a.cmd == "install-nodes":   # no tree either: install.sh runs it, before there may be one
-        return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op)
+        return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op, only=a.nodes)
     if a.cmd == "secret-source" and a.secret_cmd == "set-credential":
         return sourcesetup.set_credential(a.source, a.file)
     if a.cmd == "secret-source" and a.secret_cmd == "check":
