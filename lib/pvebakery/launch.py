@@ -15,7 +15,7 @@ import subprocess
 import time
 
 from pvebakery import (common, config, configdrift, containers, distribution, guest, instance, pipeline, pool, pve,
-                       recovery, schedule, secretsrc, times, twoslots)
+                       recovery, schedule, secretprints, secretsrc, times, twoslots)
 
 
 def public_key(text, what):
@@ -199,7 +199,7 @@ def first_creation_failed(e, what):
 
 def refresh(tree, name, now, log, force=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
-    launch template's fields have drifted (forced_drift); returns a one-line summary, or None if
+    launch template's fields or its secrets have drifted (forced_drift); returns a one-line summary, or None if
     up to date. Raises BuildFailed (the guest that was running before still runs, or is put back) or another
     error."""
     lt = tree["launch-templates"][name]
@@ -215,9 +215,10 @@ def refresh(tree, name, now, log, force=False):
     if not image:
         return None
     lxc = containers.is_lxc(tree, lt)
-    drift = (configdrift.forced_drift(lt, name, cur, lxc, log)
-             if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
-    if cur.get("image") == image and not drift:
+    forced = (configdrift.forced_drift(lt, name, cur, lxc, log)
+              if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
+    drift, secrets = forced or ([], [])
+    if cur.get("image") == image and not forced:
         # Up to date, but the template's ha/replicate may have changed since the guest was made: activate() brings
         # the guest in line (adds what's missing, removes what it no longer asks for). Best effort: the guest is
         # looked for where it runs now (HA may have moved it), and a guest that can't be reached is left for the next
@@ -291,7 +292,7 @@ def refresh(tree, name, now, log, force=False):
     t0 = time.monotonic()
     written = False
     if lxc:
-        summary = containers.launch_ct(lt, name, image, disk, state, now, log, bool(drift))
+        summary = containers.launch_ct(lt, name, image, disk, state, now, log, bool(forced), bool(secrets))
         if not summary:
             return None
     elif lt["refresh"] == "two-slots":
@@ -352,7 +353,8 @@ def refresh(tree, name, now, log, force=False):
         # The new slot is active from here (its key may already be read back): record it first, so a retire that
         # fails can't leave the state naming the old slot, and say exactly what happened.
         state[name] = {"active": idle, "image": image, "at": times.stamp(now),
-                       "previous": {"vmid": active, "image": cur.get("image")} if active else None}
+                       "previous": {"vmid": active, "image": cur.get("image")} if active else None,
+                       **secretprints.secret_record(lt, values, log)}
         try:
             common.write_json(guest.guests_path(), state)
         except OSError as e:   # /etc/pve/priv read-only without quorum: say which slot really runs
@@ -398,7 +400,8 @@ def refresh(tree, name, now, log, force=False):
                 except Exception as e2:
                     log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
                 raise first_creation_failed(e, f"VM {vmid}") from None
-            state[name] = {"active": vmid, "image": image, "at": times.stamp(now), "previous": None}
+            state[name] = {"active": vmid, "image": image, "at": times.stamp(now), "previous": None,
+                           **secretprints.secret_record(lt, g.values, log)}
             summary = f"{name} created: VM {vmid} runs {image}"
         else:
             # Swapped on the node it's on now (HA may have moved it), as refresh_ct does: every
@@ -424,13 +427,13 @@ def refresh(tree, name, now, log, force=False):
                 if status != "absent" and "busy=false" not in status:
                     log.line(f"{name}: not refreshed now, the runner is {status}; " + (
                         f"nothing retries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` again "
-                        "once it's idle" if drift else "the next refresh run tries again"))
+                        "once it's idle" if forced else "the next refresh run tries again"))
                     return None
             old_disk = g.disk()
             had = sorted(recovery.unused_disks(g.config()))   # the older root disks: dropped after a swap that passes
             # The template's cores, memory, network and name, set with the new disk (one call, so never one
             # without the other); what they were goes into the marker for a put-back.
-            new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(drift))
+            new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(forced), bool(secrets))
             if new_fields is None:   # forced, and the drift has gone since: nothing to do
                 return None
             fields, before, drifted = new_fields
@@ -485,7 +488,8 @@ def refresh(tree, name, now, log, force=False):
             drop = {vol: dict(pending.get(vol) or {"image": prev.get("image") if prev.get("disk") == vol else None,
                                                    "exported": False}) for vol in had}
             state[name] = {"active": vmid, "image": image, "at": times.stamp(now),
-                           "previous": {"vmid": vmid, "image": cur.get("image"), "disk": old_disk}}
+                           "previous": {"vmid": vmid, "image": cur.get("image"), "disk": old_disk},
+                           **secretprints.secret_record(lt, g.values, log)}
             if drop:
                 state[name]["drop"] = drop
             try:
@@ -514,6 +518,12 @@ def refresh(tree, name, now, log, force=False):
             summary = (f"{name} refreshed: VM {vmid} runs {image} (was {cur.get('image')}), {downtime} s down"
                        + (f"; {configdrift.drift_text(drifted)} applied" if fields else "")
                        + (f"; {'; '.join(late)}: the next run tries again" if late else ""))
+    if secrets:   # its own text, never in drift_text's three-field entries
+        summary += f"; {secretprints.secret_drift_text(secrets)}: applied"
+        applied = getattr(log, "secrets_applied", None)
+        if applied is None:
+            applied = log.secrets_applied = {}
+        applied[name] = sorted(n for n, _ in secrets)
     if not written:
         common.write_json(guest.guests_path(), state)
     log.line(summary + f" ({round(time.monotonic() - t0)} s)")
@@ -862,7 +872,9 @@ def refresh_one(tree, name, lt, now, log, force=False):
         testing = secretsrc.file_sources_used(log, name)
         common.slack(f":white_check_mark: {summary}" + (
             f"; secrets from file source {', '.join(testing)}: testing only" if testing else ""), alert=False)
-        pipeline.metrics({"event": "refresh", "guest": name, "summary": summary, "at": times.stamp(now)})
+        applied = (getattr(log, "secrets_applied", None) or {}).pop(name, None)
+        pipeline.metrics({"event": "refresh", "guest": name, "summary": summary, "at": times.stamp(now),
+                          **({"secrets": applied} if applied else {})})
     return 0
 
 

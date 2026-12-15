@@ -9,10 +9,11 @@ import signal
 import subprocess
 import time
 
-from pvebakery import common, config, configdrift, guest, instance, launch, pve, recovery, secretsrc, times
+from pvebakery import (common, config, configdrift, guest, instance, launch, pve, recovery, secretprints, secretsrc,
+                       times)
 
 
-def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False):
+def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secrets_changed=False):
     """A same-identity container onto <image>: a new root filesystem made beside the running container (the image
     extracted, the host key, sshd drop-in, secrets and files written in as its mapped root), the rollback the last
     refresh parked in unused0 freed once its journal is exported (only that one: anything else in an unusedN stops
@@ -66,7 +67,7 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False):
             raise instance.BuildFailed("refresh", "unused", f"CT {vmid}'s unused0 {parked} is also its {k}: nothing freed or "
                               "swapped; fix the config by hand (root)")
     here = parked in g.volumes() if parked else False
-    got = configdrift.swap_drift(lt, name, g, True, log, forced)   # with the new root filesystem
+    got = configdrift.swap_drift(lt, name, g, True, log, forced, secrets_changed)   # with the new root filesystem
     if got is None:   # forced, and the drift has gone since: nothing to do
         return None
     fields, before, drifted = got
@@ -132,7 +133,8 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False):
     # It passed its check: recorded first (the marker cleared), so nothing after this can make the next run put old
     # back or swap again (and free this rollback). Nothing between the check and this write calls Proxmox.
     state[name] = {"active": vmid, "image": image, "at": times.stamp(now),
-                   "previous": {"vmid": vmid, "image": cur.get("image"), "disk": old, "node": g.node}}
+                   "previous": {"vmid": vmid, "image": cur.get("image"), "disk": old, "node": g.node},
+                   **secretprints.secret_record(lt, g.values, log)}
     try:
         common.write_json(guest.guests_path(), state)
     except OSError as e:
@@ -186,7 +188,7 @@ def is_lxc(tree, lt):
     return any(r["kind"] == "lxc" for r in tree["recipes"].get(lt["recipe"], {}).values())
 
 
-def launch_ct(lt, name, image, disk, state, now, log, forced=False):
+def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_changed=False):
     """An LXC launch template's first launch: the container made stopped from the image, its host key, secrets and
     files written into its root filesystem, started, its data volume checked, the launch command and health check
     (pct exec on its node), then onboot, replication to every other node and HA. A container already there is never
@@ -204,7 +206,7 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False):
             log.line(f"{name}: CT {', '.join(str(g.vmid) for g in gs if g.exists())} there and not on {image}; only "
                      "same-identity containers are refreshed, so it's left as it is")
             return None
-        return refresh_ct(lt, name, image, disk, state.get(name) or {}, state, now, log, forced)
+        return refresh_ct(lt, name, image, disk, state.get(name) or {}, state, now, log, forced, secrets_changed)
     g = gs[0]
     g.values = secretsrc.read_secrets(lt, log)
     g.create_from(image, disk)
@@ -224,5 +226,6 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False):
         raise instance.BuildFailed("refresh", "launch", f"{detail}. CT {g.vmid} is left stopped, out of HA and not started "
                           "at boot, with its data volume, for a look; nothing launches it again until it's "
                           "destroyed (root)") from None
-    state[name] = {"active": g.vmid, "image": image, "at": times.stamp(now), "previous": None}
+    state[name] = {"active": g.vmid, "image": image, "at": times.stamp(now), "previous": None,
+                   **secretprints.secret_record(lt, g.values, log)}
     return f"{name} created: CT {g.vmid} runs {image}"

@@ -1,7 +1,9 @@
 # Design: secret sources (issue 32)
 
 Status: merged as the design, revised after an independent review against the code. Implemented so far: A1 (secrets read
-up front, `secretsrc.read_secrets`), A2 (sources) and A3 (`pvebakery secret-source test`); the rest isn't yet. Each part's user-facing docs move into
+up front, `secretsrc.read_secrets`), A2 (sources), A3 (`pvebakery secret-source test`) and A4 (fingerprints, rotation
+by name and `pvebakery secrets status`; the baseline rule's scheduled half, `secretprints.baseline_record`, is called
+by A5); the rest isn't yet. Each part's user-facing docs move into
 [config.md](../config.md), [tree.md](../tree.md), [design.md](../design.md) and [threat-model.md](../threat-model.md)
 as it's implemented, and this page goes once the last is in.
 

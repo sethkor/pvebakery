@@ -186,6 +186,8 @@ class BuildBase(unittest.TestCase):
         self.node({"import": [], "import_dir": os.path.join(self.d, "import_dir"),   # the parent: a file there (below)
                    "lib_dir": os.path.join(self.d, "lib"), "snippets_dir": os.path.join(self.d, "snippets")})
         self.patch("CLUSTER_RECORDS", os.path.join(self.d, "cluster"))
+        # the secret fingerprint key: never the node's /etc/pve/priv one
+        self.patch("FINGERPRINT_KEY", os.path.join(self.d, "cluster", "sources", ".fingerprint-key"))
         self.patch("SNIPPET_FILE", os.path.join(self.d, "snippets", pk.CFG["naming.snippet"]))   # each build writes it
         for k, v in NODE_TOOLS.items():
             self.patch(k, self.stub.path(v))

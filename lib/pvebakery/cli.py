@@ -23,6 +23,10 @@
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
                                                  the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
                                                  wrong call)
+    pvebakery secrets status [GUEST] [--recorded]
+                                                 root: each guest's secrets and whether it has the current value
+                                                 (current, changed, removed or unknown), never a value; --recorded
+                                                 reads no source
     pvebakery --config FILE <command> ...        the site config (default: $PVEBAKERY_CONFIG, else
                                                  /etc/pvebakery/pvebakery.yaml if it's there, else every default)
     pvebakery --version                          the release (the VERSION file beside lib/)
@@ -38,12 +42,16 @@ import signal
 import sys
 
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, parents, pipeline, pve,
-                       schedule, schema, secretsrc, storage, times, units)
+                       schedule, schema, secretprints, secretsrc, storage, times, units)
 
 
 def version():
     """The release this copy is (common.release)."""
     return common.release()
+
+
+def secrets_root():
+    return os.geteuid() == 0
 
 
 def main(argv=None):
@@ -81,6 +89,11 @@ def main(argv=None):
     sst.add_argument("source", help="a name in secrets.sources")
     sst.add_argument("ref", help="the ref, as a launch template's secrets entry gives it")
     sst.add_argument("--guest", help="the launch template whose name fills {guest}, for a source whose argv has it")
+    se = sub.add_parser("secrets", help="the secrets guests were given")
+    sest = se.add_subparsers(dest="secrets_cmd", required=True).add_parser(
+        "status", help="each guest's secrets and whether it has the current value, never a value")
+    sest.add_argument("guest", nargs="?", help="one launch template (default: every one with secrets)")
+    sest.add_argument("--recorded", action="store_true", help="only what guests.json records: no source is read")
     a = ap.parse_args(argv)
     if a.config is not None and a.config != config.CONFIG_FILE:   # given after another argument, or to main() (tests)
         print(f"{config.LOG_PREFIX}: --config must be the first argument (read at start: {config.CONFIG_FILE or 'none'})",
@@ -129,6 +142,19 @@ def main(argv=None):
         for line in schema.memory_warnings(tree) + schema.file_source_warnings(tree):
             print(f"warning: {line}", file=sys.stderr)
         return 0
+    if a.cmd == "secrets":   # root only: guests.json and the fingerprint key are in /etc/pve/priv
+        if not secrets_root():
+            print(f"{config.LOG_PREFIX}: secrets status: run it as root", file=sys.stderr)
+            return 2
+
+        def unwind(signum, frame):   # as secret-source test: a source's whole group killed on the way out
+            raise SystemExit(128 + signum)
+        previous = {s: signal.signal(s, unwind) for s in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            return secretprints.secrets_status(tree, a.guest, a.recorded)
+        finally:
+            for s, h in previous.items():
+                signal.signal(s, h)
     if a.cmd == "sources":
         print(json.dumps(dryrun.resolve_all(sorted(set(config.PARENTS) | set(config.RESOLVABLE))), indent=1,
                          sort_keys=True))

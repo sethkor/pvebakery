@@ -301,7 +301,9 @@ two-slots template may have.
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
 Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
-it is reported as drift, and a refresh asked for by name applies it. `ha`, `replicate` and `files` are brought in line
+it is reported as drift, and a refresh asked for by name applies it. So does a changed, added or removed secret,
+including a new value in the file or the manager: a refresh by name compares each with the fingerprint recorded
+when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). `ha`, `replicate` and `files` are brought in line
 on every run.
 
 ### warm-pool
