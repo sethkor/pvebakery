@@ -85,9 +85,9 @@ jobs:
           mapfile -t py < <(git ls-files '*.py'; git ls-files bin/pvebakery)
           printf '%s\n' "${py[@]}"
           (( ${#py[@]} == 0 )) || python -m py_compile "${py[@]}"
-      - name: Lint (ruff, pinned in requirements-dev.txt)
+      - name: Lint (ruff, pinned by version and hash in requirements-dev.txt)
         run: |
-          python -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+          python -m pip install --disable-pip-version-check -q --require-hashes -r requirements-dev.txt
           ruff check --output-format=github .
 
   tests:
