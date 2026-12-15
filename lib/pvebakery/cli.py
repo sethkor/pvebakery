@@ -90,7 +90,8 @@ def main(argv=None):
         return units.write(a.dir)
     if a.cmd == "secret-source":   # the site config's sources only: no tree, no storage, any node
         # A stop or a dropped ssh session unwinds (SystemExit) rather than killing pvebakery outright, so the
-        # runner's finally kills the command's process group, which is in its own session, as a refresh's stop does.
+        # runner's finally kills the command's process group, which is in its own session, as a refresh's stop does
+        # (all but a signal in the moment Popen starts it, before the runner's try).
         def unwind(signum, frame):
             raise SystemExit(128 + signum)
         previous = {s: signal.signal(s, unwind) for s in (signal.SIGTERM, signal.SIGHUP)}

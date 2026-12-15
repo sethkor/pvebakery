@@ -486,7 +486,8 @@ class SecretSourceTest(unittest.TestCase):
         """A stop (or a closed ssh session's SIGHUP) ends pvebakery through the runner's finally, so the command's
         own session dies with it; the CLI's handlers are put back afterwards."""
         pidfile = os.path.join(self.d, "pid")
-        self.source(f"sleep 60 & echo $! > {pidfile}; kill -TERM $PPID; wait", timeout=30)
+        # The stop once the runner reads (a signal inside Popen itself, before the runner's try, isn't covered).
+        self.source(f"sleep 60 & echo $! > {pidfile}; sleep 0.5; kill -TERM $PPID; wait", timeout=30)
         before = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)
         t = time.monotonic()
         with self.assertRaises(SystemExit) as cm:
