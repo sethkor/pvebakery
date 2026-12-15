@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -131,6 +132,10 @@ class TestSecretsBuild(Helpers, bakery.BuildBase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.node()["files"], {"/run/pvebakery/secrets/api-token": VALUE})
         self.assertEqual(self.args(), ["--tag bake-hello-1-test op://ci/hello/token"], "{guest}: the test instance")
+        c = self.calls()
+        test_vm = re.search(r"qm create (\d+) --name bake-hello-1-test", c).group(1)
+        self.assertEqual(re.findall(r"qm guest exec (\d+) --pass-stdin 1", c), [test_vm],
+                         "on stdin, the test instance only: never the build instance")
         self.assertIn("pipeline hello: secret api-token resolved (op)", out)
         self.assertIn("secret source op: 1 refs, 0 failed", out)
         with open(os.path.join(pk.LOGS, "metrics.jsonl"), encoding="utf-8") as f:
@@ -155,7 +160,7 @@ class TestSecretsBuild(Helpers, bakery.BuildBase):
         self.assertEqual(rc, 1)
         self.assert_nothing_made()
         self.assertEqual(self.warnings(":warning: image pipeline hello"), [
-            ":warning: image pipeline hello not built: pipeline hello: secret api-token: source op, ref "
+            ":warning: image pipeline hello not built: secret api-token: source op, ref "
             "op://ci/hello/token: exit 1; the journal has its stderr; nothing made. A changed testSecrets entry "
             "retries; a fix in the manager alone needs `pvebakery run hello`"])
         state = self.state()

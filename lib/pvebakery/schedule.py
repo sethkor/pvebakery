@@ -112,13 +112,6 @@ def daily(tree, now, state_path=None):
                       f"{'unreachable' if integrity.transient(err) else 'unreadable'} "
                       f"{'since ' + times.shown_time(last) if last else 'and never read'} ({type(err).__name__}: {err}); "
                       f"no image built from its parents is rebuilt for a security fix until it's back")
-    started = []
-    security = integrity.pending_security(tree, indexes, state)
-    for name, decision, reasons in dryrun.plan(tree, state, sources, now, sorted(enabled), security):
-        if decision == "build":
-            pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}@{name}.service"])
-            started.append(name)
-            print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
     for rn, ms in distribution.newest_manifests(tree).items():
         if not ms or not any(p["recipe"].split("/")[0] == rn for p in enabled.values()):
             continue
@@ -126,7 +119,16 @@ def daily(tree, now, state_path=None):
         if age > IMAGE_MAX_DAYS:
             warn_once(rec, f"age:{rn}", now, f":warning: image {ms[0]['image']} is {age} days old (the monthly "
                       f"build didn't happen): pvebakery run --dry-run says why")
+    # Written before any build starts: a build writes daily.json too (its testSecrets sources' warnings), and this
+    # copy, read at the start, would otherwise overwrite what a quick one recorded.
     common.write_json(daily_path(), rec)
+    started = []
+    security = integrity.pending_security(tree, indexes, state)
+    for name, decision, reasons in dryrun.plan(tree, state, sources, now, sorted(enabled), security):
+        if decision == "build":
+            pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}@{name}.service"])
+            started.append(name)
+            print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
     # Always: a build refreshes only its own recipe's guests, so the others (a guest due in its window) need this
     # run too. The refresh waits for the lock, so it follows the builds just started.
     pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])

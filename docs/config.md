@@ -117,11 +117,11 @@ permanent one posts one ⚠️ a day per guest. Each run that used a source logs
 failed, <s> s` and adds `{"event": "secret-source", "source", "refs", "failed", "temporary", "seconds", "at"}` to
 `metrics.jsonl`.
 
-In a build, for `testSecrets`, the same failures change nothing either: the build stops before any instance is made.
-A temporary one backs the pipeline off for 6 hours rather than retrying each run, and the source's ⚠️ names it
-(`pipeline <name> not built, retried after 6 h`); a permanent one is recorded, so the build isn't started again with the
-same refs, and posts one ⚠️ a day for the pipeline. Neither is a ❌. A fix made in the manager alone needs
-`pvebakery run <name>` ([tree.md](tree.md#pipelines)).
+In a build, for `testSecrets`, the same failures change nothing either: the build stops before any instance is made. A
+temporary one backs the pipeline off for 6 hours rather than retrying each run, and the source's ⚠️ names it (`pipeline
+<name> not built, retried after 6 h`); a permanent one is recorded, so the build isn't started again with the same refs,
+and posts one ⚠️ for the pipeline (at most one a day). Neither is a ❌. A fix made in the manager alone needs `pvebakery
+run <name>` ([tree.md](tree.md#pipelines)).
 
 **`type: file`, for testing.** `path` is a YAML file of `ref: value`, so a test cluster can run the production tree
 unchanged by mapping the production source's name to a file:

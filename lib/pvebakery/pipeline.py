@@ -395,7 +395,7 @@ def build(tree, name, state, now, commit=""):
             if not e.temporary:
                 record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
                 schedule.daily_warn(name, f"test-secrets:{name}", now,
-                                    f":warning: image pipeline {name} not built: {e.detail}. "
+                                    f":warning: image pipeline {name} not built: {e.detail.split(': ', 1)[1]}. "
                                     f"A changed testSecrets entry retries; a fix in the manager alone needs "
                                     f"`pvebakery run {name}`", log)
             raise
@@ -657,14 +657,13 @@ def record_failure(state, name, p, versions, fixes, now, e, log, unread=(), bake
     state.setdefault(name, {}).pop("backoff", None)
     f = {"recipe": p["recipe"], "sources": versions, "security": fixes,
          "at": times.stamp(now), "stage": f"{e.stage} {e.step}"}
-    if testsecret_files(p):
+    if p.get("testSecrets"):   # its files' presence ({} with none: a file entry added later retries)
         # unread: the secret whose read just failed is absent, whatever a second look says (one added in between
         # would otherwise be recorded present and never start a build)
         seen = secrets_present(p) or {}
         f["testSecrets"] = {sec: seen.get(sec, False) and sec not in unread for sec in testsecret_files(p)}
-    state[name].pop("testSecretRefs", None)
-    if p.get("testSecrets"):   # beside backoff.json, never in state.json (save_state)
-        state[name]["testSecretRefs"] = testsecret_refs(p)
+    # beside backoff.json, never in state.json (save_state); {} with none, so a source entry added later retries
+    state[name]["testSecretRefs"] = testsecret_refs(p)
     if baked is not None:   # the launch templates' baked checks it ran, or would have
         f["baked"] = baked
     state.setdefault(name, {})["failed"] = f
@@ -790,7 +789,7 @@ def build_locked(tree, name, p, now, commit, state_path):
         result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
         metrics(result)
         if isinstance(e, secretsrc.SecretUnavailable):   # a testSecrets source: build() posted its ⚠️ a day, no ❌
-            print(f"{config.LOG_PREFIX}: pipeline {name}: {e.detail}. {retry}", file=sys.stderr)
+            print(f"{config.LOG_PREFIX}: {e.detail}. {retry}", file=sys.stderr)
             return 1
         common.slack(f":x: image pipeline {name} failed at {e.stage} ({e.step}) on {pve.here()}: "
               f"nothing published, running guests unchanged. {retry}, or by hand: "

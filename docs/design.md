@@ -269,14 +269,14 @@ are destroyed, or kept for inspection with `terminateOnFailure: false`; a test i
 always destroyed. A failure that fixes itself (no free space, a parent download, an unreachable build node, a
 `testSecrets` source that's down) isn't recorded but backed off for 6 hours.
 
-**Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`,
-and `{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
+**Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`, and
+`{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
 (`secretsrc.read_testsecrets`). They go only into the test instance's tmpfs. A source's failure there is a ⚠️, never a
 ❌: a temporary one backs off (`config.BACKOFF_STEPS`) and is reported per source at the end of the read
-(`report_sources`); a permanent one is recorded, with one ⚠️ a day for the pipeline. The source entries' refs are an
-input of that record, but they live in a sidecar, `testsecret-refs.json` beside `backoff.json`, not in `state.json`,
-whose strict keys would stop an older pvebakery reading it after a rollback; `plan()` retries when they differ.
-`secrets_present` and the record's `testSecrets` map cover the file entries only.
+(`report_sources`); a permanent one is recorded, with one ⚠️ for the pipeline (at most one a day). The source entries'
+refs are an input of that record, but they live in a sidecar, `testsecret-refs.json` beside `backoff.json`, not in
+`state.json`, whose strict keys would stop an older pvebakery reading it after a rollback; `plan()` retries when they
+differ. `secrets_present` and the record's `testSecrets` map cover the file entries only.
 
 ## Distribution and lifecycle
 

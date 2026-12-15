@@ -650,7 +650,7 @@ VZTMPL_DIR = env("VZTMPL", STORE + "/template/cache")   # <STORAGE>:vztmpl
 IMAGE_PREFIX = CFG["naming.image_prefix"]   # an image file is <IMAGE_PREFIX>-<recipe>-<version>-<build>
 
 # The library's state is the cluster's, not one node's: state.json, parents.json, guests.json, daily.json, run.json,
-# backoff.json and holds.json in /etc/pve/priv (the cluster filesystem: one copy for every node, a few KB, read-only
+# backoff.json, testsecret-refs.json and holds.json in /etc/pve/priv (the cluster filesystem: one copy for every node, a few KB, read-only
 # without quorum), so whichever node is the runner has the same slots, workers and builds. Manifests and baselines
 # (too big and too many for the cluster filesystem's 1 MiB per file and 128 MiB in all) stay in LIB on the runner
 # and are copied to every node by `distribute`; run.lock stays in LIB (a lock on this node).

@@ -48,7 +48,8 @@ STDERR_KEEP = 16 * 1024        # bytes of a command's stderr kept (its last line
 class SecretUnavailable(instance.BuildFailed):
     """A {source, ref, as} secret that couldn't be read: nothing about the guest changed. temporary: the source said
     try again (exit 75), timed out, or was skipped as down; else permanent (the ref wrong, revoked or unreadable).
-    Never held, never a ❌: retried each run, a ⚠️ once a day (per source if temporary, per guest if not)."""
+    Never held, never a ❌: retried each run (a build's testSecrets: a temporary failure after a 6 h back-off, a
+    permanent one when an input changes), a ⚠️ once a day (per source if temporary, per guest or pipeline if not)."""
 
     def __init__(self, lt_name, name, source, ref, why, temporary, build=False):
         # build: a pipeline's testSecrets, read before any instance is made (read_testsecrets): a setup step, which

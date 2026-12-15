@@ -67,7 +67,8 @@ Now in the docs:
 - **Where secrets are read:** [design.md](../design.md#launch-templates-and-guests). Each path reads them just before
   its own first change to the guest: the two-slots path in `launch.refresh`, a same-identity VM's in
   `launch.refresh`, and a container's in `containers.launch_ct` and `refresh_ct`. The rows below for refresh by name,
-  the scheduled check and `testSecrets` come with A4, A5 and A6.
+  the scheduled check and `testSecrets` came with A4, A5 and A6: [config.md](../config.md#secret-rotation) and
+  [tree.md](../tree.md#pipelines).
 
 | Path | Resolved | Before |
 |---|---|---|

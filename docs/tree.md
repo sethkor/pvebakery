@@ -223,13 +223,13 @@ With either, a pipeline whose recipe has a source that can't be resolved waits. 
 with the same inputs (recipe, source versions, security fixes, which `testSecrets` files are readable and the refs of
 its source entries, the launch templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it.
 
-**A `testSecrets` source entry that can't be read** stops the build before any instance is made, and is never a ❌,
-as for a launch template ([config.md](config.md#secretssources)). A temporary failure (exit 75, a timeout, the source
+**A `testSecrets` source entry that can't be read** stops the build before any instance is made, and is never a ❌, as
+for a launch template ([config.md](config.md#secretssources)). A temporary failure (exit 75, a timeout, the source
 skipped as down) is a setup back-off: the pipeline isn't started again for 6 hours, and the source posts one ⚠️ a day
-naming the pipelines it blocked. A permanent one (the ref wrong, revoked or unreadable) is recorded like a missing
-file, with one ⚠️ a day for the pipeline. Its refs are an input, kept in `testsecret-refs.json` beside `state.json`:
-a changed ref retries; a fix made in the manager alone doesn't, so retry it with `pvebakery run <name>`. The dry run
-never calls a source.
+naming the pipelines it blocked. A permanent one (the ref wrong, revoked or unreadable) is recorded like a missing file,
+with one ⚠️ for the pipeline (at most one a day, as when it's retried by hand). Its refs are an input, kept in
+`testsecret-refs.json` beside `state.json`: a changed ref retries; a fix made in the manager alone doesn't, so retry it
+with `pvebakery run <name>`. The dry run never calls a source.
 
 The removed key `schedule.expression` is refused by name: delete it.
 

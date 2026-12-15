@@ -63,10 +63,10 @@ def plan(tree, state, sources, now, only=(), security=None):
             # The same inputs failed before: not again on every run. A new input (a newer security fix too, a
             # testSecrets file added, removed or made readable, a testSecrets source entry's ref changed, added or
             # removed, or a launch template's `baked` check changed), or a run by hand, retries. Without its security
-            # index (None) the fixes count as unchanged, and so do the secrets when this caller can't look (None: a dry run without root); a failure
-            # recorded before testSecrets were an input (no field) counts as the same secrets, so this change starts
-            # no build by itself; likewise one with no refs in the sidecar (recorded before them, or the sidecar
-            # unreadable). A source's value is never an input: a fix in the manager alone needs `pvebakery run`.
+            # index (None) the fixes count as unchanged, and so do the secrets when this caller can't look (None: a
+            # dry run without root); a failure recorded before testSecrets were an input (no field) counts as the
+            # same secrets, so this change starts no build by itself; likewise one with no refs in the sidecar
+            # (recorded before them, or the sidecar unreadable). A source's value is never an input: a fix in the manager alone needs `pvebakery run`.
             decision = "failed"
             reasons = [f"last build failed at {times.shown_time(failed['at'])} ({failed['stage']}) with these inputs; "
                        f"`pvebakery run {name}` retries"] + reasons
