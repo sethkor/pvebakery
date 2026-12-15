@@ -6,7 +6,7 @@
 # A tag (a signed release tag, CONTRIBUTING.md's Releasing): its commit must already be on the remote's default
 # branch (its remote-tracking HEAD, else origin/main or origin/master), so the commit was scanned when it was pushed;
 # a tag of a tag is refused, and so is any tag from a coding agent's session (CLAUDECODE set: releases are the
-# maintainer's). Its name and message (the signature block dropped) are scanned like a commit's. Refuses on any
+# maintainer's). Its name, tagger and message (the signature block dropped) are scanned like a commit's. Refuses on any
 # finding; deletions pass. The scanner it runs is the one on the local `main` branch, not the checkout's, so a
 # branch that weakens tools/ doesn't weaken its own check (before main has the scanner, the checkout's is used).
 #
@@ -32,7 +32,7 @@ zero=0000000000000000000000000000000000000000
 head=$(git rev-parse -q --verify HEAD)
 # The remote's default branch, for a tag: its remote-tracking HEAD, else origin's, else origin/main or origin/master
 def=
-for d in "refs/remotes/$1/HEAD" refs/remotes/origin/HEAD origin/main origin/master; do
+for d in "refs/remotes/$1/HEAD" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
   def=$(git rev-parse -q --verify "$d^{commit}") && break
 done
 tmp=$(mktemp -d) || exit 1
@@ -74,12 +74,13 @@ while read -r _lref lsha rref _rsha; do
         echo "pre-push: $rref isn't on the remote's default branch (${def:-none found}); tag a commit on it" >&2
         rc=1; continue
       fi
-      # The name and the message (the headers up to the first blank line dropped, and the signature block, which
-      # the scan would take for key material); a lightweight tag has only its name
+      # The pushed name, and an annotated tag's whole object (its own tag name, the tagger's name and email, the
+      # message) with only the signature block dropped, which the scan would take for key material; a lightweight
+      # tag has only its name
       if ! { rm -rf "$tmp/tag" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
       { printf 'tag %s\n' "${rref#refs/tags/}"
         if [ "$(git cat-file -t "$lsha")" = tag ]; then
-          git cat-file tag "$lsha" | sed '1,/^$/d' | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d'
+          git cat-file tag "$lsha" | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d'
         fi
       } >"$tmp/tag/tag.txt" || { rc=1; continue; }
       scan --denylist "$deny" --allow "$tmp/allow" "$tmp/tag" >&2 || rc=1

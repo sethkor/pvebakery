@@ -43,14 +43,14 @@ class PrePushSiteData(unittest.TestCase):
         self.side = self.head()
         self.git("checkout", "-q", "main")
 
-    def git(self, *args):
-        return subprocess.run(["git", "-C", self.d, *args], check=True, env=ENV, capture_output=True,
+    def git(self, *args, **env):
+        return subprocess.run(["git", "-C", self.d, *args], check=True, env=ENV | env, capture_output=True,
                               text=True).stdout.strip()
 
     def head(self):
         return self.git("rev-parse", "HEAD")
 
-    def tag(self, name, at, msg=None, signed=False):
+    def tag(self, name, at, msg=None, signed=False, **env):
         """A tag: lightweight without msg, annotated with it, signed (a throwaway SSH key) with signed=True."""
         if msg is None:
             self.git("tag", name, at)
@@ -59,9 +59,10 @@ class PrePushSiteData(unittest.TestCase):
             if not os.path.exists(key):
                 subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "release", "-f", key],
                                check=True)
-            self.git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "tag", "-s", "-m", msg, name, at)
+            self.git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "tag", "-s", "-m", msg, name, at,
+                     **env)
         else:
-            self.git("tag", "-a", "-m", msg, name, at)
+            self.git("tag", "-a", "-m", msg, name, at, **env)
         return self.git("rev-parse", f"refs/tags/{name}")
 
     def push(self, *refs, **env):
@@ -111,6 +112,15 @@ class PrePushSiteData(unittest.TestCase):
     def test_a_denylisted_word_in_the_name_refuses(self):
         sha = self.tag(f"v0.1.0-{WORD}", self.main)
         self.assertRefused([(f"refs/tags/v0.1.0-{WORD}", sha)], "site-pattern")
+
+    def test_a_denylisted_word_in_the_tagger_refuses(self):
+        sha = self.tag("v0.1.0", self.main, "pvebakery v0.1.0", GIT_COMMITTER_EMAIL=f"t@{WORD}.example.org")
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
+
+    def test_a_denylisted_word_in_the_objects_own_tag_name_refuses(self):
+        """The tag object's own name, which can differ from the ref it's pushed as."""
+        sha = self.tag(f"v0.1.0-{WORD}", self.main, "pvebakery v0.1.0")
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
 
     def test_a_tag_off_the_default_branch_is_refused(self):
         sha = self.tag("v0.1.0", self.side, "pvebakery v0.1.0")

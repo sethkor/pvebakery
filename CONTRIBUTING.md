@@ -42,7 +42,7 @@ When they do open:
 denylist (kept outside the repo, by default `~/.config/pvebakery/denylist`). Its header says how to install it through
 `core.hooksPath`, so that a tool which rewrites `.git/hooks/pre-push` in every clone can't silently replace it.
 A branch must be the checkout's `HEAD`. A release tag (below) passes when its commit is already on the remote's
-default branch, and its name and message are scanned the same way; it refuses a tag of a tag, and any tag pushed
+default branch, and its name, tagger and message are scanned the same way; it refuses a tag of a tag, and any tag pushed
 from a coding agent's session.
 
 ## Releasing (maintainers)
