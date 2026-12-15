@@ -3,7 +3,8 @@ the ```sh blocks under "## Try it", in order.
 
 - Shell lines run in bash, with /etc/pve/pvebakery and /etc/pvebakery mapped to temporary directories, the installed
   release (/usr/local/lib/pvebakery/current) to this repository, and a `hostname` that says node2: this node's name
-  here, so the walkthrough's sed must change the example's node1 (checked). `cd DIR` sets where the next shell lines run.
+  here, so the walkthrough's sed must change the example's node1 (checked). `cd DIR` sets where the next shell
+  lines run.
 - `pvebakery check` runs the real CLI in a process with the site config and the tree the walkthrough wrote (the
   test gives their paths as --config and --root: the README's are under /etc/pve/pvebakery and /etc/pvebakery).
 - The other `pvebakery` commands run in this process with the test suite's site config (tests/fixtures/pvebakery.yaml)
