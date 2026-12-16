@@ -91,21 +91,24 @@ tree: [docs/tree.md](docs/tree.md).
   sets up Proxmox storage replication only for guests whose launch template says `replicate: true` (which `ha: true`
   needs). Such a guest is copied to every other online node, so then every node needs the same `disk` storage, even
   one that runs no replicated guest; with no such guests, pvebakery sets up no replication.
-- **Debian 13 and Ubuntu 24.04 parents, amd64 only.** Images are built from Debian 13 (the cloud image for VMs, the
-  Proxmox VE standard template for containers) or Ubuntu 24.04 LTS (the same two: its cloud image and Proxmox VE's
-  Ubuntu 24.04 standard template). Each parent names its security index and its CVE scanner: for both Debian parents
+- **Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents, amd64 only.** Images are built from Debian 13 (the cloud image
+  for VMs, the Proxmox VE standard template for containers), Ubuntu 24.04 LTS (the same two: its cloud image and
+  Proxmox VE's Ubuntu 24.04 standard template) or AlmaLinux 10 (its GenericCloud image and Proxmox VE's
+  `almalinux-10-default` template; not yet built on a real cluster). Each parent names its security index and its CVE scanner: for both Debian parents
   these are Debian's (the `trixie-security` index and `debsecan`); both Ubuntu parents use Ubuntu's (`noble-security`,
-  and Canonical's security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check` refuses less for a VM and warns for a container).
+  and Canonical's security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check` refuses less for a VM and warns for a container); both AlmaLinux parents use AlmaLinux's (BaseOS's and AppStream's advisories, and its ALSA OVAL with `oscap`).
 - **Root SSH between nodes**, as a standard Proxmox VE cluster sets up, with host keys pinned by the cluster's
   `ssh_known_hosts`: images are copied to every node over it.
 - **Outbound network:** every node downloads its parents (`cloud.debian.org` and, for an Ubuntu VM recipe,
-  `cloud-images.ubuntu.com`, over HTTPS; container templates through Proxmox's own `pveam`); the runner resolves the
-  sources (each parent's security index: Debian's on `deb.debian.org`, Ubuntu's on `security.ubuntu.com`, both over
-  HTTPS; `api.github.com` and the apt indexes your `sources` name); the build instances reach their distribution's
-  mirrors (Debian's, or Ubuntu's `archive.ubuntu.com` and `security.ubuntu.com`) and whatever your components
-  download; and the test instances reach their distribution's mirrors, and for the CVE scan Debian's security
-  tracker (`debsecan`, a Debian parent) or `security-metadata.canonical.com` over HTTPS (Canonical's OVAL, an Ubuntu
-  parent).
+  `cloud-images.ubuntu.com`, for an AlmaLinux one `repo.almalinux.org`, over HTTPS; container templates through
+  Proxmox's own `pveam`); the runner resolves the sources (each parent's security index: Debian's on
+  `deb.debian.org`, Ubuntu's on `security.ubuntu.com`, AlmaLinux's on `repo.almalinux.org`, all over HTTPS;
+  `api.github.com` and the apt indexes your `sources` name); the build instances reach their distribution's mirrors
+  (Debian's, Ubuntu's `archive.ubuntu.com` and `security.ubuntu.com`, or AlmaLinux's mirrors, which dnf picks from
+  `mirrors.almalinux.org`) and whatever your components download; and the test instances reach their distribution's
+  mirrors, and for the CVE scan Debian's security tracker (`debsecan`, a Debian parent),
+  `security-metadata.canonical.com` (Canonical's OVAL, an Ubuntu parent) or `security.almalinux.org` (AlmaLinux's
+  OVAL, an AlmaLinux parent), the last two over HTTPS.
 - **One runner:** the site config names the node that builds, distributes and refreshes (`runner.node`), or a command
   that says which one it is (`runner.check`). With neither, nothing runs.
 - Python 3.11 or later and `python3-yaml` on the nodes: Proxmox VE 9 comes with Python 3.13, and `install.sh`
@@ -304,7 +307,8 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Tested with
 
-Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13 and Ubuntu 24.04 parents the requirements name; last checked on a
+Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13 and Ubuntu 24.04 parents the requirements name (not yet the
+AlmaLinux 10 ones); last checked on a
 real cluster on 2026-12-16, with pvebakery 0.2.0. The test suite runs every command against a stand-in for Proxmox VE
 (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
 

@@ -823,6 +823,13 @@ class Build(Helpers, bakery.BuildBase):
         self.assertFalse([f for f in os.listdir(pk.IMPORT_DIR) if f in debian], "the runner's too")
         self.assertIn(f"lifecycle: {debian[2]} deleted on node3", out)
 
+    def test_a_container_parent_lives_in_vztmpl_whatever_its_compression(self):
+        """A container parent is a .tar.zst or Proxmox's .tar.xz (AlmaLinux's): both are in vztmpl, so the lifecycle
+        prunes them there, not in import, where removing one would fail on the runner and miss it on the others."""
+        self.assertEqual(pk.image_dir("almalinux-10-default_20250930_amd64.tar.xz"), pk.VZTMPL_DIR)
+        self.assertEqual(pk.image_dir("debian-13-standard_13.1-2_amd64.tar.zst"), pk.VZTMPL_DIR)
+        self.assertEqual(pk.image_dir("AlmaLinux-10-GenericCloud-10.1-20251125.0.x86_64.qcow2"), pk.IMPORT_DIR)
+
     def node3_with_old_builds(self):
         """node3 holding hello's builds 0.9.0-1 and 1.0.0-2 to -6 (no manifests: newest by build number)."""
         r = self.remote("node3")

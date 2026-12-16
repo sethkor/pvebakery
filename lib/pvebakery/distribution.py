@@ -38,8 +38,12 @@ COPY_FLOOR = 30
 
 
 def image_dir(name):
-    """Where an image or parent file lives on a node: <STORAGE>:vztmpl for an LXC one, :import for a VM one."""
-    return config.VZTMPL_DIR if name.endswith(LXC_EXT) else config.IMPORT_DIR
+    """Where an image or parent file lives on a node: <STORAGE>:vztmpl for an LXC one, :import for a VM one. Our own
+    images are told by their extension; a parent's file by its parent's kind, since a container template may be a
+    .tar.xz (Proxmox's AlmaLinux one) as well as a .tar.zst."""
+    p = parentdefs.parent_of_file(name)
+    lxc = p.kind == "lxc" if p else name.endswith(LXC_EXT)
+    return config.VZTMPL_DIR if lxc else config.IMPORT_DIR
 
 
 def image_key(name):

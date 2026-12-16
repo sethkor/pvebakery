@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -86,7 +87,8 @@ class Sources(unittest.TestCase):
 
     def test_parent_files_and_kinds_come_from_the_descriptors(self):
         self.assertEqual(pk.PARENTS, {"debian-13-genericcloud": "vm", "debian-13-standard": "lxc",
-                                      "ubuntu-24.04-server-cloudimg": "vm", "ubuntu-24.04-standard": "lxc"})
+                                      "ubuntu-24.04-server-cloudimg": "vm", "ubuntu-24.04-standard": "lxc",
+                                      "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc"})
         self.assertEqual(pk.parent_of_file("debian-13-genericcloud-amd64-20261015-2632.qcow2").name,
                          "debian-13-genericcloud")
         self.assertEqual(pk.parent_of_file("debian-13-standard_13.10-1_amd64.tar.zst").name, "debian-13-standard")
@@ -100,12 +102,13 @@ class Sources(unittest.TestCase):
             self.assertIn(p.checksum, pk.CHECKSUMS, p.name)
             if p.source == "pve-template":
                 self.assertEqual(p.checksum, "sha512", f"{p.name}: pveam's index records only a sha512")
-            self.assertEqual(p.family, "deb", p.name)
+            self.assertIn(p.family, pk.FAMILIES, p.name)
             self.assertEqual(pk.SECURITY[p.security].family, p.family, f"{p.name}: its security index's family")
         for s in pk.SECURITY.values():
             self.assertTrue(s.name.endswith("-security") and s.urls, s.name)
-            for url in s.urls:
-                self.assertRegex(url, r"^https://[^/]+/.+/Packages\.xz$", s.name)
+            for url in s.urls:   # deb: an apt Packages file; rpm: a repository's repomd.xml
+                self.assertRegex(url, {"deb": r"^https://[^/]+/.+/Packages\.xz$",
+                                       "rpm": r"^https://[^/]+/.+/repodata/repomd\.xml$"}[s.family], s.name)
             self.assertNotIn(s.name, pk.BUILTIN, "a security index's name is no parent's")
         for p in pk.BUILTIN.values():
             if p.scanner:
@@ -233,13 +236,277 @@ class Sources(unittest.TestCase):
         ran, _ = self.run_timers(kept.replace(pk.PURGE_SNAPD, ""), ("apt-daily.timer",), ())
         self.assertEqual(ran, [""], "nothing asked of systemctl")
 
-    def run_hold_apt(self, busy=None, jobs=0, missing=(), unmaskable=()):
-        """TEST_HOLD_APT under bash with fakes: a systemctl whose `stop` of a unit in <missing> fails (`mask` of one
-        succeeds, as real systemd's makes the /dev/null link for a unit that doesn't exist), whose `mask` of a unit in
-        <unmaskable> fails (as a real one does when a unit file of its own sits in /etc/systemd/system), whose
-        apt service <s> reads as activating for the next busy[s] checks ("forever": always), and whose list-jobs shows
-        a queued apt-daily.service start for the next <jobs> calls; a sleep that returns at once. Returns (exit code,
-        stdout, stderr, what systemctl was asked, one line per call)."""
+    def test_dnfs_timers_are_each_disabled_and_masked(self):
+        """An AlmaLinux parent's step (NO_UPDATES_DNF): dnf-makecache's and dnf-automatic's timers each disabled and
+        masked, a missing one (dnf-automatic, not in the cloud image) masked too so a later install stays off, no wants
+        link left, their services and PackageKit's offline update masked; nothing asked of apt."""
+        timers = tuple(pk.DNF_TIMERS.split())
+        ran, left = self.run_timers(pk.no_updates("almalinux-10-genericcloud", {}), timers, timers[1:])
+        for t in timers:
+            self.assertIn(f"mask {t}", ran)
+            self.assertEqual(f"disable {t}" in ran, t == "dnf-makecache.timer", t)
+        for s in ("dnf-makecache.service", "dnf-automatic.service", "packagekit-offline-update.service"):
+            self.assertIn(f"mask {s}", ran)
+        self.assertEqual(left, [])
+
+    def test_hold_dnf_stops_the_timers_and_waits_for_a_run(self):
+        """TEST_HOLD_DNF, as TEST_HOLD_APT: dnf's timers stopped and masked first, a dnf-makecache run waited for."""
+        timers = pk.DNF_TIMERS.split()
+        code, out, err, ran = self.run_hold_apt(busy={"dnf-makecache.service": 2}, script=pk.TEST_HOLD_DNF)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(ran[:2 * len(timers)], [x for t in timers for x in (f"stop {t}", f"mask {t}")])
+        self.assertIn("waiting for dnf's own run to finish: dnf-makecache.service", out)
+        self.assertIn("dnf's timers stopped and masked in the test instance", out)
+        code, out, err, _ = self.run_hold_apt(busy={"dnf-automatic-install.service": "forever"},
+                                              script=pk.TEST_HOLD_DNF)
+        self.assertEqual(code, 1)
+        self.assertIn("dnf's own run still going after 15 minutes: dnf-automatic-install.service", err)
+
+    def test_rpm_version_order(self):
+        """rpm_cmp as rpm orders EVRs (rpmvercmp's cases, rpm's own tests): the epoch first, runs of digits and of
+        letters, separators all alike, leading zeros ignored, ~ before everything, ^ after the end; ValueError for an
+        EVR rpm wouldn't take."""
+        for a, b, want in (("1.0", "1.0", 0), ("1.0", "2.0", -1), ("2.0.1", "2.0", 1), ("2.0.1a", "2.0.1", 1),
+                           ("5.5p10", "5.5p1", 1), ("5.5p1", "5.5p2", -1), ("10xyz", "10.1xyz", -1),
+                           ("xyz10", "xyz10.1", -1), ("1.0", "1_0", 0), ("1.0aa", "1.0a", 1), ("1.01", "1.1", 0),
+                           ("1.a", "1.0", -1), ("1.0~rc1", "1.0", -1), ("1.0~rc1", "1.0~rc2", -1),
+                           ("1.0~rc1~git123", "1.0~rc1", -1), ("1.0^", "1.0", 1), ("1.0^git1", "1.0", 1),
+                           ("1.0^git1", "1.01", -1), ("1.0^20160101", "1.0.1", -1), ("1.0~rc1^git1", "1.0", -1),
+                           ("1.0~rc1^git1", "1.0~rc1", 1), ("1.0^git1~pre", "1.0^git1", -1)):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(pk.rpmvercmp(a, b), want)
+                self.assertEqual(pk.rpmvercmp(b, a), -want)
+        for a, b, want in (("1:1.0-1", "2.0-1", 1), ("0:1.0-1", "1.0-1", 0), ("1.0-1", "1.0-2", -1),
+                           ("3.5.1-4.el10_1", "3.5.1-4.el10_1.1", -1),
+                           ("6.12.0-55.20.1.el10_0", "6.12.0-211.47.1.el10_2", -1),
+                           ("1:3.5.10-1.el10_3.alma.1", "1:3.5.10-1.el10_3", 1)):
+            self.assertEqual(pk.rpm_cmp(a, b), want, (a, b))
+        for bad in ("1.0", "", "-1", "1.0-", "x:1.0-1", "1-2-3", "1.0-1 2", "1.0-1;x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pk.rpm_cmp(bad, "1.0-1")
+
+    UPDATEINFO = ('<?xml version="1.0" encoding="UTF-8"?>\n<updates>'
+                  '<update from="x" status="final" type="security" version="3"><id>ALSA-2026:1</id>'
+                  '<pkglist><collection>'
+                  '<package name="openssl-libs" version="3.5.1" release="4.el10_1" epoch="1" arch="x86_64"/>'
+                  '<package name="openssl" version="3.5.1" release="4.el10_1" epoch="1" arch="src"/>'
+                  '<package name="bash" version="5.2.26" release="6.el10" epoch="0" arch="x86_64"/>'
+                  '</collection></pkglist></update>'
+                  '<update from="x" status="final" type="security" version="3"><id>ALSA-2026:2</id>'
+                  '<pkglist><collection>'
+                  '<package name="bash" version="5.2.26" release="6.el10_1" epoch="0" arch="x86_64"/>'
+                  '<package name="bash" version="5.2.26" release="5.el10" epoch="0" arch="x86_64"/>'
+                  '<package name="tzdata" version="2026a" release="1.el10" arch="noarch"/>'
+                  '<package name="odd" version="1-2" release="1" epoch="0" arch="x86_64"/>'
+                  '</collection></pkglist></update>'
+                  '<update from="x" status="final" type="bugfix" version="3"><id>ALBA-2026:3</id><pkglist><collection>'
+                  '<package name="bash" version="9.9" release="1.el10" epoch="0" arch="x86_64"/>'
+                  '</collection></pkglist></update></updates>')
+
+    @staticmethod
+    def repomd(href, sha):
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n<repomd xmlns="http://linux.duke.edu/metadata/repo" '
+                'xmlns:rpm="http://linux.duke.edu/metadata/rpm"><revision>1</revision>'
+                '<data type="primary"><checksum type="sha256">' + "0" * 64 + '</checksum>'
+                '<location href="repodata/x-primary.xml.gz"/></data>'
+                f'<data type="updateinfo"><checksum type="sha256">{sha}</checksum>'
+                f'<open-checksum type="sha256">{"1" * 64}</open-checksum><location href="{href}"/></data>'
+                '</repomd>').encode()
+
+    def test_updateinfo_security_advisories_newest_fix_each(self):
+        """parse_updateinfo: every package of the security advisories (never a bugfix one, never a source package), its
+        newest fixed EVR, the epoch only when it isn't 0; an EVR rpm wouldn't take is skipped, the rest kept."""
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):
+            got = pk.parse_updateinfo(self.UPDATEINFO.encode(), "almalinux-security")
+        self.assertEqual(got, {"openssl-libs": "1:3.5.1-4.el10_1", "bash": "5.2.26-6.el10_1",
+                               "tzdata": "2026a-1.el10"})
+        self.assertIn("odd '1-2-1' isn't an rpm version; skipped", err.getvalue())
+        with self.assertRaisesRegex(ValueError, "updateinfo doesn't parse"):
+            pk.parse_updateinfo(b"<updates", "x")
+
+    def test_repomd_names_the_updateinfo_and_its_sha256(self):
+        sha = "ab" * 32
+        self.assertEqual(pk.repomd_updateinfo(self.repomd(f"repodata/{sha}-updateinfo.xml.gz", sha)),
+                         (f"repodata/{sha}-updateinfo.xml.gz", sha))
+        for href, s, why in (("../../evil.xml.gz", sha, "isn't a file in repodata/"),
+                             ("https://elsewhere.example/u.xml.gz", sha, "isn't a file in repodata/"),
+                             ("repodata/u.xml.zst", sha, "isn't a file in repodata/"),
+                             ("repodata/u.xml.gz", "AB" * 32, "has no sha256"),
+                             ("repodata/u.xml.gz", "ab", "has no sha256")):
+            with self.subTest(href=href), self.assertRaisesRegex(ValueError, why):
+                pk.repomd_updateinfo(self.repomd(href, s))
+        with self.assertRaisesRegex(ValueError, "names no updateinfo"):
+            pk.repomd_updateinfo(self.repomd("x", sha).replace(b'type="updateinfo"', b'type="other"'))
+        with self.assertRaisesRegex(ValueError, "repomd.xml doesn't parse"):
+            pk.repomd_updateinfo(b"<repomd")
+
+    def test_the_almalinux_security_index_is_both_repositories_checked(self):
+        """almalinux-security: BaseOS's and AppStream's repomd.xml, each updateinfo fetched beside it and checked
+        against the sha256 it names (gzip or xz), read as one index; one that doesn't match fails the whole index,
+        never "no fixes"."""
+        import gzip
+        import hashlib
+        import lzma
+        filler = "".join(f'<package name="pkg{i}" version="1.0" release="1.el10" epoch="0" arch="x86_64"/>'
+                         for i in range(120))
+        base = gzip.compress(self.UPDATEINFO.replace("</collection>", filler + "</collection>", 1).encode())
+        app = lzma.compress(self.UPDATEINFO.replace('release="6.el10_1"', 'release="6.el10_2"')
+                            .replace("</collection>", filler.replace("pkg", "app") + "</collection>", 1).encode())
+        feed = pk.SECURITY["almalinux-security"]
+        self.assertEqual([u.split("/")[-5] for u in feed.urls], ["BaseOS", "AppStream"])
+        bodies = {}
+        for url, blob, ext in ((feed.urls[0], base, "gz"), (feed.urls[1], app, "xz")):
+            sha = hashlib.sha256(blob).hexdigest()
+            href = f"repodata/{sha}-updateinfo.xml.{ext}"
+            bodies[url] = self.repomd(href, sha)
+            bodies[url.rsplit("/repodata/", 1)[0] + "/" + href] = blob
+        opened = []
+
+        def urlopen(req, timeout):
+            opened.append(req.full_url)
+            return io.BytesIO(bodies[req.full_url])
+        err = io.StringIO()
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch("urllib.request.urlopen", urlopen), \
+                mock.patch.object(sys, "stderr", err):
+            index = pk.security_index("almalinux-security")
+            self.assertEqual(len(opened), 4)
+            self.assertEqual((index["bash"], index["openssl-libs"], len(index)),
+                             ("5.2.26-6.el10_2", "1:3.5.1-4.el10_1", 243))
+            bodies[opened[1]] = gzip.compress(b"<updates/>")   # BaseOS's updateinfo, not the file repomd.xml names
+            with self.assertRaisesRegex(ValueError, "isn't the file repomd.xml names"):
+                pk.security_index("almalinux-security")
+
+    def test_rpm_fixes_match_the_newest_of_an_installonly_package(self):
+        """The kernel installed at two versions (an upgrade keeps the old one): a fix is matched against the newest,
+        the one the image boots, so the old one can't make the pipeline due on every run."""
+        pkgs = ["kernel 6.12.0-55.20.1.el10_0", "kernel 6.12.0-211.47.1.el10_2", "bash 5.2.26-6.el10",
+                "gpg-pubkey 2bd35a76-6655d9f8", "gpg-pubkey c2a1e572-668fe8ef"]
+        index = {"kernel": "6.12.0-211.47.1.el10_2", "bash": "5.2.26-6.el10_1"}
+        self.assertEqual(pk.security_fixes({"packages": pkgs}, index, family="rpm"),
+                         [("bash", "5.2.26-6.el10", "5.2.26-6.el10_1")])
+        index["kernel"] = "6.12.0-264.27.1.el10_3"
+        self.assertIn(("kernel", "6.12.0-211.47.1.el10_2", "6.12.0-264.27.1.el10_3"),
+                      pk.security_fixes({"packages": pkgs[::-1]}, index, family="rpm"), "in any order")
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):   # a line that doesn't parse never hides a valid one after it
+            self.assertEqual(pk.security_fixes({"packages": ["bash x", "bash 5.2.26-6.el10"]}, index, family="rpm"),
+                             [("bash", "5.2.26-6.el10", "5.2.26-6.el10_1")])
+
+    def test_dnf_seen_asks_dnf_for_the_lacking_fixes_only(self):
+        """dnf_seen: one `dnf repoquery` naming the packages whose fix the image lacks (never a name rpm couldn't
+        have issued: counted as tried instead), its EVRs read with a 0 epoch dropped; a fix it doesn't offer is said;
+        dnf failing is None (every fix still lacking counts as tried)."""
+        lines = []
+        log = pk.RunLog(lines.append)
+        b = mock.Mock()
+        b.exec.return_value = (0, "bash 0:5.2.26-6.el10\nbash 5.2.26-6.el10_1\nopenssl-libs 1:3.5.1-4.el10\n", "")
+        pkgs = ["bash 5.2.26-6.el10", "openssl-libs 1:3.5.1-4.el10", "-x 1-1", "zsh 5.9-1.el10"]
+        index = {"bash": "5.2.26-6.el10_1", "openssl-libs": "1:3.5.1-4.el10_1", "-x": "2-1", "zsh": "5.9-1.el10"}
+        with mock.patch.object(pk, "stdout_cut", lambda inst: False):
+            seen = pk.dnf_seen(b, pkgs, index, log)
+            self.assertEqual(b.exec.call_args[0][0],
+                             "set -e\ndnf -q repoquery --qf '%{name} %{evr}' bash openssl-libs\n")
+            self.assertEqual(seen, {"-x": {"2-1"}, "bash": {"5.2.26-6.el10", "5.2.26-6.el10_1"},
+                                    "openssl-libs": {"1:3.5.1-4.el10"}})
+            self.assertTrue(any("dnf here doesn't offer openssl-libs 1:3.5.1-4.el10_1 yet" in x for x in lines), lines)
+            self.assertEqual(pk.security_tried(pkgs, index, None, seen, "rpm"),
+                             {"bash": "5.2.26-6.el10_1", "-x": "2-1"})
+            b.exec.return_value = (1, "", "Error: Failed to download metadata")
+            self.assertIsNone(pk.dnf_seen(b, pkgs, index, log))
+            self.assertIsNone(pk.dnf_seen(b, pkgs, None, log), "no index: nothing asked")
+
+    def test_the_user_data_restarts_the_agent_only_to_lift_an_el_allow_list(self):
+        """EL_AGENT (bootcmd and runcmd), under bash with a fake systemctl: with no /etc/sysconfig/qemu-ga (Debian,
+        Ubuntu) or an empty FILTER_RPC_ARGS (a test instance, a guest), nothing is touched and the agent isn't
+        restarted, so no exec running through it is cut; with EL's allow-list, the list is emptied and the agent
+        restarted once. The agent is then started with enable --now, as before."""
+        self.assertIn(f'bootcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n', pk.USER_DATA)
+        self.assertIn(f'runcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n  - [systemctl, enable, --now, qemu-guest-agent]\n',
+                      pk.USER_DATA)
+        self.assertNotIn("restart", pk.USER_DATA.replace(pk.EL_AGENT, ""), "no other restart")
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, "fakebin")
+            os.makedirs(bindir)
+            log, conf = os.path.join(d, "systemctl.log"), os.path.join(d, "qemu-ga")
+            with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n')
+            os.chmod(os.path.join(bindir, "systemctl"), 0o755)
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log)
+            script = pk.EL_AGENT.replace("/etc/sysconfig/qemu-ga", conf).replace("semodule", "no-such-semodule")
+
+            def run(text):
+                if os.path.exists(log):
+                    os.remove(log)
+                if text is not None:
+                    with open(conf, "w", encoding="utf-8") as f:
+                        f.write(text)
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                ran = text_after = ""
+                if os.path.exists(log):
+                    with open(log, encoding="utf-8") as f:
+                        ran = f.read()
+                if not os.path.exists(conf):
+                    return ran, None
+                with open(conf, encoding="utf-8") as f:
+                    text_after = f.read()
+                return ran, text_after
+            self.assertEqual(run(None), ("", None), "Debian, Ubuntu: nothing")
+            self.assertEqual(run('# x\nFILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info"\n'),
+                             ("restart qemu-guest-agent\n", "# x\nFILTER_RPC_ARGS=\n"), "EL's list lifted, once")
+            self.assertEqual(run("# x\nFILTER_RPC_ARGS=\n"), ("", "# x\nFILTER_RPC_ARGS=\n"), "already lifted: nothing")
+
+    def test_the_rpm_package_list_and_owned_check_under_bash(self):
+        """RPM_PACKAGE_LIST with a fake rpm: "name EVR" lines, sorted; rpm failing fails the step. OWNED_CHECK_RPM
+        with a fake rpm -qa: a package owning the directory, or anything under it, is exit 5 with "<pkg>: <path>"
+        (a path that only starts with the same letters isn't); rpm failing is 4, no rpm 3; unowned, it's made 0755."""
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, "fakebin")
+            os.makedirs(bindir)
+            fake = os.path.join(bindir, "rpm")
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+
+            def rpm(out, code=0):
+                with open(fake, "w", encoding="utf-8") as f:
+                    f.write(f"#!/bin/sh\nprintf '%s' '{out}'\nexit {code}\n")
+                os.chmod(fake, 0o755)
+            rpm("zsh 5.9-1.el10\nbash 5.2.26-6.el10\nopenssl-libs 1:3.5.1-4.el10\n")
+            r = subprocess.run(["bash", "-c", pk.RPM_PACKAGE_LIST], capture_output=True, text=True, timeout=30, env=env)
+            self.assertEqual((r.returncode, r.stdout),
+                             (0, "bash 5.2.26-6.el10\nopenssl-libs 1:3.5.1-4.el10\nzsh 5.9-1.el10\n"), r.stderr)
+            self.assertIn("%|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}", pk.RPM_PACKAGE_LIST)
+            rpm("", 1)
+            r = subprocess.run(["bash", "-c", pk.RPM_PACKAGE_LIST], capture_output=True, text=True, timeout=30, env=env)
+            self.assertEqual(r.returncode, 1, "a failing rpm fails the step (pipefail)")
+
+            cfg = os.path.join(d, "etc-app")
+
+            def owned(out, code=0):
+                rpm(out, code)
+                script = pk.OWNED_CHECK_RPM.replace("@DIR@", cfg).replace("chown 0:0 ", "true ")
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                return r.returncode, r.stdout
+            files = f"bash: /usr/bin/bash\nfilesystem: /etc\nother: {cfg}-not\n"
+            self.assertEqual(owned(files), (0, ""))
+            self.assertEqual(os.stat(cfg).st_mode & 0o7777, 0o755)
+            os.rmdir(cfg)
+            self.assertEqual(owned(files + f"tools: {cfg}/secrets/k\n"), (5, f"tools: {cfg}/secrets/k\n"))
+            self.assertEqual(owned(files + f"tools: {cfg}\n"), (5, f"tools: {cfg}\n"))
+            self.assertFalse(os.path.lexists(cfg), "owned: nothing made")
+            self.assertEqual(owned("", 1)[0], 4, "rpm -qa failing: can't tell")
+            script = pk.OWNED_CHECK_RPM.replace("@DIR@", cfg)
+            r = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, text=True, timeout=30,
+                               env=dict(env, PATH=d))   # no rpm (nor anything else) on the PATH
+            self.assertEqual(r.returncode, 3, r.stderr)
+
+    def run_hold_apt(self, busy=None, jobs=0, missing=(), unmaskable=(), script=None):
+        """TEST_HOLD_APT (or <script>) under bash with fakes: a systemctl whose `stop` of a unit in <missing> fails
+        (`mask` of one succeeds, as real systemd's makes the /dev/null link for a unit that doesn't exist), whose
+        `mask` of a unit in <unmaskable> fails (as a real one does when a unit file of its own sits in
+        /etc/systemd/system), whose apt service <s> reads as activating for the next busy[s] checks ("forever":
+        always), and whose list-jobs shows a queued apt-daily.service start for the next <jobs> calls; a sleep that
+        returns at once. Returns (exit code, stdout, stderr, what systemctl was asked, one line per call)."""
         with tempfile.TemporaryDirectory() as d:
             bindir = os.path.join(d, "fakebin")
             os.makedirs(bindir)
@@ -268,7 +535,8 @@ class Sources(unittest.TestCase):
                     f.write(body)
                 os.chmod(os.path.join(bindir, name), 0o755)
             env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log, FAKE_DIR=d)
-            r = subprocess.run(["bash", "-c", pk.TEST_HOLD_APT], capture_output=True, text=True, timeout=30, env=env)
+            r = subprocess.run(["bash", "-c", script or pk.TEST_HOLD_APT], capture_output=True, text=True, timeout=30,
+                               env=env)
             with open(log, encoding="utf-8") as f:
                 return r.returncode, r.stdout, r.stderr, [x for x in f.read().split("\n") if x]
 
@@ -435,6 +703,62 @@ class Sources(unittest.TestCase):
         r = subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_the_almalinux_oval_extract_and_scan(self):
+        """OVAL_EXTRACT for AlmaLinux's ALSA OVAL (its 6th argument almalinux): each true advisory free, its CVEs'
+        impact read as a priority (Important as high) with the CVSS 3 attack vector; a definition that isn't an ALSA
+        one is refused. parse_oval reads it; ALMA_OVAL_SCAN fetches the image's own major version's file over HTTPS."""
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        advisories = (("ALSA-2026:101", [("CVE-2026-11", "Important", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+                                         ("CVE-2026-12", "Moderate", "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N")]),
+                      ("ALSA-2026:102", [("CVE-2026-13", "Critical", "")]),
+                      ("ALSA-2026:103", [("CVE-2026-14", "Low", "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N")]))
+
+        def extract(results, prefix="oval:org.almalinux.alsa:def:"):
+            defs = "".join(
+                f'<definition id="{prefix}{i + 1}" version="1" class="patch"><metadata><title>{a}: x (Important)'
+                f'</title><reference ref_id="{a}" source="ALSA" ref_url="x"/><description>x</description>'
+                '<advisory from="x"><severity>Important</severity>'
+                + "".join(f'<cve public="20260101" href="x" impact="{imp}" cvss3="{v}">{c}</cve>' for c, imp, v in cves)
+                + '</advisory></metadata><criteria operator="OR"><criterion test_ref="t" comment="x"/></criteria>'
+                '</definition>' for i, (a, cves) in enumerate(advisories))
+            oval = ('<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5" '
+                    'xmlns:oval="http://oval.mitre.org/XMLSchema/oval-common-5"><generator>'
+                    f'<oval:timestamp>{stamp}</oval:timestamp></generator><definitions>{defs}</definitions>'
+                    '</oval_definitions>')
+            res = ('<oval_results xmlns="http://oval.mitre.org/XMLSchema/oval-results-5"><results><system><definitions>'
+                   + "".join(f'<definition definition_id="{prefix}{i + 1}" result="{r}" version="1"/>'
+                             for i, r in enumerate(results)) + '</definitions></system></results></oval_results>')
+            with tempfile.TemporaryDirectory() as d:
+                for name, text in (("oval.xml", oval), ("results.xml", res), ("extract.py", pk.OVAL_EXTRACT)):
+                    with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                        f.write(text)
+                r = subprocess.run([sys.executable, "-I", os.path.join(d, "extract.py"), os.path.join(d, "oval.xml"),
+                                    os.path.join(d, "results.xml"), "10", "14", "almalinux"], capture_output=True,
+                                   text=True, timeout=60)
+            return r.returncode, r.stdout, r.stderr
+        code, out, err = extract(("true", "true", "false"))
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertRegex(lines[0], r"^oval \S+ 10 3 2$")
+        self.assertEqual(lines[1:], ["alsa ALSA-2026:101 free CVE-2026-11:high:N,CVE-2026-12:medium:L",
+                                     "alsa ALSA-2026:102 free CVE-2026-13:critical:-", "end 2"])
+        self.assertEqual(pk.parse_oval(out.replace(" 10 3 2", " 10 932 2")),
+                         {"fixable": 3, "high": 2, "remote": 1, "pro": 0})
+        code, out, err = extract(("false",) * 3, prefix="oval:com.ubuntu.noble:def:")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("isn't one of 10's", err)
+        with self.assertRaisesRegex(ValueError, "not an OVAL notice line"):
+            pk.parse_oval("oval x 10 932 1\nalsa ALSA-2026 free -\nend 1\n")
+        s = pk.ALMA_OVAL_SCAN
+        self.assertIn("--proto '=https'", s)
+        self.assertIn('"https://security.almalinux.org/oval/org.almalinux.alsa-$major.xml.bz2"', s)
+        self.assertIn("*[!0-9]*) echo \"not a release major version", s)
+        self.assertIn(pk.OVAL_EXTRACT, s)
+        self.assertIn(f'"$major" {pk.OVAL_MAX_AGE_DAYS} almalinux\n', s)
+        self.assertIs(pk.CVE_SCANS["almalinux-oval"][1], pk.parse_oval)
+        r = subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_cve_text_never_shows_unknown_as_zero(self):
         zero = {"fixable": 0, "high": 0, "remote": 0, "scanner": "x"}
         self.assertEqual(pk.cve_text(zero), "0 CVEs with a fix (0 high)")
@@ -538,6 +862,20 @@ class Sources(unittest.TestCase):
                                            pk.NO_UPDATES, pk.TEST_HOLD_APT))
         self.assertEqual(deb.upgrade_what, "apt full-upgrade")
         self.assertEqual(deb.cmp("1.0-1", "1.0-2"), -1)
+        rpm = pk.FAMILIES["rpm"]
+        self.assertEqual((rpm.upgrade, rpm.seal, rpm.seal_lxc, rpm.package_list, rpm.owned_check, rpm.no_updates,
+                          rpm.test_hold), (pk.UPGRADE_DNF, pk.SEAL_DNF, pk.SEAL_LXC_DNF, pk.RPM_PACKAGE_LIST,
+                                           pk.OWNED_CHECK_RPM, pk.NO_UPDATES_DNF, pk.TEST_HOLD_DNF))
+        self.assertEqual((rpm.upgrade_what, rpm.owner_tool), ("dnf upgrade", "rpm -qa"))
+        self.assertEqual(rpm.cmp("1:1.0-1", "2.0-1"), 1, "rpm's order: the epoch first")
+        self.assertEqual({pk.BUILTIN[p].family for p in ("almalinux-10-genericcloud", "almalinux-10-standard")},
+                         {"rpm"})
+        for name, fam in pk.FAMILIES.items():   # every script is bash
+            for field in ("upgrade", "seal", "seal_lxc", "package_list", "owned_check", "no_updates", "test_hold"):
+                with self.subTest(family=name, script=field):
+                    r = subprocess.run(["bash", "-n"], input=getattr(fam, field), capture_output=True, text=True,
+                                       timeout=30)
+                    self.assertEqual(r.returncode, 0, r.stderr)
         for p in pk.BUILTIN:
             self.assertIs(pk.family_of(p), pk.FAMILIES[pk.BUILTIN[p].family], p)
 
@@ -549,8 +887,79 @@ class Sources(unittest.TestCase):
             self.assertEqual(pk.no_updates(ct.name, {}), pk.FAMILIES[ct.family].no_updates)
             self.assertEqual(pk.baseline_skip({"parent": ct.name}, False), pk.BASELINE_SKIP + pk.BASELINE_SKIP_LXC)
 
+    def test_almalinux_cloud_parent_from_a_flat_listing(self):
+        """AlmaLinux's: every build's file side by side in one directory (never its -latest alias, its ext4 variant or
+        another image), the one CHECKSUM (sha256, coreutils' format) beside them; cached under its own name."""
+        p = pk.BUILTIN["almalinux-10-genericcloud"]
+        names = ("AlmaLinux-10-GenericCloud-10.3-20261116.0.x86_64.qcow2",
+                 "AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.qcow2",
+                 "AlmaLinux-10-GenericCloud-ext4-10.4-20261231.0.x86_64.qcow2",
+                 "AlmaLinux-10-GenericCloud-ext4-latest.x86_64.qcow2",
+                 "AlmaLinux-10-GenericCloud-latest.x86_64.qcow2",
+                 "AlmaLinux-10-OpenNebula-10.4-20261231.0.x86_64.qcow2", "CHECKSUM", "CHECKSUM.asc")
+        index = '<a href="../">../</a>' + "".join(f'<a href="{n}">{n}</a>' for n in names)
+        self.assertEqual(pk.parse_cloud_index(index, p.build_re, p.folder, p.file), "10.3-20261207.0")
+        with self.assertRaisesRegex(ValueError, "no build files"):
+            pk.parse_cloud_index('<a href="AlmaLinux-10-GenericCloud-latest.x86_64.qcow2">x</a>', p.build_re, "",
+                                 p.file)
+        f = "AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.qcow2"
+        sums = "".join(f"{c * 64}  {n}\n" for c, n in zip("abcdef", names[:6]))
+        pages = {p.index: index, f"{p.index}CHECKSUM": sums}
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__):
+            got = pk.resolve("almalinux-10-genericcloud")
+        self.assertEqual(got, {"version": "10.3-20261207.0", "file": f, "url": p.index + f, "sha256": "b" * 64})
+        self.assertEqual(pk.parent_of_file(f).name, p.name)
+        for name in names[2:] + ("AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.raw",):
+            self.assertIsNone(pk.parent_of_file(name), name)
+        self.assertEqual(pk.safe_version(got["version"]), "10.3-20261207.0")
+        self.assertEqual((p.kind, p.family, p.distro, p.security, p.scanner, p.snapd),
+                         ("vm", "rpm", "almalinux", "almalinux-security", "almalinux-oval", False))
+
+    def test_the_almalinux_template_is_an_xz_tarball_from_the_same_index(self):
+        """Proxmox's AlmaLinux 10 template (almalinux-10-default, as aplinfo-pve-9.dat lists it, checked 2026-12-16):
+        an xz tarball, its version a date; the parent's name is almalinux-10-standard, the package Proxmox's."""
+        sha = "8" * 128
+        rows = [{"package": "almalinux-10-default", "version": "20250930", "sha512sum": sha,
+                 "location": "system/almalinux-10-default_20250930_amd64.tar.xz"},
+                {"package": "almalinux-9-default", "version": "20240911", "sha512sum": "9" * 128,
+                 "location": "system/almalinux-9-default_20240911_amd64.tar.xz"},
+                {"package": "almalinux-10-default", "version": "20991231", "sha512sum": "7" * 128,
+                 "location": "system/almalinux-10-default_20991231_arm64.tar.xz"}]   # another architecture
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "pvesh_json", lambda *a: rows):
+            got = pk.resolve("almalinux-10-standard")
+        self.assertEqual(got, {"version": "20250930", "file": "almalinux-10-default_20250930_amd64.tar.xz",
+                               "sha512": sha})
+        p = pk.BUILTIN["almalinux-10-standard"]
+        self.assertEqual(pk.parent_of_file(got["file"]).name, p.name)
+        self.assertIsNone(pk.parent_of_file("almalinux-10-default_20250930_amd64.tar.zst"))
+        self.assertEqual((p.kind, p.family, p.distro, p.security, p.scanner),
+                         ("lxc", "rpm", "almalinux", "almalinux-security", "almalinux-oval"))
+        self.assertEqual(pk.no_updates(p.name, {}), pk.NO_UPDATES_DNF, "dnf's timers; no snapd")
+        self.assertEqual(pk.no_updates(p.name, {"keepAutoUpdates": True}), pk.KEEP_AUTO_UPDATES)
+
+    def test_almalinux_baseline_skips(self):
+        """A container's: NetworkManager's eth0 keyfile and /etc/sysconfig/network (Proxmox's CentOS.pm writes both
+        at each start); a VM's: cloud-init's keyfile for any interface and NetworkManager's resolv.conf. A keyfile of
+        the site's own, or one deeper down, is still audited."""
+        ct = pk.baseline_skip({"parent": "almalinux-10-standard"}, False)
+        self.assertEqual(ct, pk.BASELINE_SKIP + ("/etc/NetworkManager/system-connections/eth0.nmconnection",
+                                                 "/etc/sysconfig/network") + pk.BASELINE_SKIP_LXC)
+        vm = pk.baseline_skip({"parent": "almalinux-10-genericcloud", "baselineSkip": ["/etc/x/y"]}, True)
+        self.assertEqual(vm, pk.BASELINE_SKIP + pk.BASELINE_SKIP_VM_DISTRO["almalinux"] + ("/etc/x/y",))
+        for path in ("/etc/NetworkManager/system-connections/cloud-init-eth0.nmconnection",
+                     "/etc/NetworkManager/system-connections/cloud-init-ens18.nmconnection", "/etc/resolv.conf"):
+            self.assertTrue(pk.match_skip(path, vm), path)
+        for path in ("/etc/NetworkManager/system-connections/mine.nmconnection",
+                     "/etc/NetworkManager/system-connections/x/cloud-init-eth0.nmconnection",
+                     "/etc/NetworkManager/NetworkManager.conf", "/etc/sysconfig/network-scripts/ifcfg-eth0"):
+            self.assertFalse(pk.match_skip(path, vm + ct), path)
+        self.assertEqual(pk.baseline_skip({"parent": "debian-13-genericcloud"}, True), pk.BASELINE_SKIP,
+                         "Debian's VM skips unchanged")
+
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")
+        for v in ("10.3-20261207.0", "20250930"):   # AlmaLinux's cloud build and template version
+            self.assertEqual(pk.safe_version(v), v)
         for bad in ("1.0; rm -rf /", "$(id)", "1.0\n2", "", "-1.0", "~1", ":1", "a1.0", None):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 pk.safe_version(bad)
