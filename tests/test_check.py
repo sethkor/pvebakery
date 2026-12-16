@@ -870,6 +870,57 @@ class EveryProblem(bakery.TreeCase):
                         lines)
         self.assertEqual(len(lines), 3, lines)
 
+    def test_unknown_keys_deeper_in_are_named_beside_the_first_problem(self):
+        """A typo in a step, a list entry or a mapping deeper in is named even when the document's check ends earlier
+        on another problem (here one checked before the typo's own mapping), and named once."""
+        def colour(d):
+            d["colour"] = "blue"
+
+        def component(d):
+            colour(d["phases"][0]["steps"][0])
+            d["schemaVersion"] = 2
+
+        def recipe(d):
+            colour(d["components"][0])
+            d["rootDiskGiB"] = 0
+
+        def pool(d):
+            for k in ("authorizedKey", "acl", "pool"):
+                colour(d[k])
+            colour(d["workers"][0])
+            d["cores"] = 0
+
+        def runner(d):
+            colour(d["githubRunner"])
+            d["refreshWindow"] = "soon"
+
+        def dispatcher(d):
+            colour(d["secrets"][1])
+            colour(d["readBack"][0])
+            colour(d["handoverCheck"])
+            d["refreshWindow"] = "soon"
+        cases = [
+            ("components/hello/1.0.0.yml", component, ["phase build: step: unknown key colour"],
+             "schemaVersion must be 1.0"),
+            ("recipes/hello/1.0.0.yml", recipe, ["component: unknown key colour"],
+             "rootDiskGiB must be a positive integer"),
+            ("launch-templates/hello-pool.yml", pool,
+             ["worker: unknown key colour", "authorizedKey: unknown key colour", "acl: unknown key colour",
+              "pool: unknown key colour"], "cores ≥ 1, memoryMiB ≥ 256"),
+            ("launch-templates/runner-persistent.yml", runner, ["githubRunner: unknown key colour"],
+             "refreshWindow: HH:MM-HH:MM"),
+            ("launch-templates/hello-dispatcher.yml", dispatcher,
+             ["secret: unknown key colour", "readBack: unknown key colour", "handoverCheck: unknown key colour"],
+             "refreshWindow: HH:MM-HH:MM"),
+        ]
+        for rel, fn, unknown, first in cases:
+            with self.subTest(rel=rel):
+                self.setUp()
+                self.edit(rel, fn)
+                lines = self.problems()
+                self.assertEqual(lines[:-1], [f"{rel}: {x}" for x in unknown])
+                self.assertTrue(lines[-1].startswith(f"{rel}: {first}"), lines)
+
     def test_a_broken_recipe_directory_is_one_problem(self):
         """recipes/<name> that isn't a directory: its pipeline isn't told the recipe doesn't exist, nor its launch
         templates that no pipeline builds it."""
@@ -881,6 +932,16 @@ class EveryProblem(bakery.TreeCase):
         with open(os.path.join(self.root, "components", "README.md"), "w", encoding="utf-8") as f:
             f.write("x\n")
         self.assertEqual(self.problems(), ["components/README.md: expected a directory <name>/"])
+
+    def test_a_rejected_component_directory_with_files_is_one_problem(self):
+        """components/<bad name>/ with a <x.y.z>/ files directory: named once, not again as files for a version with
+        no .yml, and the files check goes on to the next component."""
+        for d in (("Bad_Name", "1.0.0"), ("hello", "9.9.9")):
+            os.makedirs(os.path.join(self.root, "components", *d))
+            with open(os.path.join(self.root, "components", *d, "a"), "w", encoding="utf-8") as f:
+                f.write("x\n")
+        self.assertEqual(self.problems(), ["components/Bad_Name: expected a directory <name>/",
+                                           "components/hello/9.9.9/: files for a version with no 9.9.9.yml"])
 
     def test_the_command_prints_each_and_exits_non_zero(self):
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(colour="blue"))
