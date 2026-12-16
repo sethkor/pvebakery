@@ -519,7 +519,8 @@ def restore_cron(node, archive, root, who, stage, log):
 def stdout_cut(inst):
     """Whether the guest agent cut <inst>'s last exec() stdout (Instance.exec's cut): a caller that parses the stdout
     refuses it. A container's exec fails over its own limit instead (common.run_capped), so never has a cut."""
-    return "stdout" in (getattr(inst, "cut", None) or ())
+    cut = getattr(inst, "cut", ())
+    return isinstance(cut, tuple) and "stdout" in cut   # an object without exec's cut (a test's stand-in): none
 
 
 def secret_write(path, q=""):
