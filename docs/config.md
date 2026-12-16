@@ -33,8 +33,8 @@ node, so the copies can't drift. What that means for the site config:
 - **Who can run pvebakery:** root. A user outside the `www-data` group can't read the file there, so a command
   run as one stops on "can't read it".
 - **Quorum:** a node without quorum sees the filesystem read-only. pvebakery only reads the site config, so reading
-  it works; writing it waits for quorum, as do pvebakery's own records in `/etc/pve` (`state.records`,
-  `secrets.dir`).
+  it works; writing it fails at once until quorum is back, and so do writes to pvebakery's own records in `/etc/pve`
+  (`state.records`, `secrets.dir`): the job that wrote one fails, or the next run tries again.
 - **Not mounted:** while pve-cluster isn't running, `/etc/pve` is an empty directory (or, after a crash, a mount
   that can't be read). Every pvebakery command then stops with an error, exit 2, rather than reading the old
   per-node path or every default: the timers' runs fail, and so do `check` and `install.sh`. `--config` or
