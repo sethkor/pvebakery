@@ -142,8 +142,8 @@ for c in "${cmdlines[@]}"; do
   done <<<"$args"
 done
 
-# The two newest releases stay (the one before is a rollback: README.md, "Install"), and so do the one current pointed
-# at, any the units ran until now and any a running process was started from (a job may run from it)
+# The two newest releases stay (the one before is a rollback: docs/install.md, "Rolling back"), and so do the one
+# current pointed at, any the units ran until now and any a running process was started from (a job may run from it)
 mapfile -t old < <(find "$lib" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+\.[0-9]+\.[0-9]+' -printf '%f\n' |
   sort -V | head -n -2)
 prune=()
@@ -178,7 +178,7 @@ elif [[ -e $root$pve_conf ]]; then
 elif [[ -e $root$old_conf ]]; then
   conf=$old_conf have_conf=y
   echo "install.sh: the site config is $old_conf, on this node only: to keep one copy for every node, move it to" \
-    "$pve_conf (README.md, \"Moving the site config to /etc/pve\")"
+    "$pve_conf (docs/install.md, \"Moving the site config to /etc/pve\")"
 else
   conf=$pve_conf have_conf=
 fi
@@ -326,7 +326,7 @@ if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster f
 else where="the same file on every node"; fi
 cat <<EOF
 
-Next, once per cluster unless it says otherwise (README.md, "Install"; docs/config.md):
+Next, once per cluster unless it says otherwise (README.md, "Install"; docs/install.md; docs/config.md):
   - the site config: $conf, $where ($dest/examples/pvebakery.yaml is a full one;
     docs/config.md, "Where it lives")
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
