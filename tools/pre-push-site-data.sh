@@ -57,9 +57,9 @@ git show refs/heads/main:tools/site-data-allow >"$tmp/allow" 2>/dev/null || : >"
 # add its own. A PGP signature verifies against your own keyring
 git show refs/heads/main:.github/allowed_signers >"$tmp/signers" 2>/dev/null || : >"$tmp/signers"
 # --text, as scan_site_data.py's --history: a binary file's bytes are scanned too, not just "Binary files differ", and
-# no .gitattributes (the repo's, or a maintainer's global one: *.lock binary) can hide a patch. Its raw bytes are why
-# the log's NULs are stripped below
-gitlog() { git -c core.attributesFile=/dev/null log --text "$@"; }
+# no .gitattributes (the repo's, a maintainer's global one: *.lock binary, or the system-wide one: GIT_ATTR_NOSYSTEM)
+# can hide a patch. Its raw bytes are why the log's NULs are stripped below
+gitlog() { GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null log --text "$@"; }
 rc=0
 while read -r _lref lsha rref _rsha; do
   [ "$lsha" = "$zero" ] && continue
