@@ -581,6 +581,9 @@ class BuildLxc(Lxc, bakery.BuildBase):
                 os.remove(log)
             script = pk.purge_ssl_cert().replace("find /", "true /").replace("rm -f /", "true /").replace("rmdir /",
                                                                                                          "true /")
+            # the older prefixes' drop-ins: looked for under an empty directory of the test's, never the host's /etc
+            script = script.replace("for f in /etc/", f"for f in {self.d}/none/etc/")
+            self.assertNotIn(" /etc/systemd/system/ssl-cert.service.d/*", script, "no host path left to remove")
             r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
             ran = ""
             if os.path.exists(log):
