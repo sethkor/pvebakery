@@ -145,8 +145,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # The allowlist is main's (tools/site-data-allow: what is meant to be published), so a branch can't allow itself
+      # The scanner and the allowlist are main's (tools/site-data-allow: what is meant to be published), never the
+      # branch's, so a branch can't weaken its own check or allow its own finding (the pre-push hook does the same).
+      # The checkout's scanner runs only while main has none
       - name: Scan the tree and every commit
         run: |
           git show origin/main:tools/site-data-allow > "$RUNNER_TEMP/allow" 2>/dev/null || : > "$RUNNER_TEMP/allow"
-          tools/scan-site-data.sh --history --allow "$RUNNER_TEMP/allow" .
+          if git show origin/main:tools/scan_site_data.py > "$RUNNER_TEMP/scan_site_data.py" 2>/dev/null; then
+            scan=$RUNNER_TEMP/scan_site_data.py
+          else
+            echo "::warning::main has no tools/scan_site_data.py yet; using the checkout's"
+            scan=tools/scan_site_data.py
+          fi
+          python3 -I "$scan" --history --allow "$RUNNER_TEMP/allow" .

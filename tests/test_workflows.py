@@ -66,6 +66,18 @@ class Workflows(unittest.TestCase):
         self.assertIn(doc["jobs"]["checks"].get("uses"), ("$/.github/workflows/ci.yml", "./.github/workflows/ci.yml"))
         self.assertIn("checks", doc["jobs"]["build"].get("needs", []), "nothing is built before the checks pass")
 
+    def test_the_site_data_scan_runs_mains_scanner_and_allowlist(self):
+        # A pull request that weakens tools/scan_site_data.py or adds to tools/site-data-allow can't pass its own scan:
+        # CI runs main's copies, as the pre-push hook does, and the checkout's scanner only while main has none
+        path = os.path.join(os.path.dirname(HERE), ".github", "workflows", "ci.yml")
+        with open(path, encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh)
+        run = "\n".join(s.get("run", "") for s in doc["jobs"]["site-data"]["steps"])
+        self.assertIn("git show origin/main:tools/scan_site_data.py", run)
+        self.assertIn("git show origin/main:tools/site-data-allow", run)
+        self.assertIn('python3 -I "$scan" --history', run)
+        self.assertNotIn("tools/scan-site-data.sh", run)
+
     def test_fuzzing_runs_weekly_and_by_hand_only(self):
         # Never on pull requests or pushes (a finding's input would land in a PR's public log, and PR checks stay
         # fast), on GitHub's runners, its dependencies pinned by hash
