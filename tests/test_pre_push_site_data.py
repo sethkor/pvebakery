@@ -1,8 +1,9 @@
 """tools/pre-push-site-data.sh: which refs a push may carry, and what it scans for a tag.
 
 Each test builds a small repo in a temporary directory: `main` holding tools/scan_site_data.py (the hook runs main's
-copy), an origin/main remote-tracking ref with origin/HEAD pointing at it, and a commit on a side branch. The hook
-reads git's pre-push lines on stdin, as git would give them; nothing is pushed anywhere.
+copy) and, with ssh-keygen, a .github/allowed_signers listing a throwaway release key; an origin/main remote-tracking
+ref with origin/HEAD pointing at it; and a commit on a side branch. The hook reads git's pre-push lines on stdin, as
+git would give them; nothing is pushed anywhere.
 """
 
 import os
@@ -36,6 +37,14 @@ class PrePushSiteData(unittest.TestCase):
             f.write(WORD + "\n")
         self.git("init", "-q", "-b", "main")
         self.git("add", "tools")
+        if shutil.which("ssh-keygen"):
+            self.key = self.sshkey("key")
+            os.makedirs(os.path.join(self.d, ".github"))
+            with open(self.key + ".pub", encoding="utf-8") as f:
+                pub = f.read()
+            with open(os.path.join(self.d, ".github", "allowed_signers"), "w", encoding="utf-8") as f:
+                f.write(f'release namespaces="git" {pub}')
+            self.git("add", ".github")
         self.git("commit", "-q", "-m", "one")
         self.main = self.head()
         self.git("update-ref", "refs/remotes/origin/main", self.main)
@@ -52,17 +61,19 @@ class PrePushSiteData(unittest.TestCase):
     def head(self):
         return self.git("rev-parse", "HEAD")
 
-    def tag(self, name, at, msg=None, signed=False, **env):
-        """A tag: lightweight without msg, annotated with it, signed (a throwaway SSH key) with signed=True."""
+    def sshkey(self, name):
+        key = os.path.join(self.t, name)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", key], check=True)
+        return key
+
+    def tag(self, name, at, msg=None, signed=False, key=None, **env):
+        """A tag: lightweight without msg, annotated with it, signed with signed=True: by the release key in main's
+        allowed_signers, or by key (an SSH key's path)."""
         if msg is None:
             self.git("tag", name, at)
         elif signed:
-            key = os.path.join(self.t, "key")
-            if not os.path.exists(key):
-                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "release", "-f", key],
-                               check=True)
-            self.git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key}", "tag", "-s", "-m", msg, name, at,
-                     **env)
+            self.git("-c", "gpg.format=ssh", "-c", f"user.signingkey={key or self.key}", "tag", "-s", "-m", msg,
+                     name, at, **env)
         else:
             self.git("tag", "-a", "-m", msg, name, at, **env)
         return self.git("rev-parse", f"refs/tags/{name}")
@@ -91,6 +102,47 @@ class PrePushSiteData(unittest.TestCase):
         self.assertIn("-" * 5 + "BEGIN SSH SIGNATURE" + "-" * 5, self.git("cat-file", "tag", sha))
         code, out = self.push(("refs/tags/v0.1.0", sha))
         self.assertEqual(code, 0, out)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
+    def test_a_tag_signed_by_a_key_not_in_mains_allowed_signers_is_refused(self):
+        sha = self.tag("v0.1.0", self.main, "pvebakery v0.1.0", signed=True, key=self.sshkey("other"))
+        self.assertRefused([("refs/tags/v0.1.0", sha)], "its signature doesn't verify")
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
+    def test_text_after_a_verified_signature_is_scanned(self):
+        """A good signature with a line written after its END line (by hand: git never does): refused and scanned."""
+        signed = self.git("cat-file", "tag", self.tag("v0.1.0", self.main, "pvebakery v0.1.0", signed=True))
+        sha = subprocess.run(["git", "-C", self.d, "hash-object", "-t", "tag", "-w", "--literally", "--stdin"],
+                             input=f"{signed}\n{WORD}\n", env=ENV, check=True, capture_output=True,
+                             text=True).stdout.strip()
+        code, out = self.push(("refs/tags/v0.1.0", sha))
+        self.assertEqual(code, 1, out)
+        self.assertIn("its signature doesn't verify", out)
+        self.assertIn("site-pattern", out)
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgconf"), "needs gpg")
+    def test_a_pgp_signature_with_armour_headers_passes_when_it_verifies(self):
+        """GnuPG's Comment: and Version: lines inside the block: a signature git verifies is dropped whole."""
+        home, empty = os.path.join(self.t, "g"), os.path.join(self.t, "nokeys")
+        for h in home, empty:
+            os.mkdir(h, 0o700)
+            self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=ENV | {"GNUPGHOME": h}, check=False,
+                            capture_output=True)
+        env = {"GNUPGHOME": home}
+        with open(os.path.join(home, "gpg.conf"), "w", encoding="utf-8") as f:
+            f.write("comment pvebakery test\nemit-version\n")
+        subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key",
+                        "release <release@example.org>", "ed25519", "sign", "never"], env=ENV | env, check=True,
+                       capture_output=True)
+        self.git("-c", "gpg.format=openpgp", "-c", "user.signingkey=release@example.org", "tag", "-s", "-m",
+                 "pvebakery v0.1.0", "v0.1.0", self.main, **env)
+        sha = self.git("rev-parse", "refs/tags/v0.1.0")
+        self.assertIn("Comment: pvebakery test", self.git("cat-file", "tag", sha))
+        code, out = self.push(("refs/tags/v0.1.0", sha), **env)
+        self.assertEqual(code, 0, out)
+        code, out = self.push(("refs/tags/v0.1.0", sha), GNUPGHOME=empty)
+        self.assertEqual(code, 1, out)
+        self.assertIn("its signature doesn't verify", out)
 
     def test_a_lightweight_tag_on_main_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", self.tag("v0.1.0", self.main)))
@@ -164,10 +216,14 @@ class PrePushSiteData(unittest.TestCase):
         sha = self.tag("v0.1.0", self.main, msg)
         self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
 
-    def test_a_trailing_block_that_isnt_base64_is_scanned(self):
-        """A line no signature holds (base64 has no spaces), so the block is the message's, and scanned."""
-        sha = self.tag("v0.1.0", self.main, f"pvebakery v0.1.0\n\n{SIG % 'BEGIN'}\nbuilt at {WORD}\n{SIG % 'END'}")
-        self.assertRefused([("refs/tags/v0.1.0", sha)], "site-pattern")
+    def test_a_made_up_signature_on_an_unsigned_tag_is_refused_and_scanned(self):
+        """A trailing block git doesn't verify is the message's: refused, and every line of it scanned, even one of
+        bare letters as a real signature's are."""
+        sha = self.tag("v0.1.0", self.main, f"pvebakery v0.1.0\n\n{SIG % 'BEGIN'}\n{WORD}\n{SIG % 'END'}")
+        code, out = self.push(("refs/tags/v0.1.0", sha))
+        self.assertEqual(code, 1, out)
+        self.assertIn("its signature doesn't verify", out)
+        self.assertIn("site-pattern", out)
 
     def test_a_nul_in_the_message_doesnt_hide_it(self):
         """A NUL would make the scan skip the tag text as binary; it's stripped, as the log's are."""
