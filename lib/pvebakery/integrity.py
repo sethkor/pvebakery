@@ -744,7 +744,8 @@ OVAL_MAX_AGE_DAYS = 14
 # argv: the OVAL file, oscap's results, the release's codename, the oldest the file may be (days). Prints
 # `oval <timestamp> <codename> <notices> <true>`, then for each true notice `usn <USN-…|-> <free|pro> <cves>` (cves
 # `<CVE-…>:<priority>:<CVSS attack vector N, A, L, P or ->`, comma-separated, or -), then `end <true>`. Exits 3, the
-# reason on stderr, when it can't tell (an XML file it can't read included).
+# reason on stderr, when it can't tell (an XML file it can't read included, or no notice with either phrase that
+# tells free from Pro: reworded, they would count every notice as free).
 OVAL_EXTRACT = r"""
 import datetime, re, sys
 import xml.etree.ElementTree as ET
@@ -767,7 +768,7 @@ def parse(path):
 
 oval, results, codename, max_age = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 prefix = f"oval:com.ubuntu.{codename}:def:"
-stamp, notices = None, {}
+stamp, notices, phrased = None, {}, 0
 for _, el in parse(oval):
     if el.tag == C + "timestamp" and stamp is None:
         stamp = (el.text or "").strip()
@@ -782,7 +783,9 @@ for _, el in parse(oval):
             desc = md.findtext(D + "description") or ""
             # A notice is free if any of its fixes needs no subscription (decided per notice, not per package);
             # Livepatch notices (LSN-..., no USN) are a Pro service
-            pro = (usn == "-" or "Available with Ubuntu Pro" in desc) and "No subscription required" not in desc
+            free_fix, pro_fix = "No subscription required" in desc, "Available with Ubuntu Pro" in desc
+            phrased += free_fix or pro_fix
+            pro = (usn == "-" or pro_fix) and not free_fix
             cves = []
             for c in md.iter(D + "cve"):
                 av = re.search(r"/AV:([NALP])(/|$)", c.get("cvss_vector") or "")
@@ -793,6 +796,9 @@ for _, el in parse(oval):
         el.clear()
 if not stamp:
     fail("no generator timestamp")
+if notices and not phrased:   # Canonical reworded both: every notice would count as free, none as Pro
+    fail(f"none of the {len(notices)} notices says 'No subscription required' or 'Available with Ubuntu Pro': "
+         "can't tell free from Pro")
 try:
     made = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 except ValueError:
@@ -923,7 +929,8 @@ def cve_scan(inst, parent, log):
     try:
         code, out, err = inst.exec(script, 900, "test-cve-scan")
     except instance.BuildFailed as e:
-        # Refused before it ran (not ASCII, or over the agent's input-data limit): unknown, not a build failure. An
+        # Refused before it ran (not ASCII, or over the agent's input-data limit), or its output cut by the agent:
+        # unknown, not a build failure. An
         # agent error, or an agent call that hangs past its own timeout, isn't caught here and still fails the build
         # (fail closed), except the agent losing the scan's PID; the scan running out of its 900 s is recorded as
         # unknown below.

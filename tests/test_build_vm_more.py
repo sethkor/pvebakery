@@ -1028,6 +1028,23 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(cm.exception.stage, "stopped")
         self.assertTrue(calls[-1][0].startswith("rm -f '/run/"), "raised by the removal, after the reads")
 
+    def test_output_the_agent_cut_fails_the_exec(self):
+        """exec-status's out-truncated or err-truncated: the agent kept only the start of that stream, so exec raises,
+        naming it, rather than hand a parser part of the output; output not cut comes back as it is."""
+        for flag, name in (("out-truncated", "stdout"), ("err-truncated", "stderr"), (None, None)):
+            def agent(inst, step, method, sub, *args, flag=flag):
+                if method == "create":
+                    return {"pid": 7}
+                return {"exited": 1, "exitcode": 0, "out-data": "a\n", "err-data": "", **({flag: True} if flag else {})}
+            g = type("G", (pk.Instance,), {"agent": agent})("node", 9001, "g", mock.Mock())
+            if flag is None:
+                self.assertEqual(g.exec("true", 60, "test-cve-scan"), (0, "a\n", ""))
+                continue
+            with self.assertRaises(pk.BuildFailed) as cm:
+                g.exec("true", 60, "test-cve-scan")
+            self.assertEqual((cm.exception.stage, cm.exception.step), ("test", "test-cve-scan"))
+            self.assertIn(f"the guest agent cut the script's {name}", cm.exception.detail)
+
     def test_a_baseline_script_that_fails_reads_nothing_and_leaves_nothing(self):
         self.node(fail=["build|sha256sum | gzip -9 | base64"])   # "<kind>|<substring>": the script has "|"s too
         rc, out = self.run_it()

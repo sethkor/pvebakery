@@ -253,7 +253,10 @@ class Instance:
         The agent hands input-data to bash on stdin, so a command in the script that reads stdin would eat the rest
         of it. The script goes into a file first (a heredoc with a random delimiter) and runs from there with stdin
         from /dev/null. Proxmox's agent code refuses input-data that isn't ASCII, so a script that isn't is refused
-        here, with where, before anything runs (containers' pct exec takes any bytes on stdin)."""
+        here, with where, before anything runs (containers' pct exec takes any bytes on stdin).
+
+        Output the agent cut (its exec-status out-truncated or err-truncated) raises BuildFailed, as a failed exec:
+        a caller parsing the stdout would otherwise count less than there was without noticing."""
         delim = "BAKE_EOF_" + os.urandom(8).hex()
         while delim in script:
             delim = "BAKE_EOF_" + os.urandom(8).hex()
@@ -272,6 +275,10 @@ class Instance:
         while True:
             st = self.agent(step, "get", "exec-status", "--pid", str(pid))
             if st.get("exited"):
+                cut = [n for k, n in (("out-truncated", "stdout"), ("err-truncated", "stderr")) if st.get(k)]
+                if cut:   # the agent keeps only the start of a stream over its limit: never hand half of it on
+                    raise BuildFailed(step.split("-", 1)[0], step, f"the guest agent cut the script's "
+                                      f"{' and '.join(cut)} (over its output limit); not used")
                 code = st.get("exitcode")
                 return (code if code is not None else -1), st.get("out-data", ""), st.get("err-data", "")
             if time.monotonic() > end:

@@ -346,9 +346,10 @@ class Sources(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, why, msg=bad):
                 pk.parse_oval(bad)
 
-    def oval_files(self, results, stamp=None, codename="noble", results_text=None):
-        """A small OVAL file (three notices: a free fix, a Pro-only fix, one with both) and oscap results giving each
-        <results>[i], in a temporary directory; returns the extract's (exit code, stdout, stderr)."""
+    def oval_files(self, results, stamp=None, codename="noble", results_text=None, reworded=False):
+        """A small OVAL file (three notices: a free fix, a Pro-only fix, one with both; <reworded>, neither phrase in
+        any) and oscap results giving each <results>[i], in a temporary directory; returns the extract's (exit code,
+        stdout, stderr)."""
         stamp = stamp or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
         defs = ""
         for i, (usn, desc, cves) in enumerate((("USN-9001-1", "No subscription required", [("CVE-2026-1", "high",
@@ -359,6 +360,8 @@ class Sources(unittest.TestCase):
                                                 [("CVE-2026-3", "low", "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"),
                                                  ("CVE-2026-1", "high", "")]))):
             cve = "".join(f'<cve href="x" priority="{p}" cvss_vector="{v}">{c}</cve>' for c, p, v in cves)
+            if reworded:
+                desc = desc.replace("No subscription required", "Free").replace("Available with Ubuntu Pro", "Pro")
             defs += (f'<definition id="oval:com.ubuntu.noble:def:{i + 1}" class="patch" version="1"><metadata>'
                      f'<title>{usn} -- x</title><reference source="USN" ref_id="{usn}" ref_url="x"/>'
                      f'<description>{desc}</description><advisory><severity>High</severity>{cve}</advisory>'
@@ -388,7 +391,7 @@ class Sources(unittest.TestCase):
     def test_the_oval_extract_lists_the_true_notices_or_refuses(self):
         """OVAL_EXTRACT, as the test instance runs it: each true notice with its subscription and CVEs (priority and
         CVSS attack vector); exit 3 when it can't tell: a notice evaluated as error or unknown, or missing from the
-        results, a stale file, or a file for another release."""
+        results, a stale file, a file for another release, or no notice with either free-or-Pro phrase."""
         code, out, err = self.oval_files(("true", "true", "false"))
         self.assertEqual(code, 0, err)
         lines = out.splitlines()
@@ -406,7 +409,8 @@ class Sources(unittest.TestCase):
                                  (("false",) * 3, {"stamp": "2026-01-01T00:00:00"}, "older than 14 days"),
                                  (("false",) * 3, {"stamp": "yesterday"}, "isn't a time"),
                                  (("false",) * 3, {"codename": "jammy"}, "isn't one of jammy's"),
-                                 (("false",) * 3, {"results_text": "<oval_results"}, "can't read .*results.xml")):
+                                 (("false",) * 3, {"results_text": "<oval_results"}, "can't read .*results.xml"),
+                                 (("true",) * 3, {"reworded": True}, "none of the 3 notices says .*can't tell free")):
             code, out, err = self.oval_files(results, **kw)
             self.assertEqual((code, out), (3, ""), why)
             self.assertRegex(err, why)
