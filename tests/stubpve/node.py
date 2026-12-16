@@ -720,6 +720,19 @@ elif me == "pvesh":
         out({"status": vms[path.split("/")[4]]["status"]})
     elif "/agent/exec" in path and refuse(path.split("/")[4], "guest-" + path.rsplit("/", 1)[1]):
         pass
+    elif a[0] == "create" and path.endswith("/agent/exec") and "--input-data" not in a:   # wait_agent's `true`
+        v = path.split("/")[4]
+        # "exec_down": {vmid: n}: the agent answers a ping but its next n guest-execs fail, as while it restarts
+        down = st.get("exec_down", {})
+        st.setdefault("probes", []).append(v)
+        if down.get(v):
+            down[v] -= 1
+            save()
+            print("QEMU guest agent is not running", file=sys.stderr)
+            sys.exit(255)
+        st.setdefault("execs", []).append({"exited": 1, "exitcode": 0, "out-data": "", "err-data": ""})
+        out({"pid": len(st["execs"]) - 1})
+        save()
     elif a[0] == "create" and path.endswith("/agent/exec"):
         v = path.split("/")[4]
         script = a[a.index("--input-data") + 1]
