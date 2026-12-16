@@ -170,7 +170,8 @@ skips what its cloud-init and NetworkManager write at a guest's first boot (`clo
 **SELinux** (an AlmaLinux VM; Proxmox containers run none): the build instance's user data empties the guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
-system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent. Files a
+system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). Files a
 step writes can carry the label of the directory they were made in rather than the policy's, so the seal runs
 `restorecon -R` over every tree a build writes in, once, instead of a full relabel (`/.autorelabel`) at every guest's
 first boot.
@@ -217,7 +218,7 @@ would hide every CA's hash link there too, so it's skipped by its target instead
 `/etc/ssl/certs`, named like a hash link (`????????.*`), whose target is exactly `ssl-cert-snakeoil.pem` or
 `/etc/ssl/certs/ssl-cert-snakeoil.pem` (`integrity.BASELINE_SKIP_LINKS_SNAKEOIL`). OpenSSL trusts a certificate there
 only through its hash link, so this is what lets root in a guest swap a CA of its own in for the snakeoil certificate
-unseen ([threat model](threat-model.md)); an image whose ssl-cert is purged skips none of it. The rules are in the
+unseen ([threat model](threat-model.md#a3-controls-a-running-guest)); an image whose ssl-cert is purged skips none of it. The rules are in the
 manifest's `baseline.skipLinks` and in the baseline's `# skip-link:` header line, space-separated like `# skip:`, each
 `<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`, and
 never a path any part of which is named like code) and whose target, the link's text as `find -printf %l` prints it,
