@@ -1,0 +1,12 @@
+# Rebuilt when the Debian parent or Claude Code's stable channel has a new version, when a Debian security fix is out
+# for a package in the image, or at 14 days at the latest. The guest moves to the new image in its refresh window, and
+# only when its idle check says no session would be cut off.
+name: claude-remote
+description: Claude Code Remote Control server
+recipe: claude-remote/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 14
+enabled: true
