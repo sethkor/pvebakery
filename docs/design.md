@@ -170,7 +170,8 @@ skips what its cloud-init and NetworkManager write at a guest's first boot (`clo
 **SELinux** (an AlmaLinux VM; Proxmox containers run none): the build instance's user data empties the guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
-system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent. Files a
+system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md)). Files a
 step writes can carry the label of the directory they were made in rather than the policy's, so the seal runs
 `restorecon -R` over every tree a build writes in, once, instead of a full relabel (`/.autorelabel`) at every guest's
 first boot.
