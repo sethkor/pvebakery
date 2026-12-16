@@ -27,10 +27,11 @@ When they do open:
   it runs on the node (`qm`, `pct`, `pvesh`, `zfs`) comes with Proxmox VE.
 - **Shell that shellcheck can see:** a new script that runs on a node or in a guest goes in a `.sh` file. Some older
   ones are still Python strings (the seal, the baseline and extract scripts); moving one out is a welcome change.
-- **No site data:** run `tools/scan-site-data.sh --history .` (and with `--denylist` your own site's patterns,
-  kept outside the repo; see `tools/denylist.example`). Examples use documentation addresses (RFC 5737
-  `192.0.2.0/24`, RFC 3849 `2001:db8::/32`), the documentation MAC block (RFC 7042 `00:00:5e:00:53:xx`),
-  `example.com`/`example.net`, and generic node names (`node1`, `node2`), as `examples/README.md` lists.
+- **No site data:** run `tools/scan-site-data.sh --history --allow tools/site-data-allow .` (CI passes `main`'s copy
+  of `tools/site-data-allow`), and again with `--denylist` your own site's patterns, kept outside the repo (see
+  `tools/denylist.example`). Examples use documentation addresses (RFC 5737 `192.0.2.0/24`, RFC 3849 `2001:db8::/32`),
+  the documentation MAC block (RFC 7042 `00:00:5e:00:53:xx`), `example.com`/`example.net`, and generic node names
+  (`node1`, `node2`), as `examples/README.md` lists.
 - **CI must pass:** shellcheck, Python compile and lint (Python 3.11 and 3.13), the tests (`tests/run.sh`) in Debian
   12 and 13 containers, AWS's own validator on every component (`awstoe`), the site-data scan, and zizmor on the
   workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also
@@ -56,7 +57,8 @@ rest. A tag push on its own releases nothing.
 
 0. Once, before the first release: a PR adding your signing key's public half to `.github/allowed_signers`
    (below). Until there's one, every tag is refused.
-1. Merge a PR that sets `VERSION` to the new `X.Y.Z` (and adds its upgrade notes to `docs/config.md`).
+1. Merge a PR that sets `VERSION` to the new `X.Y.Z` (and adds its upgrade notes to `docs/config.md`). `VERSION`
+   only changes here: between releases `main` keeps the last release's number, never a `0.0.0` or a `-dev` one.
 2. On your own machine, tag `main`'s head (that merge, with nothing merged after it) with an SSH key listed in
    `.github/allowed_signers`, and push the tag:
    `git -c gpg.format=ssh -c user.signingkey=<your key> tag -s vX.Y.Z -m "pvebakery vX.Y.Z" <merge commit>`, then
