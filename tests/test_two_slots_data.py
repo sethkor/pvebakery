@@ -91,7 +91,11 @@ class TwoSlotsData(bakery.RefreshBase):
         self.node(move_lose=True, fail=[f"9002|{MOUNT}"])   # gone from 9001, on no slot: 9002's check fails
         self.run_it()
         self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("stopped", "stopped"))
-        self.assertIn("so did the put-back", self.alerts()[-1])
+        alert = self.alerts()[-1]
+        self.assertIn("(restore)", alert)
+        self.assertIn("putting it back failed too", alert)
+        self.assertNotIn("still runs", alert, "neither runs")
+        self.assertNotIn("Held", alert, "the marker makes the next run try again")
         self.assertIn("handover", self.guests()["hello"], "the marker stays for a look")
 
     def test_a_handover_cut_off_is_put_back_by_the_next_run(self):

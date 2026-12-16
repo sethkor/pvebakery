@@ -402,7 +402,9 @@ def refresh(tree, name, now, log, force=False, rotate=False):
         except OSError as e:   # /etc/pve/priv read-only without quorum: say which slot really runs
             raise instance.BuildFailed("refresh", "state", f"VM {idle} runs {image} and is active, but guests.json still "
                               f"names the old slot ({type(e).__name__}: {e})"
-                              + (f"; VM {active} wasn't retired and still runs" if active else "")) from None
+                              + (f"; its data volume handover's marker stays, so the next run moves the volume back "
+                                 f"to VM {active}" if moved is not None
+                                 else f"; VM {active} wasn't retired and still runs" if active else "")) from None
         if active:
             try:
                 slots[active].retire()   # kept, stopped, not started at boot: the rollback, where it ran

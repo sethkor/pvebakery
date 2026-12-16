@@ -349,9 +349,15 @@ one, running or not, and is never destroyed; both slots holding one is refused, 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
 
+Rolling back by hand to the stopped old slot means moving the volume back first, as root on its node: stop the active
+slot (`ha-manager` first if it's in HA), `qm disk move <active> scsi1 --target-vmid <old> --target-disk scsi1`, then
+start the old slot; the next refresh then takes the old slot as the active one. Taking `dataVolume` out of a template
+leaves the volume on its slot: the next refresh refuses to destroy that slot once it's the idle one (held), until the
+volume is moved or deleted by hand.
+
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
-its put-back, a move that fails, a run cut off mid-handover and resumed, the first launch with a blank volume, and
-both slots holding a volume. What isn't, and rests on Proxmox's own behaviour: `move_disk` with `target-vmid` on a
+its put-back, a move that fails, a volume found on neither slot (neither started), a run cut off mid-handover and
+resumed, the first launch with a blank volume, and both slots holding a volume. What isn't, and rests on Proxmox's own behaviour: `move_disk` with `target-vmid` on a
 real node (the stub moves the config line and renames the volume), and the real timings.
 
 ### warm-pool
