@@ -546,6 +546,69 @@ UPGRADE_DNF = """set -eu
 cloud-init status --wait >/dev/null 2>&1 || true
 dnf -y upgrade --refresh
 """
+# The rpm family's kernels, in a VM (a container has none). The kernel is an installonly package: the upgrade installs
+# a newer one beside the parent's and keeps the parent's (dnf keeps up to installonly_limit kernels, and never removes
+# the running one). Left there, the image carries a kernel, initramfs and modules it never boots, and the OVAL scan
+# counts every CVE the newer one fixed as still there (https://github.com/sethkor/pvebakery/issues/135).
+# KERNEL_BOOTS_DNF exits 0 when the instance runs the kernel the image will boot (the bootloader's default), 10 when
+# it doesn't: the build restarts it then, so the components also run on the kernel the image boots. OLD_KERNELS_DNF
+# then checks the running kernel is the default and the newest installed, removes the other kernels' installonly
+# packages (kernel, kernel-core, kernel-modules* and the rest dnf keeps side by side, each of an old kernel's version;
+# a kmod package has its own version, so it isn't one of them), with no autoremove, and fails if the removal took any
+# other package or left a kernel but the running one.
+KERNEL_BOOTS_DNF = r"""set -eu
+running=$(uname -r)
+boots=$(grubby --default-kernel)
+boots=${boots#/boot/vmlinuz-}
+echo "running $running, boots $boots"
+[ "$boots" = "$running" ] || exit 10
+"""
+OLD_KERNELS_DNF = r"""set -euo pipefail
+running=$(uname -r)
+boots=$(grubby --default-kernel)
+boots=${boots#/boot/vmlinuz-}
+if [ "$boots" != "$running" ]; then
+  echo "running $running, but the image boots $boots" >&2
+  exit 1
+fi
+kernels() {
+  rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}\n' | awk '$1 == "kernel-core" || $1 == "kernel" {print $2}' |
+    sort -V -u
+}
+installed() { rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -u; }
+all=$(kernels)
+newest=$(printf '%s\n' "$all" | tail -n 1)
+if [ "$newest" != "$running" ]; then
+  echo "running $running, but $newest is installed and newer" >&2
+  exit 1
+fi
+old=$(printf '%s\n' "$all" | grep -vxF "$running" || true)
+if [ -z "$old" ]; then
+  echo "kernel $running, the only one"
+  exit 0
+fi
+qf='%{name}-%{version}-%{release}.%{arch} %{version}-%{release}.%{arch}'
+pkgs=$(dnf -q --disablerepo='*' repoquery --installed --installonly --qf "$qf" |
+  awk -v old="$(echo $old)" 'BEGIN { n = split(old, o, " "); for (i = 1; i <= n; i++) k[o[i]] = 1 }
+    ($2 in k) { print $1 }' | sort -u)
+if [ -z "$pkgs" ]; then
+  echo "dnf names no installonly package of kernel $(echo $old)" >&2
+  exit 1
+fi
+before=$(installed)
+dnf -y --disablerepo='*' --setopt=clean_requirements_on_remove=False remove $pkgs
+other=$(comm -23 <(comm -23 <(printf '%s\n' "$before") <(installed)) <(printf '%s\n' "$pkgs"))
+if [ -n "$other" ]; then
+  echo "the removal also took: $(echo $other)" >&2
+  exit 1
+fi
+left=$(kernels)
+if [ "$left" != "$running" ]; then
+  echo "kernels still installed: $(echo $left)" >&2
+  exit 1
+fi
+echo "kernel $running kept; removed $(echo $pkgs)"
+"""
 # SELinux, where it's enforcing (a VM: Proxmox containers run none): the steps' files are written by processes in
 # the guest agent's domain, so a file a component made can carry a label the policy wouldn't give it, which a
 # confined service then can't read. Each one is set back to what the policy says (restorecon, over every tree a

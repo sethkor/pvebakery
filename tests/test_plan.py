@@ -1004,7 +1004,8 @@ class Sources(unittest.TestCase):
 
     def test_every_family_named_has_a_whole_profile(self):
         """Every package family a parent, a security index or a CVE scanner names has a profile (FAMILIES), and each
-        profile has every field: scripts non-empty, the callables callable. deb's is what the build ran before."""
+        profile has every field: scripts non-empty (kernel_boots and old_kernels may be "", none), the callables
+        callable. deb's is what the build ran before."""
         named = ({p.family for p in pk.BUILTIN.values()} | {s.family for s in pk.SECURITY.values()}
                  | {s.family for s in pk.SCANNERS.values()})
         for f in sorted(named):
@@ -1015,7 +1016,8 @@ class Sources(unittest.TestCase):
                 v = getattr(fam, field.name)
                 with self.subTest(family=name, field=field.name):
                     self.assertTrue(callable(v) if field.name in ("cmp", "parse_index", "seen")
-                                    else isinstance(v, str) and v.strip())
+                                    else isinstance(v, str) and (v.strip() or field.name in ("kernel_boots",
+                                                                                         "old_kernels")))
         deb = pk.FAMILIES["deb"]
         self.assertEqual((deb.upgrade, deb.seal, deb.seal_lxc, deb.package_list, deb.owned_check, deb.no_updates,
                           deb.test_hold), (pk.UPGRADE, pk.SEAL, pk.SEAL_LXC, pk.PACKAGE_LIST, pk.OWNED_CHECK,
