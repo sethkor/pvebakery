@@ -3,10 +3,12 @@
 The smallest useful pipeline for a VM. This directory is a complete tree:
 point `tree:` at it, or copy its files into your own.
 
+OS: Debian 13 (the cloud image), and Ubuntu 24.04 (the cloud image) with its pipeline disabled.
+
 | File | What |
 |---|---|
 | `components/hello/1.0.0.yml` | Writes a page and a small web server unit (`python3 -m http.server`, as a dynamic user) in `build`, checks the unit in `validate`, and fetches the page in `test` |
-| `recipes/hello/1.0.0.yml` | `kind: vm`, parent the Debian 13 cloud image, the `hello` component, a 4 GiB root disk |
+| `recipes/hello/1.0.0.yml` | The Debian 13 recipe (its name doesn't say so; only the Ubuntu one needs telling apart): `kind: vm`, parent the Debian 13 cloud image, the `hello` component, a 4 GiB root disk |
 | `recipes/hello-ubuntu/1.0.0.yml` | The same on Ubuntu 24.04 LTS: parent the Ubuntu cloud image, whose seal purges snapd |
 | `infrastructure/default.yml` | Build node rule `runner`, 2 cores, 2 GiB, VMIDs 9900-9999 for build instances, `vmbr0` untagged |
 | `distribution/every-node.yml` | Every node, keep the newest 3 |

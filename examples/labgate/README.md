@@ -4,6 +4,8 @@
 unprivileged Debian 13 container image: built from a pinned labgate release with labgate's own `install.sh`, then
 launched with its callers' keys and kept on the same identity across refreshes. A complete tree of its own.
 
+OS: Debian 13 (the Proxmox VE standard template); not built on Ubuntu.
+
 | File | What |
 |---|---|
 | `components/labgate/1.0.0.yml` | Downloads the release the recipe pins, checks the tarball's sha256 before unpacking it into `/opt/labgate`, makes the gateway user `labgate` with a fixed UID and GID (640), and runs its `install.sh --no-auto-updates` with the `labgate.yaml` beside it; links sshd's key file for the gateway user to the launch's copy and installs `labgate-launch`. Its validate and test phases check the install with no device and no keys: the version, the config, sshd's settings, and `help --json` through the forced command, as a caller's key would run it |

@@ -3,6 +3,8 @@
 A self-hosted GitHub Actions runner image, built and kept current by pvebakery, in the two shapes runners usually take.
 A complete tree of its own.
 
+OS: Debian 13 (the cloud image); not built on Ubuntu.
+
 | File | What |
 |---|---|
 | `components/github-actions-runner/1.0.0.yml` | Installs the runner from `actions/runner`'s release (version and sha256 from the recipe, checked before unpacking), a `runner` user, and `runner-register`; no registration (that needs a token, which images never hold) |
