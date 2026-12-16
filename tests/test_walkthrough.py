@@ -24,7 +24,6 @@ import re
 import shlex
 import subprocess
 import sys
-import types
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -36,6 +35,7 @@ from stubpve import Stub
 README = os.path.join(bakery.REPO, "README.md")
 ETC = "/etc/pvebakery"
 ON_CLUSTER = ("storage", "cache")
+RUN = subprocess.run   # the real one, while init's run replaces it
 NODE = "node2"   # this node: not the example's node1, so init's setting it is tested
 
 
@@ -113,8 +113,11 @@ class Walkthrough(bakery.RefreshBase):
 
     def init(self, args):
         """`pvebakery init` through pk.main, writing the site config and the tree at the test's paths. The commands
-        it starts run through step(), as the walkthrough's own lines do, and each must succeed (check saying ok:)."""
-        def run(argv, **kw):
+        it starts run through step(), as the walkthrough's own lines do, and each must succeed (check saying ok:).
+        subprocess.run is replaced as test_init replaces it, so any other process (the stubs') still runs."""
+        def run(argv, *a, **kw):
+            if not (isinstance(argv, list) and argv[1:3] == ["-I", pk.INIT_BIN]):
+                return RUN(argv, *a, **kw)
             self.assertEqual(argv[-3:-1], ["--config", self.site_config])
             rc, out = self.step(argv[-1:])
             self.init_steps.append(argv[-1])
@@ -127,7 +130,7 @@ class Walkthrough(bakery.RefreshBase):
             for k, v in (("CONFIG_DEFAULT", self.site_config), ("CONFIG_OLD", os.path.join(self.etc, "pvebakery.yaml")),
                          ("CONFIG_FILE", None), ("CONFIG_MOUNT", os.path.join(self.d, "no-cluster-filesystem"))):
                 bakery.patch(scope, k, v)
-            for p in (mock.patch.object(pk.module("siteinit"), "subprocess", types.SimpleNamespace(run=run)),
+            for p in (mock.patch.object(pk.module("siteinit").subprocess, "run", run),
                       mock.patch.dict(os.environ, {"PVEBAKERY_ROOT": os.path.join(self.etc, "tree"),
                                                    "PVEBAKERY_STATE_DIR": os.path.join(self.d, "no-state")})):
                 p.start()
@@ -155,8 +158,8 @@ class Walkthrough(bakery.RefreshBase):
             self.cwd = os.path.join(self.cwd, self.mapped(argv[1]))
             return ""
         if argv[0] != "pvebakery":
-            p = subprocess.run(["bash", "-euo", "pipefail", "-c", self.mapped(line)], cwd=self.cwd, env=self.env,
-                               capture_output=True, text=True, timeout=60, check=False)
+            p = RUN(["bash", "-euo", "pipefail", "-c", self.mapped(line)], cwd=self.cwd, env=self.env,
+                    capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(p.returncode, 0, f"{line}\n{p.stdout}{p.stderr}")
             return p.stdout
         rc, out = self.step([self.mapped(a) for a in argv[1:]])
@@ -171,9 +174,9 @@ class Walkthrough(bakery.RefreshBase):
         if args[0] == "init":
             return self.init(args)
         if args[0] == "check":   # the real CLI and the site config the walkthrough wrote
-            p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", self.site_config,
-                                "--root", os.path.join(self.etc, "tree"), *args], env=self.env, capture_output=True,
-                               text=True, timeout=120, check=False)
+            p = RUN([sys.executable, "-I", bakery.BIN, "--config", self.site_config,
+                     "--root", os.path.join(self.etc, "tree"), *args], env=self.env, capture_output=True, text=True,
+                    timeout=120, check=False)
             return p.returncode, p.stdout + p.stderr
         if args[0] in ON_CLUSTER:
             return self.on_cluster(args)
