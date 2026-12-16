@@ -97,6 +97,99 @@ def keys(doc, where, required, optional=()):
         raise config.Invalid(f"{where}: missing {', '.join(missing)}")
 
 
+def unknown_keys(doc, where, required, optional=()):
+    """check_all's early pass over a mapping deeper in a document (a step, a list entry): names its unknown keys, the
+    same line keys() gives (so each is named once), and checks nothing else, so they're named whatever problem ends
+    the document's check first. Never raises; outside check_all it does nothing (keys() still checks them)."""
+    if _FOUND is None or not isinstance(doc, dict):
+        return
+    unknown = sorted(set(doc) - set(required) - set(optional) - {k for w, k in _FOUND.removed if w == where})
+    if unknown:
+        problem(f"{where}: unknown key {', '.join(unknown)}")
+
+
+def entries(v):
+    """A list's entries, or none if it isn't one (the check that it's a list comes later)."""
+    return v if isinstance(v, list) else []
+
+
+# The keys of the mappings deeper in a document: (required, optional), for keys() and unknown_keys() alike
+PARAM_SPEC = (("type",), ("default", "description"))
+PHASE = (("name", "steps"), ())
+STEP = (("name", "action", "inputs"), ("onFailure", "timeoutSeconds", "maxAttempts"))
+STEP_INPUTS = {"ExecuteBash": (("commands",), ()), "Reboot": ((), ("delaySeconds",))}
+RECIPE_COMPONENT = (("name", "version"), ("parameters",))
+RESOLVED_PARAM = (("resolve",), ("pin", "field"))
+SOURCE_SECRET = (("source", "ref", "as"), ())
+FROM_SECRET = (("from", "as"), ())
+FILE = (("path",), ("content", "knownHost", "from"))
+READ_BACK = (("from", "to"), ())
+HANDOVER_CHECK = (("command",), ())
+GITHUB_RUNNER = (("app", "register"), ())
+WORKER = (("vmid", "node", "mac", "address"), ())
+AUTHORIZED_KEY = (("from", "to", "fromAddresses"), ())
+ACL = (("user", "role"), ())
+POOL = (("file", "state"), ())
+TEMPLATE_ROW = (("node", "vmids"), ())
+
+
+def early_component(doc, where):
+    """A component's parameters, phases, steps and their inputs (unknown_keys)."""
+    for i, p in enumerate(entries(doc.get("parameters"))):
+        if isinstance(p, dict) and len(p) == 1:
+            (pname, spec), = p.items()
+            unknown_keys(spec, f"{where}: parameters[{i}] {pname}", *PARAM_SPEC)
+    for ph in entries(doc.get("phases")):
+        unknown_keys(ph, f"{where}: phase", *PHASE)
+        if not isinstance(ph, dict) or "name" not in ph:
+            continue
+        for st in entries(ph.get("steps")):
+            unknown_keys(st, f"{where}: phase {ph['name']}: step", *STEP)
+            if isinstance(st, dict) and "name" in st and st.get("action") in STEP_INPUTS:
+                unknown_keys(st.get("inputs"), f"{where}: phase {ph['name']}: step {st['name']}: inputs",
+                             *STEP_INPUTS[st["action"]])
+
+
+def early_recipe(doc, w):
+    """A recipe's components and their resolved parameters (unknown_keys)."""
+    for c in entries(doc.get("components")):
+        unknown_keys(c, f"{w}: component", *RECIPE_COMPONENT)
+        if isinstance(c, dict) and "name" in c and "version" in c and isinstance(c.get("parameters"), dict):
+            for k, val in c["parameters"].items():
+                unknown_keys(val, f"{w}: component {c['name']}/{c['version']} {k}", *RESOLVED_PARAM)
+
+
+def early_secrets(sec, w, entry, from_form=True):
+    """A secrets list's entries: {source, ref, as}, or (<from_form>, a launch template's) {from, as} (unknown_keys)."""
+    for s in entries(sec):
+        if isinstance(s, dict) and ("source" in s or from_form):
+            unknown_keys(s, f"{w}: {entry}", *(SOURCE_SECRET if "source" in s else FROM_SECRET))
+
+
+def early_launch_template(doc, w):
+    """A launch template's mappings deeper in, by its kind: a warm pool's rows, authorizedKey, acl, pool and files;
+    template VMs' rows; any other's secrets, files, readBack, handoverCheck and githubRunner (unknown_keys)."""
+    refresh = doc.get("refresh")
+    if refresh == "template":
+        for r in entries(doc.get("templates")):
+            unknown_keys(r, f"{w}: templates", *TEMPLATE_ROW)
+        return
+    for f in entries(doc.get("files")):
+        unknown_keys(f, f"{w}: file", *FILE)
+    if refresh == "warm-pool":
+        for r in entries(doc.get("workers")):
+            unknown_keys(r, f"{w}: worker", *WORKER)
+        unknown_keys(doc.get("authorizedKey"), f"{w}: authorizedKey", *AUTHORIZED_KEY)
+        unknown_keys(doc.get("acl"), f"{w}: acl", *ACL)
+        unknown_keys(doc.get("pool"), f"{w}: pool", *POOL)
+        return
+    early_secrets(doc.get("secrets"), w, "secret")
+    for r in entries(doc.get("readBack")):
+        unknown_keys(r, f"{w}: readBack", *READ_BACK)
+    unknown_keys(doc.get("handoverCheck"), f"{w}: handoverCheck", *HANDOVER_CHECK)
+    unknown_keys(doc.get("githubRunner"), f"{w}: githubRunner", *GITHUB_RUNNER)
+
+
 # Keys an earlier pvebakery checked but never used, now refused by name (pre-1.0: no silent ignore), with what to do.
 REMOVED = {
     "logDir": "build logs always go to the storage dataset's log/",
@@ -208,13 +301,14 @@ def read(path, where):
 
 def check_component(doc, where):
     keys(doc, where, ("name", "schemaVersion", "phases"), ("description", "parameters"))
+    early_component(doc, where)
     want(doc["schemaVersion"] in (1.0, "1.0"), where, "schemaVersion must be 1.0")
     params = {}
     for i, p in enumerate(doc.get("parameters") or []):
         pw = f"{where}: parameters[{i}]"
         want(isinstance(p, dict) and len(p) == 1, pw, "each parameter is a one-key mapping {name: {type: …}}")
         (pname, spec), = p.items()
-        keys(spec, f"{pw} {pname}", ("type",), ("default", "description"))
+        keys(spec, f"{pw} {pname}", *PARAM_SPEC)
         want(spec["type"] == "string", f"{pw} {pname}", "type must be string (AWSTOE's only parameter type)")
         want(isinstance(spec.get("default", ""), str), f"{pw} {pname}",
              "default must be a string (quote it: AWSTOE parameters are strings, and a recipe's values are)")
@@ -224,7 +318,7 @@ def check_component(doc, where):
     want(isinstance(phases, list) and phases, where, "phases must be a non-empty list")
     seen = []
     for ph in phases:
-        keys(ph, f"{where}: phase", ("name", "steps"))
+        keys(ph, f"{where}: phase", *PHASE)
         pn = ph["name"]
         pw = f"{where}: phase {pn}"
         want(pn in config.PHASES, pw, f"phase must be one of {', '.join(config.PHASES)}")
@@ -233,7 +327,7 @@ def check_component(doc, where):
         want(isinstance(ph["steps"], list) and ph["steps"], pw, "steps must be a non-empty list")
         names = set()
         for st in ph["steps"]:
-            keys(st, f"{pw}: step", ("name", "action", "inputs"), ("onFailure", "timeoutSeconds", "maxAttempts"))
+            keys(st, f"{pw}: step", *STEP)
             sw = f"{pw}: step {st['name']}"
             want(isinstance(st["name"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", st["name"]), sw,
                  "step names: letters, digits, _ and - (no spaces)")
@@ -264,12 +358,12 @@ def check_inputs(action, inputs, w):
     path, and step_script() uses content, permissions, owner, group, overwrite and recursive (their exact AWSTOE
     schema is checked by `awstoe validate` in CI)."""
     if action == "ExecuteBash":
-        keys(inputs, f"{w}: inputs", ("commands",))
+        keys(inputs, f"{w}: inputs", *STEP_INPUTS[action])
         want(isinstance(inputs["commands"], list) and inputs["commands"]
              and all(isinstance(c, str) for c in inputs["commands"]),
              w, "ExecuteBash commands: a non-empty list of strings")
     elif action == "Reboot":
-        keys(inputs, f"{w}: inputs", (), ("delaySeconds",))
+        keys(inputs, f"{w}: inputs", *STEP_INPUTS[action])
         want(is_int(inputs.get("delaySeconds", 0), 0), w, "Reboot delaySeconds: an integer ≥ 0")
     else:
         want(isinstance(inputs, list) and inputs, w, f"{action} inputs: a non-empty list")
@@ -392,10 +486,11 @@ def memory_warnings(t):
 
 def check_all(root):
     """Validate every file and reference; returns the loaded tree. Raises Problems naming every problem it found, as a
-    linter does: in each document, every removed key, every unknown key at its top level and in its mappings checked
-    first (a pipeline's schedule, a distribution's lifecycle, a network, a healthCheck, a dataVolume), and its first
-    other problem, which ends that document's check; an unknown key deeper in (a step, a list entry) is named only if
-    it comes before that. A document whose cross-references need one that failed isn't checked further (_Skip)."""
+    linter does: in each document, every removed key, every unknown key at its top level, in its mappings checked
+    first (a pipeline's schedule, a distribution's lifecycle, a network, a healthCheck, a dataVolume) and deeper in (a
+    component's steps, a list's entries, a githubRunner: the early_* passes), and its first other problem, which ends
+    that document's check. An unknown key is still named only if the document's top level has every key it needs.
+    A document whose cross-references need one that failed isn't checked further (_Skip)."""
     global _FOUND
     found = _FOUND = _Found()
     try:
@@ -420,7 +515,7 @@ def _check_all(root, found):
               for f in found.failed if f.startswith("components/") and f.endswith(".yml")}
     t["component_files"] = {}
     with found.document("components/"):
-        t["component_files"] = component_files(root, set(params) | failed)
+        t["component_files"] = component_files(root, set(params) | failed, found)
 
     for name, versions in t["recipes"].items():
         for v, doc in versions.items():
@@ -429,6 +524,7 @@ def _check_all(root, found):
                 removed(doc, w, "dataVolume")
                 keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
                      ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates"))
+                early_recipe(doc, w)
                 want(doc["version"] == v, w, f"version must be {v}, as its file name")
                 want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
                 want(config.PARENTS.get(doc["parent"]) == doc["kind"], w,
@@ -450,7 +546,7 @@ def _check_all(root, found):
                 want(isinstance(doc["components"], list) and doc["components"], w,
                      "components must be a non-empty list")
                 for c in doc["components"]:
-                    keys(c, f"{w}: component", ("name", "version"), ("parameters",))
+                    keys(c, f"{w}: component", *RECIPE_COMPONENT)
                     cw = f"{w}: component {c['name']}/{c['version']}"
                     skip_if_failed(f"components/{c['name']}", f"components/{c['name']}/{c['version']}.yml")
                     want((c["name"], str(c["version"])) in params, cw, "no such component version")
@@ -460,7 +556,7 @@ def _check_all(root, found):
                     for k, val in given.items():
                         want(k in declared, cw, f"parameter {k} is not declared by the component")
                         if isinstance(val, dict):
-                            keys(val, f"{cw} {k}", ("resolve",), ("pin", "field"))
+                            keys(val, f"{cw} {k}", *RESOLVED_PARAM)
                             want(val["resolve"] in config.RESOLVABLE, f"{cw} {k}",
                                  f"resolve: {val['resolve']!r} isn't one of pvebakery.yaml's sources "
                                  f"({', '.join(sorted(config.RESOLVABLE)) or 'it declares none'})")
@@ -525,6 +621,7 @@ def _check_all(root, found):
             removed(doc.get("schedule"), f"{w}: schedule", "expression")   # before anything that can end the check
             keys(doc, w, ("name", "recipe", "infrastructure", "distribution", "schedule", "enabled"),
                  ("description", "testSecrets"))
+            early_secrets(doc.get("testSecrets"), w, "testSecrets entry", from_form=False)
             s = doc["schedule"]
             keys(s, f"{w}: schedule", ("startCondition", "maxAgeDays"))
             want(s["startCondition"] in ("dependency-updates-available", "expression-match-only"), w,
@@ -538,7 +635,7 @@ def _check_all(root, found):
             want(isinstance(ts, list), w, "testSecrets: a list")
             for s in ts:   # checked as a launch template's secrets are, but no {from, as} form
                 if isinstance(s, dict) and "source" in s:
-                    keys(s, f"{w}: testSecrets entry", ("source", "ref", "as"))
+                    keys(s, f"{w}: testSecrets entry", *SOURCE_SECRET)
                     want(isinstance(s.get("source"), str) and s["source"] in config.SECRET_SOURCES, w,
                          f"testSecrets: source {s.get('source')!r} isn't one of pvebakery.yaml's secrets.sources "
                          f"({', '.join(sorted(config.SECRET_SOURCES)) or 'it declares none'})")
@@ -586,6 +683,7 @@ def _check_all(root, found):
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
                                        "handoverCheck", "hostname", "swapMiB", "secretRotation"))
             # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
+            early_launch_template(doc, w)
             check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
             check_health(doc, w)
             check_volume(doc.get("dataVolume"), w)
@@ -676,14 +774,14 @@ def _check_all(root, found):
             want(isinstance(sec, list), w, "secrets: a list")
             for s in sec:
                 if isinstance(s, dict) and "source" in s:
-                    keys(s, f"{w}: secret", ("source", "ref", "as"))
+                    keys(s, f"{w}: secret", *SOURCE_SECRET)
                     want(isinstance(s.get("source"), str) and s["source"] in config.SECRET_SOURCES, w,
                          f"secrets: source {s.get('source')!r} isn't one of pvebakery.yaml's secrets.sources "
                          f"({', '.join(sorted(config.SECRET_SOURCES)) or 'it declares none'})")
                     want(secret_ref_problem(s.get("ref")) is None, w,
                          f"secrets: {s.get('as')}'s ref {secret_ref_problem(s.get('ref'))}")
                 elif isinstance(s, dict):
-                    keys(s, f"{w}: secret", ("from", "as"))
+                    keys(s, f"{w}: secret", *FROM_SECRET)
                 want(secret_source(s) is not None, w,
                      f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}, or "
                      "{source: <secrets.sources name>, ref: <ref>, as: <name>}), never values")
@@ -699,7 +797,7 @@ def _check_all(root, found):
             rb = doc.get("readBack") or []
             want(isinstance(rb, list), w, "readBack: a list")
             for r in rb:
-                keys(r, f"{w}: readBack", ("from", "to"))
+                keys(r, f"{w}: readBack", *READ_BACK)
                 want(GUEST_PATH.fullmatch(str(r["from"])) and FLAT_NAME.fullmatch(str(r["to"]))
                      and str(r["to"]).endswith("-active.pub"), w,
                      f"readBack: from an absolute path in the guest, to a <name>-active.pub in {guest.SECRETS_DIR}/ "
@@ -712,7 +810,7 @@ def _check_all(root, found):
                  "handoverCheck: with readBack, and only then (the command that shows the new slot's key is taken: the "
                  "old slot is stopped only once it passes)")
             if isinstance(hc, dict):
-                keys(hc, f"{w}: handoverCheck", ("command",))
+                keys(hc, f"{w}: handoverCheck", *HANDOVER_CHECK)
                 want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
             else:
                 want(hc is None, w, "handoverCheck: {command: <a shell command>}")
@@ -769,7 +867,8 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     keys(doc, w, ("name", "recipe", "refresh", "dispatcher", "workers", "cores", "memoryMiB", "network",
                   "authorizedKey", "pool", "acl", "healthCheck", "enabled"),
          ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName"))
-    check_network(doc["network"], w, ("bridge", "vlan", "address"))   # nested keys first (check_all)
+    early_launch_template(doc, w)   # nested keys first (check_all)
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))
     check_health(doc, w)
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
@@ -782,7 +881,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     want(isinstance(rows, list) and rows, w, "workers: one row per worker")
     macs, addrs = set(), set()
     for r in rows:
-        keys(r, f"{w}: worker", ("vmid", "node", "mac", "address"))
+        keys(r, f"{w}: worker", *WORKER)
         v = r["vmid"]
         want(is_int(v, 100, 999999999), w, f"worker vmid: a VMID, got {v!r}")
         want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
@@ -796,17 +895,17 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
         macs.add(r["mac"])
         addrs.add(r["address"])
     ak = doc["authorizedKey"]
-    keys(ak, f"{w}: authorizedKey", ("from", "to", "fromAddresses"))
+    keys(ak, f"{w}: authorizedKey", *AUTHORIZED_KEY)
     want(GUEST_PATH.fullmatch(str(ak["from"])) and GUEST_PATH.fullmatch(str(ak["to"])), w,
          "authorizedKey: from (in the dispatcher) and to (in each worker), absolute paths")
     want(isinstance(ak["fromAddresses"], list) and ak["fromAddresses"]
          and all(ipv4(a) for a in ak["fromAddresses"]), w,
          "authorizedKey fromAddresses: the dispatcher slots' addresses")
-    keys(doc["acl"], f"{w}: acl", ("user", "role"))
+    keys(doc["acl"], f"{w}: acl", *ACL)
     want(re.fullmatch(r"[A-Za-z0-9._-]+@[A-Za-z0-9._-]+", str(doc["acl"]["user"]))
          and re.fullmatch(r"[A-Za-z0-9_-]+", str(doc["acl"]["role"])), w,
          "acl: the user (user@realm) and role whose entry on /vms/<worker> a recreate puts back")
-    keys(doc["pool"], f"{w}: pool", ("file", "state"))
+    keys(doc["pool"], f"{w}: pool", *POOL)
     want(GUEST_PATH.fullmatch(str(doc["pool"]["file"])) and GUEST_PATH.fullmatch(str(doc["pool"]["state"])), w,
          "pool: file (the dispatcher's worker list) and state (what it holds now), absolute paths")
     check_files(doc.get("files"), w)
@@ -839,7 +938,8 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     a running guest uses: no MAC (each clone gets its own), no secrets, files, health check, HA or replication."""
     keys(doc, w, ("name", "recipe", "refresh", "templates", "cores", "memoryMiB", "network", "enabled"),
          ("description", "pin", "rootDiskGiB", "guestName"))
-    check_network(doc["network"], w, ("bridge", "vlan", "address"))   # nested keys first (check_all)
+    early_launch_template(doc, w)   # nested keys first (check_all)
+    check_network(doc["network"], w, ("bridge", "vlan", "address"))
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
@@ -849,7 +949,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     want(isinstance(rows, list) and rows, w, "templates: one row per node, {node, vmids}")
     nodes = set()
     for r in rows:
-        keys(r, f"{w}: templates", ("node", "vmids"))
+        keys(r, f"{w}: templates", *TEMPLATE_ROW)
         want(isinstance(r["node"], str) and config.NODE_NAME.fullmatch(r["node"]) and r["node"] not in nodes, w,
              "templates node: a node name, one row each")
         nodes.add(r["node"])
@@ -870,14 +970,15 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
 
 
-def component_files(root, params):
+def component_files(root, params, found):
     """{(component, version): base64 of a .tar.gz of components/<name>/<x.y.z>/} for each version that has files.
-    The archive is made the same way every time (sorted, owner root, time 0), so equal files give equal bytes."""
+    The archive is made the same way every time (sorted, owner root, time 0), so equal files give equal bytes.
+    A component directory load_dir rejected as a whole (in <found>.failed) is skipped: it said why already."""
     out = {}
     base = os.path.join(root, "components")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
-        if not os.path.isdir(os.path.join(base, name)):
-            continue   # load_dir named it ("expected a directory"), and check_all carries on past it
+        if not os.path.isdir(os.path.join(base, name)) or f"components/{name}" in found.failed:
+            continue   # load_dir named it ("expected a directory <name>/"), and check_all carries on past it
         for v in sorted(os.listdir(os.path.join(base, name))):
             d = os.path.join(base, name, v)
             w = f"components/{name}/{v}/"
@@ -1005,7 +1106,7 @@ def check_files(files, w):
     want(isinstance(files, list), w, "files: a list")
     paths = set()
     for f in files:
-        keys(f, f"{w}: file", ("path",), ("content", "knownHost", "from"))
+        keys(f, f"{w}: file", *FILE)
         want(GUEST_PATH.fullmatch(str(f["path"])) and not str(f["path"]).startswith(guest.GUEST_SECRETS + "/"), w,
              f"files: an absolute path (not under {guest.GUEST_SECRETS}: that's what secrets are for)")
         below = str(f["path"])[len(config.GUEST_CONFIG_DIR):]
@@ -1056,7 +1157,7 @@ def check_runner_keys(doc, w, lxc):
                         and int(str(rp).split(":")[1]) not in doc["vmids"]), w,
          "replaces: ct:<vmid> or vm:<vmid>, another guest's")
     if gr is not None:
-        keys(gr, f"{w}: githubRunner", ("app", "register"))
+        keys(gr, f"{w}: githubRunner", *GITHUB_RUNNER)
         want(re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(gr["app"])), w,
              "githubRunner app: a name (/usr/local/lib/<app>/github-app.sh on the node)")
         reg = gr["register"]
