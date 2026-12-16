@@ -111,5 +111,5 @@ Not measured for this tree; what the code checks and what the tree sets (Debian 
 | Build and test instances (`infrastructure/default.yml`) | 2 cores, 2048 MiB as shipped |
 | Root disk (`rootDiskGiB`) | 16 GiB |
 | Free space in pvebakery's storage | 10 GiB plus twice `rootDiskGiB` on the build node (42 GiB here), 10 GiB plus `rootDiskGiB` on the runner if it isn't the build node |
-| Disk storage (`storage.disk`) | Each slot's 16 GiB root disk (two slots: 32 GiB) and the 20 GiB data volume, with a replica of each on every other node |
+| Disk storage (`storage.disk`) | Each slot's 16 GiB root disk (two slots: 32 GiB) and the 20 GiB data volume, with a replica of the running slot's root disk and of the volume on every other node (a slot that's retired loses its replication jobs) |
 | Guest | 2 cores, 4096 MiB |

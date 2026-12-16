@@ -831,7 +831,7 @@ def _check_all(root, found):
                 want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
             else:
                 want(hc is None, w, "handoverCheck: {command: <a shell command>}")
-            # Asked in the running guest before a refresh stops or swaps it (idle.idle_gate)
+            # Asked in the running guest before a refresh stops or swaps it (idlecheck.idle_gate)
             ic = doc.get("idleCheck")
             if isinstance(ic, dict):
                 keys(ic, f"{w}: idleCheck", *IDLE_CHECK_KEYS)

@@ -7,11 +7,17 @@ call, which is where tests patch it.
 """
 import datetime
 import os
+import shlex
 import subprocess
 
 from pvebakery import common, config, guest, instance, launch, schedule, times
 
 IDLE_EXEC = 120          # one idleCheck, at most: a slow or hung one counts as busy
+# The guest-side limit (coreutils timeout, then SIGKILL KILL_AFTER s later): under IDLE_EXEC, so a hung check is
+# killed in the guest and its exit comes back before the exec gives up. The agent can't kill what outlives the exec.
+IDLE_GUEST = 100
+IDLE_KILL_AFTER = 5
+TIMED_OUT = 124          # timeout's exit when it had to stop the command
 IDLE_MAX_SKIPS = 7       # idleCheck.maxSkips's default: the windows a refresh waits before it says so
 # Two skips closer than this are one window: the daily timer runs twice a night (02:15 and 03:00), and a window that
 # opens during a run gets its guest again at the run's end.
@@ -20,7 +26,8 @@ ROTATION_KEEP = datetime.timedelta(days=2)   # a rotation is checked once a day:
 
 
 def idle_path():
-    """{name: {skips, first, last}}: beside guests.json and holds.json, so a busy guest never changes its row."""
+    """{name: {skips, first, last[, rotation]}} (note_skip's rows): beside guests.json and holds.json, so a busy
+    guest never changes its row."""
     return os.path.join(os.path.dirname(guest.guests_path()), "idle.json")
 
 
@@ -37,7 +44,7 @@ def idle_probe(lt, vmid, lxc, log):
         g.node = where
         if not g.ours() or g.status() != "running":
             return True, None, False
-        code, out, err = g.exec(lt["idleCheck"]["command"], IDLE_EXEC, "idle check")
+        code, out, err = g.exec(idle_script(lt["idleCheck"]["command"]), IDLE_EXEC, "idle check")
     except instance.BuildFailed as e:
         if e.stage == "stopped":   # systemd stopping the run: the run ends here
             raise
@@ -48,8 +55,17 @@ def idle_probe(lt, vmid, lxc, log):
     if code == 0:
         return True, None, True
     said = common.tail(err or out or "", 1).strip()
-    what = f"no answer in {IDLE_EXEC} s" if code is None else f"exit {code}"
+    what = (f"no answer in {IDLE_EXEC} s" if code is None else f"no answer in {IDLE_GUEST} s" if code == TIMED_OUT
+            else f"exit {code}")
     return False, what + (f": {said[:200]}" if said else ""), True
+
+
+def idle_script(command):
+    """The idleCheck <command> under the guest's own `timeout`, so one that hangs dies with the check rather than
+    staying behind in the guest, one more each run. A guest without `timeout` runs it as it is."""
+    q = shlex.quote(command)
+    return (f"if command -v timeout >/dev/null 2>&1; then\n"
+            f"  exec timeout -k {IDLE_KILL_AFTER} {IDLE_GUEST} bash -c {q}\nfi\nexec bash -c {q}\n")
 
 
 def note_skip(name, now, log, rotation=False):
@@ -133,6 +149,8 @@ def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False, ro
     force = config.hint("refresh_force", name=name)
     if by_name:
         log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); `{force}` refreshes it anyway")
+        if isinstance(getattr(log, "busy", None), list):   # RunLog's: the CLI says so, and exits BUSY_EXIT
+            log.busy.append((name, f"{word} {vmid} isn't idle ({why}); `{force}` refreshes it anyway"))
         return False
     most = ic.get("maxSkips", IDLE_MAX_SKIPS)
     skips, first = note_skip(name, now, log, rotation)
