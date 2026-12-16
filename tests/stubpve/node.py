@@ -114,6 +114,8 @@ def run_script(name, script):
                                       "usn USN-8891-1 free CVE-2026-96889:medium:L\n"
                                       "usn USN-6673-3 free CVE-2024-26130:high:N,CVE-2026-96889:medium:L\n"
                                       "usn USN-6784-1 pro CVE-2024-31755:critical:N\nend 3\n")
+        if "rpm -qa --qf '%{NAME} %|EPOCH?" in script:   # rpm_packages: RPM_PACKAGE_LIST's answer
+            outd = st.get("rpm_packages", "bash 5.2.26-6.el10\npython3 3.12.11-2.el10\n")
         outd = outd or (st.get("packages", "base-files 13.8\nbash 5.2.37-2\n") if "dpkg-query" in script else
                 st.get("cve_out", "CVE-2026-0001 libfoo (fixed, high urgency)\n"
                                   "CVE-2026-0002 libbar (remotely exploitable, fixed)\n")   # cve_out: debsecan's output
