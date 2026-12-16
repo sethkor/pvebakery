@@ -258,7 +258,8 @@ upgrades. What it installs and where, the other nodes, checking a release's prov
 
 Then, once:
 
-1. **The site config**, as root on the node to be the runner (the node that builds and refreshes):
+1. **The site config**, as root on the node to be the runner (the node that builds and refreshes). If your tree is
+   in place already, add `--no-storage`, so init stops after `check` and you can set your storage before step 4:
 
    ```sh
    pvebakery init
@@ -268,8 +269,8 @@ Then, once:
    node as `runner.node`; it's in the cluster filesystem, so every node reads the same file. Set your storage in it
    ([docs/config.md](docs/config.md); [docs/install.md](docs/install.md#the-site-config) says when to run
    `install.sh` again). If the tree is there already, or with `--example hello` (an example tree copied onto this
-   node to start from, as [Try it](#try-it) does), init then runs `check`, `storage` and `cache` (steps 2, 4 and 5);
-   `--no-storage` stops after `check`, so you can set the storage first.
+   node to start from, as [Try it](#try-it) does), init then runs `check`, `storage` and `cache` (steps 2, 4 and 5)
+   with the example's storage settings.
 2. **The tree**, on every node, at the config's `tree` (default `/etc/pvebakery/tree`): your components, recipes,
    pipelines and launch templates, usually a git checkout ([docs/tree.md](docs/tree.md)). Validate it:
    `pvebakery check`.
