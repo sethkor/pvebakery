@@ -350,15 +350,6 @@ class Install(unittest.TestCase):
                       "filesystem, is there already", p.stdout)
         self.assertNotIn(init, p.stdout)
 
-    def test_the_next_hint_for_a_config_elsewhere(self):
-        """$PVEBAKERY_CONFIG names a config that isn't there yet: Next says to write it from the example, and that
-        init writes only /etc/pve's (it refuses a given config); once it's there, that it's there."""
-        os.remove(self.env["PVEBAKERY_CONFIG"])
-        p = self.install("1.2.3")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn(f"the site config: {self.env['PVEBAKERY_CONFIG']}, the same file on every node, from ", p.stdout)
-        self.assertIn("pvebakery init writes only /etc/pve/pvebakery/pvebakery.yaml)", p.stdout)
-        self.assertNotIn("pvebakery init, as root", p.stdout)
 
     def test_its_options(self):
         p = self.install("1.2.3", "--other")

@@ -339,16 +339,14 @@ fi
 
 if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster filesystem"
 else where="the same file on every node"; fi
-# pvebakery init writes only the /etc/pve config and refuses when a site config is there: name it only for a new one
+# pvebakery init refuses when a site config is there, so it's named only when there's none: then $conf is the
+# /etc/pve one, as a $PVEBAKERY_CONFIG that isn't there already stopped `units` above
 if [[ -n $have_conf ]]; then
   conf_next="the site config: $conf, $where, is there already: pvebakery check validates it"
-elif [[ $conf == "$pve_conf" ]]; then
+else
   conf_next="the site config: $conf, $where. pvebakery init, as root on the node to be the runner,
     writes it from $dest/examples/pvebakery.yaml (docs/config.md); with --example hello it also
     copies a tree to try and runs check, storage and cache (README.md, \"Try it\")"
-else
-  conf_next="the site config: $conf, $where, from $dest/examples/pvebakery.yaml (docs/config.md;
-    pvebakery init writes only $pve_conf)"
 fi
 cat <<EOF
 
