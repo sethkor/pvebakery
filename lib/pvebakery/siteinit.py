@@ -1,4 +1,4 @@
-"""`pvebakery init`: a first setup, on a node after install.sh, of what README's "Try it" step 2 does by hand: the site
+"""`pvebakery init`: a first setup, on a node after install.sh (README's "Try it" step 2 runs it): the site
 config from the release's examples/pvebakery.yaml with this node as runner.node, with --example NAME that example's
 tree where the config's `tree` says with its launch templates' `node: node1` set to this node, then `check`, `storage`
 and `cache` (--no-storage: `check` only).
@@ -28,7 +28,7 @@ from pvebakery import config, nodeinstall, pve
 INIT_EXAMPLES = os.path.join(nodeinstall.RELEASE, "examples")   # the release's: examples/<name>/ and pvebakery.yaml
 INIT_BIN = os.path.join(nodeinstall.RELEASE, "bin", "pvebakery")
 INIT_CONFIG = os.path.join(INIT_EXAMPLES, config.CONFIG_NAME)
-# What an example tree drops by default (--as-shipped keeps it), as README's "Try it" does: a disabled Ubuntu pipeline
+# What an example tree drops by default (--as-shipped keeps it), as README's "Try it" says: a disabled Ubuntu pipeline
 # and its recipe, whose parent `cache` would download onto every node all the same, and a guest with a fixed address
 # from the documentation range (192.0.2.0/24), which the first build would launch onto the site's network.
 INIT_TRIM = {"hello": ("recipes/hello-ubuntu", "pipelines/hello-ubuntu.yml", "launch-templates/hello-same.yml"),
