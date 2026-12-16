@@ -739,6 +739,35 @@ class Refresh(bakery.RefreshBase):
                             in p[1] for p in self.posts), self.posts)
         self.assertEqual(self.guests()["hello-same"]["image"], IMG1)
 
+    def test_same_identity_moved_checks_only_the_copy_it_uses(self):
+        # a bad copy on the template's node doesn't refuse a swap that uses node3's
+        before = self.moved_same(moved_to="node3")
+        check, checked = pk.check_image, []
+
+        def refuse_on_template_node(node, image):
+            checked.append(node)
+            if node == OTHER:
+                raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+            return check(node, image)
+        self.patch("check_image", refuse_on_template_node)
+        rc, out = self.run_it()   # build 2: swapped on node3
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(checked, ["node3"], "only where it runs")
+        self.assertIn("set /nodes/node3/qemu/9003/config --scsi0", self.calls()[before:])
+        self.assertIn(f"hello-same refreshed: VM 9003 runs {IMG2}", self.posts[-1][1])
+        self.assertNotIn("hello-same", self.holds())
+
+    def test_same_identity_first_creation_checks_the_template_nodes_copy(self):
+        check, checked = pk.check_image, []
+
+        def record(node, image):
+            checked.append((node, image))
+            return check(node, image)
+        self.patch("check_image", record)
+        self.enable("hello-same")
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(set(checked), {(OTHER, IMG1)}, "checked where it's made, and only there")
+
     def test_same_identity_whose_node_is_offline_isnt_touched(self):
         before = self.moved_same(node_down=True)   # its node offline: /cluster/resources says "unknown"
         self.run_it()
