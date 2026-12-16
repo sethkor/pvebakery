@@ -17,9 +17,8 @@ What it writes, and never over anything:
   only, and says so.
 The only change to the copied files is `node: node1` to this node (quoted where YAML would read the name as something
 else, such as null or yes), in the config and the launch templates; a stand-in node init leaves (an example's second
-node) is printed as a note, to set by hand. Unless
---as-shipped, an example drops what a first run doesn't want (INIT_TRIM). --dry-run makes the same checks and says
-what it would write and run, writing and running nothing."""
+node) is printed as a note, to set by hand. Unless --as-shipped, an example drops what a first run doesn't want
+(INIT_TRIM). --dry-run makes the same checks and says what it would write and run, writing and running nothing."""
 import os
 import re
 import shutil
