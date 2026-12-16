@@ -23,6 +23,7 @@
                                                  pruned (the runner's into its recycle bin)
     pvebakery refresh [GUEST ...]                root on the runner node: each enabled launch template's guest onto its
                                                  target image (newest build, or its pin)
+    pvebakery refresh --force GUEST ...          the same, without asking the guests' idleCheck first
     pvebakery daily                              root on the runner node (its timer): sources, due builds, stale-image
                                                  and unreachable-source warnings, refreshes, each node's release
     pvebakery summary                            the weekly summary (its timer), naming any node on another release
@@ -117,6 +118,8 @@ def main(argv=None):
     sub.add_parser("summary")
     rf = sub.add_parser("refresh")
     rf.add_argument("guests", nargs="*", help="launch templates (default: every enabled one)")
+    rf.add_argument("--force", action="store_true",
+                    help="with GUEST: refresh even if its idleCheck says it's busy (the guest's work is cut off)")
     sub.add_parser("storage")
     c = sub.add_parser("cache")
     c.add_argument("--parents", default=config.PARENTS_RECORD, help="the record of cached parent images")
@@ -287,6 +290,9 @@ def main(argv=None):
         if unknown:
             print(f"{config.LOG_PREFIX}: no launch template {', '.join(unknown)}", file=sys.stderr)
             return 1
+        if a.force and not a.guests:   # never for the scheduled run: every busy guest would be cut off
+            print(f"{config.LOG_PREFIX}: refresh --force needs the guests named", file=sys.stderr)
+            return 2
         os.makedirs(config.LIB, exist_ok=True)
         # From the lock wait on: a stop there is "not started".
         previous = signal.signal(signal.SIGTERM, pipeline.stopped)
@@ -299,7 +305,7 @@ def main(argv=None):
                 try:
                     # With no names, the scheduled run: it checks up-to-date guests' secrets too (secretRotation)
                     fails = launch.refresh_all(tree, times.utc_now(), a.guests, force=bool(a.guests),
-                                               clock=times.utc_now, rotate=not a.guests)
+                                               clock=times.utc_now, rotate=not a.guests, skip_idle=a.force)
                     # `distribute` gives way to whoever holds run.lock; a build distributes when it's done, and so
                     # does a refresh, still holding it, so images a `distribute` skipped during a long refresh aren't
                     # left uncopied until the next one.
