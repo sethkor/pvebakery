@@ -302,8 +302,9 @@ def apt_seen(b, pkgs, index, log):
     if not names:
         return {p: {v} for p, v in odd.items()}
     code, out, err = b.exec("set -e\napt-cache madison " + " ".join(names) + "\n", 120)
-    if code != 0:
-        log.line(f"build: apt-cache madison failed ({common.tail(err or out, 2)}); the fixes the image lacks count as tried")
+    if code != 0 or instance.stdout_cut(b):
+        why = common.tail(err or out, 2) if code != 0 else "its output cut by the guest agent"
+        log.line(f"build: apt-cache madison failed ({why}); the fixes the image lacks count as tried")
         return None
     seen = {p: {v} for p, v in odd.items()}
     for line in (out or "").splitlines():   # "  bash | 5.2.37-2+deb13u1 | http://… trixie-security/main amd64 Packages"
@@ -558,7 +559,9 @@ def no_updates(parent, recipe):
 # its hash link and Proxmox's unit (left by the build container's own create) go too: with no key in the image, a
 # guest's create installs no unit. So does the ssl-cert.service drop-in a parent image built here holds
 # (SSL_CERT_EARLY, as <unit_prefix>-early.conf: purge_ssl_cert()), now for a unit that no longer exists, with its
-# directory when nothing else is in it.
+# directory when nothing else is in it. One named under an older unit_prefix (the prefix changed between the
+# parent's build and this one) goes too, but only when it's byte for byte SSL_CERT_EARLY, so identifiably
+# pvebakery's: an edited one, or another *-early.conf, stays.
 # A parent without ssl-cert: nothing to do.
 PURGE_SSL_CERT = """set -eu
 export DEBIAN_FRONTEND=noninteractive
@@ -578,6 +581,11 @@ rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.ke
   /etc/systemd/system/first-boot-complete.target.wants/proxmox-regenerate-snakeoil.service \\
   /etc/systemd/system/proxmox-regenerate-snakeoil.service \\
   /etc/systemd/system/ssl-cert.service.d/@SSL_CERT_DROPIN@
+for f in /etc/systemd/system/ssl-cert.service.d/*-early.conf; do   # an older prefix's, if it's exactly ours
+  if [ -f "$f" ] && [ ! -L "$f" ] && printf '%s' '@SSL_CERT_EARLY@' | cmp -s - "$f"; then
+    rm -f -- "$f"
+  fi
+done
 rmdir /etc/systemd/system/first-boot-complete.target.wants 2>/dev/null || true
 rmdir /etc/systemd/system/ssl-cert.service.d 2>/dev/null || true
 echo "ssl-cert purged"
@@ -586,8 +594,9 @@ echo "ssl-cert purged"
 
 def purge_ssl_cert():
     """PURGE_SSL_CERT with the drop-in it removes named <unit_prefix>-early.conf (config.UNIT_PREFIX, read at each
-    call), as strip_snakeoil() writes it."""
-    return PURGE_SSL_CERT.replace("@SSL_CERT_DROPIN@", config.UNIT_PREFIX + "-early.conf")
+    call), as strip_snakeoil() writes it, and SSL_CERT_EARLY, which an older prefix's must match to go too."""
+    return (PURGE_SSL_CERT.replace("@SSL_CERT_DROPIN@", config.UNIT_PREFIX + "-early.conf")
+            .replace("@SSL_CERT_EARLY@", SSL_CERT_EARLY))
 
 
 # A container image that keeps ssl-cert (PURGE_SSL_CERT kept it) holds the snakeoil pair the build container's first
@@ -753,7 +762,11 @@ OVAL_MAX_AGE_DAYS = 14
 # argv: the OVAL file, oscap's results, the release's codename, the oldest the file may be (days). Prints
 # `oval <timestamp> <codename> <notices> <true>`, then for each true notice `usn <USN-…|-> <free|pro> <cves>` (cves
 # `<CVE-…>:<priority>:<CVSS attack vector N, A, L, P or ->`, comma-separated, or -), then `end <true>`. Exits 3, the
-# reason on stderr, when it can't tell (an XML file it can't read included).
+# reason on stderr, when it can't tell (an XML file it can't read included, or no notice saying "No subscription
+# required": every release's file has notices with a free fix, so none means Canonical reworded it, and notices with
+# both kinds of fix would count as Pro, hiding fixable CVEs. "Available with Ubuntu Pro" reworded alone counts Pro-only
+# notices as free: more fixable, never fewer, and a new release may have no Pro-only notice, so its absence isn't
+# refused).
 OVAL_EXTRACT = r"""
 import datetime, re, sys
 import xml.etree.ElementTree as ET
@@ -776,7 +789,7 @@ def parse(path):
 
 oval, results, codename, max_age = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 prefix = f"oval:com.ubuntu.{codename}:def:"
-stamp, notices = None, {}
+stamp, notices, free_notices = None, {}, 0
 for _, el in parse(oval):
     if el.tag == C + "timestamp" and stamp is None:
         stamp = (el.text or "").strip()
@@ -791,7 +804,9 @@ for _, el in parse(oval):
             desc = md.findtext(D + "description") or ""
             # A notice is free if any of its fixes needs no subscription (decided per notice, not per package);
             # Livepatch notices (LSN-..., no USN) are a Pro service
-            pro = (usn == "-" or "Available with Ubuntu Pro" in desc) and "No subscription required" not in desc
+            free_fix, pro_fix = "No subscription required" in desc, "Available with Ubuntu Pro" in desc
+            free_notices += free_fix
+            pro = (usn == "-" or pro_fix) and not free_fix
             cves = []
             for c in md.iter(D + "cve"):
                 av = re.search(r"/AV:([NALP])(/|$)", c.get("cvss_vector") or "")
@@ -802,6 +817,8 @@ for _, el in parse(oval):
         el.clear()
 if not stamp:
     fail("no generator timestamp")
+if notices and not free_notices:   # reworded: a notice with a free fix and a Pro one would count as Pro
+    fail(f"none of the {len(notices)} notices says 'No subscription required': can't tell free from Pro")
 try:
     made = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 except ValueError:
@@ -953,6 +970,9 @@ def cve_scan(inst, parent, log):
             log.line(f"test-cve-scan: {w.detail}")
         return {"error": f"the guest agent lost the scan: {why}", "unknown": "failed", "scanner": label}
     log.step("test-cve-scan", out, err)
+    if instance.stdout_cut(inst):   # a parser would count only the part that came back
+        log.line("test-cve-scan: its output was cut by the guest agent (over its limit): CVEs recorded as unknown")
+        return {"error": "output cut by the guest agent", "unknown": "failed", "scanner": label}
     if code in OOM_EXIT:
         log.line(f"test-cve-scan: killed (exit {code}): {killed_why(sc)}")
         return {"error": f"exit {code}: {killed_why(sc)}", "unknown": "failed", "scanner": label}

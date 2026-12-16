@@ -34,6 +34,8 @@ def read_guest(g, path, what):
     code, out, err = g.exec(f"cat '{path}'", 60, what)
     if code != 0:
         raise instance.BuildFailed("refresh", what, f"{g.name}: can't read {path} (exit {code}): {common.tail(err)}")
+    if instance.stdout_cut(g):
+        raise instance.BuildFailed("refresh", what, f"{g.name}: {path}: cut by the guest agent")
     return out
 
 

@@ -153,7 +153,8 @@ The build container is restarted once after `apt full-upgrade`: Proxmox edits so
 (the console tty in `container-getty@.service`), and a package the upgrade installed may have just replaced one, so
 the image would hold the package's copy and every guest Proxmox's. Then, before the components, ssl-cert is purged
 (`integrity.purge_ssl_cert()`), with its snakeoil certificate, key and hash link (and the `ssl-cert.service` drop-in
-below, where the parent image has it): Proxmox's `pct create` deletes that key and installs a unit that makes a new
+below, where the parent image has it; one named under an older `unit_prefix` too, if it's byte for byte the one
+pvebakery writes): Proxmox's `pct create` deletes that key and installs a unit that makes a new
 pair, named for the guest, at its first boot, so they'd differ in every guest. When the purge would remove another
 package (one that needs ssl-cert: a template's mail server, say), or a component installs it again, it stays, and the
 baseline skips the certificate and key (`integrity.BASELINE_SKIP_SNAKEOIL`, in the manifest's `baseline.skip`) and their
@@ -211,7 +212,10 @@ own scanner (recorded in the manifest, never blocking): `debsecan` for both Debi
 OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
 that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
 `security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
-with any notice evaluated as error or unknown, or missing from oscap's results, is recorded as unknown. `oscap` needs
+with any notice evaluated as error or unknown, or missing from oscap's results, or with no notice saying "No subscription
+required" (the phrase that marks a free fix: reworded, notices with both kinds of fix would count as Pro), is recorded
+as unknown; "Available with Ubuntu Pro" reworded alone would count Pro-only notices as free, more fixable CVEs, never
+fewer. `oscap` needs
 memory: it peaked at 980 MiB on the 55 MB OVAL file (measured 2026-12-11), so `check` refuses a VM pipeline on an Ubuntu
 parent whose infrastructure has `memoryMiB` under 2048, and warns (passing) for a container one, whose scan passed in a
 1024 MiB container (`schema.memory_short`). A refusal stops every command for the tree until the infrastructure is
@@ -230,7 +234,11 @@ the instance's `/run` (0600, removed afterwards), read in chunks of `AGENT_OUTPU
 and checked against the file's size and sha256 (`instance.Instance.exec_large`): Proxmox VE 9 times out a single
 `exec-status` answer of a few MB (measured 2026-12-11, Proxmox VE 9), and an Ubuntu 24.04 image's baseline is about
 5.7 MB, about 15 reads. A read whose agent call fails is tried twice more (the reads are idempotent), and all the reads
-together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. A
+together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. Any
+command's stdout the agent itself cut (its `out-truncated`) is refused wherever pvebakery parses it: the package
+list and a refresh's read of a guest's file fail their step, the CVE scan is recorded as unknown, and the
+`apt-cache madison` check counts the image's missing fixes as tried. A command whose exit code is all that's read (a
+component's phase, a health or handover check) behaves as before (`instance.Instance.exec`'s `cut`). A
 container's comes back the same way, through `pct exec`'s pipe, in one read.
 
 **`baselineSkip`** lists the files a recipe's guests write after the build, from its launch or its own services, so an
