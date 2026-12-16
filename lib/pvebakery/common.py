@@ -165,8 +165,8 @@ def load_json(path):
 
 
 def release():
-    """The release this copy of pvebakery is: the VERSION file beside lib/ (0.0.0 in a checkout between releases), or
-    "unknown"."""
+    """The release this copy of pvebakery is: the VERSION file beside lib/, or "unknown". Between releases main keeps
+    the last release's number (CONTRIBUTING.md, "Releasing"), so a checkout of a later commit reads as that release."""
     try:
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                "VERSION"), encoding="utf-8") as f:

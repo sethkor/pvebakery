@@ -5,10 +5,14 @@ The entry, bin/pvebakery, puts lib/ on sys.path and runs cli.main(); cli's docst
 and PyYAML only. The modules, lowest first:
 
     parentdefs    the built-in parent images, one descriptor each, and their security indexes
+    pgpkey        an OpenPGP key checked against its pinned fingerprint, with no gpg (install.sh --with-op)
     config        the site config (pvebakery.yaml) and the constants made from it
     times         the times the pipeline writes and reads (UTC with a Z)
     common        notifications, JSON state files, small helpers
     pve           the cluster's commands: pvesh and its tasks, nodes, storage, root SSH to another node
+    recycle       the recycle bin: pruned images held for lifecycle.recycleDays before they're deleted
+    nodeinstall   install-nodes: this node's release onto the cluster's other nodes
+    releases      release skew: a node on another pvebakery release than the runner's
     schema        the tree loaded and checked
     upstream      the dependency sources a recipe resolves
     parents       the parent image cache on every node
@@ -18,8 +22,11 @@ and PyYAML only. The modules, lowest first:
     distribution  every published image on every node, and the lifecycle
     storage       the pipeline's own datasets and Proxmox storage on every node
     jobs          the runner, the run lock, a job's record in the cluster
+    units         the systemd units pvebakery runs as, written for the site (pvebakery units)
     secretsrc     a launch template's secrets, read before its guest changes
+    sourcesetup   setting up a secret source: set-credential and check
     guest         a launch template's guest: made, health-checked, swapped, rolled back
+    secretprints  keyed fingerprints of a guest's secrets, and the secret drift a refresh applies
     configdrift   a guest's config against its launch template's
     containers    a same-identity container's refresh and an LXC template's first launch
     recovery      a same-identity swap that failed or was cut short

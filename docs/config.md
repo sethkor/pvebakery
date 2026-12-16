@@ -292,7 +292,7 @@ app    tls-key      secrets.dir  app-tls.key              current
 | `tags.template` | `pvebakery-template` | Tag on per-node templates (refresh strategy `template`) |
 | `snippet` | `pvebakery-user.yml` | The file name of the build instances' cloud-init user data in the storage's `snippets/`. pvebakery writes it before each VM build: the QEMU guest agent, and sshd's password login off (`ssh_pwauth: false`, which stays in every VM image). Nothing for you to install; a file of that name you wrote before is replaced, and the build log says so |
 | `component_dir` | `/tmp/pvebakery-components` | Inside a build instance: where a component's own files are unpacked before each of its phases. Under `/tmp/` or `/var/tmp/`, which the seal empties before export, so they don't stay in the image |
-| `user_agent` | `pvebakery` | The HTTP `User-Agent` of every request pvebakery makes itself (dependency sources, the security indexes) |
+| `user_agent` | `pvebakery` | The HTTP `User-Agent` of every request pvebakery makes itself (dependency sources, the parent images' indexes and checksums, the security indexes), Slack's webhook posts aside |
 
 Changing `image_prefix`, `note_prefix` or a tag on a cluster that already has images or guests makes pvebakery treat
 them as foreign: set those once. `snippet`, `component_dir` and `user_agent` are safe to change.
@@ -408,7 +408,7 @@ A cluster-wide run record in `state.dir` also stops two jobs from overlapping, w
 | `slack.dir` | `/etc/pvebakery` | The directory holding the webhook files. They hold secrets: keep each 0600, root's |
 | `slack.webhook_file` | `slack-webhook` | File (in `slack.dir`) holding the incoming-webhook URL for routine events |
 | `slack.alerts_webhook_file` | `slack-webhook-alerts` | File for alerts, tried first for an alert (falls back to `webhook_file`); null: alerts go to `webhook_file` |
-| `command` | null | With `backend: command` (and required by it): an argv list run per event with JSON `{"level": "info" or "alert", "text": …}` on stdin, which must exit 0 within 20 s. The text has `<`, `>` and `@` removed |
+| `command` | null | With `backend: command` (and required by it): an argv list run per event with JSON `{"level": "info" or "alert", "text": …}` on stdin, which must exit 0 within 20 s. The text has `<` and `>` removed, and so is an `@` followed by a letter, digit or `_` (so no `@name` mentions); any other `@` stays |
 
 A notification that can't be sent never fails a build or a refresh.
 
@@ -436,12 +436,12 @@ template, `{vmid}` a guest's VMID. Each is one line whose only fields are those 
 ## `sources`
 
 The dependency sources recipes resolve: a recipe parameter `{resolve: <name>}` is the source's current version, and
-`{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and the
-image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
+`{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and
+the image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
 letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`) and not ending in
-`-security`. Those names are kept for the built-in parent images and security indexes (one per parent's
-distribution), today's (`debian-security`, `ubuntu-security`) and later ones, so a new built-in never takes a name a site already uses. The parent images are built in ([Not
-configurable](#not-configurable-yet)).
+`-security`. Those names are kept for the built-in parent images and security indexes (one per parent's distribution),
+today's (`debian-security`, `ubuntu-security`) and later ones, so a new built-in never takes a name a site already
+uses. The parent images are built in ([Not configurable](#not-configurable-yet)).
 
 | `type` | Keys | Fields | Resolves |
 |---|---|---|---|
@@ -520,11 +520,12 @@ entry below says what to change; read it before you deploy that release.
     your own must accept v3 and apply each baseline's own version's rules: v3's never skip a path under a directory
     named like code, v2's have no such rule.
 
-  New: [`jobs.max_minutes`](#jobs), the longest a build or a refresh may run (default 240, as before; after changing
-  it, run `install.sh` again on every node). A run record now counts as held until its unit's start and stop limits
-  have passed, not after 4 hours, so a node that became the runner never starts a job beside one still finishing.
-  `check` reports every problem it can find in one run, then exits non-zero. `baselineSkip` takes `*` and `?` in
-  folder names below `guest.config_dir` ([tree.md](tree.md#recipes)); a folder named like code is still refused.
+  New: [`jobs.max_minutes`](#jobs), the longest a build or a refresh is meant to run, not an exact cap (default 240,
+  as before; after changing it, run `install.sh` again on every node). A run record now counts as held until its
+  unit's start and stop limits have passed, not after 4 hours, so a node that became the runner never starts a job
+  beside one still finishing. `check` reports every problem it can find in one run, then exits non-zero.
+  `baselineSkip` takes `*` and `?` in folder names below `guest.config_dir` ([tree.md](tree.md#recipes)); a folder
+  named like code is still refused.
 - **v0.1.1**: bug fixes, nothing to change. A same-identity container refresh now gives the guest a fresh
   machine-id and snakeoil key pair, as `pct create` does, instead of the image's; a VM's first secret no longer
   leaves `guest.config_dir` readable only by root. Refresh guests to pick both up.
@@ -549,6 +550,7 @@ These are fixed in the code today; each is a candidate for a setting:
   a build or a refresh waits up to 30 minutes for the run lock, a pipeline that
   failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
   after 20, 20 and 30 s.
-- A build needs 10 GiB free on the storage. Images are amd64 only.
+- Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
+  `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)). Images are amd64 only.
 - The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them: README.md, "Install"),
   except the build and refresh units' start limit, which follows [`jobs.max_minutes`](#jobs).

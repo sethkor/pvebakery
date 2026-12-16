@@ -37,7 +37,7 @@ naming:
     template: pvebakery-template    # per-node templates (refresh strategy `template`)
   snippet: pvebakery-user.yml       # the build instances' cloud-init user data, in the storage's snippets/
   component_dir: /tmp/pvebakery-components # where a component's files are unpacked in a build instance
-  user_agent: pvebakery             # the HTTP User-Agent for dependency sources
+  user_agent: pvebakery             # the HTTP User-Agent of its own requests (sources, parent and security indexes)
   # Fixed names pvebakery writes, for a site that already has its own (each one word, shell-safe):
   temp_suffix: .pvebakery-new       # a file written in a guest goes to <path><temp_suffix>, then is renamed
   host_key_dropin: pvebakery-host-key.conf # a container's sshd drop-in naming its host key (*-host-key.conf)
