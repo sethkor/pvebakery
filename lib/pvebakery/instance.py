@@ -445,7 +445,8 @@ exit 1
 # first boot: pct create, or a refresh, deletes the file, which makes a guest's first start a first boot); the host keys
 # come from `pct create` or the launch template. The shutdown that follows writes nothing under /var/log (the node
 # never deletes inside the container's tree): from here the journal lives in /run only (a runtime drop-in, gone with
-# the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go.
+# the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go. The
+# deb family's (integrity.FAMILIES), as SEAL and UPGRADE below.
 SEAL_LXC = """set -eu
 mkdir -p /run/systemd/journald.conf.d
 printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
@@ -460,6 +461,26 @@ journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 find /var/log -type f -delete
 sync
+"""
+# A VM's seal: apt's cache and lists, temporary files, root's history and the host keys gone, and cloud-init's state,
+# logs and the machine-id cleaned, so a guest's first boot is cloud-init's first. The deb family's (integrity.FAMILIES).
+SEAL = """set -eu
+apt-get clean
+rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+cloud-init clean --logs --machine-id
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+fstrim -a || true
+sync
+"""
+# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock;
+# wait for both rather than fail on a lock, since a failed build isn't retried with the same inputs.
+UPGRADE = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+cloud-init status --wait >/dev/null || true
+apt-get -o DPkg::Lock::Timeout=600 update
+apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
 """
 
 # Proxmox's `pct create` randomises the minutes of root's entries in /etc/crontab and every file in /etc/cron.d

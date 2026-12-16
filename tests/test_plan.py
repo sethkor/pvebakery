@@ -518,6 +518,37 @@ class Sources(unittest.TestCase):
         self.assertFalse(pk.match_skip("/etc/systemd/network/10-mine.network", ubu), "a component's own is audited")
         self.assertEqual(pk.baseline_skip({"parent": "ubuntu-24.04-server-cloudimg"}, True), pk.BASELINE_SKIP)
 
+    def test_every_family_named_has_a_whole_profile(self):
+        """Every package family a parent, a security index or a CVE scanner names has a profile (FAMILIES), and each
+        profile has every field: scripts non-empty, the callables callable. deb's is what the build ran before."""
+        named = ({p.family for p in pk.BUILTIN.values()} | {s.family for s in pk.SECURITY.values()}
+                 | {s.family for s in pk.SCANNERS.values()})
+        for f in sorted(named):
+            self.assertIn(f, pk.FAMILIES, f"{f}: a family with no profile")
+        for name, fam in pk.FAMILIES.items():
+            self.assertEqual(fam.name, name)
+            for field in dataclasses.fields(pk.Family):
+                v = getattr(fam, field.name)
+                with self.subTest(family=name, field=field.name):
+                    self.assertTrue(callable(v) if field.name in ("cmp", "parse_index", "seen")
+                                    else isinstance(v, str) and v.strip())
+        deb = pk.FAMILIES["deb"]
+        self.assertEqual((deb.upgrade, deb.seal, deb.seal_lxc, deb.package_list, deb.owned_check, deb.no_updates,
+                          deb.test_hold), (pk.UPGRADE, pk.SEAL, pk.SEAL_LXC, pk.PACKAGE_LIST, pk.OWNED_CHECK,
+                                           pk.NO_UPDATES, pk.TEST_HOLD_APT))
+        self.assertEqual(deb.upgrade_what, "apt full-upgrade")
+        self.assertEqual(deb.cmp("1.0-1", "1.0-2"), -1)
+        for p in pk.BUILTIN:
+            self.assertIs(pk.family_of(p), pk.FAMILIES[pk.BUILTIN[p].family], p)
+
+    def test_an_unknown_distribution_adds_nothing(self):
+        """A parent whose distribution has no entry in NO_UPDATES_DISTRO or BASELINE_SKIP_LXC_NET gets its family's
+        no-updates step and the container skips alone, never a KeyError."""
+        ct = pk.BUILTIN["debian-13-standard"]
+        with mock.patch.dict(pk.BUILTIN, {ct.name: dataclasses.replace(ct, distro="nosuch")}):
+            self.assertEqual(pk.no_updates(ct.name, {}), pk.FAMILIES[ct.family].no_updates)
+            self.assertEqual(pk.baseline_skip({"parent": ct.name}, False), pk.BASELINE_SKIP + pk.BASELINE_SKIP_LXC)
+
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")
         for bad in ("1.0; rm -rf /", "$(id)", "1.0\n2", "", "-1.0", "~1", ":1", "a1.0", None):

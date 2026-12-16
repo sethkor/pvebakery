@@ -15,7 +15,9 @@ read, so an existing install keeps working); with none, every setting is its def
 `$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
 document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
 file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
-root: keep it where only root can write.
+root: keep it where only root can write. On a new install, `pvebakery init` writes it from
+[examples/pvebakery.yaml](../examples/pvebakery.yaml) with the node it runs on as `runner.node`, and never over a
+config that's there (README.md, [Commands](../README.md#commands)).
 
 ## Where it lives
 
@@ -476,7 +478,7 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **v0.3.1** (fixes): nothing to change in the site config or the tree.
+- **v0.3.1** (fixes): nothing to change in the site config or the tree (except a copy of `examples/labgate`).
   - **New images make `guest.config_dir` 0755 and root's, and their integrity baseline records it,** so an audit
     reports a later change to its mode or owner. A component that set another mode or owner on it now gets 0755
     root's; a symlink or file at that path fails the build. Images built before this keep skipping the entry.
