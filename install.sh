@@ -128,7 +128,7 @@ echo "install.sh: pvebakery $version in $dest"
 # counts (an editor open on the entry too): that only ever keeps more.
 proc=/proc
 [[ -z $root ]] || proc=${PVEBAKERY_PROC:-}   # the tests' stand-in; none: no process is looked at
-running= unsure= cmdlines=()
+running='' unsure='' cmdlines=()
 [[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
 for c in "${cmdlines[@]}"; do
   args=$( { tr '\0' '\n' < "$c"; } 2>/dev/null) || continue   # gone since the glob
