@@ -32,6 +32,9 @@ When they do open:
   `tools/denylist.example`). Examples use documentation addresses (RFC 5737 `192.0.2.0/24`, RFC 3849 `2001:db8::/32`),
   the documentation MAC block (RFC 7042 `00:00:5e:00:53:xx`), `example.com`/`example.net`, and generic node names
   (`node1`, `node2`), as `examples/README.md` lists.
+  `--history` also scans committed binaries' bytes, so a short pattern (an IPv4 or IPv6 address, a MAC) could one
+  day match random bytes in one; that finding stays in history for good, and the fix is a narrow
+  `tools/site-data-allow` entry, merged to `main`, for that exact match.
 - **CI must pass:** shellcheck, Python compile and lint (Python 3.11 and 3.13), the tests (`tests/run.sh`) in Debian
   12 and 13 containers, AWS's own validator on every component (`awstoe`), the site-data scan, and zizmor on the
   workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also
