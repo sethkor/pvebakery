@@ -1284,12 +1284,13 @@ OVAL_MIN_NOTICES = 100   # a release's USN or ALSA OVAL lists hundreds: fewer is
 
 
 def parse_oval(out):
-    """OVAL_SCAN's (or ALMA_OVAL_SCAN's) output as counts, {fixable, high, remote, pro}. fixable: the distinct CVEs of the true notices whose
-    fix needs no subscription (as debsecan --only-fixed counts what the archive can fix); high: those of priority high
-    or critical; remote: those whose CVSS attack vector is the network; pro: the further CVEs whose only fix is in
-    Ubuntu Pro (ESM) or Livepatch. The split is per notice: a notice with any fix that needs no subscription counts
-    as free, all its CVEs with it. ValueError on anything else (no summary, a line that isn't a notice, counts that
-    don't agree, fewer notices than OVAL_MIN_NOTICES), so output in another format is never counted as zero."""
+    """OVAL_SCAN's (or ALMA_OVAL_SCAN's) output as counts, {fixable, high, remote, pro}. fixable: the distinct CVEs
+    of the true notices whose fix needs no subscription (as debsecan --only-fixed counts what the archive can fix);
+    high: those of priority high or critical; remote: those whose CVSS attack vector is the network; pro: the further
+    CVEs whose only fix is in Ubuntu Pro (ESM) or Livepatch. The split is per notice: a notice with any fix that needs
+    no subscription counts as free, all its CVEs with it. ValueError on anything else (no summary, a line that isn't a
+    notice, counts that don't agree, fewer notices than OVAL_MIN_NOTICES), so output in another format is never
+    counted as zero."""
     lines = [x.strip() for x in out.splitlines() if x.strip()]
     if len(lines) < 2:
         raise ValueError("no OVAL summary")

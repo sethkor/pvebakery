@@ -40,7 +40,11 @@ write_files:
     content: |
       (typepermissive virt_qemu_ga_t)
 runcmd:
-  - [sh, -c, "if [ -f /etc/sysconfig/qemu-ga ]; then sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga; fi"]
+  - - sh
+    - -c
+    - >-
+      if [ -f /etc/sysconfig/qemu-ga ]; then
+      sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga; fi
   - [sh, -c, "if command -v semodule >/dev/null; then semodule -i /run/pvebakery_qemu_ga.cil; fi"]
   - [systemctl, enable, qemu-guest-agent]
   - [systemctl, restart, qemu-guest-agent]
@@ -511,7 +515,8 @@ dnf -y upgrade --refresh
 # build writes in), here, once, rather than a full relabel at each guest's first boot (/.autorelabel: a reboot and
 # minutes on every launch, and on a label the baseline doesn't record anyway). restorecon resets only a file's type,
 # and not a "customizable" one a component set with chcon on purpose. A failure fails the seal.
-RESTORECON = """if command -v restorecon >/dev/null && [ "$(getenforce 2>/dev/null || echo Disabled)" != Disabled ]; then
+RESTORECON = """selinux=$(getenforce 2>/dev/null || echo Disabled)
+if command -v restorecon >/dev/null && [ "$selinux" != Disabled ]; then
   for d in /etc /usr /opt /var /root /home /srv /boot; do
     if [ -e "$d" ]; then restorecon -R "$d"; fi
   done

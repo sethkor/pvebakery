@@ -286,12 +286,14 @@ class Sources(unittest.TestCase):
                 pk.rpm_cmp(bad, "1.0-1")
 
     UPDATEINFO = ('<?xml version="1.0" encoding="UTF-8"?>\n<updates>'
-                  '<update from="x" status="final" type="security" version="3"><id>ALSA-2026:1</id><pkglist><collection>'
+                  '<update from="x" status="final" type="security" version="3"><id>ALSA-2026:1</id>'
+                  '<pkglist><collection>'
                   '<package name="openssl-libs" version="3.5.1" release="4.el10_1" epoch="1" arch="x86_64"/>'
                   '<package name="openssl" version="3.5.1" release="4.el10_1" epoch="1" arch="src"/>'
                   '<package name="bash" version="5.2.26" release="6.el10" epoch="0" arch="x86_64"/>'
                   '</collection></pkglist></update>'
-                  '<update from="x" status="final" type="security" version="3"><id>ALSA-2026:2</id><pkglist><collection>'
+                  '<update from="x" status="final" type="security" version="3"><id>ALSA-2026:2</id>'
+                  '<pkglist><collection>'
                   '<package name="bash" version="5.2.26" release="6.el10_1" epoch="0" arch="x86_64"/>'
                   '<package name="bash" version="5.2.26" release="5.el10" epoch="0" arch="x86_64"/>'
                   '<package name="tzdata" version="2026a" release="1.el10" arch="noarch"/>'
@@ -454,12 +456,12 @@ class Sources(unittest.TestCase):
             self.assertEqual(r.returncode, 3, r.stderr)
 
     def run_hold_apt(self, busy=None, jobs=0, missing=(), unmaskable=(), script=None):
-        """TEST_HOLD_APT (or <script>) under bash with fakes: a systemctl whose `stop` of a unit in <missing> fails (`mask` of one
-        succeeds, as real systemd's makes the /dev/null link for a unit that doesn't exist), whose `mask` of a unit in
-        <unmaskable> fails (as a real one does when a unit file of its own sits in /etc/systemd/system), whose
-        apt service <s> reads as activating for the next busy[s] checks ("forever": always), and whose list-jobs shows
-        a queued apt-daily.service start for the next <jobs> calls; a sleep that returns at once. Returns (exit code,
-        stdout, stderr, what systemctl was asked, one line per call)."""
+        """TEST_HOLD_APT (or <script>) under bash with fakes: a systemctl whose `stop` of a unit in <missing> fails
+        (`mask` of one succeeds, as real systemd's makes the /dev/null link for a unit that doesn't exist), whose
+        `mask` of a unit in <unmaskable> fails (as a real one does when a unit file of its own sits in
+        /etc/systemd/system), whose apt service <s> reads as activating for the next busy[s] checks ("forever":
+        always), and whose list-jobs shows a queued apt-daily.service start for the next <jobs> calls; a sleep that
+        returns at once. Returns (exit code, stdout, stderr, what systemctl was asked, one line per call)."""
         with tempfile.TemporaryDirectory() as d:
             bindir = os.path.join(d, "fakebin")
             os.makedirs(bindir)
