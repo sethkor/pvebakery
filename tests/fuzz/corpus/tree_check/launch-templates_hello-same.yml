@@ -1,0 +1,28 @@
+launch-templates/hello-same.yml
+# Launch template, same identity: one VMID, one MAC and a data volume for good. A refresh swaps the root disk in place
+# (the old one stays attached, unused, for rollback, and is put back if the new one fails its health check), so the
+# guest keeps its address. About a minute's downtime, inside refreshWindow (the zone pvebakery.yaml's `timezone` names).
+name: hello-same
+description: The hello page, same identity, with a data volume
+recipe: hello
+refresh: same-identity
+vmids: [9003]
+node: node1
+cores: 1
+memoryMiB: 1024
+network:
+  bridge: vmbr0
+  vlan: null
+  address: 192.0.2.13/24
+  gateway: 192.0.2.1
+  mac: 00:00:5E:00:53:03
+dataVolume:
+  sizeGiB: 1
+  mountPoint: /srv/data
+secrets: []
+healthCheck:
+  baked: systemctl is-active -q hello.service
+  # command: what only the launch makes true
+  command: mountpoint -q /srv/data
+refreshWindow: "02:00-05:00"
+enabled: true

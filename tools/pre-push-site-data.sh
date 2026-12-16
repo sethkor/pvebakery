@@ -56,15 +56,10 @@ git show refs/heads/main:tools/site-data-allow >"$tmp/allow" 2>/dev/null || : >"
 # main's release keys (.github/allowed_signers), the only SSH keys whose tag signature is taken as one: a branch can't
 # add its own. A PGP signature verifies against your own keyring
 git show refs/heads/main:.github/allowed_signers >"$tmp/signers" 2>/dev/null || : >"$tmp/signers"
-# Attributes from the empty tree (git 2.40+) keep a real binary as "Binary files differ"; older git (Debian 12) gets
-# --text, whose raw bytes are why the log's NULs are stripped below
-attrs=--attr-source=$(git hash-object -t tree /dev/null)
-git "$attrs" version >/dev/null 2>&1 || attrs=
-# core.attributesFile=/dev/null: a maintainer's global attributes (*.lock binary) can't hide a patch either
-gitlog() {
-  if [ -n "$attrs" ]; then git -c core.attributesFile=/dev/null "$attrs" log "$@"
-  else git -c core.attributesFile=/dev/null log --text "$@"; fi
-}
+# --text, as scan_site_data.py's --history: a binary file's bytes are scanned too, not just "Binary files differ", and
+# no .gitattributes (the repo's, or a maintainer's global one: *.lock binary) can hide a patch. Its raw bytes are why
+# the log's NULs are stripped below
+gitlog() { git -c core.attributesFile=/dev/null log --text "$@"; }
 rc=0
 while read -r _lref lsha rref _rsha; do
   [ "$lsha" = "$zero" ] && continue
@@ -120,9 +115,9 @@ while read -r _lref lsha rref _rsha; do
       ;;
   esac
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
-  # As scan_site_data.py's --history: a .gitattributes can't hide a patch, --cc for a merge's own changes, and the
-  # user's git config (color, an external diff, textconv) can't change what's scanned. NULs stripped: the scan
-  # would skip a log.txt holding one as binary.
+  # As scan_site_data.py's --history: --text (above), --cc for a merge's own changes, and the user's git config
+  # (color, an external diff, textconv) can't change what's scanned. NULs stripped: the scan would skip a log.txt
+  # holding one as binary.
   if ! gitlog -p --cc --no-color --no-ext-diff --no-textconv \
       --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
     rc=1; continue

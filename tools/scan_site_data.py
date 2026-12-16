@@ -184,20 +184,13 @@ def die(msg):
 
 def scan_history(root, site, allow):
     """Every commit on every ref: author, committer, message and the whole patch (removed lines too). --cc shows a
-    merge commit's own changes. A .gitattributes `-diff` or `binary` can't hide a patch: attributes come from the
-    empty tree on git 2.40 or later, so a real binary still shows as "Binary files differ"; older git gets --text,
-    which also scans binaries' bytes (a false finding at worst)."""
+    merge commit's own changes. --text: a .gitattributes `-diff` or `binary` can't hide a patch, and a binary file's
+    bytes are scanned too, line by line (a false finding at worst), never just "Binary files differ"."""
     if not is_git(root):
         die(f"--history: {root} isn't a git work tree")
-    empty = subprocess.run(["git", "-C", root, "hash-object", "-t", "tree", "--stdin"], input=b"",
-                           capture_output=True, check=True).stdout.decode().strip()
-    attrs = [f"--attr-source={empty}"]
-    if subprocess.run(["git", "-C", root, *attrs, "version"], capture_output=True, check=False).returncode != 0:
-        attrs = []   # git before 2.40 (Debian 12): --text below instead
     # core.attributesFile=/dev/null: the user's global attributes (*.lock binary) can't hide a patch either
-    cmd = ["git", "-C", root, "-c", "core.attributesFile=/dev/null", *attrs, "log", "--all", "-p", "--cc",
+    cmd = ["git", "-C", root, "-c", "core.attributesFile=/dev/null", "log", "--all", "-p", "--text", "--cc",
            "--no-color", "--no-ext-diff", "--no-textconv",
-           *([] if attrs else ["--text"]),
            "--format=@@scan-commit %H%n%an <%ae>%n%cn <%ce>%n%B"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
     hits, commit = 0, "?"

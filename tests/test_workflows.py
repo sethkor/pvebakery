@@ -66,6 +66,18 @@ class Workflows(unittest.TestCase):
         self.assertIn(doc["jobs"]["checks"].get("uses"), ("$/.github/workflows/ci.yml", "./.github/workflows/ci.yml"))
         self.assertIn("checks", doc["jobs"]["build"].get("needs", []), "nothing is built before the checks pass")
 
+    def test_fuzzing_runs_weekly_and_by_hand_only(self):
+        # Never on pull requests or pushes (a finding's input would land in a PR's public log, and PR checks stay
+        # fast), on GitHub's runners, its dependencies pinned by hash
+        path = os.path.join(os.path.dirname(HERE), ".github", "workflows", "fuzz.yml")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        doc = yaml.safe_load(text)
+        on = doc.get("on", doc.get(True))   # PyYAML reads the key `on` as true
+        self.assertEqual(sorted(on), ["schedule", "workflow_dispatch"])
+        self.assertEqual(doc["jobs"]["fuzz"]["runs-on"], "ubuntu-latest")
+        self.assertIn("--require-hashes -r tests/fuzz/requirements.txt", text)
+
 
 if __name__ == "__main__":
     unittest.main()

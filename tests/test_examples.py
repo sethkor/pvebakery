@@ -164,6 +164,22 @@ class Trees(unittest.TestCase):
             self.assertEqual(listed, present, f"examples/{name}/README.md's file table")
 
 
+class Labgate(unittest.TestCase):
+    def test_gateway_user_has_a_fixed_uid_before_install(self):
+        """The labgate component makes its gateway user with a fixed UID and GID before labgate's install.sh runs, and
+        checks it: the data volume's files are owned by number, so an old image swapped back must agree (issue 86)."""
+        with open(os.path.join(EXAMPLES, "labgate", "components", "labgate", "1.0.0.yml"), encoding="utf-8") as f:
+            doc = yaml.safe_load(f)
+        phases = {p["name"]: p["steps"] for p in doc["phases"]}
+        build = [s["name"] for s in phases["build"]]
+        self.assertLess(build.index("User"), build.index("Install"))
+        user = " ".join(phases["build"][build.index("User")]["inputs"]["commands"])
+        self.assertIn("groupadd --system --gid 640 labgate", user)
+        self.assertIn("useradd --system --uid 640 --gid labgate", user)
+        validate = [c for s in phases["validate"] for c in s["inputs"]["commands"]]
+        self.assertIn('test "$(id -u labgate):$(id -g labgate)" = 640:640', validate)
+
+
 class PvebakeryCheck(unittest.TestCase):
     def test_pvebakery_check(self):
         """`pvebakery --root <tree> check` passes on every tree, with the example site config."""

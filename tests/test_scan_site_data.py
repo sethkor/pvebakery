@@ -189,8 +189,8 @@ class ScanSiteData(unittest.TestCase):
                 self.assertIn("history ", r.stdout)
 
     def test_history_binary_doesnt_hide_the_rest(self):
-        """A real binary file in a commit shows as "Binary files differ", never raw bytes, and the other patches are
-        still scanned."""
+        """A real binary file in a commit (its bytes scanned too, under --text) doesn't stop the other patches being
+        scanned."""
         with tempfile.TemporaryDirectory() as d:
             env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
@@ -199,6 +199,21 @@ class ScanSiteData(unittest.TestCase):
             with open(os.path.join(d, "x.png"), "wb") as f:
                 f.write(b"\x89PNG\r\n\x1a\n\0\0\0")
             for c in (["init", "-q"], ["add", "."], ["commit", "-qm", "one"], ["rm", "-q", "f.txt"],
+                      ["commit", "-qm", "two"]):
+                subprocess.run(["git", "-C", d, *c], check=True, env=env)
+            r = subprocess.run(["bash", SCAN, "--history", d], check=False, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("history ", r.stdout)
+
+    def test_history_scans_a_binary_files_bytes(self):
+        """A finding inside a file git takes for binary (it holds NULs) is reported: --text, not "Binary files
+        differ"."""
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
+            with open(os.path.join(d, "x.bin"), "wb") as f:
+                f.write(b"\0\1\2 at " + dotted(10, 5, 5, 5).encode() + b" \0\3\n")
+            for c in (["init", "-q"], ["add", "."], ["commit", "-qm", "one"], ["rm", "-q", "x.bin"],
                       ["commit", "-qm", "two"]):
                 subprocess.run(["git", "-C", d, *c], check=True, env=env)
             r = subprocess.run(["bash", SCAN, "--history", d], check=False, capture_output=True, text=True)

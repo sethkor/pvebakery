@@ -1,0 +1,3 @@
+pipelines/hello.yml
+- name: hello
+- [a, {b: c}]
