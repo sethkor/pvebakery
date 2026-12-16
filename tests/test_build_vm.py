@@ -773,8 +773,8 @@ class Build(Helpers, bakery.BuildBase):
                                 "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
                                 "img-hello-1.0.0-4.qcow2", "someone-elses.qcow2"])
 
-    def test_a_parent_no_recipe_names_keeps_no_build_cache_downloaded(self):
-        """A built-in parent no recipe names (any version, enabled or not) loses every build cache() downloaded (its
+    def test_a_parent_no_recipe_names_keeps_no_build_cache_recorded(self):
+        """A built-in parent no recipe names (any version, enabled or not) loses every build cache() recorded (its
         record, parents.json, lists them), on the runner and on the other nodes, the newest too; a parent still named
         keeps its newest `keep`. A file of the same name the record doesn't list (a template downloaded by hand) is
         only trimmed to `keep`, as before; with no record, nothing more than that goes."""
@@ -812,8 +812,8 @@ class Build(Helpers, bakery.BuildBase):
         lay_out()
         out = []
         self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
-        self.assertEqual(sorted(os.listdir(r)), [by_hand, *ubuntu[1:], "someone-elses.qcow2"],
-                         "every Debian build cache() downloaded goes; the one by hand stays")
+        self.assertEqual(sorted(os.listdir(r)), sorted([by_hand, *ubuntu[1:], "someone-elses.qcow2"]),
+                         "every Debian build cache() recorded goes; one it never recorded stays")
         self.assertFalse([f for f in os.listdir(pk.IMPORT_DIR) if f in debian], "the runner's too")
         self.assertIn(f"lifecycle: {debian[2]} deleted on node3", out)
 

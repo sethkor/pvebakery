@@ -190,7 +190,7 @@ many are kept. See [hello/distribution/every-node.yml](../examples/hello/distrib
 |---|---|---|
 | `name` | yes | As the file name |
 | `description` | no | Free text |
-| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent; of a parent no recipe names, none that `pvebakery cache` downloaded) on each node. The smallest `keep` set in any distribution file applies to every recipe; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
+| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent; of a parent no recipe names, none that `pvebakery cache` recorded) on each node. The smallest `keep` set in any distribution file applies to every recipe; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
 | `lifecycle.recycleDays` | no | An integer from 0 to 365 (default 7): the days an image the lifecycle prunes stays in the runner's recycle bin before it is deleted for good. The smallest value set in any distribution file applies; `0` turns the bin off (and empties it). Pin an image in a launch template to take it back out ([design](design.md#the-recycle-bin)) |
 
 Removed keys `nodes` and `storage` are refused by name: delete them.

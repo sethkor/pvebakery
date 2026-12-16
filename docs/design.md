@@ -324,11 +324,13 @@ over the cluster's root SSH, with host keys pinned by the cluster's `ssh_known_h
 again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent a recipe names. N is
 the smallest `lifecycle.keep` set in any distribution file, applied to every recipe and parent alike, or 5 when none
 sets one. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2. A built-in parent that no
-recipe names (any version, enabled or not) keeps none of the builds `pvebakery cache` downloaded (its record,
-`parents.json`, lists them): they're all deleted, and `cache` downloads it again once a recipe names it. pvebakery
-treats a file in its storage named like a parent's build as its own, so a template of that name downloaded there by
-hand is trimmed to the newest N too, but never deleted for being unnamed. The lifecycle runs under the run lock a build
-holds, so it never deletes a parent a build is starting from.
+recipe names (any version, enabled or not) keeps none of the builds its record, `parents.json`, lists: they're all
+deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
+whether it downloaded it or found it already there. pvebakery treats a file in its storage named like a parent's build
+as its own: one downloaded there by hand is trimmed to the newest N too, and once `cache` has recorded that build
+(it was there when a recipe named the parent), it goes with the rest when no recipe names the parent. Only a build the
+record never listed is kept for being unnamed. The lifecycle runs under the run lock a build holds, so it never deletes
+a parent a build is starting from.
 
 Two kinds of older image are never pruned, however many builds come after them: one a launch template pins, and one
 a guest still runs (the image its note names, on any node; say a guest whose refresh is held after a failure, or whose

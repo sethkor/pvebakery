@@ -253,14 +253,15 @@ DEFAULT_KEEP = 5   # lifecycle.keep when no distribution file sets it
 
 def lifecycle_keep(tree):
     """The newest builds each node keeps per recipe and per parent (of a parent no recipe names, none that cache()
-    downloaded): the smallest lifecycle.keep any distribution file sets, else DEFAULT_KEEP."""
+    recorded): the smallest lifecycle.keep any distribution file sets, else DEFAULT_KEEP."""
     given = [d["lifecycle"]["keep"] for d in tree["distribution"].values()
             if isinstance(d.get("lifecycle"), dict) and d["lifecycle"].get("keep") is not None]
     return min(given) if given else DEFAULT_KEEP
 
 
 def cached_parent_files():
-    """The parent file names parents.json (config.PARENTS_RECORD) records cache() downloading, any parent, any build.
+    """The parent file names parents.json (config.PARENTS_RECORD) records, any parent, any build: every build cache()
+    resolved, downloaded or found already there.
     An empty set when it's missing or can't be read: then no unnamed parent's build is deleted beyond `keep`, so a
     bad record only delays the clean-up (parents.read_record keeps a corrupt one aside, at the next cache)."""
     try:
@@ -296,7 +297,7 @@ def unbin_pins(tree, log=print):
 def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
     of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py),
-    parent builds beyond the newest KEEP deleted, and every build cache() downloaded (cached_parent_files) of a parent
+    parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents).
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
     previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
@@ -304,11 +305,11 @@ def distribute(tree, log=print):
     # A distribution file holds only lifecycle.keep: every image goes to every online node's <STORAGE>:import (VM)
     # or :vztmpl (LXC).
     keep = lifecycle_keep(tree)
-    # A parent no recipe names any more keeps no build that cache() downloaded: cache() fetches it again if a recipe
-    # names it later. Only the files parents.json records: a template of the same name downloaded by hand (pveam, into
-    # the same storage) is the site's, and is only trimmed to the newest `keep` as before. Safe beside a build:
-    # distribute runs under run.lock, as a build does (a build distributes when it's done), so no build is creating
-    # its instance from a parent file deleted here; and a build's recipe is in its own tree.
+    # A parent no recipe names any more keeps no build cache() recorded: cache() fetches it again if a recipe names it
+    # later. Only the files parents.json records (a build there when cache() ran is recorded too, however it got
+    # there): one of the same name it never recorded is only trimmed to the newest `keep`, as before. Safe beside a
+    # build: distribute runs under run.lock, as a build does (a build distributes when it's done), so no build is
+    # creating its instance from a parent file deleted here; and a build's recipe is in its own tree.
     named = parentdefs.named_parents(tree)
     downloaded = cached_parent_files()
     local = pve.here()
@@ -359,7 +360,7 @@ def distribute(tree, log=print):
     def prune(n):
         """Lifecycle on <n>: per recipe the newest `keep` builds (never one the runner still wants, nor one a guest
         still runs), and the newest `keep` builds of each parent; of a parent no recipe names, none that cache()
-        downloaded."""
+        recorded."""
         have = ours(n)
         mine, held = {}, []
         for f in have:
