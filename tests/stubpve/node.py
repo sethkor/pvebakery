@@ -118,6 +118,8 @@ def run_script(name, script):
                 st.get("cve_out", "CVE-2026-0001 libfoo (fixed, high urgency)\n"
                                   "CVE-2026-0002 libbar (remotely exploitable, fixed)\n")   # cve_out: debsecan's output
                 if "debsecan" in script else "ran\n")
+        if code and "fail_out" in st:   # fail_out: a failing script's stdout (where apt's dpkg errors go)
+            outd = st["fail_out"]
         # Instance.exec_large: the script's stdout into a file in the instance (kept here, base64, by its path), which
         # answers with its size and sha256; then reads of it, `tail -c +<from> '<path>' | head -c <n> | base64 -w0`,
         # and its removal. read_fault: {"cut"|"flip"|"fail"|"garbage": <read's index, from 0>}: that read comes back a
