@@ -480,6 +480,34 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.4.0** (AlmaLinux 10, signed checksum files, `init`): rename a site source whose name starts with `almalinux-`,
+  and change a `guest.config_dir` or `dataVolume.mountPoint` that's now a system directory (below); otherwise nothing
+  to change in the site config or the tree (`install.sh` adds `sqv` where a node lacks it).
+  - **Every node needs `sqv`** (`/usr/bin/sqv`): Ubuntu's `SHA256SUMS` and AlmaLinux's `CHECKSUM` are used only once
+    it has checked their signatures by the distribution's pinned key. Proxmox VE 9 has it; `install.sh` installs it
+    where it's missing. Debian signs no `SHA512SUMS`, so its parents rest on HTTPS alone, as before.
+  - **A checksum file whose signature doesn't verify fails that parent** (missing signature, another key's, `sqv`
+    missing or failing): the cache keeps the builds it has, a build fails at setup, nothing downloads. It warns as
+    "unverified" on its first failure, once a day; an unreachable source still waits for `warn.source_down_days`.
+  - **`check` refuses more:** a site source named `almalinux-…` (reserved, as `debian-` and `ubuntu-` are), and a
+    `guest.config_dir` of `/etc/dnf`, `/etc/pki`, `/etc/qemu-ga`, `/etc/rpm`, `/etc/sysconfig`, `/etc/yum` or
+    `/etc/yum.repos.d`, now among the directories the baseline never skips, and a `dataVolume.mountPoint` on or under
+    `/var/lib/dnf` or `/var/lib/rpm`.
+  - **AlmaLinux 10 parents:** `almalinux-10-genericcloud` (VM) and `almalinux-10-standard` (container), on the new
+    `rpm` package family, with the `almalinux-security` index and the `almalinux-oval` CVE scan; the `hello` and
+    `hello-ct` examples gain `hello-almalinux` and `hello-ct-almalinux` recipes and pipelines. The build instances'
+    user data now lifts EL's guest-agent RPC filter and makes `virt_qemu_ga_t` permissive; on Debian and Ubuntu those
+    steps do nothing.
+  - **A built-in parent no recipe in the tree names loses every build `pvebakery cache` recorded,** on every node,
+    at the next `distribute` (logged once per parent); one a recipe names keeps its newest `keep`, as before. A file
+    `cache` never recorded (a template fetched by hand) is only trimmed to `keep`.
+  - **New:** `pvebakery init [--example NAME]` writes the site config (and an example tree) on a new install and
+    never over one that's there; `idleCheck` on a two-slots or same-identity launch template, with
+    `pvebakery refresh --force NAME` and `hints.refresh_force`; `dataVolume` on a two-slots template (needs
+    `healthCheck.baked`, not with `readBack`), handed over at each refresh; `examples/claude-remote`.
+  - **Build and test instances wait until `guest-exec` runs a command,** not only for the agent's ping.
+  - **`install.sh`'s prune counts only root's processes running the entry** (its `argv[0]`, or a `python3`'s script).
+    **New images clear a setuid or setgid bit on `guest.config_dir`.**
 - **v0.3.1** (fixes): nothing to change in the site config or the tree (except a copy of `examples/labgate`).
   - **New images make `guest.config_dir` 0755 and root's, and their integrity baseline records it,** so an audit
     reports a later change to its mode or owner. A component that set another mode or owner on it now gets 0755
