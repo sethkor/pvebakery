@@ -73,7 +73,8 @@ jobs:
 
   checks:
     needs: version
-    # $/: the self-repository form, which can't load a file changed at runtime (zizmor self-repository)
+    # $/: the self-repository form, which can't load a file changed at runtime (zizmor self-repository). GitHub
+    # documents it for reusable workflow calls: https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/
     uses: $/.github/workflows/ci.yml
 
   build:
