@@ -21,7 +21,7 @@ from unittest import mock
 
 import bakery
 from _build import RUNNER_SHA, SECRET, SECRET_TEXT, SRCS, Helpers
-from bakery import LOCAL, NOW, OTHER, SOURCES, VM_PARENT, pk
+from bakery import LOCAL, NOW, OTHER, SOURCES, VM_PARENT, patch, pk
 
 RUNNER = "github-actions-runner"   # the pipeline, its recipe and its component
 
@@ -452,6 +452,139 @@ class BuildMore(Helpers, bakery.BuildBase):
         comp["phases"][0]["steps"].append({"name": "Restart", "action": "Reboot", "inputs": {"delaySeconds": 0}})
         self.run_it()
         self.assertIn(f"qm reboot 9900 --timeout {pk.SHUTDOWN_TIMEOUT}", self.calls())
+
+    def kernel_family(self):
+        """The VM parent's family with the rpm family's kernel steps: the stub runs a deb build otherwise unchanged."""
+        rpm = pk.FAMILIES["rpm"]
+        fam = dataclasses.replace(pk.FAMILIES["deb"], kernel_boots=rpm.kernel_boots, old_kernels=rpm.old_kernels)
+        patch(self, "family_of", lambda parent: fam, module="integrity")
+
+    def build_steps(self):
+        """The build instance's scripts in order, each named by the step it is (upgrade, kernel, old-kernels, other)."""
+        names = {pk.UPGRADE: "upgrade", pk.KERNEL_BOOTS_DNF: "kernel", pk.OLD_KERNELS_DNF: "old-kernels"}
+        return [next((n for script, n in names.items() if script in sc), "other")   # exec wraps each in a heredoc
+                for sc in self.scripts("build")]
+
+    def test_only_the_rpm_family_has_kernel_steps(self):
+        self.assertEqual((pk.FAMILIES["rpm"].kernel_boots, pk.FAMILIES["rpm"].old_kernels),
+                         (pk.KERNEL_BOOTS_DNF, pk.OLD_KERNELS_DNF))
+        self.assertEqual((pk.FAMILIES["deb"].kernel_boots, pk.FAMILIES["deb"].old_kernels), ("", ""))
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("kernel", self.build_steps(), "a deb build runs neither")
+
+    def test_a_new_kernel_is_booted_and_the_old_ones_removed_before_the_components(self):
+        self.kernel_family()
+        self.node(codes={"|| exit 10": 10})   # the bootloader's default isn't the running kernel
+        real, at = pk.Instance.reboot, []
+
+        def reboot(inst):   # which of the build instance's scripts had run when it restarted
+            at.append(self.build_steps())
+            real(inst)
+        with mock.patch.object(pk.Instance, "reboot", reboot):
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        steps = self.build_steps()
+        self.assertEqual(steps[:3], ["upgrade", "kernel", "old-kernels"], steps)
+        self.assertEqual(at, [["upgrade", "kernel"]], "one restart, between the check and the removal")
+        self.assertIn("build-restart: ok (into the upgraded kernel)", out)
+
+    def test_no_restart_when_the_running_kernel_is_the_one_it_boots(self):
+        self.kernel_family()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.build_steps()[:3], ["upgrade", "kernel", "old-kernels"])
+        self.assertNotIn("qm reboot", self.calls())
+
+    def old_kernels(self, installed, running, default=None, also_removes="", keeps=False):
+        """OLD_KERNELS_DNF under bash with fake uname, grubby, rpm and dnf: <installed> is "name version-release.arch"
+        lines (installonly: the kernel* ones), dnf's remove deletes its arguments from it (and <also_removes>, a
+        package dnf takes along), or nothing with <keeps>. Returns (exit code, stderr, dnf's remove arguments or None,
+        the packages left)."""
+        d = os.path.join(self.d, f"fake-{len(os.listdir(self.d))}")
+        os.makedirs(d)
+        db = os.path.join(d, "installed")
+        with open(db, "w", encoding="utf-8") as f:
+            f.write("".join(x + "\n" for x in installed))
+        fakes = {
+            "uname": f"echo {running}",
+            "grubby": f"echo /boot/vmlinuz-{default or running}",
+            # rpm -qa --qf: "NAME V-R.A" when the format has a space after NAME, else "NAME-V-R.A"
+            "rpm": f'case "$3" in "%{{NAME}} "*) cat {db};; *) sed "s/ /-/" {db};; esac',
+            "dnf": (f'case " $* " in\n'
+                    f'  *" repoquery "*) awk \'$1 ~ /^kernel/ {{print $1 "-" $2, $2}}\' {db};;\n'
+                    f'  *" remove "*) shift 4; echo "$*" > {d}/removed\n'
+                    f'    {"" if not keeps else "exit 0"}\n'
+                    f'    for p in "$@" {also_removes}; do grep -vxF "$(echo "$p" | sed -E "s/-([^-]+-[^-]+)$/ \\1/")"'
+                    f' {db} > {db}.n || true; mv {db}.n {db}; done;;\n'
+                    f'esac'),
+        }
+        for name, body in fakes.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(d, name), 0o755)
+        env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])
+        r = subprocess.run(["bash", "-c", pk.OLD_KERNELS_DNF], capture_output=True, text=True, timeout=30, env=env)
+        removed = None
+        if os.path.exists(os.path.join(d, "removed")):
+            with open(os.path.join(d, "removed"), encoding="utf-8") as f:
+                removed = sorted(f.read().split())
+        with open(db, encoding="utf-8") as f:
+            return r.returncode, r.stderr, removed, f.read().split("\n")[:-1]
+
+    OLD, NEW = "6.12.0-264.24.1.el10_3.x86_64", "6.12.0-264.27.1.el10_3.x86_64"
+
+    def two_kernels(self):
+        return [f"{p} {v}" for v in (self.OLD, self.NEW) for p in ("kernel", "kernel-core", "kernel-modules")] + \
+            ["kmod-foo 1.2-3.el10.x86_64", "bash 5.2.26-6.el10.x86_64"]
+
+    def test_old_kernels_removes_exactly_the_old_kernels_packages(self):
+        code, err, removed, left = self.old_kernels(self.two_kernels(), self.NEW)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(removed, sorted(f"{p}-{self.OLD}" for p in ("kernel", "kernel-core", "kernel-modules")))
+        self.assertIn("kmod-foo 1.2-3.el10.x86_64", left, "a kmod has its own version: kept")
+        self.assertIn(f"kernel-core {self.NEW}", left)
+
+    def test_old_kernels_with_one_kernel_removes_nothing(self):
+        code, err, removed, left = self.old_kernels([f"kernel-core {self.NEW}"], self.NEW)
+        self.assertEqual((code, removed), (0, None), err)
+
+    def test_old_kernels_refuses_when_the_default_isnt_the_running_kernel(self):
+        code, err, removed, left = self.old_kernels(self.two_kernels(), self.OLD, default=self.NEW)
+        self.assertEqual((code, removed), (1, None))
+        self.assertIn("but the image boots", err)
+
+    def test_old_kernels_refuses_to_remove_a_newer_kernel(self):
+        """The bootloader's default left on the parent's kernel (no UPDATEDEFAULT): the upgraded one isn't removed."""
+        code, err, removed, left = self.old_kernels(self.two_kernels(), self.OLD)
+        self.assertEqual((code, removed), (1, None))
+        self.assertIn("is installed and newer", err)
+
+    def test_old_kernels_fails_when_the_removal_takes_another_package(self):
+        code, err, removed, left = self.old_kernels(self.two_kernels(), self.NEW,
+                                                    also_removes="kmod-foo-1.2-3.el10.x86_64")
+        self.assertEqual(code, 1)
+        self.assertIn("the removal also took: kmod-foo-1.2-3.el10.x86_64", err)
+
+    def test_old_kernels_fails_when_an_old_kernel_is_left(self):
+        code, err, removed, left = self.old_kernels(self.two_kernels(), self.NEW, keeps=True)
+        self.assertEqual(code, 1)
+        self.assertIn(f"kernels still installed: {self.OLD} {self.NEW}", err)
+
+    def test_a_failed_kernel_check_fails_the_build(self):
+        self.kernel_family()
+        self.node(codes={"|| exit 10": 1})   # grubby or uname failing: exit 1, not 10
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("failed at build (kernel check)", self.posts[-1][1])
+        self.assertNotIn("old-kernels", self.build_steps())
+
+    def test_a_failed_removal_of_the_old_kernels_fails_the_build(self):
+        self.kernel_family()
+        self.node(codes={"remove $pkgs": 1})
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("failed at build (old kernels)", self.posts[-1][1])
 
     def test_cve_scan_waits_for_first_boot_and_uses_the_parents_release(self):
         self.run_it()
