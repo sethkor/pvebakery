@@ -296,9 +296,10 @@ On each node, `install.sh` installs `python3-yaml` if it's missing, puts the rel
 (`pvebakery@<pipeline>.service`, `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your
 `naming.unit_prefix`), enables the timers, installs the reference
 [secret-source wrappers](docs/secret-sources.md) into `/usr/local/sbin` (never over a file there it didn't write)
-and keeps the previous release as a rollback. Until there's a site config the timers exit quietly, so nothing builds
-yet. Running a newer release's `install.sh` upgrades. It never writes your
-site config or tree. Then, once:
+and keeps the previous release as a rollback, and any older one a running job was started from (none is removed
+while a job started through `/usr/local/sbin/pvebakery` runs, since which release it runs isn't known). Until there's
+a site config the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It
+never writes your site config or tree. Then, once:
 
 1. **The site config**, once, on any node: `/etc/pve/pvebakery/pvebakery.yaml`, in the cluster filesystem, so every
    node reads the same file and no copy can drift (`mkdir -p /etc/pve/pvebakery` first; writing it needs quorum).
@@ -371,7 +372,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Tested with
 
 Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13 and Ubuntu 24.04 parents the requirements name; last checked on a
-real cluster TODO(maintainer: the date). The test suite runs every command against a stand-in for Proxmox VE
+real cluster on 2026-12-16, with pvebakery 0.2.0. The test suite runs every command against a stand-in for Proxmox VE
 (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
 
 ## AI assistance
