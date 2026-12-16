@@ -134,7 +134,7 @@ def check(path, want, out):
     os.replace(tmp, out)
 
 
-def main(argv):
+def _main(argv):   # not main: the tests' pk namespace (tests/bakery.py) would take it for cli.main
     if len(argv) != 4:
         print("usage: pgpkey.py KEY.asc FINGERPRINT OUT", file=sys.stderr)
         return 1
@@ -147,4 +147,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(_main(sys.argv))
