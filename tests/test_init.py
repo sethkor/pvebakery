@@ -75,12 +75,22 @@ class Init(unittest.TestCase):
         self.assertIn("next: pvebakery storage and pvebakery cache", out)
         self.assertEqual([x for x in os.listdir(os.path.dirname(self.tree)) if x != "tree"], [], "no staging left")
 
+    def test_example_hello_ct_drops_the_other_oses(self):
+        """hello-ct keeps only its Debian recipe and pipeline, and the component version that recipe uses."""
+        rc, out = self.init("--example", "hello-ct", "--no-storage")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tree, "recipes"))), ["hello-ct"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tree, "pipelines"))), ["hello-ct.yml"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tree, "components", "hello-ct"))), ["1.0.0.yml"])
+        self.assertIn("ok: ", out)
+
     def test_as_shipped_into_an_empty_directory(self):
         os.makedirs(self.tree)
         rc, out = self.init("--example", "hello", "--as-shipped", "--no-storage")
         self.assertEqual(rc, 0, out)
         self.assertIn(f"\nnode: {NODE}\n", self.read(self.tree, "launch-templates", "hello-same.yml"))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ubuntu")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-almalinux")))
         self.assertIn("ok: ", out)
 
     def test_every_example_gets_this_node(self):

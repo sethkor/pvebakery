@@ -29,7 +29,7 @@ DOC_MAC = re.compile(r"00:00:5E:00:53:[0-9A-F]{2}")
 DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
 NODES = {"node1", "node2"}
 PARENTS = {"debian-13-genericcloud": "vm", "debian-13-standard": "lxc", "ubuntu-24.04-server-cloudimg": "vm",
-           "ubuntu-24.04-standard": "lxc"}
+           "ubuntu-24.04-standard": "lxc", "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc"}
 
 
 def load(root):
@@ -166,7 +166,7 @@ class Trees(unittest.TestCase):
     def test_readmes_name_each_examples_kind_and_os(self):
         """examples/README.md's Kind column names its recipes' `kind:`, and its OS column and each example's own "OS:"
         line name exactly the OSes its recipes' parents are, so a reader picking an example isn't misled."""
-        os_names = {"debian-13": "Debian 13", "ubuntu-24.04": "Ubuntu 24.04"}
+        os_names = {"debian-13": "Debian 13", "ubuntu-24.04": "Ubuntu 24.04", "almalinux-10": "AlmaLinux 10"}
         with open(os.path.join(EXAMPLES, "README.md"), encoding="utf-8") as f:
             index = f.read()
         for name in EXAMPLE_TREES:

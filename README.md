@@ -43,8 +43,9 @@ flowchart LR
 - **Rebuild, not patch.** When a parent or a dependency has a security fix, the pipeline is due; guests are
   refreshed from the new image rather than upgraded in place. Nothing in an image updates itself: apt's timers,
   unattended-upgrades and, on Ubuntu, Canonical's news, Pro and firmware-metadata timers are taken out at the build,
-  and snapd too unless the recipe keeps it (`keepSnapd`). A recipe can keep what its parent ships instead
-  (`keepAutoUpdates: true`, [tree.md](docs/tree.md#recipes)); its guests then drift from their baseline.
+  and snapd too unless the recipe keeps it (`keepSnapd`); on AlmaLinux, dnf-automatic's and dnf-makecache's timers.
+  A recipe can keep what its parent ships instead (`keepAutoUpdates: true`, [tree.md](docs/tree.md#recipes)); its
+  guests then drift from their baseline.
 - **Same identity.** A refresh can swap a guest's root disk or root filesystem in place, keeping its VMID, MAC,
   HA rule and replication, and puts the old one back if the new one fails its health check.
 - **Nothing extra to run.** Python 3 and PyYAML on the nodes, state in the cluster filesystem, systemd timers that
@@ -66,7 +67,7 @@ If you know EC2 Image Builder, you know pvebakery. The terms map one to one wher
 |---|---|---|
 | Component (AWSTOE document) | `components/<name>/<x.y.z>.yml` | Steps in AWSTOE format: phases `build`, `validate`, `test`; actions `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions`, `Reboot`; `{{ param }}` placeholders. An optional sibling directory holds files to upload, as S3 would |
 | Image recipe | `recipes/<name>/<x.y.z>.yml` | `kind: vm` or `lxc`, a parent image, ordered components with parameters, root disk size |
-| Base image | Parent | A Debian 13 or Ubuntu 24.04 cloud image (VMs) or Proxmox VE standard template (containers), downloaded and verified against its published checksums |
+| Base image | Parent | A Debian 13, Ubuntu 24.04 or AlmaLinux 10 cloud image (VMs) or Proxmox VE standard template (containers), downloaded and verified against its published checksums |
 | Infrastructure configuration | `infrastructure/<name>.yml` | Where and how a build runs: the build node, cores and memory, a VMID range, the network |
 | Distribution configuration | `distribution/<name>.yml` | How many versions to keep. Every image goes to every online node: nodes are the regions |
 | Image pipeline | `pipelines/<name>.yml` | A recipe version, its infrastructure and distribution, and when the daily run starts it |
@@ -146,7 +147,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 
 | Command | Where | What |
 |---|---|---|
-| `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu recipe and pipeline, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). It never writes over a site config, into a cluster where pvebakery has state already, beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
+| `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu and AlmaLinux recipes and pipelines, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). It never writes over a site config, into a cluster where pvebakery has state already, beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
 | `pvebakery check` | anywhere | Validate every document of the tree and its cross-references |
 | `pvebakery run --dry-run [PIPELINE ...]` | a node | What each pipeline would build and why; builds nothing |
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |
@@ -190,8 +191,8 @@ does by hand.
 
 **2. The site config and the tree.** Copy the example config into the cluster filesystem, where every node reads
 it, and the `hello` tree onto this node, and make this node the runner and the guest's node. The tree drops what
-this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the `hello-same` guest, which needs a fixed
-address on your network.
+this walkthrough doesn't use: the Ubuntu and AlmaLinux recipes and pipelines, and the `hello-same` guest, which
+needs a fixed address on your network.
 
 ```sh
 mkdir -p /etc/pve/pvebakery /etc/pvebakery
@@ -199,6 +200,7 @@ cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pve/pvebakery/
 cp -r /usr/local/lib/pvebakery/current/examples/hello /etc/pvebakery/tree
 cd /etc/pvebakery/tree
 rm -r README.md recipes/hello-ubuntu pipelines/hello-ubuntu.yml launch-templates/hello-same.yml
+rm -r recipes/hello-almalinux pipelines/hello-almalinux.yml
 sed -i "s/node: node1/node: $(hostname -s)/" /etc/pve/pvebakery/pvebakery.yaml launch-templates/hello.yml
 pvebakery check
 ```
