@@ -281,7 +281,8 @@ install_op_in() {
     rm -f "${added[@]}"
     echo "install.sh: --with-op: removed the files it added: ${added[*]}" >&2
   fi
-  [[ ${#had[@]} == 0 ]] || echo "install.sh: --with-op: left the ones that were there before it: ${had[*]}" >&2
+  [[ ${#had[@]} == 0 ]] ||
+    echo "install.sh: --with-op: kept the ones that were there before it, as this run rewrote them: ${had[*]}" >&2
   return 1
 }
 op_failed=

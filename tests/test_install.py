@@ -287,7 +287,7 @@ class Install(unittest.TestCase):
 
     def test_with_op_when_apt_fails(self):
         """apt-get update failing (say, apt rejecting the key): the files this run added are removed again and named;
-        one an earlier --with-op left is kept, and named too."""
+        one an earlier --with-op left is kept, as this run rewrote it, and named too."""
         self.stub_op_install(apt_rc=100)
         self.env["PVEBAKERY_OP_KEY_FPR"] = KEY_FPR
         listf = os.path.join(self.root, "etc", "apt", "sources.list.d", "1password.list")
@@ -302,8 +302,11 @@ class Install(unittest.TestCase):
         for f in (keyring, debsig, pol):
             self.assertFalse(os.path.exists(f), f)
         self.assertIn(f"removed the files it added: {keyring} {debsig} {pol}\n", p.stderr)
-        self.assertIn(f"left the ones that were there before it: {listf}\n", p.stderr)
-        self.assertTrue(os.path.isfile(listf))
+        self.assertIn(f"kept the ones that were there before it, as this run rewrote them: {listf}\n", p.stderr)
+        with open(listf, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "deb [arch=amd64 signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] "
+                                       "https://downloads.1password.com/linux/debian/amd64 stable main\n",
+                             "this run's content, not the earlier one")
         self.assertIn("op not installed (above); pvebakery 1.2.3 is installed all the same", p.stderr)
         self.assertFalse(any(c.startswith("apt-get install") for c in self.op_calls()))
 

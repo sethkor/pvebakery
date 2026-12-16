@@ -105,8 +105,15 @@ class PrePushSiteData(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
     def test_a_tag_signed_by_a_key_not_in_mains_allowed_signers_is_refused(self):
+        """Refused, naming the local main's allowed_signers as the list that counts, and showing git verify-tag's own
+        reason (its stderr) under the refusal."""
         sha = self.tag("v0.1.0", self.main, "pvebakery v0.1.0", signed=True, key=self.sshkey("other"))
-        self.assertRefused([("refs/tags/v0.1.0", sha)], "its signature doesn't verify")
+        code, out = self.push(("refs/tags/v0.1.0", sha))
+        self.assertEqual(code, 1, out)
+        self.assertIn("its signature doesn't verify (an SSH key in your local main's", out)
+        said = out.split("pre-push: git verify-tag said:\n", 1)
+        self.assertEqual(len(said), 2, out)
+        self.assertRegex(said[1], r"^  \S", "verify-tag's stderr, indented")
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
     def test_text_after_a_verified_signature_is_scanned(self):

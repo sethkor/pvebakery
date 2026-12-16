@@ -100,7 +100,9 @@ def keys(doc, where, required, optional=()):
 def unknown_keys(doc, where, required, optional=()):
     """check_all's early pass over a mapping deeper in a document (a step, a list entry): names its unknown keys, the
     same line keys() gives (so each is named once), and checks nothing else, so they're named whatever problem ends
-    the document's check first. Never raises; outside check_all it does nothing (keys() still checks them)."""
+    the document's check first. Outside check_all it does nothing (keys() still checks them). It raises only as keys()
+    does: a TypeError from keys that can't be sorted together (a number beside a string) or joined (one that isn't a
+    string), which ends the document as a malformed file."""
     if _FOUND is None or not isinstance(doc, dict):
         return
     unknown = sorted(set(doc) - set(required) - set(optional) - {k for w, k in _FOUND.removed if w == where})
@@ -628,7 +630,10 @@ def _check_all(root, found):
                  "startCondition: dependency-updates-available or expression-match-only")
             want(is_int(s["maxAgeDays"], 1, 30), w, "maxAgeDays: 1 to 30 (at least monthly)")
             want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
-            inst = f"{config.INSTANCE_PREFIX}-{name}-9999-build"   # a VM name or container hostname: 63 at most
+            # A VM name or container hostname: 63 at most. Checked with a 4-digit build number (pipeline.next_build:
+            # one counter per recipe, never reset), which a recipe built every day reaches only after 27 years:
+            # enough that a longer one isn't worth refusing names that fit today
+            inst = f"{config.INSTANCE_PREFIX}-{name}-9999-build"
             want(len(inst) <= 63, w, f"its build instances' names ({inst}) would pass 63 characters: shorten the "
                                      f"pipeline's name or naming.instance_prefix")
             ts = doc.get("testSecrets") or []

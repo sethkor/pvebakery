@@ -126,7 +126,8 @@ class VerifyReleaseTag(unittest.TestCase):
 
 class AllowedSigners(unittest.TestCase):
     def test_the_repos_signers_file_is_well_formed(self):
-        """main's .github/allowed_signers, which release.yml reads: each key line ssh-keygen's format, namespace git."""
+        """The checkout's .github/allowed_signers (main's copy is what release.yml reads, so this checks it once the
+        file merges): each key line ssh-keygen's format, namespace git."""
         with open(os.path.join(HERE, "..", ".github", "allowed_signers"), encoding="utf-8") as f:
             keys = [line.split() for line in f if line.strip() and not line.startswith("#")]
         self.assertTrue(keys, "at least one signer, or every tag is refused")
