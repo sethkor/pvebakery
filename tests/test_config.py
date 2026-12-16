@@ -47,7 +47,8 @@ DEFAULTS = {
     "notify.backend": "none", "notify.slack.dir": "/etc/pvebakery", "notify.slack.webhook_file": "slack-webhook",
     "notify.slack.alerts_webhook_file": "slack-webhook-alerts", "notify.command": None,
     "hooks.after_readback": None, "hooks.export_journal": None, "hooks.prune_journals": None,
-    "hints.refresh": "pvebakery refresh {name}", "hints.redeploy": "run hooks.after_readback again",
+    "hints.refresh": "pvebakery refresh {name}", "hints.refresh_force": "pvebakery refresh --force {name}",
+    "hints.redeploy": "run hooks.after_readback again",
     "hints.ha_stop": "ha-manager set vm:{vmid} --state stopped",
     "sources": {},
 }
