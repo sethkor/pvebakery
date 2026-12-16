@@ -173,6 +173,7 @@ def step_script(action, inputs):
 class Instance:
     """A build or test VM on <node> (this one, or the infrastructure's preferredNode), driven through its guest agent
     (no SSH keys, no address needed); its qm commands run on that node."""
+    cut = ()   # the streams the agent cut in the last exec(): see exec and stdout_cut
 
     def __init__(self, node, vmid, name, log):
         self.node, self.vmid, self.name, self.log = node, vmid, name, log
@@ -255,8 +256,11 @@ class Instance:
         from /dev/null. Proxmox's agent code refuses input-data that isn't ASCII, so a script that isn't is refused
         here, with where, before anything runs (containers' pct exec takes any bytes on stdin).
 
-        Output the agent cut (its exec-status out-truncated or err-truncated) raises BuildFailed, as a failed exec:
-        a caller parsing the stdout would otherwise count less than there was without noticing."""
+        Output the agent cut (its exec-status out-truncated or err-truncated) comes back as it is, the exit code
+        unchanged, with self.cut naming the streams cut ("stdout", "stderr"; () when none), so a step that only reads
+        the exit code (a component phase, a health or handover check) behaves as before. A caller that parses the
+        stdout refuses it with stdout_cut(), or would count less than there was without noticing."""
+        self.cut = ()
         delim = "BAKE_EOF_" + os.urandom(8).hex()
         while delim in script:
             delim = "BAKE_EOF_" + os.urandom(8).hex()
@@ -275,10 +279,8 @@ class Instance:
         while True:
             st = self.agent(step, "get", "exec-status", "--pid", str(pid))
             if st.get("exited"):
-                cut = [n for k, n in (("out-truncated", "stdout"), ("err-truncated", "stderr")) if st.get(k)]
-                if cut:   # the agent keeps only the start of a stream over its limit: never hand half of it on
-                    raise BuildFailed(step.split("-", 1)[0], step, f"the guest agent cut the script's "
-                                      f"{' and '.join(cut)} (over its output limit); not used")
+                # the agent keeps only the start of a stream over its limit
+                self.cut = tuple(n for k, n in (("out-truncated", "stdout"), ("err-truncated", "stderr")) if st.get(k))
                 code = st.get("exitcode")
                 return (code if code is not None else -1), st.get("out-data", ""), st.get("err-data", "")
             if time.monotonic() > end:
@@ -512,6 +514,12 @@ def restore_cron(node, archive, root, who, stage, log):
         raise BuildFailed(stage, "cron", f"{who}: the image's cron files not written back: timed out") from None
     log.line(f"{who}: the image's cron files written back over pct create's ({out.strip()})" if out.strip() else
              f"{who}: no cron files in the image to write back")
+
+
+def stdout_cut(inst):
+    """Whether the guest agent cut <inst>'s last exec() stdout (Instance.exec's cut): a caller that parses the stdout
+    refuses it. A container's exec fails over its own limit instead (common.run_capped), so never has a cut."""
+    return "stdout" in (getattr(inst, "cut", None) or ())
 
 
 def secret_write(path, q=""):

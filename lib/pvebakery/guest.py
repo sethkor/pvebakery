@@ -381,6 +381,8 @@ class Guest(instance.Instance):
             code, out, err = self.exec(f"cat '{r['from']}'", 60, "read back")
             if code != 0:
                 raise instance.BuildFailed("refresh", "read back", f"{self.name}: {r['from']}: exit {code}: {common.tail(err)}")
+            if instance.stdout_cut(self):
+                raise instance.BuildFailed("refresh", "read back", f"{self.name}: {r['from']}: cut by the guest agent")
             key = f"{launch.public_key(out, r['from'])} {self.name}\n"
             dest = os.path.join(SECRETS_DIR, r["to"])
             try:

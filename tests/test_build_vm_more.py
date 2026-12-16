@@ -1028,22 +1028,41 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(cm.exception.stage, "stopped")
         self.assertTrue(calls[-1][0].startswith("rm -f '/run/"), "raised by the removal, after the reads")
 
-    def test_output_the_agent_cut_fails_the_exec(self):
-        """exec-status's out-truncated or err-truncated: the agent kept only the start of that stream, so exec raises,
-        naming it, rather than hand a parser part of the output; output not cut comes back as it is."""
-        for flag, name in (("out-truncated", "stdout"), ("err-truncated", "stderr"), (None, None)):
-            def agent(inst, step, method, sub, *args, flag=flag):
-                if method == "create":
-                    return {"pid": 7}
-                return {"exited": 1, "exitcode": 0, "out-data": "a\n", "err-data": "", **({flag: True} if flag else {})}
-            g = type("G", (pk.Instance,), {"agent": agent})("node", 9001, "g", mock.Mock())
-            if flag is None:
-                self.assertEqual(g.exec("true", 60, "test-cve-scan"), (0, "a\n", ""))
-                continue
-            with self.assertRaises(pk.BuildFailed) as cm:
-                g.exec("true", 60, "test-cve-scan")
-            self.assertEqual((cm.exception.stage, cm.exception.step), ("test", "test-cve-scan"))
-            self.assertIn(f"the guest agent cut the script's {name}", cm.exception.detail)
+    def test_output_the_agent_cut_comes_back_marked_and_parsers_refuse_it(self):
+        """exec-status's out-truncated or err-truncated: exec returns the output and exit code as they are (a step
+        that reads only the exit code behaves as before), with inst.cut naming the streams cut, reset by the next
+        exec; a caller that parses the stdout refuses a cut one (stdout_cut): the CVE scan records unknown, a read of
+        a guest's file fails. A cut stderr alone doesn't stop a parser."""
+        answers = []
+
+        def agent(inst, step, method, sub, *args):
+            return {"pid": 7} if method == "create" else answers.pop(0)
+        g = type("G", (pk.Instance,), {"agent": agent})("node", 9001, "g", mock.Mock())
+        for flags, code, cut in (({"out-truncated"}, 0, ("stdout",)), ({"err-truncated"}, 0, ("stderr",)),
+                                 ({"out-truncated", "err-truncated"}, 0, ("stdout", "stderr")),
+                                 ({"out-truncated", "err-truncated"}, 3, ("stdout", "stderr")), (set(), 0, ())):
+            answers.append({"exited": 1, "exitcode": code, "out-data": "a\n", "err-data": "e\n",
+                            **{f: True for f in flags}})
+            self.assertEqual(g.exec("true", 60, "test-1"), (code, "a\n", "e\n"), flags)
+            self.assertEqual((g.cut, pk.stdout_cut(g)), (cut, "stdout" in cut), (flags, code))
+
+        log = mock.Mock()
+        for cut, unknown in ((("stdout",), True), (("stdout", "stderr"), True), (("stderr",), False)):
+            inst = mock.Mock(cut=cut)
+            inst.exec.return_value = (0, "", "")
+            got = pk.cve_scan(inst, "debian-13-genericcloud", log)
+            self.assertEqual(got.get("unknown"), "failed" if unknown else None, (cut, got))
+            if unknown:
+                self.assertEqual(got["error"], "output cut by the guest agent")
+            else:
+                self.assertEqual(got["fixable"], 0, "stderr cut alone: the stdout is parsed")
+        g = mock.Mock(cut=("stdout",))
+        g.name = "w"
+        g.exec.return_value = (0, "{}", "")
+        with self.assertRaisesRegex(pk.BuildFailed, "w: /etc/x: cut by the guest agent"):
+            pk.read_guest(g, "/etc/x", "pool state")
+        g.cut = ()
+        self.assertEqual(pk.read_guest(g, "/etc/x", "pool state"), "{}")
 
     def test_a_baseline_script_that_fails_reads_nothing_and_leaves_nothing(self):
         self.node(fail=["build|sha256sum | gzip -9 | base64"])   # "<kind>|<substring>": the script has "|"s too

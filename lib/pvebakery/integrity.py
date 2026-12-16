@@ -302,8 +302,9 @@ def apt_seen(b, pkgs, index, log):
     if not names:
         return {p: {v} for p, v in odd.items()}
     code, out, err = b.exec("set -e\napt-cache madison " + " ".join(names) + "\n", 120)
-    if code != 0:
-        log.line(f"build: apt-cache madison failed ({common.tail(err or out, 2)}); the fixes the image lacks count as tried")
+    if code != 0 or instance.stdout_cut(b):
+        why = common.tail(err or out, 2) if code != 0 else "its output cut by the guest agent"
+        log.line(f"build: apt-cache madison failed ({why}); the fixes the image lacks count as tried")
         return None
     seen = {p: {v} for p, v in odd.items()}
     for line in (out or "").splitlines():   # "  bash | 5.2.37-2+deb13u1 | http://… trixie-security/main amd64 Packages"
@@ -931,8 +932,7 @@ def cve_scan(inst, parent, log):
     try:
         code, out, err = inst.exec(script, 900, "test-cve-scan")
     except instance.BuildFailed as e:
-        # Refused before it ran (not ASCII, or over the agent's input-data limit), or its output cut by the agent:
-        # unknown, not a build failure. An
+        # Refused before it ran (not ASCII, or over the agent's input-data limit): unknown, not a build failure. An
         # agent error, or an agent call that hangs past its own timeout, isn't caught here and still fails the build
         # (fail closed), except the agent losing the scan's PID; the scan running out of its 900 s is recorded as
         # unknown below.
@@ -953,6 +953,9 @@ def cve_scan(inst, parent, log):
             log.line(f"test-cve-scan: {w.detail}")
         return {"error": f"the guest agent lost the scan: {why}", "unknown": "failed", "scanner": label}
     log.step("test-cve-scan", out, err)
+    if instance.stdout_cut(inst):   # a parser would count only the part that came back
+        log.line("test-cve-scan: its output was cut by the guest agent (over its limit): CVEs recorded as unknown")
+        return {"error": "output cut by the guest agent", "unknown": "failed", "scanner": label}
     if code in OOM_EXIT:
         log.line(f"test-cve-scan: killed (exit {code}): {killed_why(sc)}")
         return {"error": f"exit {code}: {killed_why(sc)}", "unknown": "failed", "scanner": label}
