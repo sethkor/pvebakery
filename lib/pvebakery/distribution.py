@@ -266,14 +266,17 @@ def lifecycle_keep(tree):
 def cached_parent_files():
     """The parent file names parents.json (config.PARENTS_RECORD) records, any parent, any build: every build cache()
     resolved, downloaded or found already there.
-    An empty set when it's missing or can't be read: then no unnamed parent's build is deleted beyond `keep`, so a
-    bad record only delays the clean-up (parents.read_record keeps a corrupt one aside, at the next cache)."""
+    An empty set when it's missing or can't be read, and a malformed entry (a parent's or a build's) is skipped:
+    then no build it would name is deleted beyond `keep`, so a bad record only delays that clean-up
+    (parents.read_record keeps a corrupt one aside, at the next cache)."""
     try:
         with open(config.PARENTS_RECORD, encoding="utf-8") as f:
             record = json.load(f)
-        return {b["file"] for v in record.values() for b in v["builds"].values() if isinstance(b.get("file"), str)}
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+    except (OSError, ValueError):
         return set()
+    builds = [v.get("builds") for v in record.values() if isinstance(v, dict)] if isinstance(record, dict) else []
+    return {b["file"] for bs in builds if isinstance(bs, dict) for b in bs.values()
+            if isinstance(b, dict) and isinstance(b.get("file"), str)}
 
 
 def held_warning(held_on, keep, log, now=None):
@@ -351,6 +354,7 @@ def distribute(tree, log=print):
         return pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl")
 
     told = set()   # (node, line): prune runs again after a copy; each line once per node
+    cleared = set()   # unnamed parents whose recorded builds are being deleted: one line each, not one per node
     held_on = {}   # node -> images held past keep because the guests' images can't be read
 
     def tell(n, line):
@@ -394,7 +398,11 @@ def distribute(tree, log=print):
             builds = (f for f in have if p.file_re.fullmatch(f))
             for i, f in enumerate(sorted(builds, key=lambda f: upstream.vkey(p.file_re.fullmatch(f).group(1)),
                                          reverse=True)):
-                if i >= keep or (p.name not in named and f in downloaded):
+                unnamed = p.name not in named and f in downloaded
+                if unnamed and i < keep and p.name not in cleared:
+                    cleared.add(p.name)
+                    log(f"lifecycle: {p.name}: no recipe names it, so every build cache() recorded is cleared")
+                if i >= keep or unnamed:
                     remove_file(n, local, f, log)
 
     def failed(n, e):
