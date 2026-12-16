@@ -5,7 +5,8 @@ The entry, bin/pvebakery, puts lib/ on sys.path and runs cli.main(); cli's docst
 and PyYAML only. The modules, lowest first:
 
     parentdefs    the built-in parent images, one descriptor each, and their security indexes
-    pgpkey        an OpenPGP key checked against its pinned fingerprint, with no gpg (install.sh --with-op)
+    pgpkey        an OpenPGP key checked against its pinned fingerprint, with no gpg (install.sh --with-op, and the
+                  parents' keyrings: upstream.verify_signed)
     config        the site config (pvebakery.yaml) and the constants made from it
     times         the times the pipeline writes and reads (UTC with a Z)
     common        notifications, JSON state files, small helpers

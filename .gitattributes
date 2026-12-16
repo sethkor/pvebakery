@@ -2,3 +2,5 @@
 # repository through that tarball, so it would see no workflows or dependabot.yml. The release tarball leaves CI and
 # tests out with pathspecs instead (release.yml, the build step).
 *.sh text eol=lf
+# Signed bytes: a line-ending conversion would break their signatures
+tests/fixtures/signed-sums/* -text

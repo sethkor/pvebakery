@@ -14,8 +14,8 @@
 # tzdata (a test reads a pvebakery.yaml timezone) and ssh-keygen (openssh-client: a container's host key).
 # On another system some of those tests fail for that reason alone; run them in a Debian container instead.
 #
-# Needs python3 (3.11 or later) and PyYAML (Debian: python3-yaml). Without PyYAML this fails rather than skipping:
-# a run that skipped every tree test would look like a pass.
+# Needs python3 (3.11 or later), PyYAML (Debian: python3-yaml) and /usr/bin/sqv (Debian: sqv, which a Proxmox VE 9
+# node has). Without either this fails rather than skipping: a run that skipped those tests would look like a pass.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -34,6 +34,10 @@ if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
 fi
 if ! python3 -I -c 'import yaml' 2>/dev/null; then
   echo "run.sh: PyYAML is missing for $(command -v python3) (Debian: apt install python3-yaml); not skipping" >&2
+  exit 1
+fi
+if [[ ! -x /usr/bin/sqv ]]; then   # where pvebakery runs it, as on a Proxmox VE 9 node
+  echo "run.sh: /usr/bin/sqv is missing (Debian: apt install sqv): the signed checksum tests need it; not skipping" >&2
   exit 1
 fi
 
