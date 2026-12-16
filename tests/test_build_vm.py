@@ -812,7 +812,7 @@ class Build(Helpers, bakery.BuildBase):
         lay_out()
         out = []
         self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
-        self.assertEqual(sorted(os.listdir(r)), [by_hand, *ubuntu[1:], "someone-elses.qcow2"],
+        self.assertEqual(sorted(os.listdir(r)), sorted([by_hand, *ubuntu[1:], "someone-elses.qcow2"]),
                          "every Debian build cache() downloaded goes; the one by hand stays")
         self.assertFalse([f for f in os.listdir(pk.IMPORT_DIR) if f in debian], "the runner's too")
         self.assertIn(f"lifecycle: {debian[2]} deleted on node3", out)
