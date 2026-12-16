@@ -55,7 +55,9 @@ Remote Control needs a full claude.ai login on a Pro, Max, Ultra, Team or Enterp
 won't do ("Remote Control requires a full-scope login token"; [Remote Control
 docs](https://code.claude.com/docs/en/remote-control), checked 2026-12-16). Such a login can only be made
 interactively, and it refreshes itself, so a stored copy would go stale: **it is never a pipeline secret**. You log in
-once, in the guest, and the login stays on the data volume, which every refresh hands to the next slot.
+once, in the guest, and the login stays on the data volume, which every refresh hands to the next slot. Until the
+login exists the service's unit is skipped, at boot and at each launch, and nothing starts it once you've logged in:
+the last command below does.
 
 As root on the guest's node, with `VMID` the active slot (9071 or 9072):
 
@@ -79,8 +81,9 @@ qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux kill-session -t tr
 qm guest exec VMID -- systemctl restart claude-remote.service
 ```
 
-`claude auth status` (run the same way) says when the login ends; logging in again is the first block. A refresh
-never touches the login.
+`claude auth status` (run the same way) says when the login ends; logging in again is the first block, then the
+last command above, `systemctl restart claude-remote.service`, so the server starts on the new login at once. A
+refresh never touches the login.
 
 Anyone who is root on a node, or can restore the VM's backup, can read the login: treat both as access to the
 claude.ai account.
