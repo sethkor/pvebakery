@@ -51,8 +51,8 @@ def read_record(path):
     """{parent: {"newest": build, "builds": {build: {file, url, <digest>, nodes: {node: first seen}}}}}, <digest> the
     upstream's under its algorithm's name (sha512, or sha256: the parent's descriptor's checksum).
 
-    A record of what cache() downloaded, not of what's on the nodes now: the lifecycle (distribute()) lists each
-    node's storage and prunes from that, so a pruned build's `nodes` here can be stale."""
+    A record of every build cache() resolved, downloaded or found, not of what's on the nodes now: the lifecycle
+    (distribute()) lists each node's storage and prunes from that, so a pruned build's `nodes` here can be stale."""
     try:
         with open(path, encoding="utf-8") as f:
             record = json.load(f)
