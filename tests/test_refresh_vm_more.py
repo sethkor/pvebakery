@@ -1094,8 +1094,12 @@ class RefreshMore(bakery.RefreshBase):
         self.run_it()
         self.assert_secret_failure("hello-same", "UnicodeDecodeError")
         self.assertIsNone(self.vm(SAME))
-        self.assertNotIn("s3cr3t", "".join(t for _, t in self.posts))
-        self.assertNotIn("xff", "".join(t for _, t in self.posts), "not the bytes the decode met")
+        # The posts name the secret's path, under a random temp directory ([a-z0-9_]): check only for what that
+        # can't hold (a hyphen, a backslash, spaces), or a directory named like /tmp/stubpve-xxffin_x/ fails it
+        posts = "".join(t for _, t in self.posts)
+        self.assertNotIn("s3cr3t-value", posts)
+        for leak in ("\\xff", "can't decode", "invalid start byte"):   # the bytes' repr, the decoder's message
+            self.assertNotIn(leak, posts, "not the bytes the decode met")
 
     def test_a_slot_vmid_that_isnt_ours_ends_the_refresh_before_anything(self):
         self.enable("hello")

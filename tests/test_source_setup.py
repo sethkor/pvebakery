@@ -43,7 +43,7 @@ class SetCredential(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d)
         self.dir = os.path.join(self.d, "priv", "sources")
         bakery.patch(self, "SOURCES_DIR", self.dir)
-        bakery.patch(self, "is_root", lambda: True)
+        bakery.patch(self, "is_root", lambda: True, "sourcesetup")
         self.token = os.path.join(self.dir, "op-token")
         bakery.patch(self, "SECRET_SOURCES", {
             "op": {"type": "command", "argv": ["/usr/local/sbin/pvebakery-op", "{ref}"]},
@@ -114,7 +114,7 @@ class SetCredential(unittest.TestCase):
         self.assertEqual((rc, asked), (2, []), "--file never prompts: a pasted key's other lines would reach the shell")
         self.assertIn("--file aws/node.key < FILE", out)
         self.assertFalse(os.path.exists(self.dir))
-        bakery.patch(self, "is_root", lambda: False)
+        bakery.patch(self, "is_root", lambda: False, "sourcesetup")
         rc, out = run(["secret-source", "set-credential", "op"], stdin=SECRET.encode())
         self.assertEqual(rc, 2)
         self.assertIn("as root", out)
@@ -165,7 +165,7 @@ class CheckBase(unittest.TestCase):
         with open(self.token, "w", encoding="utf-8") as f:
             f.write(OP_TOKEN + "\n")
         os.chmod(self.token, 0o600)
-        bakery.patch(self, "is_root", lambda: True)
+        bakery.patch(self, "is_root", lambda: True, "sourcesetup")
         self.source()
 
     def source(self, cli=OP_STUB, token=None):
@@ -246,7 +246,7 @@ class CheckHere(CheckBase):
         rc, out = self.check("--ref", "op=op://example-vault/web/password")
         self.assertEqual(rc, 2, "a ref it can't read without --guest isn't a pass")
         self.assertIn("give --guest", out)
-        bakery.patch(self, "is_root", lambda: False)
+        bakery.patch(self, "is_root", lambda: False, "sourcesetup")
         self.assertEqual(self.check()[0], 2)
 
     def test_a_command_sources_credential_files(self):

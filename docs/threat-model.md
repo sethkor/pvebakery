@@ -105,7 +105,9 @@ Can serve different bytes. **Mitigation:**
 - The checksum file and its signature are two requests: one that lands while the upstream publishes a new build (most
   likely AlmaLinux's single `CHECKSUM`) can fetch a new file with the old signature. That fails like a bad signature,
   failing closed: the cache keeps what it has and a build fails at setup; the next run fetches the pair again. It
-  warns as one too, a false alarm the next run clears.
+  warns as one too, a false alarm the next run clears. So does a run that finds the checksum file but no signature
+  beside it (HTTP 404), as an upstream that uploads the checksum file before its signature serves for a moment: it
+  warns "unverified" the same day, and a signature still missing on the next run is no longer that window.
 - A container parent's version and sha512 come from the node's own template index, whose signature `pveam update`
   checked (`upstream.resolve_parent`, `parse_pve_template`), and `pveam` checks the download against that index.
 - Every build hashes the cached parent again before using it, with its upstream's algorithm, whoever put it there; a

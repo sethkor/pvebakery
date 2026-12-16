@@ -3,7 +3,9 @@
 - ``pk``: every name of pvebakery's modules (lib/pvebakery/) in one place. Reading ``pk.X`` reads it; setting it
   (``pk.X = …``, ``mock.patch.object(pk, "X", …)``) sets it on every pvebakery module that has it: the one that
   defines it, where the code reads it as ``<module>.X``, and each that imports it (``subprocess``, ``os``). A name that
-  no module has raises instead of patching nothing.
+  no module has raises instead of patching nothing, and so does one that two modules each define as their own
+  (``fingerprint``, ``render``): setting both would leave one module with the other's after the patch is undone, so
+  set it on the one meant, ``pk.module("secretprints")``. Reading such a name reads the last module's, by name.
 - ``tree()``: tests/fixtures/tree checked by pvebakery (a deep copy each call); ``SOURCES``:
   tests/fixtures/sources.json.
 - ``TreeCase``: a copy of the fixture tree to break one file at a time.
@@ -67,13 +69,14 @@ class Bakery(types.ModuleType):
             self.__dict__.update((k, v) for k, v in vars(m).items() if not k.startswith("__"))
 
     def __setattr__(self, name, value):
-        hit = False
-        for m in self._modules:
-            if name in vars(m):
-                setattr(m, name, value)
-                hit = True
-        if not hit:
+        has = [m for m in self._modules if name in vars(m)]
+        if not has:
             raise AttributeError(f"no pvebakery module has {name}")
+        if len({id(vars(m)[name]) for m in has}) > 1:   # two of their own (pgpkey's and secretprints' fingerprint)
+            raise AttributeError(f"pvebakery modules {', '.join(m.__name__ for m in has)} each have their own {name}: "
+                                 f"set it on one, pk.module(<name>)")
+        for m in has:
+            setattr(m, name, value)
         super().__setattr__(name, value)
 
     def module(self, name):
@@ -119,9 +122,10 @@ LXC_PARENT = {"version": "13.6-1", "file": "debian-13-standard_13.6-1_amd64.tar.
               "sha512": hashlib.sha512(b"TEMPLATE").hexdigest()}
 
 
-def patch(test, name, value):
-    """pk.<name> = <value> for the rest of <test>."""
-    p = mock.patch.object(pk, name, value)
+def patch(test, name, value, module=None):
+    """pk.<name> = <value> for the rest of <test>; on pvebakery module <module> alone if given (a name two modules
+    each define, such as is_root)."""
+    p = mock.patch.object(pk.module(module) if module else pk, name, value)
     p.start()
     test.addCleanup(p.stop)
 
