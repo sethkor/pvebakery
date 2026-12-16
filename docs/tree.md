@@ -128,8 +128,9 @@ under a directory named like code, whatever a wildcard matched: `app/*/*` leaves
 an audit still checks it, and `app/*` leaves the entry `app/lib` itself in (it could be a symlink to code elsewhere).
 
 Examples: `baselineSkip: [/etc/pvebakery/app/state/*]`, or for a tree a launch hook writes,
-`[/etc/pvebakery/app/*/*, /etc/pvebakery/app/*/*/*]`. The baseline already skips `<config_dir>` itself,
-`<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below. A changed list takes effect from
+`[/etc/pvebakery/app/*/*, /etc/pvebakery/app/*/*/*]`. The baseline already skips `<config_dir>/*` and
+`<config_dir>/secrets/*` (not `<config_dir>`'s own entry, which every build makes 0755 and root's, so an audit sees a
+`chmod` or `chown` of it); a pattern reaches the levels below. A changed list takes effect from
 the next build.
 
 A launch hook pushes data only. Code it would write after the build (modules, scripts, anything root runs or loads)
