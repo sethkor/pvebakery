@@ -264,8 +264,8 @@ def init_site(example=None, as_shipped=False, ignore_legacy=False, no_storage=Fa
         rc = subprocess.run([sys.executable, "-I", INIT_BIN, "--config", target, s]).returncode
         if s == "storage" and rc == 3:   # this node is set up, another node failed: cache can still run
             partly = True
-        elif rc:
-            rest = " then ".join(f"pvebakery {x}" for x in steps[i:])
+        elif rc:   # storage again too if it failed on another node (exit 3) before this step
+            rest = " then ".join(f"pvebakery {x}" for x in (["storage"] if partly else []) + steps[i:])
             print(f"{config.LOG_PREFIX}: init: {s} failed (exit {rc}); the config and tree are in place: fix what "
                   f"it says, then run {rest}", file=sys.stderr)
             return 1

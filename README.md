@@ -199,8 +199,9 @@ Then it runs three commands. `check` validates the tree and prints `ok:` with wh
 finds, one line each. `storage` makes the `rpool/pvebakery` datasets and adds the `pvebakery` storage. `cache`
 downloads the Debian 13 cloud image and checks it against Debian's checksums. A step that fails stops `init`, with
 the config and tree in place, and it names the commands left to run. The one exception: when `storage` sets up this
-node but fails on another, `init` still runs `cache`, then fails and says to run `storage` again. `init` never writes
-over a site config or into a tree that isn't empty; `--dry-run` says what it would write and run, and does neither.
+node but fails on another, `init` still runs `cache`, then fails and says to run `storage` again (and `cache`, if it
+failed too). `init` never writes over a site config or into a tree that isn't empty; `--dry-run` says what it would
+write and run, and does neither.
 
 **3. Build and launch.** `run` builds the image in a build instance, tests a fresh instance made from it, and copies
 it to every node. A build then refreshes the guests of its recipe, so it launches `hello`: VM 9001, from the new
