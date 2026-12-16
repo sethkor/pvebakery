@@ -739,6 +739,40 @@ class Refresh(bakery.RefreshBase):
                             in p[1] for p in self.posts), self.posts)
         self.assertEqual(self.guests()["hello-same"]["image"], IMG1)
 
+    def test_same_identity_moved_checks_only_the_copy_it_uses(self):
+        # a bad copy on the template's node doesn't refuse a swap that uses node3's
+        before = self.moved_same(moved_to="node3")
+        check, checked = pk.check_image, []
+
+        def refuse_on_template_node(node, image):
+            checked.append(node)
+            if node == OTHER:
+                raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+            return check(node, image)
+        self.patch("check_image", refuse_on_template_node)
+        rc, out = self.run_it()   # build 2: swapped on node3
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(checked, ["node3"], "only where it runs")
+        self.assertIn("set /nodes/node3/qemu/9003/config --scsi0", self.calls()[before:])
+        self.assertIn(f"hello-same refreshed: VM 9003 runs {IMG2}", self.posts[-1][1])
+        self.assertNotIn("hello-same", self.holds())
+
+    def test_same_identity_first_creation_refused_on_the_template_nodes_copy_is_held(self):
+        # the check where it's made comes before the secrets and anything made, as its own step: held
+        self.run_it()   # image 1 built and on every node; no template enabled yet
+        checked = []
+
+        def refuse(node, image):
+            checked.append((node, image))
+            raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+        self.patch("check_image", refuse)
+        self.enable("hello-same")
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 1, out)
+        self.assertEqual(checked, [(OTHER, IMG1)], "where it's made")
+        self.assertNotIn("9003", self.node().get("vms", {}), "nothing made")
+        self.assertEqual(self.holds()["hello-same"]["step"], "image check")
+
     def test_same_identity_whose_node_is_offline_isnt_touched(self):
         before = self.moved_same(node_down=True)   # its node offline: /cluster/resources says "unknown"
         self.run_it()
@@ -1182,8 +1216,8 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(self.holds()["hello-same"]["step"], "image check", "held: a planted file doesn't mend itself")
 
     def test_the_image_is_checked_where_the_guest_runs_before_the_marker(self):
-        """The second check (the node the guest runs on now, which HA may have changed) comes before the swap marker
-        and the stop, like the first: refused there, the guest is untouched and nothing is left to resume."""
+        """A swap's one check (the node the guest runs on now, which HA may have changed) comes before the swap marker
+        and the stop: refused there, the guest is untouched and nothing is left to resume."""
         self.enable("hello-same")
         self.run_it()
         self.run_it()   # 9003 on image 2
@@ -1192,12 +1226,11 @@ class Refresh(bakery.RefreshBase):
 
         def check(node, image):
             calls.append(node)
-            if len(calls) > 1:   # the first, on the template's node, passes; the one where it runs refuses
-                raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+            raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
         self.patch("check_image", check)
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertEqual(len(calls), 2, "checked up front, then where the guest runs")
+        self.assertEqual(calls, [OTHER], "checked once, where the guest runs")
         self.assertEqual((self.vm(9003)["status"], self.disk_of()), ("running", disk))
         self.assertNotIn("swap", self.guests()["hello-same"])
 
