@@ -154,9 +154,9 @@ def data_disk(cfg):
 
 
 def data_disks(cfg):
-    """Every volume a slot's config holds besides its root disk (scsi0) and cloud-init drive, as volume ids: the data
+    """The scsiN (other than the root disk, scsi0) and unusedN volumes a slot's config holds, as volume ids: the data
     volume as scsi1, or left as unusedN by a reassign cut off part-way (or a disk added by hand). A slot holding any is
-    never destroyed: `--destroy-unreferenced-disks` would take an unusedN with it."""
+    never destroyed, with a dataVolume or not: `--destroy-unreferenced-disks` would take an unusedN with it."""
     return [str(v).split(",", 1)[0] for k, v in sorted(cfg.items())
             if v and (re.fullmatch(r"unused\d+", k) or (re.fullmatch(r"scsi\d+", k) and k != "scsi0"))]
 
@@ -199,17 +199,17 @@ def start_with_data(g, activate=False, moved=True):
     <activate>: active (onboot, HA, replication) as soon as it runs, before its checks: a put-back's old slot, which
     was the active guest before and stays it even if a check then fails. <moved> False: the volume never left <g>; a
     slot found running then (a put-back before the old slot was stopped, or a resume after a kill right after the
-    marker was written) still runs with it mounted and its launch command done, so neither runs again on the live
-    guest: only the health check."""
+    marker was written) has had its launch command, so it isn't run again on the live guest. mount_data still runs
+    (idempotent: a slot HA restarted boots without the volume mounted if the mount fails, fstab's nofail)."""
     running = g.status() == "running"
     if not running:
         g.start()
     if activate:
         g.activate()
+    g.mount_data()
     if running and not moved:
-        g.log.line(f"{g.name}: still running with its data volume; not mounted or launched again")
+        g.log.line(f"{g.name}: still running with its data volume; its launch command not run again")
     else:
-        g.mount_data()
         g.launch_command()
     if not g.healthy():
         raise instance.BuildFailed("refresh", "health check", f"{g.name}: `{pipeline.health_command(g.lt)}` didn't pass "

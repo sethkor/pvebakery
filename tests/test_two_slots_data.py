@@ -177,7 +177,7 @@ class TwoSlotsData(bakery.RefreshBase):
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 1, out.getvalue())
-        self.assertIn("hello-9002: still running with its data volume; not mounted or launched again", out.getvalue())
+        self.assertIn("hello-9002: still running with its data volume; its launch command not run again", out.getvalue())
         scripts = [sc for n, sc in self.node()["scripts"][before:] if n == "hello-9002"]
         self.assertFalse([sc for sc in scripts if "touch /run/hello-launched" in sc], "the launch command not again")
         self.assertTrue([sc for sc in scripts if MOUNT in sc], "the whole health check still runs")

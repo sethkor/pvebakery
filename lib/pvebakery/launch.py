@@ -298,7 +298,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                           "the guest that runs now keeps running, and the next refresh tries again")
     if image not in pve.cached_files(lt["node"], content):
         raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:{content} on {lt['node']} yet")
-    # Up front for two slots: a refused file costs no rollback slot, and the new slot is made on the template's node. A
+    # Up front for two slots: a refused file costs no rollback slot, and the new slot is made on the template's node
+    # (or beside a data volume HA has moved, whose node's copy is checked before the idle slot's destroy, below). A
     # same-identity VM's is checked where its copy is used: the template's node for a first creation, the node it runs
     # on now for a swap (HA may have moved it), so a bad copy on the template's node never holds a swap that doesn't
     # use it. A container's is checked before its marker.

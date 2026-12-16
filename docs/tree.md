@@ -351,15 +351,16 @@ mounted: for the baked check, and after the move (its fstab line is written then
 which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
-which starts (one still running, never stopped, isn't mounted or launched again), passes its whole check and becomes
-active again; the new slot stays stopped for a look, and the refresh
+which starts (one still running, never stopped, isn't given its launch command again), passes its whole check and
+becomes active again; the new slot stays stopped for a look, and the refresh
 is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
 (the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
 (SIGKILL, a node reboot) leaves the marker, and the next run, whatever the window or `enabled` say, puts the volume
 back the same way first; the refresh after that tries again. Throughout, the slot holding the volume is the active
 one, running or not, and is never destroyed; both slots holding one is refused, touching neither. Nor is a slot
-holding any other volume besides its root disk (an `unusedN` a reassign cut off left behind, or a disk added by hand):
-the refresh fails naming it, to be attached as `scsi1` or removed by hand.
+holding any other `scsiN` or `unusedN` volume besides its root disk (an `unusedN` a reassign cut off left behind, or a
+disk added by hand), on any two-slots template, with a `dataVolume` or not: the refresh fails naming it, to be attached
+as `scsi1` or removed by hand.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
