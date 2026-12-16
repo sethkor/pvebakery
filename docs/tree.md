@@ -146,7 +146,8 @@ included; holding its refreshes (`snap refresh --hold`) is then the recipe's own
 
 **`keepAutoUpdates`.** pvebakery's model is rebuild, not patch: a security fix reaches a guest as a new image and a
 refresh, so the build takes out everything that would update a guest by itself (unattended-upgrades, apt's timers
-and, on Ubuntu, its fetchers and new-release prompt; on AlmaLinux, dnf-automatic's and dnf-makecache's timers;
+and, on Ubuntu, its fetchers and new-release prompt; on AlmaLinux, dnf-automatic's and dnf-makecache's timers, and
+PackageKit's offline update, `packagekit-offline-update.service`, which applies a prepared update at a reboot;
 [design](design.md)). Set `keepAutoUpdates: true` to keep them
 as the parent has them instead. That keeps only what the parent ships: the Ubuntu cloud image and Debian's genericcloud
 image both have unattended-upgrades, enabled, so their guests install security updates by themselves; Proxmox's

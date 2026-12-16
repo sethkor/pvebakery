@@ -96,8 +96,9 @@ class Parent:
               seals, package list, version order and the rest): deb (apt and dpkg) or rpm (dnf and rpm); its
               security index lists the same family, and its CVE scanner reads it
     distro    the distribution: debian, ubuntu or almalinux. Picks what the seal's no-updates step adds to its family's
-              (integrity.no_updates, NO_UPDATES_DISTRO) and a container's network file the baseline skips
-              (BASELINE_SKIP_LXC_NET); a distribution in neither adds nothing
+              (integrity.no_updates, NO_UPDATES_DISTRO), a container's network file the baseline skips
+              (BASELINE_SKIP_LXC_NET) and a VM's files it skips (BASELINE_SKIP_VM_DISTRO); a distribution in none of
+              them adds nothing
     snapd     whether its images ship snapd: the seal then purges it unless the recipe sets `keepSnapd: true`
     security  the name of its security index (SECURITY): its pipelines are due when that index holds a newer version
               of a package in their newest image, and only that index's fixes count for them
