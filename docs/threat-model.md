@@ -230,8 +230,9 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   same-identity guest's parked root until the next refresh deletes them, and a rollback brings them back. Revoke an
   old value in the manager only once `secrets status` shows every guest on the new one.
 - **A data volume, by design, survives refresh**, and so does anything planted on it.
-- **The baseline's skips.** It skips `guest.config_dir/*` and `<config_dir>/secrets/*` (a launch writes there), the
-  `config_dir` entry itself (a launch makes it and sets its mode), and
+- **The baseline's skips.** It skips `guest.config_dir/*` and `<config_dir>/secrets/*` (a launch writes there; the
+  `config_dir` entry itself isn't skipped: every build makes it 0755 and root's, so an audit sees a `chmod` or `chown`
+  of it), and
   for a container its network file (`/etc/network/interfaces` on Debian, systemd-networkd's
   `/etc/systemd/network/eth0.network` on Ubuntu) and `/etc/resolv.conf`, which Proxmox writes at each start; and for
   a container image that keeps ssl-cert, the snakeoil certificate and key each guest's first boot makes or replaces,

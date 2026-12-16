@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import time
@@ -400,6 +401,57 @@ class Build(Helpers, bakery.BuildBase):
                 self.assertIn(f"can't tell whether a package owns guest.config_dir /etc/pvebakery ({why}",
                               self.posts[-1][1])
                 self.node(no_dpkg=False, dpkg_error=False)
+
+    def test_the_config_dir_is_made_0755_and_roots_for_the_baseline(self):
+        """OWNED_CHECK under bash with a fake dpkg (chown left out: CI isn't root): unowned, guest.config_dir is made
+        0755 whatever the umask, or set 0755 when a component left it 0700; one that's a symlink or a file is refused
+        (exit 6) and left as it is; owned (exit 5), nothing is made. The build fails on 6 and 7, naming why."""
+        bindir = os.path.join(self.d, "fakebin")
+        os.makedirs(bindir)
+        dpkg = os.path.join(bindir, "dpkg")
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+
+        def run(d, owned=""):
+            with open(dpkg, "w", encoding="utf-8") as f:
+                f.write(f"#!/bin/sh\nprintf '%s' '{owned}'\n" + ("exit 0\n" if owned else "exit 1\n"))
+            os.chmod(dpkg, 0o755)
+            script = pk.OWNED_CHECK.replace("@DIR@", d).replace("chown 0:0 ", "true ")
+            self.assertNotEqual(script, pk.OWNED_CHECK.replace("@DIR@", d), "the chown was left out")
+            return subprocess.run(["bash", "-c", "umask 077\n" + script], capture_output=True, text=True, timeout=30,
+                                  env=env).returncode
+        made = os.path.join(self.d, "etc-made")
+        self.assertEqual(run(made), 0)
+        self.assertEqual(os.stat(made).st_mode & 0o7777, 0o755, "made 0755 under umask 077")
+        tight = os.path.join(self.d, "etc-tight")
+        os.mkdir(tight, 0o700)
+        self.assertEqual(run(tight), 0)
+        self.assertEqual(os.stat(tight).st_mode & 0o7777, 0o755, "a component's 0700 set to 0755")
+        link, file = os.path.join(self.d, "etc-link"), os.path.join(self.d, "etc-file")
+        os.symlink(tight, link)
+        open(file, "w").close()
+        os.chmod(tight, 0o700)
+        for p in (link, file):
+            self.assertEqual(run(p), 6, p)
+        self.assertTrue(os.path.islink(link) and os.path.isfile(file))
+        self.assertEqual(os.stat(tight).st_mode & 0o7777, 0o700, "a link's target is never changed")
+        owned = os.path.join(self.d, "etc-owned")
+        self.assertEqual(run(owned, owned="tools: " + owned + "\n"), 5)
+        self.assertFalse(os.path.lexists(owned), "owned: nothing made")
+
+        class Inst:
+            def __init__(self, code, err=""):
+                self.r = (code, "", err)
+
+            def exec(self, script, timeout, step):
+                return self.r
+        with self.assertRaisesRegex(pk.BuildFailed, "guest.config_dir /etc/pvebakery is in the image but isn't a dir"):
+            pk.check_config_dir_unowned(Inst(6), mock.Mock())
+        with self.assertRaisesRegex(pk.BuildFailed, "couldn't be made 0755 and root's: .*read-only file system"):
+            pk.check_config_dir_unowned(Inst(7, "chmod: read-only file system\n"), mock.Mock())
+        log = mock.Mock()
+        pk.check_config_dir_unowned(Inst(0), log)
+        log.line.assert_called_once_with("build-config-dir: no package owns /etc/pvebakery; it's 0755 and root's "
+                                         "in the image")
 
     def test_a_failing_command_is_a_recorded_stage_failure(self):
         bad = os.path.join(self.d, "qemu-img")

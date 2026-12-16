@@ -97,7 +97,7 @@ class FromConfig(unittest.TestCase):
              "GUEST_SECRETS": "/etc/kt/secrets", "TEST_SECRETS": "/run/kt/secrets"})
         self.assertEqual(m.HOST_KEY_CONF[1], "kt-host-key.conf")
         self.assertIn("/etc/kt/*", m.BASELINE_SKIP, "what a launch writes there isn't drift")
-        self.assertIn("/etc/kt", m.BASELINE_SKIP, "nor the directory a launch makes for it")
+        self.assertNotIn("/etc/kt", m.BASELINE_SKIP, "the directory itself is audited: every build makes it")
         self.assertFalse(m.match_skip("/etc/ktx", m.BASELINE_SKIP), "the directory itself, not its siblings")
         self.assertIn("/etc/kt/secrets/*", m.BASELINE_SKIP)
         self.assertIn("/etc/ssh/sshd_config.d/kt-host-key.conf", m.BASELINE_SKIP_LXC)

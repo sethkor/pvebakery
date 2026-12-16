@@ -74,7 +74,8 @@ USER_WRITABLE = ("/run/lock", "/run/screen", "/run/shm", "/run/user")
 # directory: an allow-list, where a deny-list of the system's directories (NEVER_SKIP) could never name every one whose
 # files root runs or loads. config_dir is already checked against NEVER_SKIP (a directory directly in /etc), and every
 # build fails if a package in the image owns it or anything under it (integrity.check_config_dir_unowned). The baseline
-# already skips config_dir itself, config_dir/* and its secrets/*; a pattern reaches the levels below. Below config_dir
+# already skips config_dir/* and its secrets/* (not config_dir's own entry, which every build makes 0755 and root's);
+# a pattern reaches the levels below. Below config_dir
 # a directory's name may hold match_skip's `*` and `?` too (a launch hook's tree: `<config_dir>/app/*/*`), which never
 # match `/`: each wildcard directory stands for exactly one level, so a pattern still names files at known depths, never
 # a whole tree. config_dir itself is matched literally. No part below config_dir may be named like a directory of code

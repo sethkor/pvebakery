@@ -238,8 +238,9 @@ an audit doesn't report them as drift: `baselineSkip: [/etc/pvebakery/app/state/
 `guest.config_dir` (`/etc/pvebakery` by default), the site's own directory. That's an allow-list: no list of the
 system's directories could name every one whose files root runs or loads. `config_dir` itself is already kept off
 those (`config.NEVER_SKIP`), and every build fails if a package in the image owns it or anything under it. The
-baseline already skips `<config_dir>` itself, `<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the
-levels below. Its file name and the directories below `config_dir` may hold the wildcards `*` and `?`, which never
+baseline already skips `<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below.
+`<config_dir>`'s own entry is recorded: once no package owns it, the build makes it 0755 and root's
+(`integrity.OWNED_CHECK`), so an audit sees a `chmod` or `chown` of it. Its file name and the directories below `config_dir` may hold the wildcards `*` and `?`, which never
 match `/`, so a wildcard directory stands for exactly one level and a pattern names files at known depths, never a
 whole tree; no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
 `lib64`, `libexec` and the like). `pvebakery check` refuses anything else. `*` and `?` match a leading `.` too. And
