@@ -594,8 +594,8 @@ class Units(unittest.TestCase):
                     if n[0] == 4:
                         raise OSError(28, "No space left on device")
                 return real(path, *a, **kw)
-            with mock.patch("builtins.open", flaky), mock.patch.object(pk, "render",
-                                                                        lambda: {k: "new\n" for k in before}):
+            with mock.patch("builtins.open", flaky), \
+                    mock.patch.object(pk.module("units"), "render", lambda: {k: "new\n" for k in before}):
                 self.assertEqual(pk.write(d), 1)
             self.assertEqual(read_all(), before)
 

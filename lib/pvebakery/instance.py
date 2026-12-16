@@ -233,8 +233,9 @@ class Instance:
         ping while it still refuses guest-exec, and cloud-init then restarts it to lift that (EL_AGENT), so the first
         real exec would race the restart. Each try is a ping, then `true` through guest-exec, which must exit 0
         within AGENT_PROBE_WAIT; any failure (refused, the agent gone mid-restart, its PID lost) is tried again 5 s
-        later, for up to AGENT_WAIT in all. Once guest-exec works the allow-list is empty, so EL_AGENT restarts it
-        no more."""
+        later, for about AGENT_WAIT in all: the deadline is checked only between tries, and one try (a ping and the
+        exec start, 30 s each, then AGENT_PROBE_WAIT of status polls) can run about 90 s or more past it. Once
+        guest-exec works the allow-list is empty, so EL_AGENT restarts it no more."""
         end = time.monotonic() + AGENT_WAIT
         while True:
             try:

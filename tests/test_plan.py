@@ -1322,6 +1322,19 @@ class Cli(bakery.TreeCase):
         self.assertNotIn("github-runner", out, "only sources the pipelines use")
         self.assertNotIn("pipeline hello-ct", out)
 
+    def test_dry_run_says_unverified_for_an_unverified_source(self):
+        """The per-source line names an unverified source as the plan's reasons do, not as unreachable."""
+        srcs = {**SOURCES, "debian-13-genericcloud": {"error": "Unverified: x", "unverified": True}}
+        rc, out = self.run_cli("run", "--dry-run", "--state", "/nonexistent", "--sources-file", self.json_file(srcs),
+                               "--now", "2026-10-16T12:00", "hello")
+        self.assertEqual(rc, 0, self.err)
+        self.assertIn("source debian-13-genericcloud: unverified (Unverified: x)", out)
+        self.assertNotIn("unreachable", out)
+        srcs["debian-13-genericcloud"] = {"error": "OSError: timed out"}
+        rc, out = self.run_cli("run", "--dry-run", "--state", "/nonexistent", "--sources-file", self.json_file(srcs),
+                               "--now", "2026-10-16T12:00", "hello")
+        self.assertIn("source debian-13-genericcloud: unreachable (OSError: timed out)", out)
+
     def test_run_without_dry_run_refuses(self):
         self.assertEqual(self.run_cli("run")[0], 2, self.err)
 

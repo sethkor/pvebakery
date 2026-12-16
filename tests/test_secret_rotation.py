@@ -109,10 +109,23 @@ class KeyAndDrift(unittest.TestCase):
 
     def test_a_record_that_cant_be_made_is_its_type_only(self):
         log = Log()
-        with mock.patch.object(pk, "fingerprint", side_effect=RuntimeError(VALUE)):
+        with mock.patch.object(pk.module("secretprints"), "fingerprint", side_effect=RuntimeError(VALUE)):
             self.assertEqual(pk.secret_record(self.lt, {"a": VALUE}, log), {})
         self.assertEqual(log.lines, ["app: secret fingerprints not recorded (RuntimeError); the next refresh records "
                                      "them"])
+
+    def test_a_name_two_modules_define_is_patched_on_one(self):
+        """pgpkey and secretprints each define fingerprint: setting pk.fingerprint refuses rather than give one the
+        other's (patched, then restored to the merged namespace's), and patching one module leaves the other's."""
+        pgp, sp = pk.module("pgpkey"), pk.module("secretprints")
+        before = (pgp.fingerprint, sp.fingerprint)
+        self.assertIsNot(*before)
+        with self.assertRaisesRegex(AttributeError, "pvebakery.pgpkey, pvebakery.secretprints each have their own "
+                                                    "fingerprint"):
+            pk.fingerprint = sp.fingerprint
+        with mock.patch.object(sp, "fingerprint", side_effect=RuntimeError(VALUE)):
+            self.assertIs(pgp.fingerprint, before[0])
+        self.assertEqual((pgp.fingerprint, sp.fingerprint), before)
 
     def test_the_fingerprint_and_key_id_are_the_specified_hmacs(self):
         key = pk.fingerprint_key()

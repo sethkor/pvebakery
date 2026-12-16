@@ -708,6 +708,8 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(len(warns), 1, f"at once, once a day: {self.posts}")
         self.assertIn("doesn't verify by the pinned key (Unverified: parent debian-13-genericcloud: SHA256SUMS.gpg",
                       warns[0])
+        self.assertIn("The cause may be this node's (sqv missing or timing out, a bad shipped keyring", warns[0],
+                      "names a local cause as well as the upstream")
         self.assertFalse([t for a, t in self.posts if "unreachable" in t], "never called unreachable")
         self.patch("resolve", lambda s: self.parent)
         self.daily(NOW + datetime.timedelta(hours=4))
