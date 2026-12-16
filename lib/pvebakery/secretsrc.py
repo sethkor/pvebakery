@@ -317,7 +317,10 @@ def _file_value(spec, ref):
         text = data.decode("utf-8", "strict")
     except UnicodeDecodeError:
         raise _Failed(f"{path} isn't UTF-8") from None
-    loader = config._ConfigLoader(text)
+    try:
+        loader = config._ConfigLoader(text)
+    except yaml.YAMLError:   # its reader checks the whole text first: a control character YAML doesn't allow
+        raise _Failed(f"{path}: not YAML: a character YAML doesn't allow") from None
     try:
         node = loader.get_single_node()
         if not isinstance(node, yaml.MappingNode):
