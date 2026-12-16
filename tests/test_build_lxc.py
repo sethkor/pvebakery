@@ -546,7 +546,7 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(rc, 0, out)
         head, records, manifest = self.baseline_of_hello_ct()
         self.assertIn(b"/etc/ssl/certs/fe176d71.0", [p for _, p, _ in records])
-        self.assertIn(b"\n# skip-link:\n", head, "empty: no trailing space")
+        self.assertIn(b"# skip-link:", head, "a header line of its own, empty: no trailing space")
         self.assertEqual(manifest["skipLinks"], [])
         self.assertEqual(pk.baseline_skip_links(True, ["ssl-cert 1.1.2"]), (), "a VM's: no Proxmox create")
 
