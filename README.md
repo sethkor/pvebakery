@@ -369,7 +369,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Tested with
 
 Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13 and Ubuntu 24.04 parents the requirements name; last checked on a
-real cluster TODO(maintainer: the date). The test suite runs every command against a stand-in for Proxmox VE
+real cluster on 2026-12-16, with pvebakery 0.2.0. The test suite runs every command against a stand-in for Proxmox VE
 (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
 
 ## AI assistance
