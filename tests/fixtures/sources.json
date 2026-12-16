@@ -1,4 +1,7 @@
 {
+ "claude-code-stable": {
+  "version": "2.1.300-1"
+ },
  "debian-13-genericcloud": {
   "file": "debian-13-genericcloud-amd64-20261015-2632.qcow2",
   "sha512": "45f7941cab427163e6f86fbb92faf6159e25e4c9927fbf7a0d354adacd28c79e9135b4c0e2f92fa7251b872fb8cf39ad7719c80e8703e8937b580c0eeed63c97",

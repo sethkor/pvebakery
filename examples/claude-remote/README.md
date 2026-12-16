@@ -1,0 +1,107 @@
+# claude-remote
+
+A headless VM running Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) server, so
+claude.ai/code, the Claude apps and Claude Desktop can start and continue sessions on it. pvebakery keeps it current:
+a new Claude Code stable release or Debian fix builds a new image, and the guest moves to it at night, only when no
+session is running, with its login and transcripts carried over on a data volume. A complete tree of its own.
+
+OS: Debian 13 (the genericcloud image); not built on Ubuntu.
+
+| File | What |
+|---|---|
+| `components/claude-code/1.0.0.yml` | Claude Code from Anthropic's signed apt repository (key fingerprint checked), pinned to the version the recipe resolved; the repository removed again, and `DISABLE_UPDATES=1` in `/etc/environment` and the unit, so it never updates itself |
+| `components/claude-remote/1.0.0.yml` | User `rc` (home `/data/rc`, on the data volume), the `claude-remote` system unit, its launch, health and idle scripts (`components/claude-remote/1.0.0/`), git and tmux; `openssh-server` purged |
+| `recipes/claude-remote/1.0.0.yml` | `kind: vm`, Debian 13, Claude Code at `{resolve: claude-code-stable}`, then the server |
+| `infrastructure/default.yml` | As in `hello`. Its build instances also reach `downloads.claude.ai`, and pvebakery's runner node reaches it to resolve the version: allow them in your firewall |
+| `distribution/every-node.yml` | As in `hello` |
+| `pipelines/claude-remote.yml` | Rebuilt when Claude Code's stable channel, the Debian parent or a Debian security fix has something new, and at 14 days at the latest |
+| `launch-templates/claude-remote.yml` | `two-slots` (VMs 9071 and 9072) with a 20 GiB `dataVolume` at `/data`, an `idleCheck`, HA and replication, a 01:00-05:00 window. Disabled until you've set its name |
+
+## What runs
+
+`claude-remote.service` runs `claude remote-control --name <RC_NAME> --spawn same-dir --debug-file
+/data/log/remote-control.log` as `rc`, in `/data/rc/work`, with `Restart=always`. `RC_NAME` comes from the launch
+template's file `/etc/pvebakery/claude-remote.env`: one name for every slot, so your devices list one environment
+across rebuilds. The unit starts only once `/data` is mounted and someone has logged in; until then it's skipped, not
+failed. It connects outwards only (HTTPS to Anthropic), so it needs no inbound rule; the sessions it runs need
+whatever outbound access your work does (GitHub for clones, say). Don't set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
+or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
+
+Everything `rc` writes is on the data volume: `~/.claude` (the login, workspace trust, transcripts, child logs), the
+clones under `work/`, and the server's debug log under `/data/log`. The root disk is disposable.
+
+There's no sshd. The guest is reached through its agent (`qm guest exec`, the Proxmox API), as root on a node.
+
+## Refreshes
+
+Two slots with a data volume ([docs/tree.md](../../docs/tree.md#a-two-slots-data-volume)): the new image boots in the
+free slot from its root disk alone and must pass `healthCheck.baked` (`claude --version`). Then the old slot shuts
+down, the volume moves over, and the new slot starts the server and passes `claude-remote-check` (the volume mounted,
+Anthropic's API reachable, and the server running once you've logged in). Expect about a minute without the server; a
+session that was cut off can be resumed from your device, since its transcript is on the volume.
+
+That happens only when `claude-remote-idle` (the `idleCheck`) exits 0: no session processes under the server, and
+nothing under `~/.claude/projects` or `~/.claude/child-logs` written in the last 60 minutes. Remote Control has no
+documented status interface, so that's what idle means here. Busy, the refresh waits for the next night's window;
+after 7 nights a warning says so, and it is never forced. `pvebakery refresh --force claude-remote` refreshes it now,
+cutting off whatever runs.
+
+## Log in once
+
+Remote Control needs a full claude.ai login on a Pro, Max, Ultra, Team or Enterprise plan: an API key,
+`ANTHROPIC_AUTH_TOKEN`, an `apiKeyHelper`, or a long-lived `claude setup-token` token (`CLAUDE_CODE_OAUTH_TOKEN`)
+won't do ("Remote Control requires a full-scope login token"; [Remote Control
+docs](https://code.claude.com/docs/en/remote-control), checked 2026-12-16). Such a login can only be made
+interactively, and it refreshes itself, so a stored copy would go stale: **it is never a pipeline secret**. You log in
+once, in the guest, and the login stays on the data volume, which every refresh hands to the next slot.
+
+As root on the guest's node, with `VMID` the active slot (9071 or 9072):
+
+```sh
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 tmux new-session -d -s login -c /data/rc/work 'claude auth login'
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -p -t login   # open the URL it shows
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t login 'CODE' Enter
+```
+
+`claude remote-control` asks whether to trust its working directory, and exits with `Workspace not trusted` when it
+can't ask (as under systemd), so answer it once the same way, then start the service:
+
+```sh
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 tmux new-session -d -s trust -c /data/rc/work 'claude remote-control --name NAME --spawn same-dir'
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -p -t trust   # the Trust /data/rc/work? prompt
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t trust y Enter
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux kill-session -t trust
+qm guest exec VMID -- systemctl restart claude-remote.service
+```
+
+`claude auth status` (run the same way) says when the login ends; logging in again is the first block. A refresh
+never touches the login.
+
+Anyone who is root on a node, or can restore the VM's backup, can read the login: treat both as access to the
+claude.ai account.
+
+## Why a VM, not a container
+
+Remote Control sessions run commands the model writes, and whatever those install or clone: code nobody reviewed. A
+container shares its node's kernel, so one kernel escape is root on the node, with the cluster's secrets in
+`/etc/pve/priv` and every other guest. A VM puts a hypervisor between the two. The data volume handover also moves a
+VM disk between two VMIDs, and the login and checks go through the guest agent.
+
+## Before you enable it
+
+- Set `RC_NAME` in the launch template's `files` (`example` here) to the name you want on your devices.
+- Set `vmids`, `node`, `network` and `macs` to yours, and `refreshWindow` to when nobody uses it.
+- Copy the `claude-code-stable` source from [pvebakery.yaml](../pvebakery.yaml)'s `sources` into your site config.
+- Then `enabled: true`, let it launch, and log in once (above).
+
+## Minimum requirements
+
+Not measured for this tree; what the code checks and what the tree sets (Debian 13 cloud image parent):
+
+| What | Size |
+|---|---|
+| Build and test instances (`infrastructure/default.yml`) | 2 cores, 2048 MiB as shipped |
+| Root disk (`rootDiskGiB`) | 16 GiB |
+| Free space in pvebakery's storage | 10 GiB plus twice `rootDiskGiB` on the build node (42 GiB here), 10 GiB plus `rootDiskGiB` on the runner if it isn't the build node |
+| Disk storage (`storage.disk`) | Each slot's 16 GiB root disk (two slots: 32 GiB) and the 20 GiB data volume, with a replica of each on every other node |
+| Guest | 2 cores, 4096 MiB |

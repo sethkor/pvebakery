@@ -1,0 +1,17 @@
+# The Remote Control image: Debian 13 (the genericcloud image), Claude Code from Anthropic's apt repository at the
+# version the claude-code-stable source resolves (pvebakery.yaml's `sources`: the stable channel, about a week behind
+# latest), so a new stable release makes the pipeline due; then the server around it. The root disk holds nothing
+# worth keeping: everything rc writes is on the launch template's data volume.
+name: claude-remote
+version: 1.0.0
+description: Debian 13 VM running Claude Code's Remote Control server as an unprivileged user, no sshd
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: claude-code
+    version: 1.0.0
+    parameters:
+      version: {resolve: claude-code-stable}
+  - name: claude-remote
+    version: 1.0.0
+rootDiskGiB: 16

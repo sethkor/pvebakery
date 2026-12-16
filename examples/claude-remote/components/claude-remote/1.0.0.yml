@@ -1,0 +1,57 @@
+# The Remote Control server around Claude Code (the claude-code component, before this one): an unprivileged user rc
+# whose home is on the data volume (/data/rc: ~/.claude holds the claude.ai login, workspace trust, transcripts and
+# child logs), a system unit running `claude remote-control` as rc, and the scripts the launch template runs: the
+# launch command, the health check and the idle check (beside this file). tmux for the one-time login through the
+# guest agent. No sshd: the guest is reached only through its agent. Nothing here holds a credential.
+name: claude-remote
+description: Claude Code Remote Control as a system service for user rc, home on /data; no sshd
+schemaVersion: 1.0
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            # git for the sessions' clones, tmux for the login, procps for pgrep (the idle check)
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends git tmux procps curl ca-certificates
+            # No sshd: nothing listens; the guest agent is the only way in
+            - apt-get -o DPkg::Lock::Timeout=600 purge -y -q openssh-server
+            - apt-get -o DPkg::Lock::Timeout=600 autoremove -y -q
+      - name: User
+        action: ExecuteBash
+        inputs:
+          commands:
+            # Its home is made on the data volume at launch (claude-remote-launch), not here: the image has no /data
+            - id rc >/dev/null 2>&1 || useradd --system --user-group --home-dir /data/rc --no-create-home --shell /bin/bash rc
+      - name: Service
+        action: ExecuteBash
+        inputs:
+          commands:
+            - c=/tmp/pvebakery-components/claude-remote
+            - install -m 0644 -o root -g root "$c/claude-remote.service" /etc/systemd/system/claude-remote.service
+            - for s in launch check idle; do install -m 0755 -o root -g root "$c/claude-remote-$s.sh" "/usr/local/sbin/claude-remote-$s"; done
+            - systemctl enable claude-remote.service
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(getent passwd rc | cut -d: -f6)" = /data/rc
+            - systemctl is-enabled -q claude-remote.service
+            - for s in launch check idle; do test -x "/usr/local/sbin/claude-remote-$s"; done
+            - test ! -e /usr/sbin/sshd
+  - name: test
+    steps:
+      - name: Idle
+        action: ExecuteBash
+        timeoutSeconds: 60
+        inputs:
+          commands:
+            # A fresh guest from the image: no data volume, nobody logged in, so the server doesn't start and the
+            # idle check says idle
+            - if systemctl is-active -q claude-remote.service; then exit 1; fi
+            - /usr/local/sbin/claude-remote-idle
+            - test ! -e /usr/sbin/sshd
