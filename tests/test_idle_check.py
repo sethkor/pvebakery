@@ -6,7 +6,13 @@ hello's guests are VMs 9001/9002 (two slots) and hello-same 9003 (same identity)
 import datetime
 import io
 import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
 from contextlib import redirect_stdout
+from unittest import mock
 
 import bakery
 from bakery import pk
@@ -121,6 +127,57 @@ class IdleCheck(bakery.RefreshBase):
         self.assertEqual(fails, 0, out)
         self.assertEqual(self.image(SAME), IMG1)
         self.assertIn(f"VM {SAME} isn't idle (not known", out)
+
+    def test_a_check_that_hangs_is_stopped_by_the_guests_timeout(self):
+        self.first_then_built()
+        self.node(codes={PROBE: 124})   # coreutils timeout's exit: it stopped the check in the guest
+        fails, out = self.refresh_at(night(17))
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.image(SAME), IMG1)
+        self.assertIn(f"VM {SAME} isn't idle (no answer in 100 s", out)
+        self.assertIn(f"exec timeout -k 5 100 bash -c {PROBE}\n", self.probes()[-1])
+
+    def test_the_wrapper_kills_a_hung_command_and_keeps_its_quoting(self):
+        bakery.patch(self, "IDLE_GUEST", 1, module="idlecheck")
+        bakery.patch(self, "IDLE_KILL_AFTER", 1, module="idlecheck")
+        script = pk.module("idlecheck").idle_script
+        start = time.monotonic()
+        # a command that ignores SIGTERM: the -k SIGKILL ends it
+        p = subprocess.run(["bash", "-c", script("trap '' TERM; sleep 30")], capture_output=True, text=True,
+                           timeout=20)
+        self.assertLess(time.monotonic() - start, 10, "killed by the guest's timeout, not left running")
+        # killed by -k's SIGKILL: timeout sends it to itself too (137 through a shell, -9 here)
+        self.assertIn(p.returncode, (124, 137, -9), p.stderr)
+        p = subprocess.run(["bash", "-c", script("echo \"it's $((1 + 1))\"; exit 3")], capture_output=True,
+                           text=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (3, "it's 2\n"), p.stderr)
+        # a guest without timeout runs the command as it is: a PATH with bash alone
+        bare = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bare)
+        os.symlink(shutil.which("bash"), os.path.join(bare, "bash"))
+        p = subprocess.run([os.path.join(bare, "bash"), "-c", script("echo plain")], capture_output=True, text=True,
+                           timeout=20, env={"PATH": bare})
+        self.assertEqual((p.returncode, p.stdout), (0, "plain\n"), p.stderr)
+
+    def test_a_busy_guest_named_exits_3_and_says_so(self):
+        self.first_then_built()
+        self.node(fail=[PROBE])
+        err = io.StringIO()
+        with mock.patch.object(pk, "check_all", lambda root: self.tree), \
+                mock.patch.object(pk, "distribute", lambda tree, log=print: 0), \
+                mock.patch.object(sys, "stderr", err), redirect_stdout(io.StringIO()):
+            rc = pk.main(["refresh", "hello-same"])
+        self.assertEqual(rc, pk.BUSY_EXIT)
+        self.assertEqual(pk.BUSY_EXIT, 3)
+        self.assertIn(f"refresh: hello-same not refreshed: VM {SAME} isn't idle (exit 1: boom); `pvebakery refresh "
+                      "--force hello-same` refreshes it anyway", err.getvalue())
+        self.assertEqual(self.image(SAME), IMG1)
+        self.node(fail=[])
+        with mock.patch.object(pk, "check_all", lambda root: self.tree), \
+                mock.patch.object(pk, "distribute", lambda tree, log=print: 0), \
+                mock.patch.object(sys, "stderr", io.StringIO()), redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.main(["refresh", "hello-same"]), 0)
+        self.assertEqual(self.image(SAME), IMG2)
 
     def test_by_name_it_still_asks_and_counts_nothing_and_force_skips_it(self):
         self.first_then_built()
