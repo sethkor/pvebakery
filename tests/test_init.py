@@ -272,6 +272,14 @@ class Steps(unittest.TestCase):
         rc, steps, _, out = self.init({"storage": 3})
         self.assertEqual(rc, 1, out)
         self.assertEqual(steps, ["check", "storage", "cache"])
+        self.assertIn("storage failed on another node (above); fix it, then run pvebakery storage again", out)
+
+    def test_storage_on_another_node_then_cache_failing_names_both(self):
+        rc, steps, _, out = self.init({"storage": 3, "cache": 1})
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(steps, ["check", "storage", "cache"])
+        self.assertIn("cache failed (exit 1); the config and tree are in place: fix what it says, then run pvebakery "
+                      "storage then pvebakery cache", out)
 
 
 if __name__ == "__main__":
