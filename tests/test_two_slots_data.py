@@ -77,6 +77,21 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertEqual(self.guests()["hello"]["active"], 9001)
         self.assertNotIn("handover", self.guests()["hello"])
 
+    def test_replicas_that_stay_stop_it_before_anything_is_down(self):
+        self.run_it()
+        self.node(repl_lazy=True, repl_stuck=True)   # a replication target offline
+        self.patch("REPLICA_DROP_POLL", 0)
+        self.patch("REPLICA_DROP_WAIT", 0)
+        self.run_it()
+        self.assertEqual(self.node().get("moves", []), [])
+        self.assertTrue(self.data(9001))
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
+        self.assertNotIn("qemu/9001/status/shutdown", self.calls(), "never down")
+        self.assertIn("nothing stopped", self.alerts()[-1])
+        self.assertEqual(self.holds()["hello"]["step"], "handover")
+        self.assertNotIn("handover", self.guests()["hello"], "no marker written")
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+
     def test_a_move_that_fails_leaves_the_volume_where_it_was(self):
         self.run_it()
         self.node(move_fail=True)

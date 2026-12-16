@@ -326,22 +326,23 @@ plain two-slots can't. A refresh:
 1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too) from
    its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
    yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
-2. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
-3. Retires the old slot (out of HA, not started at boot, shut down) and waits for its replication jobs to be gone,
-   then shuts the new slot down too.
-4. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
+2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
+   One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot is
+   replicated again and runs as before, the new one is stopped (held). Nothing was down.
+3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
+4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
+5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
    scsi1`), on the same node and storage. Proxmox renames it to the new VMID's.
-5. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
+6. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
    `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
    each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
 
-The guest is down from step 3 to step 5: typically a minute or two (the old slot's shutdown, the move, the new slot's
-boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), waiting out the old slot's
-replication jobs (up to 5 minutes more: a replication target that's offline costs all of it), the move, and the boot and
-health check's tries; a failure then adds a put-back, another boot and check. Services that use the volume should wait
-for it (`RequiresMountsFor=` the mount point), since the new slot boots once without it.
+The guest is down from step 4 to step 6: typically a minute or two (the old slot's shutdown, the move, the new slot's
+boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), the move, and the boot and health
+check's tries; a failure then adds a put-back, another boot and check. Services that use the volume should wait for it
+(`RequiresMountsFor=` the mount point), since the new slot boots once without it.
 
-A failure from step 3 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
+A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
 is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
 (the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
