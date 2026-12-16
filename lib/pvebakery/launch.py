@@ -734,20 +734,24 @@ def refresh_template_node(tree, name, row, image, now, log):
     return part
 
 
-def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, rotate=False, skip_idle=False):
+def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, rotate=False, skip_idle=False,
+                busy=None):
     """Every enabled launch template (or the ones named), one after another. Returns the number of failures.
     A template with a refreshWindow (a quiet hour) is skipped outside it unless `force` (a refresh asked for by
     name), checked by `clock()` when the run reaches it (`now` without one). `rotate`: the scheduled run (`pvebakery
     refresh` with no names), which checks up-to-date guests' secrets (secretprints.rotation_check); a build's
     refreshes never do. `skip_idle`: `refresh --force` (by name), which doesn't ask a guest's idleCheck. Slack: ✅ per
     refresh, ❌ per failure (the old guest's state in the message), and one notice naming the guests whose
-    fingerprints were baselined."""
+    fingerprints were baselined. <busy>: a list, given (name, why) for each guest asked for by name (`force`) that
+    wasn't refreshed because its idleCheck said busy: not a failure, so cli.py exits BUSY_EXIT for it."""
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
     try:
         return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate, skip_idle)
     finally:
+        if busy is not None:
+            busy.extend(log.busy)
         if getattr(log, "baselined", None):
             common.slack(f":information_source: {secretprints.baseline_text(log.baselined)}", alert=False)
         secretsrc.report_sources(log, now)   # each secret source's line, and a ⚠️ for one that's down
@@ -970,6 +974,7 @@ class RunLog:
     def __init__(self, out=print):
         self.out = out
         self.read_back = []   # SECRETS_DIR files a refresh changed (refresh_all re-applies once for them)
+        self.busy = []        # guests asked for by name that weren't refreshed: their idleCheck said busy
 
     def line(self, text):
         self.out(text)

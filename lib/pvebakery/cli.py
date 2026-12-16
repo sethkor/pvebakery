@@ -22,7 +22,9 @@
                                                  recipe, as its distribution keeps) on every online node; old builds
                                                  pruned (the runner's into its recycle bin)
     pvebakery refresh [GUEST ...]                root on the runner node: each enabled launch template's guest onto its
-                                                 target image (newest build, or its pin)
+                                                 target image (newest build, or its pin); exit 0, 1 if any
+                                                 failed, 3 if none failed but a GUEST named wasn't refreshed
+                                                 because its idleCheck said busy (said on stderr)
     pvebakery refresh --force GUEST ...          the same, without asking the guests' idleCheck first
     pvebakery daily                              root on the runner node (its timer): sources, due builds, stale-image
                                                  and unreachable-source warnings, refreshes, each node's release
@@ -72,6 +74,8 @@ import sys
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, nodeinstall, parents,
                        pipeline, pve, schedule, schema, secretprints, secretsrc, siteinit, sourcesetup, storage, times,
                        units)
+
+BUSY_EXIT = 3   # refresh GUEST: nothing failed, but a guest named was busy (its idleCheck) and wasn't refreshed
 
 
 def version():
@@ -294,6 +298,7 @@ def main(argv=None):
             print(f"{config.LOG_PREFIX}: refresh --force needs the guests named", file=sys.stderr)
             return 2
         os.makedirs(config.LIB, exist_ok=True)
+        busy = []   # guests named that their idleCheck kept from a refresh (launch.refresh_all)
         # From the lock wait on: a stop there is "not started".
         previous = signal.signal(signal.SIGTERM, pipeline.stopped)
         try:
@@ -305,7 +310,10 @@ def main(argv=None):
                 try:
                     # With no names, the scheduled run: it checks up-to-date guests' secrets too (secretRotation)
                     fails = launch.refresh_all(tree, times.utc_now(), a.guests, force=bool(a.guests),
-                                               clock=times.utc_now, rotate=not a.guests, skip_idle=a.force)
+                                               clock=times.utc_now, rotate=not a.guests, skip_idle=a.force,
+                                               busy=busy)
+                    for name, why in busy:   # not a failure, but not refreshed: say so where it was asked
+                        print(f"{config.LOG_PREFIX}: refresh: {name} not refreshed: {why}", file=sys.stderr)
                     # `distribute` gives way to whoever holds run.lock; a build distributes when it's done, and so
                     # does a refresh, still holding it, so images a `distribute` skipped during a long refresh aren't
                     # left uncopied until the next one.
@@ -327,7 +335,7 @@ def main(argv=None):
             return 1
         finally:
             signal.signal(signal.SIGTERM, previous)
-        return 1 if fails else 0
+        return 1 if fails else BUSY_EXIT if busy else 0
     if a.cmd == "distribute":
         os.makedirs(config.LIB, exist_ok=True)
         with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
