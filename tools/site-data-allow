@@ -3,4 +3,7 @@
 # (.github/allowed_signers), written without its key type so this file itself isn't a finding. The pre-push hook, CI
 # and release.yml read main's copy (git show), never a branch's, so a change here only counts once it's reviewed and
 # merged. Never add anything that names a site (an address, a host, a MAC): that's what the scan is there to stop.
+# The one exception is a false match in a committed binary's bytes (random bytes that read as an address or a MAC,
+# which --history finds for good): add that exact text, anchored and with its dots escaped (^192\.0\.2\.7$), so it
+# lets nothing else through.
 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0
