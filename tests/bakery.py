@@ -122,9 +122,10 @@ LXC_PARENT = {"version": "13.6-1", "file": "debian-13-standard_13.6-1_amd64.tar.
               "sha512": hashlib.sha512(b"TEMPLATE").hexdigest()}
 
 
-def patch(test, name, value):
-    """pk.<name> = <value> for the rest of <test>."""
-    p = mock.patch.object(pk, name, value)
+def patch(test, name, value, module=None):
+    """pk.<name> = <value> for the rest of <test>; on pvebakery module <module> alone if given (a name two modules
+    each define, such as is_root)."""
+    p = mock.patch.object(pk.module(module) if module else pk, name, value)
     p.start()
     test.addCleanup(p.stop)
 
