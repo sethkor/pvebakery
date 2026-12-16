@@ -148,7 +148,9 @@ class Build(Helpers, bakery.BuildBase):
                          "on stdin, test instance only")
         self.assertNotIn("NOT-A-REAL-VALUE", c + json.dumps(st["scripts"]) + out, "never an argument, script or log")
         t = c[c.index("--name bake-hello-1-test"):]
-        self.assertLess(t.index("qm guest exec"), t.index("agent/exec"), "written before the test phase runs")
+        self.assertLess(t.index("qm guest exec"), t.index("agent/exec --command bash"),
+                        "written before the test phase runs (after wait_agent's probe, `--command true`)")
+        self.assertLess(t.index("agent/exec --command true"), t.index("qm guest exec"), "the probe came first")
 
     def test_a_missing_test_secret_ends_the_build_before_anything_and_is_recorded_with_its_absence(self):
         # Recorded, so the daily run doesn't retry it and alert every time; the secret's presence is an input, so
