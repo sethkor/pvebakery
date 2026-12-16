@@ -179,14 +179,15 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.rec()["debian-13-genericcloud"]["newest"], "20261015-2632")
 
     def test_a_checksum_file_that_doesnt_verify_keeps_the_cache_and_downloads_nothing(self):
-        """resolve raises for a signature that doesn't verify (upstream.verify_signed): the parent fails like an
-        unreachable one, keeping the build it has, and no download starts from the unverified digest."""
+        """resolve raises Unverified for a signature that doesn't verify (upstream.verify_signed): the parent fails
+        like an unreachable one, keeping the build it has, says "unverified", and no download starts from the
+        unverified digest."""
         def unverified():
-            raise ValueError("SHA256SUMS.gpg doesn't verify SHA256SUMS")   # any signed parent's; this tree's is Debian
+            raise pk.Unverified("SHA256SUMS.gpg doesn't verify SHA256SUMS")   # a signed parent's; this tree's is Debian
         self.src = unverified
         fails, out = self.run_cache()
         self.assertEqual(fails, 1, out)
-        self.assertIn("unreachable or unverified", out)
+        self.assertIn("source unverified (Unverified: SHA256SUMS.gpg", out)
         self.assertNotIn("download-url", self.calls(), "no download from an unverified digest")
         self.src = dict(VM_SRC)
         self.run_cache()

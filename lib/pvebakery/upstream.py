@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 
 from pvebakery import config, parentdefs, pgpkey, pve
@@ -30,18 +31,27 @@ def fetch(url):
 SQV = "/usr/bin/sqv"   # Sequoia's signature verifier: apt's and pveam's on Proxmox VE 9 (pve-manager depends on it)
 
 
+class Unverified(ValueError):
+    """A parent's signed checksum file that doesn't verify by its pinned key (a bad or missing signature, another
+    key's, its keyring wrong, sqv missing or failing): may be tampering, so the daily run warns at once, not after
+    warn.source_down_days as for a source it can't reach. A ValueError, so every caller still fails closed."""
+
+
 def verify_signed(p, data, sig):
     """Check <sig> (bytes: an OpenPGP detached signature, armored or binary) over <data> (bytes: parent <p>'s
-    checksum file) with sqv, against p.keyring, which must hold p.signer's key alone; raises ValueError if it doesn't
+    checksum file) with sqv, against p.keyring, which must hold p.signer's key alone; raises Unverified if it doesn't
     verify, and sqv must name p.signer as the key that signed (not only exit 0)."""
     keyring = os.path.join(parentdefs.KEYS, p.keyring)
     try:
         with open(keyring, "rb") as f:
-            got = pgpkey.fingerprint(f.read(pgpkey.MAX + 1))
+            raw = f.read(pgpkey.MAX + 1)
+        if len(raw) > pgpkey.MAX:
+            raise pgpkey.Bad("more than 1 MiB")
+        got = pgpkey.fingerprint(raw)
     except (OSError, pgpkey.Bad) as e:
-        raise ValueError(f"parent {p.name}: keyring {p.keyring}: {e}") from None
+        raise Unverified(f"parent {p.name}: keyring {p.keyring}: {e}") from None
     if got != p.signer:
-        raise ValueError(f"parent {p.name}: keyring {p.keyring} holds {got}, not the pinned {p.signer}")
+        raise Unverified(f"parent {p.name}: keyring {p.keyring} holds {got}, not the pinned {p.signer}")
     with tempfile.TemporaryDirectory(prefix="pvebakery-sums-") as d:
         paths = {n: os.path.join(d, n) for n in ("sums", "sig")}
         for n, b in (("sums", data), ("sig", sig)):
@@ -51,13 +61,13 @@ def verify_signed(p, data, sig):
             r = subprocess.run([SQV, "--keyring", keyring, paths["sig"], paths["sums"]], capture_output=True,
                                text=True, errors="replace", timeout=60)
         except (OSError, subprocess.TimeoutExpired) as e:
-            raise ValueError(f"parent {p.name}: sqv didn't run ({type(e).__name__}: {e})") from None
+            raise Unverified(f"parent {p.name}: sqv didn't run ({type(e).__name__}: {e})") from None
     if r.returncode != 0:
         detail = " ".join((r.stderr or r.stdout).split())[-300:]
-        raise ValueError(f"parent {p.name}: {p.signature} doesn't verify {p.sums} (sqv exit {r.returncode}: {detail})")
+        raise Unverified(f"parent {p.name}: {p.signature} doesn't verify {p.sums} (sqv exit {r.returncode}: {detail})")
     signers = {line.strip().upper() for line in r.stdout.splitlines() if line.strip()}
     if p.signer not in signers:
-        raise ValueError(f"parent {p.name}: sqv names {sorted(signers)} as the signer, not the pinned {p.signer}")
+        raise Unverified(f"parent {p.name}: sqv names {sorted(signers)} as the signer, not the pinned {p.signer}")
 
 
 def vkey(v):
@@ -190,8 +200,8 @@ def resolve_parent(p):
     """A built-in parent's newest build (<p> its parentdefs.Parent): {version, file, and the digest under its
     algorithm's name; url for a cloud image}. The file must be one of p's names (file_re), or it couldn't be pruned
     or checked later: raises otherwise. A cloud image's checksum file with a `signature` is used only once sqv has
-    checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing, raises,
-    so the parent fails and keeps what's cached."""
+    checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing (404),
+    raises Unverified, so the parent fails and keeps what's cached."""
     if p.source == "cloud-index":
         flat = p.folder == ""   # every build's file directly in the index, one checksum file for them all
         build = parse_cloud_index(fetch(p.index), p.build_re, p.folder, (p.remote or p.file) if flat else None)
@@ -199,7 +209,13 @@ def resolve_parent(p):
         remote = (p.remote or p.file).format(build=build)   # its name upstream; cached as f
         if p.signature:   # the checksum file only once its signature checks out, by the pinned key
             sums = fetch_raw(f"{p.index}{d}{p.sums}")
-            verify_signed(p, sums, fetch_raw(f"{p.index}{d}{p.signature}"))
+            try:
+                sig = fetch_raw(f"{p.index}{d}{p.signature}")
+            except urllib.error.HTTPError as e:   # its checksum file is there: a signature gone is no outage
+                if e.code != 404:
+                    raise
+                raise Unverified(f"parent {p.name}: no {p.signature} beside {p.sums} (HTTP 404)") from None
+            verify_signed(p, sums, sig)
             sums = sums.decode("utf-8", "replace")
         else:   # no signature upstream (Debian's): HTTPS alone
             sums = fetch(f"{p.index}{d}{p.sums}")

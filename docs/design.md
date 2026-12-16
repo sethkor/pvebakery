@@ -109,7 +109,8 @@ A source is somewhere a version is resolved from:
 The apt and GitHub sources are the site's, declared by name in the site config's `sources`
 ([config.md](config.md#sources)), and a recipe names them. The daily run resolves every source; a recipe's
 `{resolve: ...}` parameters are filled from the result, and the image's manifest records each value. A source that
-can't be reached for longer than `warn.source_down_days` is a warning. pvebakery checks what it downloads itself (the
+can't be reached for longer than `warn.source_down_days` is a warning; a parent whose signed checksum file doesn't
+verify by its pinned key is one at once, as "unverified", since it may mean tampering. pvebakery checks what it downloads itself (the
 parents); a component downloads a source's artifact, so checking it is the component's job: a `github-release` asset
 against the `sha256` field (the runner example does; `check` doesn't require it), an `apt` package by apt with the
 repository's key. A recipe can pin a version (`pin`): a newer release then fails the build until the pin is moved.
@@ -514,7 +515,7 @@ node that became the runner while the old one was still busy waits for it.
 ## Schedules and notifications
 
 `install.sh` writes the units (`pvebakery units`): the daily timer at 02:15 and 03:00 (resolve sources, start due
-builds, warn on stale images and unreachable sources, refresh due guests, read each node's release), the weekly
+builds, warn on stale images and unreachable or unverified sources, refresh due guests, read each node's release), the weekly
 summary on Mondays at 09:00 (each pipeline's image, its age and resolved versions, each guest's image, and any node
 on another pvebakery release), and a template unit per pipeline build plus one for the refresh run, which the daily
 run starts. Every node runs the timers; each node that isn't the runner exits quietly.

@@ -227,14 +227,15 @@ def build(tree, name, state, now, commit=""):
              + (f", commit {commit})" if commit else ")"))
     started, durations = time.monotonic(), {}
 
-    # Sources, resolved now. Unreachable is transient: not recorded, so the next run tries again.
+    # Sources, resolved now. Unreachable, or a checksum file whose signature doesn't verify (upstream.Unverified), is
+    # transient: not recorded, so the next run tries again (and fetches the pair afresh).
     resolved = {}
     for s in dryrun.recipe_sources(recipe):
         try:
             resolved[s] = upstream.resolve(s)
         except Exception as e:
-            raise instance.BuildFailed("setup", s,
-                                       f"source unreachable or unverified: {type(e).__name__}: {e}") from None
+            why = "unverified" if isinstance(e, upstream.Unverified) else "unreachable"
+            raise instance.BuildFailed("setup", s, f"source {why}: {type(e).__name__}: {e}") from None
     parent = resolved[recipe["parent"]]
     versions = {s: v["version"] for s, v in resolved.items()}
     # The security fixes waiting now are an input too: a failure records them, so a newer fix retries (plan()); a

@@ -382,7 +382,7 @@ warnings are counted in) is read in. Timestamps in state and manifests are alway
 
 | Key | Default | Meaning |
 |---|---|---|
-| `source_down_days` | `2` | A dependency source unreachable this many days is a warning |
+| `source_down_days` | `2` | A dependency source unreachable this many days is a warning (a parent whose signed checksum file doesn't verify warns on its first failure, as "unverified") |
 | `image_max_days` | `35` | An enabled pipeline whose newest image is older than this is a warning |
 
 ## `jobs`
