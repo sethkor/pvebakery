@@ -1,7 +1,9 @@
 # Examples
 
 Small, complete trees to copy from. Each directory is a tree of its own (the layout `pvebakery check` expects), so
-you can point `tree:` at it to try it, or copy its files into your own tree.
+you can point `tree:` at it to try it, or copy its files into your own tree. On a new install,
+`pvebakery init --example NAME` copies one to the site config's `tree`, with this node in its launch templates
+(README.md, [Try it](../README.md#try-it)).
 
 | Example | Kind | OS | Refresh strategy | Shows |
 |---|---|---|---|---|

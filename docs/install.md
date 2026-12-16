@@ -116,11 +116,14 @@ names lists and asks, as `install.sh` does; `--all-nodes` installs on every node
 ## The site config
 
 The site config is one file for the whole cluster, `/etc/pve/pvebakery/pvebakery.yaml`. Write it once, on any node:
-because it's in the cluster filesystem, every node reads the same file and no copy can drift. Create the directory
-first (`mkdir -p /etc/pve/pvebakery`); writing there needs quorum.
+because it's in the cluster filesystem, every node reads the same file and no copy can drift. Writing there needs
+quorum.
 
-- Start from [examples/pvebakery.yaml](../examples/pvebakery.yaml), a full one; the release has a copy at
-  `/usr/local/lib/pvebakery/current/examples/pvebakery.yaml`.
+- `pvebakery init`, as root on the node to be the runner, writes it from
+  [examples/pvebakery.yaml](../examples/pvebakery.yaml), a full one, with that node as `runner.node`; it never writes
+  over a config that's there (README.md, [Commands](../README.md#commands)). By hand, start from the release's copy,
+  `/usr/local/lib/pvebakery/current/examples/pvebakery.yaml`, and create the directory first
+  (`mkdir -p /etc/pve/pvebakery`).
 - Set `runner.node` (or `runner.check`) and your storage. [docs/config.md](config.md#where-it-lives) has every
   setting, and what the cluster filesystem means for it.
 - While `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
