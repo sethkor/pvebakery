@@ -294,9 +294,9 @@ On each node, `install.sh` installs `python3-yaml` if it's missing, puts the rel
 (`pvebakery@<pipeline>.service`, `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your
 `naming.unit_prefix`), enables the timers, installs the reference
 [secret-source wrappers](docs/secret-sources.md) into `/usr/local/sbin` (never over a file there it didn't write)
-and keeps the previous release as a rollback. Until there's a site config the timers exit quietly, so nothing builds
-yet. Running a newer release's `install.sh` upgrades. It never writes your
-site config or tree. Then, once:
+and keeps the previous release as a rollback (and any older one a running job was started from). Until there's
+a site config the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It
+never writes your site config or tree. Then, once:
 
 1. **The site config**, once, on any node: `/etc/pve/pvebakery/pvebakery.yaml`, in the cluster filesystem, so every
    node reads the same file and no copy can drift (`mkdir -p /etc/pve/pvebakery` first; writing it needs quorum).

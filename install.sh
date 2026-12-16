@@ -44,11 +44,13 @@
 #      failed, or if the other nodes couldn't be read (installed here all the same).
 # Every installed release carries this script: /usr/local/lib/pvebakery/current/install.sh --this-node runs it again
 # on a node that never had the tarball unpacked.
-# It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases.
+# It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases, and
+# any older one current pointed at, the units ran or a running pvebakery process was started from.
 #
 # DESTDIR=DIR installs under DIR instead of / and skips the package check, systemd and the other nodes (the tests use
-# it; there $PVEBAKERY_SYSTEMCTL, when it's set, stands in for systemctl, and --with-op writes under DIR with the
-# downloads, apt-get and dpkg its PATH gives, and $PVEBAKERY_OP_KEY_FPR in place of the pinned fingerprint).
+# it; there $PVEBAKERY_SYSTEMCTL, when it's set, stands in for systemctl, $PVEBAKERY_PROC, when it's set, for /proc,
+# and --with-op writes under DIR with the downloads, apt-get and dpkg its PATH gives, and $PVEBAKERY_OP_KEY_FPR in
+# place of the pinned fingerprint).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -119,13 +121,40 @@ ln -sfn "../lib/pvebakery/current/bin/pvebakery" "$root/usr/local/sbin/pvebakery
   mv -T "$root/usr/local/sbin/pvebakery.new" "$root/usr/local/sbin/pvebakery"
 echo "install.sh: pvebakery $version in $dest"
 
+# The releases running pvebakery processes were started from, from their command lines: a long job started by units
+# that named an older release (A, while B and then C are installed) runs from it. One started through current or
+# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time.
+proc=/proc
+[[ -z $root ]] || proc=${PVEBAKERY_PROC:-}   # the tests' stand-in; none: no process is looked at
+running= unsure= cmdlines=()
+[[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
+for c in "${cmdlines[@]}"; do
+  args=$(tr '\0' '\n' < "$c" 2>/dev/null) || continue   # gone since the glob
+  pid=${c%/cmdline} pid=${pid##*/}
+  while IFS= read -r a; do
+    case $a in
+      */usr/local/lib/pvebakery/*/bin/pvebakery) v=${a##*/usr/local/lib/pvebakery/} v=${v%%/*}
+        if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running+=" $v"; else unsure+=" $pid"; fi ;;
+      */usr/local/sbin/pvebakery) unsure+=" $pid" ;;
+    esac
+  done <<<"$args"
+done
+
 # The two newest releases stay (the one before is a rollback: README.md, "Install"), and so do the one current pointed
-# at and any the units ran until now (a job may run from it)
+# at, any the units ran until now and any a running process was started from (a job may run from it)
 mapfile -t old < <(find "$lib" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+\.[0-9]+\.[0-9]+' -printf '%f\n' |
   sort -V | head -n -2)
+prune=()
 for v in "${old[@]}"; do
-  [[ $v == "$version" || $v == "$was" || " $live " == *" $v "* ]] ||
-    { rm -rf "${lib:?}/$v"; echo "install.sh: pvebakery $v removed"; }
+  [[ $v == "$version" || $v == "$was" || " $live " == *" $v "* || "$running " == *" $v "* ]] || prune+=("$v")
+done
+if [[ -n $unsure && ${#prune[@]} != 0 ]]; then
+  echo "install.sh: pvebakery ${prune[*]} not removed: pvebakery runs through current or /usr/local/sbin/pvebakery" \
+    "(pid$unsure), so which release it runs from isn't known; the next install removes them"
+  prune=()
+fi
+for v in "${prune[@]}"; do
+  rm -rf "${lib:?}/$v"; echo "install.sh: pvebakery $v removed"
 done
 
 # Units pvebakery wrote under another naming.unit_prefix (it was changed, or set only after a first install wrote the
