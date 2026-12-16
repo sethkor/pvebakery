@@ -552,45 +552,66 @@ class Sources(unittest.TestCase):
             self.assertIsNone(pk.dnf_seen(b, pkgs, None, log), "no index: nothing asked")
 
     def test_the_user_data_restarts_the_agent_only_to_lift_an_el_allow_list(self):
-        """EL_AGENT (bootcmd and runcmd), under bash with a fake systemctl: with no /etc/sysconfig/qemu-ga (Debian,
-        Ubuntu) or an empty FILTER_RPC_ARGS (a test instance, a guest), nothing is touched and the agent isn't
-        restarted, so no exec running through it is cut; with EL's allow-list, the list is emptied and the agent
-        restarted once. The agent is then started with enable --now, as before."""
+        """EL_AGENT (bootcmd and runcmd), under bash with a fake systemctl, semodule and logger: with no
+        /etc/sysconfig/qemu-ga (Debian, Ubuntu) or an empty FILTER_RPC_ARGS (a test instance, a guest), nothing is
+        touched and the agent isn't restarted, so no exec running through it is cut; with EL's allow-list, the
+        permissive module is loaded first, then the list is emptied and the agent's restart queued (--no-block: bootcmd
+        must not wait on a unit). A failed load is reported and fails the script, leaving the list as it was so
+        the runcmd copy or the next boot tries again; with no semodule, the list is still lifted. The agent is
+        then started with enable --now, as before."""
         self.assertIn(f'bootcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n', pk.USER_DATA)
         self.assertIn(f'runcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n  - [systemctl, enable, --now, qemu-guest-agent]\n',
                       pk.USER_DATA)
         self.assertNotIn("restart", pk.USER_DATA.replace(pk.EL_AGENT, ""), "no other restart")
+        self.assertNotIn('"', pk.EL_AGENT, "it sits in a YAML double-quoted string")
         with tempfile.TemporaryDirectory() as d:
             bindir = os.path.join(d, "fakebin")
             os.makedirs(bindir)
-            log, conf = os.path.join(d, "systemctl.log"), os.path.join(d, "qemu-ga")
-            with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as f:
-                f.write('#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n')
-            os.chmod(os.path.join(bindir, "systemctl"), 0o755)
-            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log)
-            script = pk.EL_AGENT.replace("/etc/sysconfig/qemu-ga", conf).replace("semodule", "no-such-semodule")
+            log, conf = os.path.join(d, "fake.log"), os.path.join(d, "qemu-ga")
+            cil = os.path.join(d, "permissive_qemu_ga.cil")
+            for name, body in (("systemctl", 'echo "systemctl $*" >> "$FAKE_LOG"\n'),
+                               ("logger", 'echo "logger $*" >> "$FAKE_LOG"\n'),
+                               ("semodule", 'echo "semodule $* $(cat "$2") list=$(grep FILTER "$FAKE_CONF")"'
+                                            ' >> "$FAKE_LOG"\nexit "${FAKE_SEMODULE_EXIT:-0}"\n')):
+                with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\n" + body)
+                os.chmod(os.path.join(bindir, name), 0o755)
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log, FAKE_CONF=conf)
+            el = pk.EL_AGENT.replace("/etc/sysconfig/qemu-ga", conf).replace("/run/permissive_qemu_ga.cil", cil)
+            el = el.replace("\\\\n", "\\n")   # YAML's double-quoted string makes \\n printf's \n
 
-            def run(text):
+            def run(text, script=el, semodule_exit=0):
                 if os.path.exists(log):
                     os.remove(log)
                 if text is not None:
                     with open(conf, "w", encoding="utf-8") as f:
                         f.write(text)
-                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                ran = text_after = ""
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                                   env=dict(env, FAKE_SEMODULE_EXIT=str(semodule_exit)))
+                ran = ""
                 if os.path.exists(log):
                     with open(log, encoding="utf-8") as f:
                         ran = f.read()
                 if not os.path.exists(conf):
-                    return ran, None
+                    return r.returncode, ran, None
                 with open(conf, encoding="utf-8") as f:
-                    text_after = f.read()
-                return ran, text_after
-            self.assertEqual(run(None), ("", None), "Debian, Ubuntu: nothing")
-            self.assertEqual(run('# x\nFILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info"\n'),
-                             ("restart qemu-guest-agent\n", "# x\nFILTER_RPC_ARGS=\n"), "EL's list lifted, once")
-            self.assertEqual(run("# x\nFILTER_RPC_ARGS=\n"), ("", "# x\nFILTER_RPC_ARGS=\n"), "already lifted: nothing")
+                    return r.returncode, ran, f.read()
+            el_list = '# x\nFILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info"\n'
+            self.assertEqual(run(None), (0, "", None), "Debian, Ubuntu: nothing")
+            loaded = f"semodule -i {cil} (typepermissive virt_qemu_ga_t) list={el_list[4:-1]}\n"
+            self.assertEqual(run(el_list), (0, loaded + "systemctl --no-block restart qemu-guest-agent\n",
+                                            "# x\nFILTER_RPC_ARGS=\n"),
+                             "EL's list lifted once, after the module loaded, and the restart queued")
+            self.assertEqual(run("# x\nFILTER_RPC_ARGS=\n"), (0, "", "# x\nFILTER_RPC_ARGS=\n"),
+                             "already lifted: nothing")
+            code, ran, after = run(el_list, semodule_exit=1)
+            self.assertNotEqual(code, 0, "a failed load fails the script")
+            self.assertEqual(after, el_list, "the list is left, so the next run tries the module again")
+            self.assertNotIn("systemctl", ran, "no restart")
+            self.assertIn(f"logger -s -t pvebakery semodule -i {cil} failed", ran, "reported")
+            self.assertEqual(run(el_list, script=el.replace("semodule", "no-such-semodule")),
+                             (0, "systemctl --no-block restart qemu-guest-agent\n", "# x\nFILTER_RPC_ARGS=\n"),
+                             "no semodule (no SELinux tooling): the list is still lifted")
 
     def test_the_rpm_package_list_and_owned_check_under_bash(self):
         """RPM_PACKAGE_LIST with a fake rpm: "name EVR" lines, sorted; rpm failing fails the step. OWNED_CHECK_RPM

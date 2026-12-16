@@ -91,12 +91,13 @@ A source is somewhere a version is resolved from:
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
   Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh`, `rpm -qa` for the package list and
   the ownership check, rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included),
-  dnf-automatic's and dnf-makecache's timers masked, a seal that sets SELinux labels back (`restorecon`, below), and,
-  in a VM, one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into
-  it and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan
-  doesn't count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). The
-  snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an
-  rpm image. Each build's check of the cached parent uses its upstream's algorithm (sha512 or sha256);
+  dnf-automatic's and dnf-makecache's timers and PackageKit's offline update masked, a seal that sets SELinux labels
+  back (`restorecon`, below), and, in a VM, one kernel: when the upgrade installs a newer kernel beside the parent's,
+  the build instance restarts into it and the parent's kernel packages are removed, so the image doesn't carry a
+  kernel it never boots and the CVE scan doesn't count that kernel's fixed CVEs (build log `build-kernel`,
+  `build-old-kernels`). The snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts
+  outside it, each a no-op on an rpm image. Each build's check of the cached parent uses its upstream's algorithm
+  (sha512 or sha256);
 - **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a
   package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents, Ubuntu's
   (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents, and AlmaLinux's
@@ -180,10 +181,13 @@ skips what its cloud-init and NetworkManager write at a guest's first boot (`clo
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
 system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
-maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). Files a
-step writes can carry the label of the directory they were made in rather than the policy's, so the seal runs
-`restorecon -R` over every tree a build writes in, once, instead of a full relabel (`/.autorelabel`) at every guest's
-first boot.
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). The
+module is loaded before the list is emptied: if `semodule` fails, the list stays (logged in the guest, to its journal
+and console, and tried again by cloud-init's later copy), so the build fails waiting for its agent, its message
+pointing at the console, rather than running steps in a confined domain; a guest with no `semodule` at all has the
+list lifted anyway. Files a step writes can carry the label of the directory they were made in rather than the
+policy's, so the seal runs `restorecon -R` over every tree a build writes in, once, instead of a full relabel
+(`/.autorelabel`) at every guest's first boot.
 The build container is restarted once after `apt full-upgrade`: Proxmox edits some files at every container start
 (the console tty in `container-getty@.service`), and a package the upgrade installed may have just replaced one, so
 the image would hold the package's copy and every guest Proxmox's. Then, before the components, ssl-cert is purged
