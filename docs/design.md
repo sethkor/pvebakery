@@ -240,9 +240,9 @@ system's directories could name every one whose files root runs or loads. `confi
 those (`config.NEVER_SKIP`), and every build fails if a package in the image owns it or anything under it. The
 baseline already skips `<config_dir>/*` and `<config_dir>/secrets/*`; a pattern reaches the levels below.
 `<config_dir>`'s own entry is recorded: once no package owns it, the build makes it 0755 and root's
-(`integrity.OWNED_CHECK`), so an audit sees a `chmod` or `chown` of it. Its file name and the directories below `config_dir` may hold the wildcards `*` and `?`, which never
-match `/`, so a wildcard directory stands for exactly one level and a pattern names files at known depths, never a
-whole tree; no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
+(`integrity.OWNED_CHECK`), so an audit sees a `chmod` or `chown` of it. Its file name and the directories below
+`config_dir` may hold the wildcards `*` and `?`, which never match `/`, so a wildcard directory stands for exactly one
+level and a pattern names files at known depths, never a whole tree; no directory below `config_dir` in it may be named like a directory of code (`bin`, `sbin`, `lib`,
 `lib64`, `libexec` and the like). `pvebakery check` refuses anything else. `*` and `?` match a leading `.` too. And
 whatever a wildcard matched, no skip ever matches a path any part of which is named like code, a directory or the
 entry itself (`integrity.match_skip`). That's names only: a skip can't tell code from data otherwise, and whatever it
