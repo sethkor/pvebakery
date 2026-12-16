@@ -13,8 +13,6 @@ on:
   schedule:
     - cron: "41 4 * * 3"
   workflow_dispatch:
-  pull_request:   # TEMPORARY: this PR's own run only; removed before merge
-    paths: [".github/workflows/fuzz.yml"]
 
 permissions:
   contents: read

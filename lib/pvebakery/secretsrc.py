@@ -321,13 +321,23 @@ def _file_value(spec, ref):
         loader = config._ConfigLoader(text)
     except yaml.YAMLError:   # its reader checks the whole text first: a control character YAML doesn't allow
         raise _Failed(f"{path}: not YAML: a character YAML doesn't allow") from None
+
+    def scalar(n):
+        """<n>'s value if it's a scalar, else None; a tag it can't be (!!int x) is not YAML."""
+        if not isinstance(n, yaml.ScalarNode):
+            return None
+        try:
+            return loader.construct_object(n)
+        except (ValueError, KeyError, AttributeError, TypeError):
+            raise _Failed(f"{path}:{n.start_mark.line + 1}: not YAML: a tagged value it can't read") from None
+
     try:
         node = loader.get_single_node()
         if not isinstance(node, yaml.MappingNode):
             raise _Failed(f"{path} isn't a mapping of ref: value")
         found, seen = None, set()
         for kn, vn in node.value:
-            k = loader.construct_object(kn) if isinstance(kn, yaml.ScalarNode) else None
+            k = scalar(kn)
             if not isinstance(k, str) or k in seen:
                 raise _Failed(f"{path}:{kn.start_mark.line + 1}: a ref twice, or not a string")
             seen.add(k)
@@ -335,7 +345,7 @@ def _file_value(spec, ref):
                 found = vn
         if found is None:
             raise _Failed(f"not in {path}")
-        value = loader.construct_object(found) if isinstance(found, yaml.ScalarNode) else None
+        value = scalar(found)
         if not isinstance(value, str):
             raise _Failed(f"{path}:{found.start_mark.line + 1}: its value isn't a string")
         if not value:
@@ -343,8 +353,6 @@ def _file_value(spec, ref):
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         raise _Failed(f"{path}:{mark.line + 1 if mark else '?'}: not YAML") from None
-    except (ValueError, KeyError, AttributeError, TypeError):   # an explicit tag on a scalar it can't be (!!int x)
-        raise _Failed(f"{path}: not YAML: a tagged value it can't read") from None
     except RecursionError:   # PyYAML composes recursively: a few hundred nested [ or { (fuzz_file_source)
         raise _Failed(f"{path}: not YAML: nested too deeply") from None
     finally:
