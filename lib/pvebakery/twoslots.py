@@ -6,6 +6,7 @@ call, which is where tests patch it.
 """
 import itertools
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -152,6 +153,14 @@ def data_disk(cfg):
     return str(v).split(",", 1)[0] if v else None
 
 
+def data_disks(cfg):
+    """Every volume a slot's config holds besides its root disk (scsi0) and cloud-init drive, as volume ids: the data
+    volume as scsi1, or left as unusedN by a reassign cut off part-way (or a disk added by hand). A slot holding any is
+    never destroyed: `--destroy-unreferenced-disks` would take an unusedN with it."""
+    return [str(v).split(",", 1)[0] for k, v in sorted(cfg.items())
+            if v and (re.fullmatch(r"unused\d+", k) or (re.fullmatch(r"scsi\d+", k) and k != "scsi0"))]
+
+
 def data_holder(slots, present):
     """The slot (VMID) of <present> that holds the data volume, or None. Both holding one is refused: something made
     or moved one by hand, and pvebakery can't tell which is the guest's data."""
@@ -185,16 +194,23 @@ def data_on(old, new):
     return "old" if o and not n else "new" if n and not o else None
 
 
-def start_with_data(g, activate=False):
+def start_with_data(g, activate=False, moved=True):
     """A slot started with the data volume: mounted (mount_data), the launch command, then the whole health check.
     <activate>: active (onboot, HA, replication) as soon as it runs, before its checks: a put-back's old slot, which
-    was the active guest before and stays it even if a check then fails."""
-    if g.status() != "running":
+    was the active guest before and stays it even if a check then fails. <moved> False: the volume never left <g>; a
+    slot found running then (a put-back before the old slot was stopped, or a resume after a kill right after the
+    marker was written) still runs with it mounted and its launch command done, so neither runs again on the live
+    guest: only the health check."""
+    running = g.status() == "running"
+    if not running:
         g.start()
     if activate:
         g.activate()
-    g.mount_data()
-    g.launch_command()
+    if running and not moved:
+        g.log.line(f"{g.name}: still running with its data volume; not mounted or launched again")
+    else:
+        g.mount_data()
+        g.launch_command()
     if not g.healthy():
         raise instance.BuildFailed("refresh", "health check", f"{g.name}: `{pipeline.health_command(g.lt)}` didn't pass "
                                    f"in {guest.HEALTH_TRIES} tries with the data volume")
@@ -224,7 +240,7 @@ def put_data_back(old, new, log):
     if where == "new":
         new.drop_replicas()
         move_data(new, old, log)
-    start_with_data(old, activate=True)
+    start_with_data(old, activate=True, moved=where == "new")
     log.line(f"{old.name}: active again with its data volume")
     return f"the data volume back on VM {old.vmid}, which runs again; VM {new.vmid} stopped, kept for a look"
 

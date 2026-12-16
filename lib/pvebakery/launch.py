@@ -349,23 +349,33 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             if v != active:
                 slots[v].retire()
         idle = b if active == a else a
+        # The new slot is made beside the data volume it's to take over, on whichever node HA has moved it to: that
+        # node's copy of the image is checked before the idle slot's destroy, so an image not there yet (or a bad
+        # copy) costs no rollback slot.
+        made_on = slots[src].node if src is not None else lt["node"]
+        if made_on != lt["node"]:
+            if image not in pve.cached_files(made_on, "import"):
+                raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on "
+                                           f"{made_on}, where VM {src} and its data volume are now, yet")
+            check_image(made_on, image)
         if idle in present:
             old = slots[idle]
             cfg = old.config()
-            if twoslots.data_disk(cfg):   # data_holder found none there: never destroy a data volume
-                raise instance.BuildFailed("refresh", "data volume", f"VM {idle} has a data volume; not destroying it")
+            held = twoslots.data_disks(cfg)
+            if held:   # data_holder found no scsi1 there: never destroy a data volume, attached or left unusedN
+                raise instance.BuildFailed("refresh", "data volume", f"VM {idle} holds {', '.join(held)} besides its "
+                                           "root disk (a data volume, or one a reassign cut off left as unusedN); not "
+                                           "destroying it: attach it to the guest's slot as scsi1 or remove it by "
+                                           "hand (root)")
             if cfg.get("scsi0"):   # a leftover whose import failed has none: nothing to export, destroyed as before
                 m = guest.NOTE_IMAGE.search(str(cfg.get("description", "")))   # host-side: the image it was made from
                 export_journal(old, cfg["scsi0"].split(",", 1)[0], m.group(1) if m else None, "its destroy", log)
             old.destroy()   # the slot's previous rollback copy, on whichever node it was
         g = guest.Guest(lt, idle, log)   # made on the template's node, or beside the data volume it's to take over
         g.values = values
-        if src is not None and slots[src].node != g.node:
-            if image not in pve.cached_files(slots[src].node, "import"):
-                raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on "
-                                           f"{slots[src].node}, where VM {src} and its data volume are now, yet")
-            log.line(f"{name}: the new slot is made on {slots[src].node}, beside VM {src}'s data volume")
-            g.node = slots[src].node
+        if made_on != g.node:
+            log.line(f"{name}: the new slot is made on {made_on}, beside VM {src}'s data volume")
+            g.node = made_on
         try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) is removed
             g.create_from(image, disk)
             if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's

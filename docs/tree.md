@@ -327,7 +327,8 @@ A `two-slots` template with a `dataVolume` keeps one volume (the VM's `scsi1`) f
 so the new image boots and is checked before the old one stops, as same-identity can't, and the state survives, as
 plain two-slots can't. A refresh:
 
-1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too) from
+1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too; that
+   copy is checked before the idle slot's rollback copy is destroyed, so an image not there yet costs nothing) from
    its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
    yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
 2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
@@ -350,12 +351,15 @@ mounted: for the baked check, and after the move (its fstab line is written then
 which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
-which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
+which starts (one still running, never stopped, isn't mounted or launched again), passes its whole check and becomes
+active again; the new slot stays stopped for a look, and the refresh
 is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
 (the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
 (SIGKILL, a node reboot) leaves the marker, and the next run, whatever the window or `enabled` say, puts the volume
 back the same way first; the refresh after that tries again. Throughout, the slot holding the volume is the active
-one, running or not, and is never destroyed; both slots holding one is refused, touching neither.
+one, running or not, and is never destroyed; both slots holding one is refused, touching neither. Nor is a slot
+holding any other volume besides its root disk (an `unusedN` a reassign cut off left behind, or a disk added by hand):
+the refresh fails naming it, to be attached as `scsi1` or removed by hand.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
