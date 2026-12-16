@@ -303,6 +303,62 @@ class BuildLxc(Lxc, bakery.BuildBase):
             with self.assertRaises(RuntimeError, msg=f):
                 pk.remove_file("node3", LOCAL, f, print)
 
+    def test_a_container_parent_no_recipe_names_keeps_no_build_cache_recorded(self):
+        """As test_build_vm's for a VM parent: debian-13-standard, named by no recipe, loses every build cache()
+        recorded from :vztmpl, on the runner and the other nodes, the newest too, with one line naming it; a build it
+        never recorded is only trimmed to `keep`; ubuntu-24.04-standard, still named, keeps its newest `keep`."""
+        for vs in self.tree["recipes"].values():
+            for rv in vs.values():
+                if rv["parent"] == "debian-13-standard":
+                    rv["parent"] = "ubuntu-24.04-standard"
+        self.assertNotIn("debian-13-standard", pk.named_parents(self.tree))
+        r = self.remote("node3")
+        os.makedirs(r)
+        debian = [f"debian-13-standard_13.{v}-1_amd64.tar.zst" for v in (6, 7, 9)]
+        by_hand = "debian-13-standard_13.10-1_amd64.tar.zst"   # the newest, not in the record
+        ubuntu = [f"ubuntu-24.04-standard_24.04-{v}_amd64.tar.zst" for v in (1, 2, 3, 4)]
+        for f in [*debian, by_hand, *ubuntu]:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        for f in debian:   # and the runner's own (LXC_PARENT's 13.6-1 is there already)
+            with open(self.image(f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        record = os.path.join(self.d, "parents.json")
+        self.patch("PARENTS_RECORD", record)
+        with open(record, "w", encoding="utf-8") as f:
+            json.dump({"debian-13-standard": {"newest": "13.9-1", "builds": {
+                d.split("_")[1]: {"file": d, "nodes": {}} for d in debian}}}, f)
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(os.listdir(r)), sorted([by_hand, *ubuntu[1:]]),
+                         "every recorded Debian build goes; the one it never recorded stays")
+        self.assertFalse([f for f in os.listdir(pk.VZTMPL_DIR) if f in debian], "the runner's too")
+        self.assertIn(f"lifecycle: {debian[2]} deleted on node3", out)
+        cleared = [x for x in out if "no recipe names it" in x]
+        self.assertEqual(cleared, ["lifecycle: debian-13-standard: no recipe names it, so every build cache() "
+                                   "recorded is cleared"], "one line, once for every node, naming only that parent")
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertFalse([x for x in out if "no recipe names it" in x], "nothing left to clear: no line")
+
+    def test_a_malformed_parents_record_entry_is_skipped_not_the_whole_record(self):
+        """cached_parent_files skips only a malformed entry (a parent or build that isn't a mapping, a file that
+        isn't a string), so the rest is still cleared; a record that isn't JSON, or isn't a mapping, lists nothing."""
+        record = os.path.join(self.d, "parents.json")
+        self.patch("PARENTS_RECORD", record)
+        good = "debian-13-standard_13.6-1_amd64.tar.zst"
+        for body, want in [
+                ({"debian-13-standard": {"builds": {"13.6-1": {"file": good}, "13.7-1": "junk", "13.9-1": {"file": 9},
+                                                    "13.10-1": {}}},
+                  "ubuntu-24.04-standard": {"builds": ["not", "a", "mapping"]}, "x": "junk", "y": {}}, {good}),
+                ([good], set()), ("not json", set())]:
+            with open(record, "w", encoding="utf-8") as f:
+                f.write(body if isinstance(body, str) else json.dumps(body))
+            self.assertEqual(pk.cached_parent_files(), want, body)
+        os.remove(record)
+        self.assertEqual(pk.cached_parent_files(), set(), "missing")
+
     def test_a_node_short_of_space_is_still_pruned(self):
         self.run_it()
         r = self.remote("node3")

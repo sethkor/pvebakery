@@ -305,7 +305,9 @@ the smallest `lifecycle.keep` set in any distribution file, applied to every rec
 sets one. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2. A built-in parent that no
 recipe names (any version, enabled or not) keeps none of the builds its record, `parents.json`, lists: they're all
 deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
-whether it downloaded it or found it already there. pvebakery treats a file in its storage named like a parent's build
+whether it downloaded it or found it already there. `distribute` logs a line naming each unnamed parent when it starts
+deleting its recorded builds, and skips a malformed entry in the record (that entry's builds are only trimmed to N).
+pvebakery treats a file in its storage named like a parent's build
 as its own: one downloaded there by hand is trimmed to the newest N too, and once `cache` has recorded that build
 (it was there when a recipe named the parent), it goes with the rest when no recipe names the parent. Only a build the
 record never listed is kept for being unnamed. The lifecycle runs under the run lock a build holds, so it never deletes
@@ -540,7 +542,7 @@ from the plugin's documentation and pvebakery's code:
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
-| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent (none it downloaded of one no recipe names); an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
+| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent (none `cache` recorded of one no recipe names); an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
 | Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |
