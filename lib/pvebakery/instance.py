@@ -32,7 +32,8 @@ from pvebakery import common, config, pve
 # a build instance: never in a test instance or a guest, never on Debian or Ubuntu), and then the agent is restarted
 # to read it: at boot (bootcmd, before the package installs, for an image that ships the agent) and again before the
 # agent is started (runcmd, for one the packages just installed). An agent restarted while it refuses guest-exec has
-# nothing running to lose, and a refused exec is tried again (Instance.agent).
+# nothing running to lose: a ping can answer before the restart, so Instance.wait_agent waits until guest-exec runs
+# a command, and the first step's exec never meets it.
 EL_AGENT = (
     "if grep -q '^FILTER_RPC_ARGS=.' /etc/sysconfig/qemu-ga 2>/dev/null; then"
     " sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
@@ -58,6 +59,7 @@ SNIPPET_FILE = config.STORE + "/snippets/" + config.CFG["naming.snippet"]   # SN
 TAG = config.CFG["naming.tags.build"]    # every build and test instance carries it; nothing else is ever destroyed
 DISK_STORAGE = config.CFG["storage.disk"]   # the instances' disks and cloud-init drives, on their node
 AGENT_WAIT = 900                  # seconds for a new instance's guest agent (first boot installs it)
+AGENT_PROBE_WAIT = 30             # seconds for wait_agent's `true` through guest-exec to exit
 EXEC_POLL = 2
 # A guest agent refuses every command but a few ("Command guest-exec has been disabled") while the guest's filesystems
 # are frozen: Proxmox's replication and backups freeze them for their snapshot, a second or so, every
@@ -227,16 +229,38 @@ class Instance:
         self.wait_agent()
 
     def wait_agent(self):
+        """Until the guest agent runs a command, not only answers a ping: an EL build instance's agent answers a
+        ping while it still refuses guest-exec, and cloud-init then restarts it to lift that (EL_AGENT), so the first
+        real exec would race the restart. Each try is a ping, then `true` through guest-exec, which must exit 0
+        within AGENT_PROBE_WAIT; any failure (refused, the agent gone mid-restart, its PID lost) is tried again 5 s
+        later, for up to AGENT_WAIT in all. Once guest-exec works the allow-list is empty, so EL_AGENT restarts it
+        no more."""
         end = time.monotonic() + AGENT_WAIT
         while True:
             try:
                 self.run([pve.QM, "agent", str(self.vmid), "ping"], timeout=30)
-                break
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                if time.monotonic() > end:
-                    raise BuildFailed("boot", self.name, f"guest agent not answering after {AGENT_WAIT} s")
-                time.sleep(5)
+                if self.agent_runs():
+                    break
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+                pass   # ValueError (bad JSON), KeyError and TypeError (no pid): an agent going away mid-answer
+            if time.monotonic() > end:
+                raise BuildFailed("boot", self.name, f"guest agent not running commands after {AGENT_WAIT} s")
+            time.sleep(5)
         self.log.line(f"{self.name}: guest agent up")
+
+    def agent_runs(self):
+        """`true` through guest-exec exits 0 within AGENT_PROBE_WAIT (wait_agent's probe). One try each: no
+        AGENT_FROZEN_WAIT retry here, wait_agent tries again. Raises as pvesh does."""
+        api = f"/nodes/{self.node}/qemu/{self.vmid}/agent"
+        pid = pve.pvesh_json("create", f"{api}/exec", "--command", "true", timeout=30)["pid"]
+        end = time.monotonic() + AGENT_PROBE_WAIT
+        while True:
+            st = pve.pvesh_json("get", f"{api}/exec-status", "--pid", str(pid), timeout=30)
+            if st.get("exited"):
+                return st.get("exitcode") == 0
+            if time.monotonic() > end:
+                return False
+            time.sleep(EXEC_POLL)
 
     def agent(self, step, method, sub, *args):
         """One call to /agent/<sub> (exec, exec-status), tried again while the agent refuses it (AGENT_FROZEN_WAIT).

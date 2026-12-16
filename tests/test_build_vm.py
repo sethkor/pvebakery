@@ -428,7 +428,7 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(os.stat(tight).st_mode & 0o7777, 0o755, "a component's 0700 set to 0755")
         sgid = os.path.join(self.d, "etc-sgid")
         os.mkdir(sgid)
-        os.chmod(sgid, 0o2775)
+        os.chmod(sgid, 0o2755)
         self.assertEqual(run(sgid), 0)
         self.assertEqual(os.stat(sgid).st_mode & 0o7777, 0o755, "a component's g+s cleared too (GNU chmod keeps it "
                          "on a directory for a four-digit mode)")
@@ -547,6 +547,29 @@ class Build(Helpers, bakery.BuildBase):
         rc, out = self.run_it()
         self.assertEqual(rc, 1)
         self.assertIn("failed at boot", self.posts[-1][1])
+        self.assertEqual(self.node()["vms"], {})
+
+    def test_the_agent_wait_lasts_until_guest_exec_runs(self):
+        """A ping alone isn't the agent up: an EL agent answers it while it still refuses guest-exec, then
+        restarts (EL_AGENT). wait_agent probes with `true` until guest-exec runs it, so the build's first real exec
+        comes after."""
+        with mock.patch.object(pk.time, "sleep", lambda s: None):
+            self.node(refuse={"9900": {"guest-exec": 2}}, exec_down={"9900": 1})
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        st = self.node()
+        self.assertEqual(st["refused"], ["9900 guest-exec", "9900 guest-exec"])
+        self.assertEqual(st["probes"][:2], ["9900"] * 2, "after the two refused: one with the agent gone, then it ran")
+        self.assertEqual(st["execs"][0], {"exited": 1, "exitcode": 0, "out-data": "", "err-data": ""},
+                         "the first exec that ran was the probe, before any of the build's scripts")
+        self.assertTrue(st["scripts"])
+
+    def test_an_agent_that_pings_but_never_runs_a_command_fails_the_boot(self):
+        self.node(refuse={"9900": {"guest-exec": -1}})
+        self.patch("AGENT_WAIT", 0)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("guest agent not running commands after 0 s", self.posts[-1][1])
         self.assertEqual(self.node()["vms"], {})
 
     def test_leftovers_are_destroyed_only_if_tagged(self):
