@@ -216,10 +216,10 @@ def put_data_back(old, new, log):
         raise instance.BuildFailed("refresh", "restore", f"the data volume is on neither or both of VM {old.vmid} "
                                    f"and VM {new.vmid} (or their configs can't be read): VM {old.vmid} not started, "
                                    f"VM {new.vmid} stopped. Find the volume by hand before anything else (root: "
-                                   "`qm config` on both; one in no config shows in `pvesm list` and is attached "
-                                   "with `qm disk rescan`); never delete the marker while it's unattached, since a "
-                                   "refresh would then destroy what it takes for an empty slot. The next run tries "
-                                   "the put-back again")
+                                   "`qm config` on both; one in no config, or an unusedN, shows in `pvesm list`: "
+                                   "attach it to one slot as scsi1, `qm set <vmid> --scsi1 <volume>`); never delete "
+                                   "the marker before it's that slot's scsi1, since a refresh would then destroy what "
+                                   "it takes for an empty slot. The next run tries the put-back again")
     new.retire()   # out of HA first (it may have got there), so nothing starts it again beside the old one
     if where == "new":
         new.drop_replicas()

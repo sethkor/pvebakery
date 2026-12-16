@@ -242,7 +242,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (about a minute with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (a minute or two, not measured, with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -327,8 +327,9 @@ plain two-slots can't. A refresh:
    its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
    yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
 2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
-   One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot is
-   replicated again and runs as before, the new one is stopped (held). Nothing was down.
+   One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot runs
+   as before, the new one is stopped (held), nothing was down; the old slot's replication to that target comes back
+   only once the job's removal has finished and the guest is next activated.
 3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
 4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
 5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
@@ -339,8 +340,10 @@ plain two-slots can't. A refresh:
 
 The guest is down from step 4 to step 6: typically a minute or two (the old slot's shutdown, the move, the new slot's
 boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), the move, and the boot and health
-check's tries; a failure then adds a put-back, another boot and check. Services that use the volume should wait for it
-(`RequiresMountsFor=` the mount point), since the new slot boots once without it.
+check's tries; a failure then adds a put-back, another boot and check. The new slot boots twice without the volume
+mounted: for the baked check, and after the move (its fstab line is written then, by the mount after boot), so
+`RequiresMountsFor=` alone doesn't hold a service back. A service that uses the volume starts from the launch command,
+which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
