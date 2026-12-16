@@ -69,17 +69,22 @@ Run it in your tree's CI; the commands that build or refresh run it first and st
 
 A source is somewhere a version is resolved from:
 
-- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS, Ubuntu
-  24.04 LTS's (`ubuntu-24.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over HTTPS, cached as
+- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS (Debian signs
+  none), Ubuntu 24.04 LTS's (`ubuntu-24.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over
+  HTTPS and its signature `SHA256SUMS.gpg` checked, cached as
   a `.qcow2` named for its build (Ubuntu names the same qcow2 `.img` in every build's folder, and Proxmox's import
   storage takes its format from the extension), and AlmaLinux 10's GenericCloud image
   (`almalinux-10-genericcloud`), from `repo.almalinux.org`'s flat listing (every build's file side by side, its `-latest`
-  alias and `ext4` variant never taken) with the one `CHECKSUM` (sha256) over HTTPS; for containers, Proxmox VE's
+  alias and `ext4` variant never taken) with the one `CHECKSUM` (sha256) over HTTPS and its signature `CHECKSUM.asc`
+  checked; a signed checksum file is used only once `sqv` has checked its signature by the key the parent pins (its
+  fingerprint in the descriptor, the key in `lib/pvebakery/keys/`), and one that doesn't verify fails the parent,
+  keeping what's cached ([threat model](threat-model.md)); for containers, Proxmox VE's
   `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
   tarball) templates, from the node's own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
-  file names and checksum algorithm, its security index, its CVE scanner, whether its images ship snapd). A later
+  file names, checksum algorithm and, if it's signed, its signature file and pinned key, its security index, its CVE
+  scanner, whether its images ship snapd). A later
   parent is added there as a new name for a recipe's `parent`, with no site config to change. Each parent also names
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the

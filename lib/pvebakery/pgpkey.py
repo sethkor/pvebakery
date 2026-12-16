@@ -1,5 +1,6 @@
 """An OpenPGP public key, checked against the fingerprint it's pinned to, with no gpg: install.sh --with-op runs it on
-1Password's apt signing key before apt or dpkg trusts it.
+1Password's apt signing key before apt or dpkg trusts it, and upstream.verify_signed checks a parent's keyring with
+fingerprint() before sqv uses it.
 
     python3 -I pgpkey.py KEY.asc FINGERPRINT OUT     KEY.asc (ASCII-armored, as published) holds one primary public key,
                                                      a v4 key whose fingerprint is FINGERPRINT (40 hex digits); OUT

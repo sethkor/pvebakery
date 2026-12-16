@@ -22,6 +22,129 @@ EXAMPLE_CONFIG = os.path.join(bakery.REPO, "examples", "pvebakery.yaml")
 RUNNER_ASSET = "actions-runner-linux-x64-{version}.tar.gz"   # the github-runner source's asset
 
 
+SIGNED = os.path.join(bakery.REPO, "tests", "fixtures", "signed-sums")
+
+
+def signed_fixture(name):
+    with open(os.path.join(SIGNED, name), "rb") as f:
+        return f.read()
+
+
+class SignedSums(unittest.TestCase):
+    """A cloud parent's checksum file is used only once sqv has checked its signature by the pinned key: the real
+    published files as fixtures (Ubuntu's release-20261213 SHA256SUMS and AlmaLinux 10's CHECKSUM, fetched
+    2026-12-16; each signature dearmored, as the site-data scan takes an armor line for key material), real sqv
+    (/usr/bin/sqv, Debian's package sqv: run.sh refuses to run without it)."""
+    UBUNTU = ("ubuntu-24.04-server-cloudimg", "ubuntu-release-20261213-SHA256SUMS")
+    ALMA = ("almalinux-10-genericcloud", "almalinux-10-CHECKSUM")
+
+    def test_every_signed_parents_keyring_is_its_pinned_key_alone(self):
+        signed = {p.name for p in pk.BUILTIN.values() if p.signature}
+        self.assertEqual(signed, {"ubuntu-24.04-server-cloudimg", "almalinux-10-genericcloud"})
+        self.assertFalse(pk.BUILTIN["debian-13-genericcloud"].signature, "Debian signs no SHA512SUMS")
+        for name in signed:
+            p = pk.BUILTIN[name]
+            self.assertRegex(p.signer, r"^[0-9A-F]{40}$", name)
+            with open(os.path.join(pk.KEYS, p.keyring), "rb") as f:
+                self.assertEqual(pk.module("pgpkey").fingerprint(f.read()), p.signer, name)
+        for p in pk.BUILTIN.values():
+            if p.source != "cloud-index":
+                self.assertFalse(p.signature or p.signer or p.keyring, p.name)
+
+    def test_the_published_signatures_verify(self):
+        for parent, sums in (self.UBUNTU, self.ALMA):
+            pk.verify_signed(pk.BUILTIN[parent], signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_an_armored_signature_verifies_too(self):
+        """Both upstreams publish theirs ASCII-armored; the armor is built here, never stored."""
+        import base64
+        p, (_, sums) = pk.BUILTIN[self.ALMA[0]], self.ALMA
+        b64 = base64.encodebytes(signed_fixture(sums + ".sig")).decode()
+        crc = base64.b64encode(pk.module("pgpkey").crc24(signed_fixture(sums + ".sig")).to_bytes(3, "big")).decode()
+        dash = "-" * 5
+        armored = f"{dash}BEGIN PGP SIGNATURE{dash}\n\n{b64}={crc}\n{dash}END PGP SIGNATURE{dash}\n"
+        pk.verify_signed(p, signed_fixture(sums), armored.encode())
+
+    def test_a_changed_checksum_file_doesnt_verify(self):
+        for parent, sums in (self.UBUNTU, self.ALMA):
+            data = signed_fixture(sums)
+            bad = data.replace(data[:1], b"0" if data[:1] != b"0" else b"1", 1)
+            with self.assertRaisesRegex(ValueError, "doesn't verify"):
+                pk.verify_signed(pk.BUILTIN[parent], bad, signed_fixture(sums + ".sig"))
+
+    def test_another_keys_signature_doesnt_verify(self):
+        """Ubuntu's SHA256SUMS against AlmaLinux's key (pinned and keyring both AlmaLinux's): sqv refuses it."""
+        alma = pk.BUILTIN[self.ALMA[0]]
+        wrong = dataclasses.replace(pk.BUILTIN[self.UBUNTU[0]], signer=alma.signer, keyring=alma.keyring)
+        _, sums = self.UBUNTU
+        with self.assertRaisesRegex(ValueError, "doesn't verify"):
+            pk.verify_signed(wrong, signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_a_keyring_that_isnt_the_pinned_key_is_refused_before_sqv(self):
+        p = dataclasses.replace(pk.BUILTIN[self.UBUNTU[0]], keyring=pk.BUILTIN[self.ALMA[0]].keyring)
+        _, sums = self.UBUNTU
+        with mock.patch.object(pk, "SQV", "/nonexistent/sqv"), \
+                self.assertRaisesRegex(ValueError, "holds EE6DB7B9.*not the pinned D2EB4462"):
+            pk.verify_signed(p, signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_sqv_must_name_the_pinned_key_not_only_exit_0(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "sqv")
+            with open(fake, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\necho " + "AB" * 20 + "\n")
+            os.chmod(fake, 0o755)
+            _, sums = self.UBUNTU
+            with mock.patch.object(pk, "SQV", fake), self.assertRaisesRegex(ValueError, "names .* as the signer"):
+                pk.verify_signed(pk.BUILTIN[self.UBUNTU[0]], signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def ubuntu_pages(self, sig):
+        p = pk.BUILTIN[self.UBUNTU[0]]
+        d = f"{p.index}release-20261213/"
+        return p, {p.index: b'<a href="release-20261017/">x</a><a href="release-20261213/">x</a>',
+                   f"{d}SHA256SUMS": signed_fixture(self.UBUNTU[1]), **({f"{d}SHA256SUMS.gpg": sig} if sig else {})}
+
+    def resolve(self, pages):
+        """resolve on <pages> (url: bytes; a missing one a 404). fetch (text) is only for the index: the checksum
+        file and its signature must come through fetch_raw, the bytes verified being the bytes parsed."""
+        import urllib.error
+
+        def raw(u):
+            if u not in pages:
+                raise urllib.error.HTTPError(u, 404, "Not Found", {}, None)
+            return pages[u]
+
+        def text(u):
+            if u.endswith(("SHA256SUMS", "SHA256SUMS.gpg")):
+                raise AssertionError(f"{u}: fetched as text, not the verified bytes")
+            return raw(u).decode()
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), \
+                mock.patch.object(pk, "fetch", text), mock.patch.object(pk, "fetch_raw", raw):
+            return pk.resolve(self.UBUNTU[0])
+
+    def test_resolve_takes_the_digest_from_the_verified_file(self):
+        p, pages = self.ubuntu_pages(signed_fixture(self.UBUNTU[1] + ".sig"))
+        got = self.resolve(pages)
+        self.assertEqual(got["version"], "20261213")
+        self.assertEqual(got["sha256"], "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2")
+
+    def test_no_sqv_fails_the_parent(self):
+        """sqv missing (or hung): the checksum file isn't used, the parent fails as unverified."""
+        _, sums = self.UBUNTU
+        with mock.patch.object(pk, "SQV", "/nonexistent/sqv"), self.assertRaisesRegex(ValueError, "sqv didn't run"):
+            pk.verify_signed(pk.BUILTIN[self.UBUNTU[0]], signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_resolve_fails_the_parent_without_a_good_signature(self):
+        """No signature file (404), or one over another file: resolve raises, so the cache keeps what it has
+        (Cache's test of an unreachable source) and no build takes the digest."""
+        import urllib.error
+        _, pages = self.ubuntu_pages(None)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.resolve(pages)
+        _, pages = self.ubuntu_pages(signed_fixture(self.ALMA[1] + ".sig"))
+        with self.assertRaisesRegex(ValueError, "doesn't verify"):
+            self.resolve(pages)
+
+
 class Sources(unittest.TestCase):
     def test_debian_cloud_newest_dated_build_never_daily_or_latest(self):
         idx = ('<a href="20261001-2618/">x</a><a href="20261015-2632/">x</a>'
@@ -53,9 +176,14 @@ class Sources(unittest.TestCase):
         img = "ubuntu-24.04-server-cloudimg-amd64.img"
         pages = {p.index: '<a href="release-20260926/">x</a><a href="release-20261017/">x</a>'
                           '<a href="release-20261017.1/">x</a><a href="release/">x</a><a href="20261101/">x</a>',
-                 f"{p.index}release-20261017.1/SHA256SUMS": f"{'c' * 64} *{img[:-4]}.manifest\n{'b' * 64} *{img}\n"}
-        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__):
+                 f"{p.index}release-20261017.1/SHA256SUMS": f"{'c' * 64} *{img[:-4]}.manifest\n{'b' * 64} *{img}\n",
+                 f"{p.index}release-20261017.1/SHA256SUMS.gpg": "sig"}
+        checked = []
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__), \
+                mock.patch.object(pk, "fetch_raw", lambda u: pages[u].encode()), \
+                mock.patch.object(pk, "verify_signed", lambda *a: checked.append(a)):   # SignedSums checks it
             got = pk.resolve("ubuntu-24.04-server-cloudimg")
+        self.assertEqual(checked, [(p, pages[f"{p.index}release-20261017.1/SHA256SUMS"].encode(), b"sig")])
         self.assertEqual(got, {"version": "20261017.1", "file": "ubuntu-24.04-server-cloudimg-amd64-20261017.1.qcow2",
                                "url": f"{p.index}release-20261017.1/{img}", "sha256": "b" * 64})
         self.assertEqual(pk.parent_of_file(got["file"]).name, p.name)
@@ -70,7 +198,8 @@ class Sources(unittest.TestCase):
         f = "debian-13-genericcloud-amd64-20261015-2632.qcow2"
         pages = {p.index: '<a href="20261001-2618/">x</a><a href="20261015-2632/">x</a><a href="latest/">x</a>',
                  f"{p.index}20261015-2632/SHA512SUMS": f"{'b' * 128}  {f}\n"}
-        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__):
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__), \
+                mock.patch.object(pk, "verify_signed", side_effect=AssertionError("Debian signs no SHA512SUMS")):
             got = pk.resolve("debian-13-genericcloud")
         self.assertEqual(got, {"version": "20261015-2632", "file": f, "url": f"{p.index}20261015-2632/{f}",
                                "sha512": "b" * 128})
@@ -904,9 +1033,13 @@ class Sources(unittest.TestCase):
                                  p.file)
         f = "AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.qcow2"
         sums = "".join(f"{c * 64}  {n}\n" for c, n in zip("abcdef", names[:6]))
-        pages = {p.index: index, f"{p.index}CHECKSUM": sums}
-        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__):
+        pages = {p.index: index, f"{p.index}CHECKSUM": sums, f"{p.index}CHECKSUM.asc": "sig"}
+        checked = []
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__), \
+                mock.patch.object(pk, "fetch_raw", lambda u: pages[u].encode()), \
+                mock.patch.object(pk, "verify_signed", lambda *a: checked.append(a)):   # SignedSums checks it
             got = pk.resolve("almalinux-10-genericcloud")
+        self.assertEqual(checked, [(p, sums.encode(), b"sig")])
         self.assertEqual(got, {"version": "10.3-20261207.0", "file": f, "url": p.index + f, "sha256": "b" * 64})
         self.assertEqual(pk.parent_of_file(f).name, p.name)
         for name in names[2:] + ("AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.raw",):

@@ -109,7 +109,8 @@ jobs:
         run: |
           apt-get update -q
           apt-get install -y -q --no-install-recommends git python3 python3-yaml ca-certificates zstd procps tzdata openssh-client \
-            gpg gpg-agent   # the pre-push hook's PGP-signed tag test
+            gpg gpg-agent \
+            sqv   # the pre-push hook's PGP-signed tag test (gpg); the parents' signed checksum files (sqv)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

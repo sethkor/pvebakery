@@ -31,8 +31,9 @@ def cache_parent(parent, src, node, timeout, freed=None):
     if free < config.MIN_FREE_GIB:
         raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE} (needs {config.MIN_FREE_GIB}); not downloading")
     if content == "import":
-        # Proxmox checks the checksum (from the build's checksum file, fetched over HTTPS: the only trust the
-        # distros' cloud images offer) and deletes a mismatch.
+        # Proxmox checks the checksum and deletes a mismatch. The checksum is from the build's checksum file over
+        # HTTPS, which upstream.resolve_parent has checked against its signature by the pinned key where the
+        # distribution signs it (Ubuntu's, AlmaLinux's); Debian signs none, so its rests on HTTPS alone.
         algo = parentdefs.BUILTIN[parent].checksum
         pve.run_task(node, ("create", f"/nodes/{node}/storage/{config.STORAGE}/download-url", "--content", "import",
                         "--filename", src["file"], "--url", src["url"], "--checksum", src[algo],
@@ -105,9 +106,9 @@ def cache(tree, record_path, now):
         prev = record.get(parent) or {"newest": None, "builds": {}}
         try:
             src = upstream.resolve(parent)
-        except Exception as e:   # network, parse: keep what's cached
+        except Exception as e:   # network, parse, a checksum file whose signature doesn't verify: keep what's cached
             have = prev.get("newest")
-            print(f"cache: {parent}: source unreachable ({type(e).__name__}: {e}); "
+            print(f"cache: {parent}: source unreachable or unverified ({type(e).__name__}: {e}); "
                   f"{'keeping ' + have if have else 'nothing cached yet'}", file=sys.stderr)
             fails += 0 if have else 1
             continue

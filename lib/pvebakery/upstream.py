@@ -5,18 +5,59 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 import json
+import os
 import re
+import subprocess
+import tempfile
 import urllib.request
 
-from pvebakery import config, parentdefs, pve
+from pvebakery import config, parentdefs, pgpkey, pve
 
 
 # ---- dependency sources ----------------------------------------------------------------------------------
 
-def fetch(url):
+def fetch_raw(url):
+    """<url>'s body, as bytes: what a signature is checked over."""
     req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
     with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-        return r.read().decode("utf-8", "replace")
+        return r.read()
+
+
+def fetch(url):
+    return fetch_raw(url).decode("utf-8", "replace")
+
+
+SQV = "/usr/bin/sqv"   # Sequoia's signature verifier: apt's and pveam's on Proxmox VE 9 (pve-manager depends on it)
+
+
+def verify_signed(p, data, sig):
+    """Check <sig> (bytes: an OpenPGP detached signature, armored or binary) over <data> (bytes: parent <p>'s
+    checksum file) with sqv, against p.keyring, which must hold p.signer's key alone; raises ValueError if it doesn't
+    verify, and sqv must name p.signer as the key that signed (not only exit 0)."""
+    keyring = os.path.join(parentdefs.KEYS, p.keyring)
+    try:
+        with open(keyring, "rb") as f:
+            got = pgpkey.fingerprint(f.read(pgpkey.MAX + 1))
+    except (OSError, pgpkey.Bad) as e:
+        raise ValueError(f"parent {p.name}: keyring {p.keyring}: {e}") from None
+    if got != p.signer:
+        raise ValueError(f"parent {p.name}: keyring {p.keyring} holds {got}, not the pinned {p.signer}")
+    with tempfile.TemporaryDirectory(prefix="pvebakery-sums-") as d:
+        paths = {n: os.path.join(d, n) for n in ("sums", "sig")}
+        for n, b in (("sums", data), ("sig", sig)):
+            with open(paths[n], "wb") as f:
+                f.write(b)
+        try:
+            r = subprocess.run([SQV, "--keyring", keyring, paths["sig"], paths["sums"]], capture_output=True,
+                               text=True, errors="replace", timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ValueError(f"parent {p.name}: sqv didn't run ({type(e).__name__}: {e})") from None
+    if r.returncode != 0:
+        detail = " ".join((r.stderr or r.stdout).split())[-300:]
+        raise ValueError(f"parent {p.name}: {p.signature} doesn't verify {p.sums} (sqv exit {r.returncode}: {detail})")
+    signers = {line.strip().upper() for line in r.stdout.splitlines() if line.strip()}
+    if p.signer not in signers:
+        raise ValueError(f"parent {p.name}: sqv names {sorted(signers)} as the signer, not the pinned {p.signer}")
 
 
 def vkey(v):
@@ -124,7 +165,8 @@ def resolve(source):
 
     The dry run only reads these indexes (over HTTPS; the Proxmox one is the node's own signed copy), so a tampered
     index can at most start or skip a build. The build checks each one properly before using it (the parent cache: the
-    digest from its checksum file, pveam's signed index; an apt source: the component's apt, with the repository's key),
+    digest from its checksum file, signature-checked where the upstream signs it (resolve_parent), pveam's signed
+    index; an apt source: the component's apt, with the repository's key),
     except a github-release: the component that downloads it checks it against the SHA-256 this resolves from
     api.github.com (over TLS), if it takes that field (`check` doesn't require it), so that hash is only as good as
     GitHub's record of the upload."""
@@ -147,14 +189,22 @@ def resolve(source):
 def resolve_parent(p):
     """A built-in parent's newest build (<p> its parentdefs.Parent): {version, file, and the digest under its
     algorithm's name; url for a cloud image}. The file must be one of p's names (file_re), or it couldn't be pruned
-    or checked later: raises otherwise."""
+    or checked later: raises otherwise. A cloud image's checksum file with a `signature` is used only once sqv has
+    checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing, raises,
+    so the parent fails and keeps what's cached."""
     if p.source == "cloud-index":
         flat = p.folder == ""   # every build's file directly in the index, one checksum file for them all
         build = parse_cloud_index(fetch(p.index), p.build_re, p.folder, (p.remote or p.file) if flat else None)
         d, f = "" if flat else p.folder.format(build=build) + "/", p.file.format(build=build)
         remote = (p.remote or p.file).format(build=build)   # its name upstream; cached as f
+        if p.signature:   # the checksum file only once its signature checks out, by the pinned key
+            sums = fetch_raw(f"{p.index}{d}{p.sums}")
+            verify_signed(p, sums, fetch_raw(f"{p.index}{d}{p.signature}"))
+            sums = sums.decode("utf-8", "replace")
+        else:   # no signature upstream (Debian's): HTTPS alone
+            sums = fetch(f"{p.index}{d}{p.sums}")
         src = {"version": build, "file": f, "url": f"{p.index}{d}{remote}",
-               p.checksum: parse_sums(fetch(f"{p.index}{d}{p.sums}"), remote, p.checksum)}
+               p.checksum: parse_sums(sums, remote, p.checksum)}
     elif p.source == "pve-template":
         # The node's own template index (pveam update fetches it and checks Proxmox's signature on it; Proxmox
         # runs that daily), not a fresh download: Proxmox serves the index over plain HTTP. What's left: pveam update

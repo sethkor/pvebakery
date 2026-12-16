@@ -24,7 +24,7 @@ When they do open:
 - **One change per pull request**, with tests and docs in the same PR.
 - **Standard library and PyYAML only.** pvebakery is Python 3 (the node's own python3) and Debian's `python3-yaml`,
   nothing else and nothing from pip, so it installs on a Proxmox VE node with `apt` and is easy to audit. Anything
-  it runs on the node (`qm`, `pct`, `pvesh`, `zfs`) comes with Proxmox VE.
+  it runs on the node (`qm`, `pct`, `pvesh`, `zfs`, `sqv`) comes with Proxmox VE.
 - **Shell that shellcheck can see:** a new script that runs on a node or in a guest goes in a `.sh` file. Some older
   ones are still Python strings (the seal, the baseline and extract scripts); moving one out is a welcome change.
 - **No site data:** run `tools/scan-site-data.sh --history --allow tools/site-data-allow .` (CI passes `main`'s copy
