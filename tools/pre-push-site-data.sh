@@ -83,27 +83,30 @@ while read -r _lref lsha rref _rsha; do
         rc=1; continue
       fi
       # The pushed name, and an annotated tag's whole object (its own tag name, the tagger's name and email, the
-      # message) with only its signature dropped, which the scan would take for key material; a lightweight tag has
-      # only its name. The signature is what git takes it to be, from the last line starting as one does (PGP, X.509
-      # or SSH) to the end, armour headers (Comment:, Version:) and all, and it's dropped only when it ends the
-      # object with an END line and `git verify-tag` verifies it. A tag with such a line that fails either is refused
-      # (a key not in main's allowed_signers, a PGP key not in your keyring, text after the END line, or a made-up
-      # block in an unsigned tag's message) and scanned in full. The lines are found before NULs are stripped (as for
-      # the log), so a NUL can't make a line look like one to the scan
+      # message) with only its signature's base64 dropped, which the scan would take for key material; a lightweight
+      # tag has only its name. The signature is what git takes it to be, from the last line starting as one does (PGP,
+      # X.509 or SSH) to the end, and its base64 is dropped only when its one END line is the object's last and `git
+      # verify-tag` verifies it; any other line in it (a PGP armour header such as Comment: or Version:, free text the
+      # signature doesn't cover) is still scanned. A tag with such a line that fails either is refused (a key not in
+      # main's allowed_signers, a PGP key not in your keyring, text after or between END lines, or a made-up block in
+      # an unsigned tag's message) and scanned in full. The BEGIN line is found before NULs are stripped (as for the
+      # log), so a NUL can't make a line look like one to the scan
       if ! { rm -rf "$tmp/tag" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
       { printf 'tag %s\n' "${rref#refs/tags/}"
         if [ "$(git cat-file -t "$lsha")" = tag ]; then
           n=$(git cat-file tag "$lsha" |
             grep -a -n -E '^-----BEGIN (PGP SIGNATURE|PGP MESSAGE|SIGNED MESSAGE|SSH SIGNATURE)-----' |
             tail -n 1 | cut -d: -f1)
-          if [ -n "$n" ] && { ! git cat-file tag "$lsha" | tail -n 1 | grep -a -q -x -E -e '-----END [A-Z ]+-----' ||
+          if [ -n "$n" ] && { ! git cat-file tag "$lsha" | tr -d '\000' | awk -v n="$n" '
+                { l = $0 } NR > n && /^-----END / { e++; at = NR }
+                END { exit !(e == 1 && at == NR && l ~ /^-----END [A-Z ]+-----$/) }' ||
               ! git -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag "$lsha" >/dev/null 2>&1; }; then
             echo "pre-push: $rref: its signature doesn't verify (an SSH key in main's .github/allowed_signers, a" \
               "PGP key in your keyring) or doesn't end the tag; refused, and scanned whole" >&2
             rc=1; n=
           fi
-          if [ -n "$n" ]; then git cat-file tag "$lsha" | head -n "$((n - 1))" | tr -d '\000'
-          else git cat-file tag "$lsha" | tr -d '\000'; fi
+          git cat-file tag "$lsha" | tr -d '\000' |
+            awk -v n="${n:-0}" '!n || NR < n || (NR > n && !/^[A-Za-z0-9+\/=]*$/ && !/^-----END /)'
         fi
       } >"$tmp/tag/tag.txt" || { rc=1; continue; }
       scan --denylist "$deny" --allow "$tmp/allow" "$tmp/tag" >&2 || rc=1

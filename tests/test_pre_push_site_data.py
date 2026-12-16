@@ -110,26 +110,31 @@ class PrePushSiteData(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
     def test_text_after_a_verified_signature_is_scanned(self):
-        """A good signature with a line written after its END line (by hand: git never does): refused and scanned."""
+        """A good signature with a line written after its END line (by hand: git never does), on its own or closed
+        by a second END line the verifier would ignore: refused and scanned."""
         signed = self.git("cat-file", "tag", self.tag("v0.1.0", self.main, "pvebakery v0.1.0", signed=True))
-        sha = subprocess.run(["git", "-C", self.d, "hash-object", "-t", "tag", "-w", "--literally", "--stdin"],
-                             input=f"{signed}\n{WORD}\n", env=ENV, check=True, capture_output=True,
-                             text=True).stdout.strip()
-        code, out = self.push(("refs/tags/v0.1.0", sha))
-        self.assertEqual(code, 1, out)
-        self.assertIn("its signature doesn't verify", out)
-        self.assertIn("site-pattern", out)
+        for extra in f"{WORD}\n", f"{WORD}\n{SIG % 'END'}\n":
+            with self.subTest(extra=extra):
+                sha = subprocess.run(["git", "-C", self.d, "hash-object", "-t", "tag", "-w", "--literally",
+                                      "--stdin"], input=f"{signed}\n{extra}", env=ENV, check=True,
+                                     capture_output=True, text=True).stdout.strip()
+                code, out = self.push(("refs/tags/v0.1.0", sha))
+                self.assertEqual(code, 1, out)
+                self.assertIn("its signature doesn't verify", out)
+                self.assertIn("site-pattern", out)
 
     @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgconf"), "needs gpg")
     def test_a_pgp_signature_with_armour_headers_passes_when_it_verifies(self):
-        """GnuPG's Comment: and Version: lines inside the block: a signature git verifies is dropped whole."""
+        """GnuPG's Comment: and Version: lines inside the block: a signature git verifies passes, its base64 left
+        out of the scan but its armour headers (free text the signature doesn't cover) scanned."""
         home, empty = os.path.join(self.t, "g"), os.path.join(self.t, "nokeys")
         for h in home, empty:
             os.mkdir(h, 0o700)
             self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=ENV | {"GNUPGHOME": h}, check=False,
                             capture_output=True)
         env = {"GNUPGHOME": home}
-        with open(os.path.join(home, "gpg.conf"), "w", encoding="utf-8") as f:
+        conf = os.path.join(home, "gpg.conf")
+        with open(conf, "w", encoding="utf-8") as f:
             f.write("comment pvebakery test\nemit-version\n")
         subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key",
                         "release <release@example.org>", "ed25519", "sign", "never"], env=ENV | env, check=True,
@@ -143,6 +148,13 @@ class PrePushSiteData(unittest.TestCase):
         code, out = self.push(("refs/tags/v0.1.0", sha), GNUPGHOME=empty)
         self.assertEqual(code, 1, out)
         self.assertIn("its signature doesn't verify", out)
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write(f"comment built at {WORD}\n")
+        self.git("-c", "gpg.format=openpgp", "-c", "user.signingkey=release@example.org", "tag", "-s", "-m",
+                 "pvebakery v0.1.1", "v0.1.1", self.main, **env)
+        sha = self.git("rev-parse", "refs/tags/v0.1.1")
+        self.assertIn(f"Comment: built at {WORD}", self.git("cat-file", "tag", sha))
+        self.assertRefused([("refs/tags/v0.1.1", sha)], "site-pattern", **env)
 
     def test_a_lightweight_tag_on_main_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", self.tag("v0.1.0", self.main)))
