@@ -36,7 +36,8 @@ def plan(tree, state, sources, now, only=(), security=None):
         for s in recipe_sources(recipe):
             cur = sources.get(s)
             if not isinstance(cur, dict) or "version" not in cur:
-                missing.append(f"{s} unreachable: {cur.get('error') if isinstance(cur, dict) else 'not resolved'}")
+                why = "unverified" if isinstance(cur, dict) and cur.get("unverified") else "unreachable"
+                missing.append(f"{s} {why}: {cur.get('error') if isinstance(cur, dict) else 'not resolved'}")
                 continue
             was = (last.get("sources") or {}).get(s)
             if last and was != cur["version"] and p["schedule"]["startCondition"] == "dependency-updates-available":
@@ -100,4 +101,6 @@ def resolve_all(names):
             got[s] = upstream.resolve(s)
         except Exception as e:   # one unreachable source must not hide the others
             got[s] = {"error": f"{type(e).__name__}: {e}"}
+            if isinstance(e, upstream.Unverified):   # its checksum file's signature: warned at once (schedule.daily)
+                got[s]["unverified"] = True
     return got

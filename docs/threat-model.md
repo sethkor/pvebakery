@@ -92,10 +92,11 @@ Can serve different bytes. **Mitigation:**
   (`upstream.verify_signed`): Ubuntu's `SHA256SUMS.gpg` by Canonical's cloud image key, AlmaLinux's `CHECKSUM.asc` by
   the AlmaLinux 10 key, each a detached signature. `sqv` (Sequoia's verifier, which apt and `pveam` use on Proxmox VE
   9) checks it against a keyring shipped in `lib/pvebakery/keys/` that must hold the one key whose fingerprint the
-  parent pins (`parentdefs`, `signer`), and must name that key as the signer. A missing or bad signature fails the
-  parent: the cache keeps the builds it has and no build takes a digest from that file. So a mirror or TLS
-  interception that swaps an image and its checksum file is caught for these two; it would need the distribution's
-  signing key.
+  parent pins (`parentdefs`, `signer`), and must name that key as the signer. A missing or bad signature (or `sqv`
+  missing) fails the parent (`upstream.Unverified`): the cache keeps the builds it has, no build takes a digest from
+  that file, and the daily run warns "unverified" on the first failure, not after `warn.source_down_days`. So a
+  mirror or TLS interception that swaps an image and its checksum file is caught for these two; it would need the
+  distribution's signing key.
 - Debian publishes no signature beside its cloud images' `SHA512SUMS`: its trust is HTTPS to `cloud.debian.org`
   alone. What's left: whoever can serve `cloud.debian.org` a valid certificate (a mis-issued one, a compromised
   mirror behind it) can pick the Debian parent.
@@ -103,7 +104,8 @@ Can serve different bytes. **Mitigation:**
   `CHECKSUM` can hold a parent at an older signed build (never pick an unsigned one), as for `pveam`'s index.
 - The checksum file and its signature are two requests: one that lands while the upstream publishes a new build (most
   likely AlmaLinux's single `CHECKSUM`) can fetch a new file with the old signature. That fails like a bad signature,
-  failing closed: the cache keeps what it has and a build fails at setup; the next run fetches the pair again.
+  failing closed: the cache keeps what it has and a build fails at setup; the next run fetches the pair again. It
+  warns as one too, a false alarm the next run clears.
 - A container parent's version and sha512 come from the node's own template index, whose signature `pveam update`
   checked (`upstream.resolve_parent`, `parse_pve_template`), and `pveam` checks the download against that index.
 - Every build hashes the cached parent again before using it, with its upstream's algorithm, whoever put it there; a

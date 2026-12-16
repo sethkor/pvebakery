@@ -69,7 +69,7 @@ class SignedSums(unittest.TestCase):
         for parent, sums in (self.UBUNTU, self.ALMA):
             data = signed_fixture(sums)
             bad = data.replace(data[:1], b"0" if data[:1] != b"0" else b"1", 1)
-            with self.assertRaisesRegex(ValueError, "doesn't verify"):
+            with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
                 pk.verify_signed(pk.BUILTIN[parent], bad, signed_fixture(sums + ".sig"))
 
     def test_another_keys_signature_doesnt_verify(self):
@@ -77,15 +77,21 @@ class SignedSums(unittest.TestCase):
         alma = pk.BUILTIN[self.ALMA[0]]
         wrong = dataclasses.replace(pk.BUILTIN[self.UBUNTU[0]], signer=alma.signer, keyring=alma.keyring)
         _, sums = self.UBUNTU
-        with self.assertRaisesRegex(ValueError, "doesn't verify"):
+        with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
             pk.verify_signed(wrong, signed_fixture(sums), signed_fixture(sums + ".sig"))
 
     def test_a_keyring_that_isnt_the_pinned_key_is_refused_before_sqv(self):
         p = dataclasses.replace(pk.BUILTIN[self.UBUNTU[0]], keyring=pk.BUILTIN[self.ALMA[0]].keyring)
         _, sums = self.UBUNTU
         with mock.patch.object(pk, "SQV", "/nonexistent/sqv"), \
-                self.assertRaisesRegex(ValueError, "holds EE6DB7B9.*not the pinned D2EB4462"):
+                self.assertRaisesRegex(pk.Unverified, "holds EE6DB7B9.*not the pinned D2EB4462"):
             pk.verify_signed(p, signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_a_keyring_over_the_key_size_limit_is_refused(self):
+        _, sums = self.UBUNTU
+        with mock.patch.object(pk.module("pgpkey"), "MAX", 64), mock.patch.object(pk, "SQV", "/nonexistent/sqv"), \
+                self.assertRaisesRegex(pk.Unverified, "more than 1 MiB"):
+            pk.verify_signed(pk.BUILTIN[self.UBUNTU[0]], signed_fixture(sums), signed_fixture(sums + ".sig"))
 
     def test_sqv_must_name_the_pinned_key_not_only_exit_0(self):
         with tempfile.TemporaryDirectory() as d:
@@ -94,7 +100,7 @@ class SignedSums(unittest.TestCase):
                 f.write("#!/bin/sh\necho " + "AB" * 20 + "\n")
             os.chmod(fake, 0o755)
             _, sums = self.UBUNTU
-            with mock.patch.object(pk, "SQV", fake), self.assertRaisesRegex(ValueError, "names .* as the signer"):
+            with mock.patch.object(pk, "SQV", fake), self.assertRaisesRegex(pk.Unverified, "names .* as the signer"):
                 pk.verify_signed(pk.BUILTIN[self.UBUNTU[0]], signed_fixture(sums), signed_fixture(sums + ".sig"))
 
     def ubuntu_pages(self, sig):
@@ -130,18 +136,18 @@ class SignedSums(unittest.TestCase):
     def test_no_sqv_fails_the_parent(self):
         """sqv missing (or hung): the checksum file isn't used, the parent fails as unverified."""
         _, sums = self.UBUNTU
-        with mock.patch.object(pk, "SQV", "/nonexistent/sqv"), self.assertRaisesRegex(ValueError, "sqv didn't run"):
+        with mock.patch.object(pk, "SQV", "/nonexistent/sqv"), self.assertRaisesRegex(pk.Unverified, "sqv didn't run"):
             pk.verify_signed(pk.BUILTIN[self.UBUNTU[0]], signed_fixture(sums), signed_fixture(sums + ".sig"))
 
     def test_resolve_fails_the_parent_without_a_good_signature(self):
-        """No signature file (404), or one over another file: resolve raises, so the cache keeps what it has
-        (Cache's test of an unreachable source) and no build takes the digest."""
-        import urllib.error
+        """No signature file (404), or one over another file: resolve raises Unverified (a ValueError, so the cache
+        keeps what it has and no build takes the digest), which the daily run warns about at once."""
         _, pages = self.ubuntu_pages(None)
-        with self.assertRaises(urllib.error.HTTPError):
+        self.assertTrue(issubclass(pk.Unverified, ValueError))
+        with self.assertRaisesRegex(pk.Unverified, "no SHA256SUMS.gpg beside SHA256SUMS"):
             self.resolve(pages)
         _, pages = self.ubuntu_pages(signed_fixture(self.ALMA[1] + ".sig"))
-        with self.assertRaisesRegex(ValueError, "doesn't verify"):
+        with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
             self.resolve(pages)
 
 
@@ -1242,6 +1248,11 @@ class Plan(unittest.TestCase):
         d, r = self.one({}, sources={"debian-13-genericcloud": {"error": "URLError: timed out"}})
         self.assertEqual(d, "waiting")
         self.assertIn("debian-13-genericcloud unreachable: URLError: timed out", r)
+
+    def test_unverified_source_waits_and_says_unverified(self):
+        d, r = self.one({}, sources={"debian-13-genericcloud": {"error": "Unverified: x", "unverified": True}})
+        self.assertEqual(d, "waiting")
+        self.assertIn("debian-13-genericcloud unverified: Unverified: x", r)
 
     def test_a_newer_proxmox_template_makes_hello_ct_due(self):
         self.tree["pipelines"] = {"hello-ct": dict(bakery.tree()["pipelines"]["hello-ct"], enabled=True)}

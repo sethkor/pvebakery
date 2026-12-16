@@ -689,6 +689,31 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(len(warns), 1, "once a day")
         self.assertIn("debian-13-genericcloud unreachable since 2026-10-16T02:00Z", warns[0])   # NOW in UTC
 
+    def test_an_unverified_parent_warns_at_once_and_an_unreachable_one_waits(self):
+        """A checksum file whose signature doesn't verify may be tampering: "unverified", on its first failure, not
+        after warn.source_down_days as for an unreachable source; once a day, and reset when it verifies again."""
+        def unverified(s):
+            raise pk.Unverified(f"parent {s}: SHA256SUMS.gpg doesn't verify SHA256SUMS (sqv exit 1: bad)")
+
+        def down(s):
+            raise OSError("timed out")
+        self.daily()   # reached today
+        self.patch("resolve", down)
+        self.daily(NOW + datetime.timedelta(hours=1))
+        self.assertFalse([t for a, t in self.posts if "debian-13-genericcloud" in t], "unreachable: no warning yet")
+        self.patch("resolve", unverified)
+        self.daily(NOW + datetime.timedelta(hours=2))
+        self.daily(NOW + datetime.timedelta(hours=3))
+        warns = [t for a, t in self.posts if a and "debian-13-genericcloud unverified" in t]
+        self.assertEqual(len(warns), 1, f"at once, once a day: {self.posts}")
+        self.assertIn("doesn't verify by the pinned key (Unverified: parent debian-13-genericcloud: SHA256SUMS.gpg",
+                      warns[0])
+        self.assertFalse([t for a, t in self.posts if "unreachable" in t], "never called unreachable")
+        self.patch("resolve", lambda s: self.parent)
+        self.daily(NOW + datetime.timedelta(hours=4))
+        self.assertNotIn("unverified:debian-13-genericcloud", pk.load_json(pk.daily_path()).get("alerted", {}),
+                         "verified again: reset")
+
     def test_two_days_down_allows_for_the_timers_jitter(self):
         def down(s):
             raise OSError("timed out")

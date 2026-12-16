@@ -108,7 +108,8 @@ def cache(tree, record_path, now):
             src = upstream.resolve(parent)
         except Exception as e:   # network, parse, a checksum file whose signature doesn't verify: keep what's cached
             have = prev.get("newest")
-            print(f"cache: {parent}: source unreachable or unverified ({type(e).__name__}: {e}); "
+            why = "unverified" if isinstance(e, upstream.Unverified) else "unreachable"
+            print(f"cache: {parent}: source {why} ({type(e).__name__}: {e}); "
                   f"{'keeping ' + have if have else 'nothing cached yet'}", file=sys.stderr)
             fails += 0 if have else 1
             continue

@@ -16,8 +16,8 @@ from pvebakery import (common, config, distribution, dryrun, guest, integrity, n
 # Image Builder's "run only when dependency updates are available", on a timer: every day (02:15 and 03:00, the node's
 # local time, as systemd's OnCalendar) the runner resolves the dependency sources, starts the pipelines that are due
 # and refreshes guests (a guest with a refreshWindow only in it, so the 03:00 run's refresh). It warns when a source has
-# been unreachable for 2 days or an image is older than 35, at most once a day each, and posts a summary to routine
-# notifications every Monday.
+# been unreachable for 2 days, a parent's signed checksum file doesn't verify (at once) or an image is older than 35, at
+# most once a day each, and posts a summary to routine notifications every Monday.
 
 SYSTEMCTL = config.env("SYSTEMCTL", "systemctl")
 SYSTEMD_RUN = config.env("SYSTEMD_RUN", "systemd-run")
@@ -76,8 +76,9 @@ def warn_once(rec, key, now, text):
 
 
 def daily(tree, now, state_path=None):
-    """The daily run: sources, due builds (started in the background), stale-image and unreachable-source warnings,
-    then the guests' refresh (in the background; distribution is the caller's and each build's).
+    """The daily run: sources, due builds (started in the background), stale-image, unreachable- and
+    unverified-source warnings, then the guests' refresh (in the background; distribution is the caller's and each
+    build's).
     Returns the names of the pipelines it started."""
     # Release skew first (up to 30 s a hung node): every other node's pvebakery release, for the summary; recorded,
     # never a failure or an alert. Before daily.json is read, so the probes don't widen the window in which a build
@@ -97,10 +98,15 @@ def daily(tree, now, state_path=None):
     for s, cur in sources.items():
         if "version" in cur:
             seen[s] = times.stamp(now)
-            rec.get("alerted", {}).pop(f"source:{s}", None)
+            for k in (f"source:{s}", f"unverified:{s}"):
+                rec.get("alerted", {}).pop(k, None)
             continue
         last = seen.get(s)
-        if down_long_enough(last, now):
+        if cur.get("unverified"):   # a signature that doesn't check out may be tampering: no grace, its own key
+            warn_once(rec, f"unverified:{s}", now, f":warning: image pipeline: {s} unverified: its checksum file "
+                      f"doesn't verify by the pinned key ({cur.get('error')}); no build takes it, and images keep "
+                      f"their current age until it verifies. Check the upstream before trusting its next build")
+        elif down_long_enough(last, now):
             warn_once(rec, f"source:{s}", now, f":warning: image pipeline: {s} unreachable "
                       f"{'since ' + times.shown_time(last) if last else 'and never reached'} ({cur.get('error')}); images "
                       f"keep their current age until it's back")
