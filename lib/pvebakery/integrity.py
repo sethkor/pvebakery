@@ -560,9 +560,10 @@ echo "apt's timers stopped and masked in the test instance; the image keeps them
 
 
 def no_updates(parent, recipe):
-    """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: NO_UPDATES, then what its
-    distribution adds, then the snapd purge for a parent whose images ship snapd, unless the recipe keeps it. A Debian
-    parent's is NO_UPDATES alone. A recipe with keepAutoUpdates: true keeps the parent's own updates
+    """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: its family's (FAMILIES;
+    deb's is NO_UPDATES), then what its distribution adds (NO_UPDATES_DISTRO; nothing for one not there), then the
+    snapd purge for a parent whose images ship snapd, unless the recipe keeps it. A Debian parent's is NO_UPDATES
+    alone. A recipe with keepAutoUpdates: true keeps the parent's own updates
     (unattended-upgrades, apt's timers and, on Ubuntu, its fetchers and release prompt): its step only says so, then
     purges snapd as above."""
     p = parentdefs.BUILTIN[parent]
@@ -576,7 +577,10 @@ def no_updates(parent, recipe):
 class Family:
     """One package family's profile: what a build runs and reads that depends on the package manager, not on the
     distribution (that's parentdefs.Parent.distro, and the tables keyed by it here). A parent, its security index and
-    its CVE scanner each name one (parentdefs); deb (apt and dpkg: Debian, Ubuntu) is the only one today.
+    its CVE scanner each name one (parentdefs); deb (apt and dpkg: Debian, Ubuntu) is the only one today. Still
+    deb-only outside it, and run only where they apply: the snapd purge (PURGE_SNAPD, for a parent with snapd), a
+    container's ssl-cert purge and snakeoil strip (purge_ssl_cert, strip_snakeoil: each exits 0 with no dpkg-query
+    answer), and the build log's step names (build-upgrade, test-hold-apt).
 
     name           its key: parentdefs' `family`
     upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)

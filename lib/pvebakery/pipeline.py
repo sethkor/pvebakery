@@ -138,8 +138,6 @@ def run_phase(inst, tree, recipe, phase, resolved, log):
                 log.line(f"{name}: failed, {st['onFailure']}")
 
 
-
-
 def health_command(lt):
     """A launch template's whole health check, as a launch or refresh runs it: its `baked` part
     (what the image alone makes true, which the build's test stage runs too, baked_checks) and then its `command`
