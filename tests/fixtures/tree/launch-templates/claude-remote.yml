@@ -1,0 +1,41 @@
+# Launch template, two slots with a data volume, for Claude Code's Remote Control server: VMs 9071 and 9072 in turn.
+# A new image boots in the free slot from its root disk alone and passes the baked check (Claude Code runs); then,
+# when the idle check says no session is running or was active in the last hour, the old slot is shut down, the data
+# volume (/data: rc's home with the claude.ai login, transcripts and clones, and the server's debug log) moves over,
+# and the new slot starts the server with it. The old slot stays stopped for rollback. A busy guest waits for the next
+# night's window; after 7 nights a warning says so, and it's never forced (`refresh --force` does that).
+name: claude-remote
+description: Claude Code Remote Control, refreshed only when idle
+recipe: claude-remote
+refresh: two-slots
+vmids: [9071, 9072]
+node: node1
+cores: 2
+memoryMiB: 4096
+rootDiskGiB: 16
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  macs: ["00:00:5E:00:53:71", "00:00:5E:00:53:72"]
+dataVolume:
+  sizeGiB: 20
+  mountPoint: /data
+files:
+  # The environment's name in claude.ai/code and the apps: one name for every slot, so they list one environment
+  - path: /etc/pvebakery/claude-remote.env
+    content: |
+      RC_NAME=example
+secrets: []
+launchCommand: /usr/local/sbin/claude-remote-launch
+healthCheck:
+  # baked: true of the image alone, so it's also the new slot's check before the data volume moves over
+  baked: claude --version
+  command: /usr/local/sbin/claude-remote-check
+idleCheck:
+  command: /usr/local/sbin/claude-remote-idle
+  maxSkips: 7
+ha: true
+replicate: true
+refreshWindow: "01:00-05:00"
+enabled: false

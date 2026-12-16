@@ -1,0 +1,13 @@
+# The container recipe on AlmaLinux 10: Proxmox VE's AlmaLinux 10 template as parent, and the component's 1.1.0, which
+# installs python3 with dnf where the Debian and Ubuntu recipes' 1.0.0 uses apt.
+name: hello-ct-almalinux
+version: 1.0.0
+description: AlmaLinux 10 container serving the hello page
+kind: lxc
+parent: almalinux-10-standard
+components:
+  - name: hello-ct
+    version: 1.1.0
+    parameters:
+      greeting: hello from pvebakery, in an AlmaLinux container
+rootDiskGiB: 4

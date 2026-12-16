@@ -6,3 +6,7 @@ sources:
     repo: actions/runner
     asset: actions-runner-linux-x64-{version}.tar.gz
     notes_sha: linux-x64
+  claude-code-stable:
+    type: apt
+    index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
+    package: claude-code

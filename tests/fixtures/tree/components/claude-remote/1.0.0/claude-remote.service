@@ -1,0 +1,27 @@
+# Claude Code's Remote Control server, as the unprivileged user rc, its home (~/.claude: the claude.ai login, trust,
+# transcripts) on the data volume. Starts only once /data is the data volume and someone has logged in
+# (README: "Log in once"); until then the conditions skip it, which isn't a failure.
+[Unit]
+Description=Claude Code Remote Control server
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data
+ConditionPathIsMountPoint=/data
+ConditionPathExists=/data/rc/.claude/.credentials.json
+
+[Service]
+Type=simple
+User=rc
+Group=rc
+WorkingDirectory=/data/rc/work
+# RC_NAME: the environment's name in claude.ai/code and the apps, the same on every slot (the launch template's file)
+EnvironmentFile=/etc/pvebakery/claude-remote.env
+Environment=HOME=/data/rc DISABLE_UPDATES=1
+ExecStart=/usr/bin/claude remote-control --name ${RC_NAME} --spawn same-dir --debug-file /data/log/remote-control.log
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
