@@ -79,7 +79,15 @@ def daily(tree, now, state_path=None):
     """The daily run: sources, due builds (started in the background), stale-image and unreachable-source warnings,
     then the guests' refresh (in the background; distribution is the caller's and each build's).
     Returns the names of the pipelines it started."""
+    # Release skew first (up to 30 s a hung node): every other node's pvebakery release, for the summary; recorded,
+    # never a failure or an alert. Before daily.json is read, so the probes don't widen the window in which a build
+    # the last run started records a warning there that this run's write would overwrite.
+    try:
+        skew = releases.check(now)
+    except Exception as e:   # check doesn't raise; if it did, skew mustn't stop the builds
+        skew = {"at": times.stamp(now), "release": nodeinstall.release(), "error": type(e).__name__}
     rec = common.load_json(daily_path())
+    rec["releases"] = skew
     state = pipeline.load_state(state_path or config.STATE)
     enabled = {n: p for n, p in tree["pipelines"].items() if p["enabled"]}
     wanted = sorted({s for p in enabled.values()
@@ -120,11 +128,6 @@ def daily(tree, now, state_path=None):
         if age > IMAGE_MAX_DAYS:
             warn_once(rec, f"age:{rn}", now, f":warning: image {ms[0]['image']} is {age} days old (the monthly "
                       f"build didn't happen): pvebakery run --dry-run says why")
-    # Release skew: every other node's pvebakery release, for the summary; recorded, never a failure or an alert
-    try:
-        rec["releases"] = releases.check(now)
-    except Exception as e:   # check doesn't raise; if it did, skew mustn't stop the builds
-        rec["releases"] = {"at": times.stamp(now), "release": nodeinstall.release(), "error": type(e).__name__}
     for line in releases.summary_lines(rec["releases"], nodeinstall.release()):   # the journal's copy
         print(f"{config.LOG_PREFIX}: {line[2:]}", file=sys.stderr)
     # Written before any build starts: a build writes daily.json too (its testSecrets sources' warnings), and this

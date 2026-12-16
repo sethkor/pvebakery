@@ -262,15 +262,27 @@ install_op_in() {
       "$op_url/debian/debsig/1password.pol" || return 1
   grep -q "$op_id" "$t/1password.pol" ||
     { echo "install.sh: --with-op: 1password.pol doesn't name the key $op_id" >&2; return 1; }
-  install -D -m 0644 "$t/key.gpg" "$root/usr/share/keyrings/1password-archive-keyring.gpg" &&
-    install -D -m 0644 "$t/key.gpg" "$root/usr/share/debsig/keyrings/$op_id/debsig.gpg" &&
-    install -D -m 0644 "$t/1password.pol" "$root/etc/debsig/policies/$op_id/1password.pol" || return 1
+  # The files this run adds (not ones an earlier --with-op left): removed again if apt fails, so a repository whose
+  # key apt rejects isn't left behind to fail every later apt-get update
+  local f files added=() had=()
+  files=("$root/usr/share/keyrings/1password-archive-keyring.gpg" "$root/usr/share/debsig/keyrings/$op_id/debsig.gpg"
+    "$root/etc/debsig/policies/$op_id/1password.pol" "$root/etc/apt/sources.list.d/1password.list")
+  for f in "${files[@]}"; do if [[ -e $f ]]; then had+=("$f"); else added+=("$f"); fi; done
   echo "deb [arch=$arch signed-by=/usr/share/keyrings/1password-archive-keyring.gpg] $op_url/debian/$arch stable main" \
-    > "$t/1password.list" &&
-    install -D -m 0644 "$t/1password.list" "$root/etc/apt/sources.list.d/1password.list" || return 1
-  apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/1password.list -o Dir::Etc::sourceparts=- \
-    -o APT::Get::List-Cleanup=0 && apt-get install -y -q 1password-cli || return 1
-  echo "install.sh: op from 1Password's apt repository: $(op --version 2>/dev/null || echo 'version unknown')"
+    > "$t/1password.list" || return 1
+  if install -D -m 0644 "$t/key.gpg" "${files[0]}" && install -D -m 0644 "$t/key.gpg" "${files[1]}" &&
+    install -D -m 0644 "$t/1password.pol" "${files[2]}" && install -D -m 0644 "$t/1password.list" "${files[3]}" &&
+    apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/1password.list -o Dir::Etc::sourceparts=- \
+      -o APT::Get::List-Cleanup=0 && apt-get install -y -q 1password-cli; then
+    echo "install.sh: op from 1Password's apt repository: $(op --version 2>/dev/null || echo 'version unknown')"
+    return 0
+  fi
+  if [[ ${#added[@]} != 0 ]]; then
+    rm -f "${added[@]}"
+    echo "install.sh: --with-op: removed the files it added: ${added[*]}" >&2
+  fi
+  [[ ${#had[@]} == 0 ]] || echo "install.sh: --with-op: left the ones that were there before it: ${had[*]}" >&2
+  return 1
 }
 op_failed=
 if [[ -n $with_op ]] && ! install_op; then

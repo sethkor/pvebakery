@@ -133,8 +133,9 @@ secrets:
   fingerprint is `3FEF9748469ADBE15DA7CA80AC2D62742012EA22` (the one
   [1Password publishes](https://support.1password.com/install-linux/)), for apt's `signed-by` and debsig's keyring;
   the debsig policy; the repository for the node's architecture (amd64 or arm64); then `apt-get install
-  1password-cli`. Later upgrades come with the node's own `apt` upgrades. Without `--with-op`, follow that guide by
-  hand: `op` runs as root.
+  1password-cli`. If apt fails (say, it rejects the key), it removes the keyrings, policy and repository file it
+  added and names them, keeping any an earlier `--with-op` left. Later upgrades come with the node's own `apt`
+  upgrades. Without `--with-op`, follow that guide by hand: `op` runs as root.
 - **Current value:** the wrapper runs `op --cache=false read --no-newline`.
 - **Rate limits:** service accounts have hourly and daily request limits, which depend on the plan. A run reads each
   ref once, but the scheduled timer runs twice a day, builds refresh guests too, and the rotation check adds a read a

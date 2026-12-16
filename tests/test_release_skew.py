@@ -123,6 +123,25 @@ class Skew(bakery.BuildBase):
             self.assertEqual(self.daily()[0], ["hello"])
         self.assertEqual(self.skew(), [f"• pvebakery releases: not checked at {WHEN}: RuntimeError"])
 
+    def test_a_warning_recorded_while_it_checks_is_kept(self):
+        """The release probes run before daily.json is read: a warning a running build records meanwhile (its
+        testSecrets sources') isn't overwritten by this run's write."""
+        self.cluster({"node2": "1.2.3"})
+        check = pk.module("releases").check
+
+        def slow(now):
+            common, path = pk.module("common"), os.path.join(self.clib, "daily.json")
+            rec = common.load_json(path)
+            rec.setdefault("alerted", {})["secret:build"] = "2026-01-01"
+            common.write_json(path, rec)
+            return check(now)
+        with mock.patch.object(pk.module("releases"), "check", slow):
+            self.assertEqual(self.daily()[0], ["hello"])
+        with open(os.path.join(self.clib, "daily.json"), encoding="utf-8") as f:
+            rec = json.load(f)
+        self.assertEqual(rec["alerted"].get("secret:build"), "2026-01-01")
+        self.assertEqual(rec["releases"]["nodes"], {"node2": "1.2.3"})
+
     def test_daily_json_unreadable(self):
         os.makedirs(self.clib, exist_ok=True)
         with open(os.path.join(self.clib, "daily.json"), "w", encoding="utf-8") as f:
