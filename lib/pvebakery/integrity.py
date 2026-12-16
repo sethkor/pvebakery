@@ -435,9 +435,9 @@ def meta_records(data):
 # "diversion by <pkg> …" lines; warnings on stderr), 1 when not, 2 on an error (an unreadable database). The script's
 # exit 0: no package; 5: owned (stdout: the owner lines); 3: no dpkg here; 4: dpkg failed (its stderr passes
 # through); anything else, the exec wrapper's own failures included: can't tell. A deb parent (Debian, Ubuntu)
-# always has dpkg, so a missing one fails closed too (an rpm parent's is OWNED_CHECK_RPM). Unowned, the directory is then made, or set, 0755 and root's,
-# whatever a component left, so the image holds it with a known mode and the baseline records it (BASELINE_SKIP skips
-# only what's in it): exit 6 when it's there but isn't a directory (a symlink included), 7 when that fails.
+# always has dpkg, so a missing one fails closed too (an rpm parent's is OWNED_CHECK_RPM). Unowned, the directory is
+# then made, or set, 0755 and root's, whatever a component left, so the image holds it with a known mode and the
+# baseline records it (BASELINE_SKIP skips only what's in it): exit 6 when it's there but isn't a directory (a symlink included), 7 when that fails.
 OWNED_CHECK = """set -u
 command -v dpkg >/dev/null || { echo "no dpkg in the image" >&2; exit 3; }
 dir=@DIR@
