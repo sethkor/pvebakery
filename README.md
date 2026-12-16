@@ -123,6 +123,7 @@ pvebakery does root-level work on every node, so it runs as root there. Each nee
 | **Root SSH to the other nodes**, the cluster's own, to run `qm`, `pct` and file copies there | `storage`, `cache`, `run` (a build node that isn't the runner), `distribute`, `refresh` |
 | **ZFS**: creating its datasets and setting their quota and properties | `storage` |
 | **systemd**: writing its own units and timers, and starting them | `units`, the daily run |
+| **Writing the site config into `/etc/pve`**, where only root can write, once at setup | `init` |
 | **Secrets and state in `/etc/pve/priv`**, where Proxmox keeps the cluster's secrets, readable only by root by design: guests' secrets, holds, back-offs and run records | `run`, `refresh`, the daily run |
 
 **What was considered instead:**
@@ -142,6 +143,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 
 | Command | Where | What |
 |---|---|---|
+| `pvebakery init [--example NAME] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with this node in its launch templates (`hello` and `hello-ct` without their Ubuntu recipe and pipeline, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). It never writes over a site config, beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
 | `pvebakery check` | anywhere | Validate every document of the tree and its cross-references |
 | `pvebakery run --dry-run [PIPELINE ...]` | a node | What each pipeline would build and why; builds nothing |
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |

@@ -15,7 +15,9 @@ read, so an existing install keeps working); with none, every setting is its def
 `$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
 document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
 file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
-root: keep it where only root can write.
+root: keep it where only root can write. On a new install, `pvebakery init` writes it from
+[examples/pvebakery.yaml](../examples/pvebakery.yaml) with the node it runs on as `runner.node`, and never over a
+config that's there (README.md, [Commands](../README.md#commands)).
 
 ## Where it lives
 
