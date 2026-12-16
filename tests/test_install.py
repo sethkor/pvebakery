@@ -312,13 +312,16 @@ class Install(unittest.TestCase):
 
     def test_the_site_config_it_names(self):
         """With no $PVEBAKERY_CONFIG it looks where pvebakery does (under DESTDIR here): /etc/pve's, then the old
-        per-node path, saying which and warning when both are there; with neither it names /etc/pve's."""
+        per-node path, saying which and warning when both are there; with neither it names /etc/pve's. Its Next
+        names pvebakery init only when there's no site config yet, as init refuses when one is there."""
         del self.env["PVEBAKERY_CONFIG"]
         pve = os.path.join(self.root, "etc", "pve", "pvebakery", "pvebakery.yaml")
         old = os.path.join(self.root, "etc", "pvebakery", "pvebakery.yaml")
+        init = "pvebakery init, as root on the node to be the runner"
         p = self.install("1.2.3")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("the site config: /etc/pve/pvebakery/pvebakery.yaml, once for every node", p.stdout)
+        self.assertIn(init, p.stdout)
         self.assertNotIn("WARNING", p.stderr)
         os.makedirs(os.path.dirname(old))
         with open(old, "w", encoding="utf-8") as f:
@@ -327,6 +330,9 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("the site config is /etc/pvebakery/pvebakery.yaml, on this node only: to keep one copy for "
                       "every node, move it to /etc/pve/pvebakery/pvebakery.yaml", p.stdout)
+        self.assertIn("the site config: /etc/pvebakery/pvebakery.yaml, the same file on every node, is there "
+                      "already: pvebakery check validates it", p.stdout)
+        self.assertNotIn(init, p.stdout)
         self.assertNotIn("WARNING", p.stderr)
         os.makedirs(os.path.dirname(pve))
         with open(pve, "w", encoding="utf-8") as f:
@@ -340,6 +346,19 @@ class Install(unittest.TestCase):
         p = self.install("1.2.3")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("WARNING", p.stderr)
+        self.assertIn("the site config: /etc/pve/pvebakery/pvebakery.yaml, once for every node, in the cluster "
+                      "filesystem, is there already", p.stdout)
+        self.assertNotIn(init, p.stdout)
+
+    def test_the_next_hint_for_a_config_elsewhere(self):
+        """$PVEBAKERY_CONFIG names a config that isn't there yet: Next says to write it from the example, and that
+        init writes only /etc/pve's (it refuses a given config); once it's there, that it's there."""
+        os.remove(self.env["PVEBAKERY_CONFIG"])
+        p = self.install("1.2.3")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"the site config: {self.env['PVEBAKERY_CONFIG']}, the same file on every node, from ", p.stdout)
+        self.assertIn("pvebakery init writes only /etc/pve/pvebakery/pvebakery.yaml)", p.stdout)
+        self.assertNotIn("pvebakery init, as root", p.stdout)
 
     def test_its_options(self):
         p = self.install("1.2.3", "--other")

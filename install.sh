@@ -339,12 +339,21 @@ fi
 
 if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster filesystem"
 else where="the same file on every node"; fi
+# pvebakery init writes only the /etc/pve config and refuses when a site config is there: name it only for a new one
+if [[ -n $have_conf ]]; then
+  conf_next="the site config: $conf, $where, is there already: pvebakery check validates it"
+elif [[ $conf == "$pve_conf" ]]; then
+  conf_next="the site config: $conf, $where. pvebakery init, as root on the node to be the runner,
+    writes it from $dest/examples/pvebakery.yaml (docs/config.md); with --example hello it also
+    copies a tree to try and runs check, storage and cache (README.md, \"Try it\")"
+else
+  conf_next="the site config: $conf, $where, from $dest/examples/pvebakery.yaml (docs/config.md;
+    pvebakery init writes only $pve_conf)"
+fi
 cat <<EOF
 
 Next, once per cluster unless it says otherwise (README.md, "Install"; docs/install.md; docs/config.md):
-  - the site config: $conf, $where. pvebakery init, as root on the node to be the runner,
-    writes it from $dest/examples/pvebakery.yaml (docs/config.md); with --example hello it also
-    copies a tree to try and runs check, storage and cache (README.md, "Try it")
+  - $conf_next
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
   - a secret source (docs/secret-sources.md), if guests take secrets: its provider's CLI on every node that can be
     the runner (install.sh --with-op for 1Password's op), its credential once with pvebakery secret-source
