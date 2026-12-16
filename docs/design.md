@@ -340,7 +340,8 @@ wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties 
 A launch template describes a guest. The image says *what* runs; the template says *where and as whom*: VMIDs, node,
 cores, memory, disk, network (bridge, VLAN, MAC, address), secrets and files to write into it, a health check
 (`baked`, the image's own command, and/or `command`, run in the guest), HA, replication, a data volume that outlives
-the root disk, and when refreshes may happen (`refreshWindow`, in the site's `timezone`).
+the root disk, and when refreshes may happen (`refreshWindow`, in the site's `timezone`, and `idleCheck`, a command
+the running guest answers before a refresh stops or swaps it).
 
 **Secrets** are named, not stored in the tree: a launch template lists names, and pvebakery reads each value from the
 site's secrets directory (`secrets.dir`: root-only, in the cluster filesystem), or from a secret source (a secrets
@@ -423,13 +424,24 @@ How a refresh fails:
   next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running.
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret.
+- **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
+  every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
+  offline, the image not cached there), before any of a strategy's own (a same-identity VM's image check on the
+  node it's on, say), which can then still refuse a refresh counted as busy. Exit 0: the refresh
+  goes ahead. Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next
+  window tries again. Each window it waits is counted in `idle.json` beside `holds.json` (two runs under 12 hours apart
+  are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a ⚠️ a day says so, and
+  it's still never forced, because cutting off whatever the guest was doing is the operator's call:
+  `pvebakery refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and
+  counts nothing. The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a
+  first launch, has nothing to interrupt and isn't asked.
 
 ## State and coordination
 
 ```mermaid
 flowchart LR
   subgraph cluster["cluster filesystem (/etc/pve/priv, root-only, needs quorum)"]
-    ST["state.dir: last build per pipeline,<br/>guests, holds, back-offs, run.json"]
+    ST["state.dir: last build per pipeline,<br/>guests, holds, idle counts,<br/>back-offs, run.json"]
     RC["state.records: per-recipe records"]
     SE["secrets.dir"]
   end

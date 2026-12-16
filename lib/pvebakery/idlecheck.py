@@ -1,0 +1,135 @@
+"""pvebakery.idlecheck: a launch template's idleCheck: before a refresh stops or swaps a running guest, a command in the
+guest (through its agent; a container's through pct exec) says whether it's idle. A busy guest waits for the next
+window, and after idleCheck.maxSkips windows it still isn't forced: a ⚠️ a day says so instead.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import datetime
+import os
+import subprocess
+
+from pvebakery import common, config, guest, instance, launch, schedule, times
+
+IDLE_EXEC = 120          # one idleCheck, at most: a slow or hung one counts as busy
+IDLE_MAX_SKIPS = 7       # idleCheck.maxSkips's default: the windows a refresh waits before it says so
+# Two skips closer than this are one window: the daily timer runs twice a night (02:15 and 03:00), and a window that
+# opens during a run gets its guest again at the run's end.
+IDLE_GAP = datetime.timedelta(hours=12)
+
+
+def idle_path():
+    """{name: {skips, first, last}}: beside guests.json and holds.json, so a busy guest never changes its row."""
+    return os.path.join(os.path.dirname(guest.guests_path()), "idle.json")
+
+
+def idle_probe(lt, vmid, lxc, log):
+    """(idle, why, asked) for guest <vmid>: its idleCheck command, run where it is now (HA may have moved it). A guest
+    that doesn't exist, isn't running, isn't ours or can't be placed is idle and not asked (<asked> False): there's
+    nothing to interrupt, and the refresh's own checks refuse what they refuse. Not knowing (an agent error, a check
+    that ran out of time) is busy, as a runner whose state can't be read is."""
+    try:
+        where = launch.guest_node(vmid)
+        if not where:
+            return True, None, False
+        g = (guest.CtGuest if lxc else guest.Guest)(lt, vmid, log)
+        g.node = where
+        if not g.ours() or g.status() != "running":
+            return True, None, False
+        code, out, err = g.exec(lt["idleCheck"]["command"], IDLE_EXEC, "idle check")
+    except instance.BuildFailed as e:
+        if e.stage == "stopped":   # systemd stopping the run: the run ends here
+            raise
+        return False, f"not known: {e.detail}", True
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, RuntimeError, ValueError,
+            KeyError) as e:
+        return False, f"not known ({type(e).__name__})", True
+    if code == 0:
+        return True, None, True
+    said = common.tail(err or out or "", 1).strip()
+    what = f"no answer in {IDLE_EXEC} s" if code is None else f"exit {code}"
+    return False, what + (f": {said[:200]}" if said else ""), True
+
+
+def note_skip(name, now, log):
+    """One more window <name> waited in (none if the last was under IDLE_GAP ago); returns (skips, first). Not
+    writable (no quorum): counted from what was there, and the next run tries again."""
+    try:
+        rec = common.load_json(idle_path())
+    except ValueError:
+        rec = {}
+    except OSError:
+        rec = None
+    row = (rec or {}).get(name)
+    row = row if isinstance(row, dict) and isinstance(row.get("skips"), int) else None
+    stamp = times.stamp(now)
+    if row and row.get("last"):
+        try:
+            if times.as_utc(now) - times.read_time(row["last"]) < IDLE_GAP:
+                return row["skips"], row.get("first") or stamp
+        except (TypeError, ValueError):
+            pass
+    row = {"skips": (row["skips"] if row else 0) + 1, "first": (row or {}).get("first") or stamp, "last": stamp}
+    if rec is not None:
+        rec[name] = row
+        try:
+            common.write_json(idle_path(), rec)
+        except OSError as e:
+            log.line(f"refresh {name}: idle.json not written ({type(e).__name__}); the window not counted")
+    return row["skips"], row["first"]
+
+
+def forget_idle(name, log):
+    """<name> was refreshed or is up to date: its count of busy windows ends. Best effort, and a write only when
+    there was one."""
+    try:
+        rec = common.load_json(idle_path())
+        if rec.pop(name, None) is not None:
+            common.write_json(idle_path(), rec)
+            log.line(f"refresh {name}: its count of busy windows cleared")
+    except (OSError, ValueError, AttributeError) as e:
+        log.line(f"refresh {name}: its count of busy windows not cleared ({type(e).__name__})")
+
+
+def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False):
+    """True if the refresh of <name> onto <image> may stop or swap its running guest now: the template has no
+    idleCheck, <skip> (`refresh --force`), or the check passes in every running guest of the template (each of its
+    VMIDs, not guests.json's `active`: a two-slots refresh retires whichever slot runs, and a guest whose row was lost
+    is asked all the same; one that isn't running, a first launch's above all, isn't asked). Else False, said in the
+    log: a scheduled run counts the window (note_skip) and, from maxSkips on, posts a ⚠️ a day that it still isn't
+    forced; a refresh asked for by name (<by_name>) counts nothing and says how to force it."""
+    ic = lt.get("idleCheck")
+    if not ic:
+        return True
+    word = "CT" if lxc else "VM"
+    if skip:
+        log.line(f"{name}: idleCheck skipped (--force); the guest may be busy")
+        return True
+    asked, busy = [], None
+    for vmid in lt["vmids"]:
+        ok, why, did = idle_probe(lt, vmid, lxc, log)
+        if did:
+            asked.append(vmid)
+        if not ok:
+            busy = (vmid, why)
+            break
+    if busy is None:
+        if asked:
+            log.line(f"{name}: idleCheck passed in {word} {', '.join(map(str, asked))}")
+        return True
+    vmid, why = busy
+    force = config.hint("refresh_force", name=name)
+    if by_name:
+        log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); `{force}` refreshes it anyway")
+        return False
+    most = ic.get("maxSkips", IDLE_MAX_SKIPS)
+    skips, first = note_skip(name, now, log)
+    log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); window {skips} of {most}, the next "
+             "one tries again")
+    if skips >= most:
+        waits = (f"its swap onto the image it runs ({image}) still waits" if cur.get("image") == image
+                 else f"it still runs {cur.get('image')}, not {image}")
+        schedule.daily_warn(name, f"idle:{name}", now, f":warning: guest {name}: {word} {vmid} wasn't idle in "
+                            f"{skips} refresh windows since {times.shown_time(first)} ({why}), so {waits}. It's "
+                            f"never forced: each window tries again, and `{force}` refreshes it now", log)
+    return False
