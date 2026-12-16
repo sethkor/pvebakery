@@ -779,6 +779,50 @@ class Build(Helpers, bakery.BuildBase):
                                 "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
                                 "img-hello-1.0.0-4.qcow2", "someone-elses.qcow2"])
 
+    def test_a_parent_no_recipe_names_keeps_no_build_cache_recorded(self):
+        """A built-in parent no recipe names (any version, enabled or not) loses every build cache() recorded (its
+        record, parents.json, lists them), on the runner and on the other nodes, the newest too; a parent still named
+        keeps its newest `keep`. A file of the same name the record doesn't list (a template downloaded by hand) is
+        only trimmed to `keep`, as before; with no record, nothing more than that goes."""
+        for vs in self.tree["recipes"].values():   # no recipe names Debian's cloud image any more
+            for r in vs.values():
+                if r["parent"] == "debian-13-genericcloud":
+                    r["parent"] = "ubuntu-24.04-server-cloudimg"
+        self.assertNotIn("debian-13-genericcloud", pk.named_parents(self.tree))
+        self.assertIn("ubuntu-24.04-server-cloudimg", pk.named_parents(self.tree))
+        r = self.remote("node3")
+        os.makedirs(r)
+        debian = [f"debian-13-genericcloud-amd64-202610{d:02d}-2600.qcow2" for d in (1, 2, 3)]
+        by_hand = "debian-13-genericcloud-amd64-20261104-2600.qcow2"   # the newest, not in the record
+        ubuntu = [f"ubuntu-24.04-server-cloudimg-amd64-202610{d:02d}.qcow2" for d in (1, 2, 3)]
+
+        def lay_out():
+            for f in [*debian, by_hand, *ubuntu, "someone-elses.qcow2"]:
+                with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+            for f in debian:   # and the runner's own
+                with open(os.path.join(pk.IMPORT_DIR, f), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        record = os.path.join(self.d, "parents.json")
+        self.patch("PARENTS_RECORD", record)
+
+        lay_out()   # no record yet: trimmed to keep-two's 2, as before
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("debian-")), [debian[2], by_hand])
+
+        with open(record, "w", encoding="utf-8") as f:
+            json.dump({"debian-13-genericcloud": {"newest": "20261003-2600", "builds": {
+                d.split("-amd64-")[1].removesuffix(".qcow2"): {"file": d, "nodes": {}} for d in debian}}}, f)
+        lay_out()
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(os.listdir(r)), sorted([by_hand, *ubuntu[1:], "someone-elses.qcow2"]),
+                         "every Debian build cache() recorded goes; one it never recorded stays")
+        self.assertFalse([f for f in os.listdir(pk.IMPORT_DIR) if f in debian], "the runner's too")
+        self.assertIn(f"lifecycle: {debian[2]} deleted on node3", out)
+
     def node3_with_old_builds(self):
         """node3 holding hello's builds 0.9.0-1 and 1.0.0-2 to -6 (no manifests: newest by build number)."""
         r = self.remote("node3")
