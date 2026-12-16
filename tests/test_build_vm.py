@@ -549,8 +549,16 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(pk.step_output(j(o), j(e)), j(o[-3:] + ["--- stderr ---"] + e[-4:]), "8 lines at most")
         self.assertEqual(pk.step_output(j(o), "e0"), j(o[-6:] + ["--- stderr ---", "e0"]))
         self.assertEqual(pk.step_output("o0", j(e)), j(["o0", "--- stderr ---"] + e[-6:]))
-        self.assertEqual(pk.step_output("Get:1 http://x y\nFetched 3 kB in 1s\n  Unpacking a ...\n", "E: x"), "E: x",
-                         "progress only: as if stdout were empty")
+        self.assertEqual(pk.step_output("Get:1 http://x y\nFetched 3 kB in 1s\n  Unpacking a ...\n", "E: x"),
+                         "Fetched 3 kB in 1s\n  Unpacking a ...\n--- stderr ---\nE: x",
+                         "progress only, with stderr: its last 2 lines kept all the same")
+        hung = "".join(f"Setting up p{i} (1.0) ...\n" for i in range(20))
+        self.assertEqual(pk.step_output(hung, j(e)), j(["Setting up p18 (1.0) ...", "Setting up p19 (1.0) ...",
+                                                        "--- stderr ---"] + e[-5:]),
+                         "the package that hung is named whatever stderr says; stderr gets the rest of the room")
+        self.assertEqual(pk.step_output(hung, "debconf: delaying package configuration"),
+                         "Setting up p18 (1.0) ...\nSetting up p19 (1.0) ...\n--- stderr ---\n"
+                         "debconf: delaying package configuration")
         self.assertEqual(pk.step_output("Unpacking a ...\nSetting up a (1.0) ...\n", ""),
                          "Unpacking a ...\nSetting up a (1.0) ...", "progress only, no stderr: unfiltered")
         self.assertEqual(pk.step_output("Err:1 http://x y\n  404  Not Found\nE: Unable to fetch\n", ""),
