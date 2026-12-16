@@ -146,7 +146,8 @@ class IdleCheck(bakery.RefreshBase):
         p = subprocess.run(["bash", "-c", script("trap '' TERM; sleep 30")], capture_output=True, text=True,
                            timeout=20)
         self.assertLess(time.monotonic() - start, 10, "killed by the guest's timeout, not left running")
-        self.assertIn(p.returncode, (124, 137), p.stderr)
+        # killed by -k's SIGKILL: timeout sends it to itself too (137 through a shell, -9 here)
+        self.assertIn(p.returncode, (124, 137, -9), p.stderr)
         p = subprocess.run(["bash", "-c", script("echo \"it's $((1 + 1))\"; exit 3")], capture_output=True,
                            text=True, timeout=20)
         self.assertEqual((p.returncode, p.stdout), (3, "it's 2\n"), p.stderr)
