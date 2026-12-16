@@ -451,6 +451,8 @@ def build(tree, name, state, now, commit=""):
         code, pkgs, err = b.exec(integrity.PACKAGE_LIST, 120)
         if code != 0:
             raise instance.BuildFailed("build", "package list", common.tail(err))
+        if instance.stdout_cut(b):
+            raise instance.BuildFailed("build", "package list", "the guest agent cut it (over its output limit)")
         integrity.check_config_dir_unowned(b, log)   # packages are final: the baseline will skip config_dir's files
         # Before the seal empties apt's lists. Known limit: these are the lists as the build phases left them, not as
         # the upgrade saw them; a component that runs its own `apt-get update` can let a mirror that caught up in
