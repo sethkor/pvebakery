@@ -359,7 +359,7 @@ change what names them with them: a component's parameter or a launch template's
 
 | Key | Default | Meaning |
 |---|---|---|
-| `config_dir` | `/etc/pvebakery` | Where a guest's config files go by convention (a launch template's `files` may name any path), and its `secrets` subdirectory, where pvebakery writes a guest's secrets (the directory 0700, each file 0600, root's; a template's `files` may not write under it). A launch that makes `config_dir` makes it 0755, so a template's `files` there (0644) can be read by a service that isn't root. The integrity baseline skips `<config_dir>/*` and `<config_dir>/secrets/*`, one level each, and the `<config_dir>` entry itself: a launch makes it and writes there |
+| `config_dir` | `/etc/pvebakery` | Where a guest's config files go by convention (a launch template's `files` may name any path), and its `secrets` subdirectory, where pvebakery writes a guest's secrets (the directory 0700, each file 0600, root's; a template's `files` may not write under it). Every build makes `config_dir` in the image, 0755 and root's, whatever a component left there (a symlink fails the build), so a template's `files` there (0644) can be read by a service that isn't root; a launch from an older image without it makes it 0755 too. The integrity baseline skips `<config_dir>/*` and `<config_dir>/secrets/*`, one level each, as a launch writes there, but records the `<config_dir>` entry itself, so an audit sees a `chmod` or `chown` of it (an image built by an older pvebakery skips that entry too, as its baseline's own skip list says) |
 | `test_secrets_dir` | `/run/pvebakery/secrets` | Where a test instance gets its pipeline's `testSecrets`. Must be under `/run/` |
 
 ## `timezone`

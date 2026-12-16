@@ -34,10 +34,10 @@ from pvebakery import common, config, distribution, instance, parentdefs, pve, u
 # and never a path any part of which is named like code (config.CODE_DIR). Measured by comparing an image file against
 # guests started from it and their clean snapshots, read as the audit reads them: first boot writes machine-id,
 # hostname, hosts, cloud-init's netplan file, the host keys and /etc/shadow- (rewritten unchanged); a launch or refresh
-# writes guest.config_dir/* and guest.secrets_dir/*, and makes guest.config_dir itself, which an image usually doesn't
-# have: its own entry is skipped too, as launch state like its contents (the launch sets its mode), rather than shipped
-# in every image. Nothing else: not passwd, shadow, group, gshadow or their other backups, subuid/subgid or sudoers.d,
-# nor anything under /etc/cloud.
+# writes guest.config_dir/* and guest.secrets_dir/*. guest.config_dir's own entry isn't skipped: every build makes it,
+# 0755 and root's (check_config_dir_unowned), so the image holds it, the baseline records it and an audit sees a chmod
+# or chown of it; a launch's mkdir -p leaves it as it is. Nothing else: not passwd, shadow, group, gshadow or their
+# other backups, subuid/subgid or sudoers.d, nor anything under /etc/cloud.
 # Those two directories can't be, or be under, one the baseline must never skip: config.NEVER_SKIP.
 # /var, /home, /srv and the data volume change by design and aren't in it.
 BASELINE_PATHS = ("/usr", "/etc", "/boot", "/opt")
@@ -45,7 +45,7 @@ BASELINE_PATHS = ("/usr", "/etc", "/boot", "/opt")
 # code rule, which an audit must apply to it (v2's layout, without that rule).
 BASELINE_FORMAT = 3
 BASELINE_SKIP = ("/etc/machine-id", "/etc/hostname", "/etc/hosts", "/etc/netplan/50-cloud-init.yaml",
-                 "/etc/ssh/ssh_host_*", config.GUEST_CONFIG_DIR, config.GUEST_CONFIG_DIR + "/*",
+                 "/etc/ssh/ssh_host_*", config.GUEST_CONFIG_DIR + "/*",
                  config.CFG["guest.secrets_dir"] + "/*", "/etc/shadow-")
 # The EFI system partition is FAT: its modes and owners come from mount options (the guest's fstab at build, the
 # audit appliance's defaults), not the files, so only its entries' type and content count.
@@ -387,7 +387,9 @@ def meta_records(data):
 # "diversion by <pkg> …" lines; warnings on stderr), 1 when not, 2 on an error (an unreadable database). The script's
 # exit 0: no package; 5: owned (stdout: the owner lines); 3: no dpkg here; 4: dpkg failed (its stderr passes
 # through); anything else, the exec wrapper's own failures included: can't tell. Every parent is of the deb family
-# (Debian, Ubuntu), so a missing dpkg fails closed too.
+# (Debian, Ubuntu), so a missing dpkg fails closed too. Unowned, the directory is then made, or set, 0755 and root's,
+# whatever a component left, so the image holds it with a known mode and the baseline records it (BASELINE_SKIP skips
+# only what's in it): exit 6 when it's there but isn't a directory (a symlink included), 7 when that fails.
 OWNED_CHECK = """set -u
 command -v dpkg >/dev/null || { echo "no dpkg in the image" >&2; exit 3; }
 dir=@DIR@
@@ -398,18 +400,25 @@ for p in "$dir" "$dir/secrets" "$dir/*"; do
   out=$(printf '%s\n' "$out" | grep -v '^local diversion' | head -n 3)
   if [ $rc -eq 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; exit 5; fi
 done
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then exit 6; fi
+mkdir -p "$dir" && chown 0:0 "$dir" && chmod 0755 "$dir" || exit 7
 exit 0
 """
 
 
 def check_config_dir_unowned(inst, log, cfg_dir=None):
     """Raises BuildFailed if a package in <inst> owns guest.config_dir (or its secrets, or anything under it), or if
-    that can't be told. The baseline would skip that package's files there."""
+    that can't be told. The baseline would skip that package's files there. Unowned, the directory is made or set
+    0755 and root's, for the baseline to record; one that isn't a directory, or can't be set, fails the build too."""
     d = cfg_dir or config.GUEST_CONFIG_DIR
     code, out, err = inst.exec(OWNED_CHECK.replace("@DIR@", shlex.quote(d)), 120, "config dir")
     if code == 0:
-        log.line(f"build-config-dir: no package owns {d}")
+        log.line(f"build-config-dir: no package owns {d}; it's 0755 and root's in the image")
         return
+    if code in (6, 7):
+        raise instance.BuildFailed("build", "config dir", f"guest.config_dir {d} " + (
+            "is in the image but isn't a directory (a symlink?)" if code == 6 else
+            "couldn't be made 0755 and root's" + (f": {common.tail(err, 2)}" if err else "")))
     if code == 5:
         lines = [x for x in out.strip().split("\n") if x]
         first = lines[0] if lines else "?"
