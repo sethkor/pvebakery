@@ -237,6 +237,7 @@ CONFIG = {
     "hooks.prune_journals": (None, ("argv", None, ())),
     # What messages tell an operator to run.
     "hints.refresh": ("pvebakery refresh {name}", ("hint", "name")),
+    "hints.refresh_force": ("pvebakery refresh --force {name}", ("hint", "name")),
     "hints.redeploy": ("run hooks.after_readback again", ("hint",)),
     "hints.ha_stop": ("ha-manager set vm:{vmid} --state stopped", ("hint", "vmid")),
     # The dependency sources recipes resolve, by name (SOURCE_TYPES); none by default. The parents are built in.

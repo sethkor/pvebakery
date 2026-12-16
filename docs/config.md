@@ -430,6 +430,7 @@ template, `{vmid}` a guest's VMID. Each is one line whose only fields are those 
 | Key | Default |
 |---|---|
 | `refresh` | `pvebakery refresh {name}` |
+| `refresh_force` | `pvebakery refresh --force {name}`: a refresh that doesn't ask the guest's `idleCheck` |
 | `redeploy` | `run hooks.after_readback again` |
 | `ha_stop` | `ha-manager set vm:{vmid} --state stopped` |
 

@@ -127,6 +127,7 @@ FROM_SECRET_KEYS = (("from", "as"), ())
 FILE_KEYS = (("path",), ("content", "knownHost", "from"))
 READ_BACK_KEYS = (("from", "to"), ())
 HANDOVER_CHECK_KEYS = (("command",), ())
+IDLE_CHECK_KEYS = (("command",), ("maxSkips",))
 GITHUB_RUNNER_KEYS = (("app", "register"), ())
 WORKER_KEYS = (("vmid", "node", "mac", "address"), ())
 AUTHORIZED_KEY_KEYS = (("from", "to", "fromAddresses"), ())
@@ -170,7 +171,8 @@ def early_secrets(sec, w, entry, from_form=True):
 
 def early_launch_template(doc, w):
     """A launch template's mappings deeper in, by its kind: a warm pool's rows, authorizedKey, acl, pool and files;
-    template VMs' rows; any other's secrets, files, readBack, handoverCheck and githubRunner (unknown_keys)."""
+    template VMs' rows; any other's secrets, files, readBack, handoverCheck, idleCheck and githubRunner
+    (unknown_keys)."""
     refresh = doc.get("refresh")
     if refresh == "template":
         for r in entries(doc.get("templates")):
@@ -189,6 +191,7 @@ def early_launch_template(doc, w):
     for r in entries(doc.get("readBack")):
         unknown_keys(r, f"{w}: readBack", *READ_BACK_KEYS)
     unknown_keys(doc.get("handoverCheck"), f"{w}: handoverCheck", *HANDOVER_CHECK_KEYS)
+    unknown_keys(doc.get("idleCheck"), f"{w}: idleCheck", *IDLE_CHECK_KEYS)
     unknown_keys(doc.get("githubRunner"), f"{w}: githubRunner", *GITHUB_RUNNER_KEYS)
 
 
@@ -409,13 +412,14 @@ def check_ascii_steps(comp, known, w):
 
 
 def check_ascii_commands(doc, w):
-    """A VM launch template's shell commands (healthCheck, launchCommand, handoverCheck) run in the guest through its
-    agent, which takes ASCII only (Instance.exec): refused here, before any guest is launched or refreshed. A
-    container's go through pct exec, which takes any bytes."""
-    hc, ho = doc.get("healthCheck") or {}, doc.get("handoverCheck")
+    """A VM launch template's shell commands (healthCheck, launchCommand, handoverCheck, idleCheck) run in the guest
+    through its agent, which takes ASCII only (Instance.exec): refused here, before any guest is launched or
+    refreshed. A container's go through pct exec, which takes any bytes."""
+    hc, ho, ic = doc.get("healthCheck") or {}, doc.get("handoverCheck"), doc.get("idleCheck")
     for what, cmd in (("healthCheck baked", hc.get("baked")), ("healthCheck command", hc.get("command")),
                       ("launchCommand", doc.get("launchCommand")),
-                      ("handoverCheck command", ho.get("command") if isinstance(ho, dict) else None)):
+                      ("handoverCheck command", ho.get("command") if isinstance(ho, dict) else None),
+                      ("idleCheck command", ic.get("command") if isinstance(ic, dict) else None)):
         bad = config.non_ascii(cmd) if isinstance(cmd, str) else None
         if bad:
             raise config.Invalid(f"{w}: {what}: non-ASCII character U+{ord(bad[0]):04X} on line {bad[1]}: a VM's "
@@ -688,7 +692,7 @@ def _check_all(root, found):
                           "enabled"), ("description", "dataVolume", "secrets", "pin", "ha", "replicate",
                                        "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
-                                       "handoverCheck", "hostname", "swapMiB", "secretRotation"))
+                                       "handoverCheck", "hostname", "swapMiB", "secretRotation", "idleCheck"))
             # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
             early_launch_template(doc, w)
             check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
@@ -821,6 +825,17 @@ def _check_all(root, found):
                 want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
             else:
                 want(hc is None, w, "handoverCheck: {command: <a shell command>}")
+            # Asked in the running guest before a refresh stops or swaps it (idle.idle_gate)
+            ic = doc.get("idleCheck")
+            if isinstance(ic, dict):
+                keys(ic, f"{w}: idleCheck", *IDLE_CHECK_KEYS)
+                want(isinstance(ic.get("command"), str) and ic["command"].strip(), w,
+                     "idleCheck: command, a shell command that exits 0 when the guest is idle")
+                want(ic.get("maxSkips") is None or is_int(ic["maxSkips"], 1, 365), w,
+                     "idleCheck: maxSkips, the refresh windows a busy guest waits before a warning: 1 to 365 "
+                     "(default 7)")
+            else:
+                want(ic is None, w, "idleCheck: {command: <a shell command>, maxSkips: <windows, default 7>}")
             want(doc.get("launchCommand") is None
                  or (isinstance(doc["launchCommand"], str) and doc["launchCommand"]), w,
                  "launchCommand: a shell command")
