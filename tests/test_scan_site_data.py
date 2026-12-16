@@ -205,6 +205,21 @@ class ScanSiteData(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
             self.assertIn("history ", r.stdout)
 
+    def test_history_scans_a_binary_files_bytes(self):
+        """A finding inside a file git takes for binary (it holds NULs) is reported: --text, not "Binary files
+        differ"."""
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
+            with open(os.path.join(d, "x.bin"), "wb") as f:
+                f.write(b"\0\1\2 at " + dotted(10, 5, 5, 5).encode() + b" \0\3\n")
+            for c in (["init", "-q"], ["add", "."], ["commit", "-qm", "one"], ["rm", "-q", "x.bin"],
+                      ["commit", "-qm", "two"]):
+                subprocess.run(["git", "-C", d, *c], check=True, env=env)
+            r = subprocess.run(["bash", SCAN, "--history", d], check=False, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("history ", r.stdout)
+
     def test_history_sees_a_merges_own_change(self):
         """A line added only in a merge commit (no parent has it) is scanned."""
         with tempfile.TemporaryDirectory() as d:
