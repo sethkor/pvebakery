@@ -91,7 +91,10 @@ A source is somewhere a version is resolved from:
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
   Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh`, `rpm -qa` for the package list and
   the ownership check, rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included),
-  dnf-automatic's and dnf-makecache's timers masked, and a seal that sets SELinux labels back (`restorecon`, below). The
+  dnf-automatic's and dnf-makecache's timers masked, a seal that sets SELinux labels back (`restorecon`, below), and,
+  in a VM, one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into
+  it and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan
+  doesn't count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). The
   snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an
   rpm image. Each build's check of the cached parent uses its upstream's algorithm (sha512 or sha256);
 - **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a

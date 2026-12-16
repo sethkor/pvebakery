@@ -887,6 +887,9 @@ class Family:
     name           its key: parentdefs' `family`
     upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)
     upgrade_what   how a failed upgrade is named in the build's failure ("apt full-upgrade")
+    kernel_boots   a VM's check, after the upgrade, that it runs the kernel the image boots: exit 0 it does, 10 it
+                   doesn't (the build restarts it); "" for none (deb: not looked at yet)
+    old_kernels    a VM's removal of the kernels it no longer boots, after kernel_boots (and the restart); "" for none
     seal           a VM image's seal, its last step before the export
     seal_lxc       a container image's seal; @SEAL_DROPIN@ stands for config.SEAL_DROPIN
     package_list   the image's installed packages, "name version" per line (the manifest's `packages`)
@@ -904,6 +907,8 @@ class Family:
     name: str
     upgrade: str
     upgrade_what: str
+    kernel_boots: str
+    old_kernels: str
     seal: str
     seal_lxc: str
     package_list: str
@@ -918,11 +923,13 @@ class Family:
 
 
 FAMILIES = {f.name: f for f in (
-    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade", seal=instance.SEAL,
+    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade", kernel_boots="",
+           old_kernels="", seal=instance.SEAL,
            seal_lxc=instance.SEAL_LXC, package_list=PACKAGE_LIST, owned_check=OWNED_CHECK, owner_tool="dpkg -S",
            no_updates=NO_UPDATES, test_hold=TEST_HOLD_APT, hold_what="apt's timers",
            cmp=deb_cmp, parse_index=deb_index, seen=apt_seen),
-    Family(name="rpm", upgrade=instance.UPGRADE_DNF, upgrade_what="dnf upgrade", seal=instance.SEAL_DNF,
+    Family(name="rpm", upgrade=instance.UPGRADE_DNF, upgrade_what="dnf upgrade",
+           kernel_boots=instance.KERNEL_BOOTS_DNF, old_kernels=instance.OLD_KERNELS_DNF, seal=instance.SEAL_DNF,
            seal_lxc=instance.SEAL_LXC_DNF, package_list=RPM_PACKAGE_LIST, owned_check=OWNED_CHECK_RPM,
            owner_tool="rpm -qa", no_updates=NO_UPDATES_DNF, test_hold=TEST_HOLD_DNF, hold_what="dnf's timers",
            cmp=rpm_cmp, parse_index=rpm_index, seen=dnf_seen),

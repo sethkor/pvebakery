@@ -445,6 +445,22 @@ def build(tree, name, state, now, commit=""):
             raise instance.BuildFailed("build", fam.upgrade_what, ("timed out" if code is None else f"exit {code}")
                               + "\n" + common.tail(err or out))
         log.line("build-upgrade: ok")
+        if vm and fam.kernel_boots:
+            # A kernel the upgrade installed beside the parent's: booted, then the parent's removed, so the image holds
+            # only the kernel it boots and the CVE scan doesn't count the old one's (instance.KERNEL_BOOTS_DNF).
+            code, out, err = b.exec(fam.kernel_boots, 120)
+            log.step("build-kernel", out, err)
+            if code == 10:
+                b.reboot()
+                log.line("build-restart: ok (into the upgraded kernel)")
+            elif code != 0:
+                raise instance.BuildFailed("build", "kernel check", ("timed out" if code is None else f"exit {code}")
+                                           + "\n" + common.tail(err or out))
+            code, out, err = b.exec(fam.old_kernels, 900)
+            log.step("build-old-kernels", out, err)
+            if code != 0:
+                raise instance.BuildFailed("build", "old kernels", ("timed out" if code is None else f"exit {code}")
+                                           + "\n" + common.tail(err or out))
         if not vm:
             # Proxmox edits some files at every container start (pve-container's pre-start hook: the tty in
             # container-getty@.service), and the upgrade may have just replaced them with the package's own: started
