@@ -91,6 +91,7 @@ hooks:                              # all optional: a command (argv list, absolu
 
 hints:                              # what messages tell an operator to run
   refresh: "pvebakery refresh {name}"
+  refresh_force: "pvebakery refresh --force {name}"   # a refresh that skips the guest's idleCheck
   redeploy: "run hooks.after_readback again"
   ha_stop: "ha-manager set vm:{vmid} --state stopped"
 
@@ -106,7 +107,7 @@ sources:
     repo: actions/runner
     asset: actions-runner-linux-x64-{version}.tar.gz
     notes_sha: linux-x64
-  # claude-code-stable:             # Claude Code's stable apt channel; the component installs it with apt and the
-  #   type: apt                     # repository's own signing key
-  #   index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
-  #   package: claude-code
+  claude-code-stable:               # Claude Code's stable apt channel, for examples/claude-remote; the component
+    type: apt                       # installs it with apt and the repository's own signing key
+    index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
+    package: claude-code

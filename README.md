@@ -41,10 +41,12 @@ flowchart LR
   before the image is published, and records a CVE scan (its counts, or unknown when the scan can't tell, never a
   zero it didn't measure). The integrity baseline is taken from the sealed build.
 - **Rebuild, not patch.** When a parent or a dependency has a security fix, the pipeline is due; guests are
-  refreshed from the new image rather than upgraded in place. Nothing in an image updates itself: apt's timers,
-  unattended-upgrades and, on Ubuntu, Canonical's news, Pro and firmware-metadata timers are taken out at the build,
-  and snapd too unless the recipe keeps it (`keepSnapd`). A recipe can keep what its parent ships instead
-  (`keepAutoUpdates: true`, [tree.md](docs/tree.md#recipes)); its guests then drift from their baseline.
+  refreshed from the new image rather than upgraded in place. Nothing in an image updates itself: the build takes
+  out, on Debian and Ubuntu, apt's timers and unattended-upgrades (on Ubuntu also Canonical's news, Pro and
+  firmware-metadata timers, and snapd unless the recipe keeps it, `keepSnapd`); on AlmaLinux, dnf-automatic's and
+  dnf-makecache's timers and PackageKit's offline update.
+  A recipe can keep what its parent ships instead (`keepAutoUpdates: true`, [tree.md](docs/tree.md#recipes)); its
+  guests then drift from their baseline.
 - **Same identity.** A refresh can swap a guest's root disk or root filesystem in place, keeping its VMID, MAC,
   HA rule and replication, and puts the old one back if the new one fails its health check.
 - **Nothing extra to run.** Python 3 and PyYAML on the nodes, state in the cluster filesystem, systemd timers that
@@ -66,12 +68,12 @@ If you know EC2 Image Builder, you know pvebakery. The terms map one to one wher
 |---|---|---|
 | Component (AWSTOE document) | `components/<name>/<x.y.z>.yml` | Steps in AWSTOE format: phases `build`, `validate`, `test`; actions `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions`, `Reboot`; `{{ param }}` placeholders. An optional sibling directory holds files to upload, as S3 would |
 | Image recipe | `recipes/<name>/<x.y.z>.yml` | `kind: vm` or `lxc`, a parent image, ordered components with parameters, root disk size |
-| Base image | Parent | A Debian 13 or Ubuntu 24.04 cloud image (VMs) or Proxmox VE standard template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
+| Base image | Parent | A Debian 13, Ubuntu 24.04 or AlmaLinux 10 cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
 | Infrastructure configuration | `infrastructure/<name>.yml` | Where and how a build runs: the build node, cores and memory, a VMID range, the network |
 | Distribution configuration | `distribution/<name>.yml` | How many versions to keep. Every image goes to every online node: nodes are the regions |
 | Image pipeline | `pipelines/<name>.yml` | A recipe version, its infrastructure and distribution, and when the daily run starts it |
 | Image (AMI) | `<prefix>-<recipe>-<x.y.z>-<build>.qcow2` or `.tar.zst`, plus a JSON manifest | The built, tested artefact on every node's image storage |
-| Launch template | `launch-templates/<guest>.yml` | Everything about a guest that isn't in the image: VMIDs, node, size, network, secrets, files, health check, HA, replication, refresh window |
+| Launch template | `launch-templates/<guest>.yml` | Everything about a guest that isn't in the image: VMIDs, node, size, network, secrets, files, health check, HA, replication, refresh window and idle check |
 | Instance refresh (Auto Scaling) | `pvebakery refresh` | Replace running guests with the new image: `two-slots`, `same-identity`, `warm-pool` or `template` |
 | User data / run command | `files`, `launchCommand`, launch hook | Files written into a guest at each launch; a command a VM runs after each start; and, for a same-identity container, a script run as root on its node after each start, for what only the cluster may hold |
 | (no equivalent) | Dependency source | Where versions are resolved from (parent indexes, apt indexes, GitHub releases, security indexes), so a new version or a security fix makes a pipeline due |
@@ -148,14 +150,14 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 
 | Command | Where | What |
 |---|---|---|
-| `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu recipe and pipeline, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). A stand-in node an example leaves (`github-actions-runner`'s `node2` row), or this node named twice in one launch template, is printed as a note, to fix by hand. It never writes over a site config, on a host without `/etc/pve`, into a cluster where pvebakery has state already (in the default `state.dir`, or with `--ignore-legacy` the older config's), beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
+| `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu and AlmaLinux recipes and pipelines, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). A stand-in node an example leaves (`github-actions-runner`'s `node2` row), or this node named twice in one launch template, is printed as a note, to fix by hand. It never writes over a site config, on a host without `/etc/pve`, into a cluster where pvebakery has state already (in the default `state.dir`, or with `--ignore-legacy` the older config's), beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
 | `pvebakery check` | anywhere | Validate every document of the tree and its cross-references |
 | `pvebakery run --dry-run [PIPELINE ...]` | a node | What each pipeline would build and why; builds nothing |
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |
 | `pvebakery cache` | the runner, as root | Every recipe's newest parent on every online node |
 | `pvebakery run PIPELINE` | the runner, as root | Build and test one image now (the daily run starts this as a unit) |
 | `pvebakery distribute` | the runner, as root | Every published image on every online node; old builds pruned (never one pinned or still run), the runner's into a recycle bin for `recycleDays` (default 7); every parent build `cache` recorded (`parents.json`) of a parent no recipe names deleted |
-| `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, a hold on it released, and a changed or removed secret applied. With no names (the scheduled run), each guest's secrets are also checked as its [`secretRotation`](docs/config.md#secret-rotation) says, and `auto` can swap a guest onto the same image |
+| `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, a hold on it released, and a changed or removed secret applied. A guest whose [`idleCheck`](docs/tree.md#two-slots-and-same-identity) says it's busy isn't refreshed, named or not; `--force` with names skips that check. With no names (the scheduled run), each guest's secrets are also checked as its [`secretRotation`](docs/config.md#secret-rotation) says, and `auto` can swap a guest onto the same image |
 | `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly. The summary names each node on another pvebakery release than the runner's ([release skew](docs/design.md#release-skew)) |
 | `pvebakery sources` | a node | Resolve every dependency source now, as JSON |
 | `pvebakery secret-source test SOURCE REF` | each node that can be the runner, as root | Read one ref from a secret source as a refresh would, and say how it went, never the value ([config.md](docs/config.md#secrets)) |
@@ -194,7 +196,8 @@ does by hand.
 `/etc/pve/pvebakery/pvebakery.yaml`, from the release's example with this node as the runner; it's in the cluster
 filesystem, so every node reads it. `--example hello` copies the `hello` tree to the config's `tree`,
 `/etc/pvebakery/tree`, with this node as the guest's node. The tree drops what this walkthrough doesn't use: the
-Ubuntu recipe and pipeline, and the `hello-same` guest, which needs a fixed address on your network.
+Ubuntu and AlmaLinux recipes and pipelines, and the `hello-same` guest, which needs a fixed address on your
+network.
 
 ```sh
 pvebakery init --example hello
@@ -241,8 +244,8 @@ launch template changed; here it finds `hello` up to date.
 pvebakery refresh hello
 ```
 
-From here, [examples/](examples/) has three more trees: `hello-ct` (a container), a GitHub Actions runner image and
-labgate's API gateway in a container. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
+From here, [examples/](examples/) has four more trees: `hello-ct` (a container), a GitHub Actions runner image,
+labgate's API gateway in a container, and Claude Code's Remote Control server, refreshed only when idle. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
 and its README says what it shows.
 The timers are on already: from here the daily run builds `hello` when it's due.
 
@@ -298,7 +301,8 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 - [Threat model](docs/threat-model.md): what pvebakery trusts, what it protects, and what it doesn't
 - [Configuration](docs/config.md): the site config, `pvebakery.yaml`
 - [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
-- [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container)
+- [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container),
+  claude-remote (VM, two slots with a data volume and an idle check)
 
 ## Support
 

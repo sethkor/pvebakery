@@ -76,12 +76,28 @@ class Init(unittest.TestCase):
         self.assertIn("next: pvebakery storage and pvebakery cache", out)
         self.assertEqual([x for x in os.listdir(os.path.dirname(self.tree)) if x != "tree"], [], "no staging left")
 
+    def test_example_hello_ct_drops_the_other_oses(self):
+        """hello-ct keeps only its Debian recipe and pipeline, and the component version that recipe uses."""
+        rc, out = self.init("--example", "hello-ct", "--no-storage")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tree, "recipes"))), ["hello-ct"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tree, "pipelines"))), ["hello-ct.yml"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tree, "components", "hello-ct"))), ["1.0.0.yml"])
+        self.assertIn("ok: ", out)
+
     def test_as_shipped_into_an_empty_directory(self):
         os.makedirs(self.tree)
         rc, out = self.init("--example", "hello", "--as-shipped", "--no-storage")
         self.assertEqual(rc, 0, out)
         self.assertIn(f"\nnode: {NODE}\n", self.read(self.tree, "launch-templates", "hello-same.yml"))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ubuntu")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-almalinux")))
+
+    def test_as_shipped_keeps_hello_cts_other_component_version(self):
+        rc, out = self.init("--example", "hello-ct", "--as-shipped", "--no-storage")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.isfile(os.path.join(self.tree, "components", "hello-ct", "1.1.0.yml")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-almalinux")))
         self.assertIn("ok: ", out)
 
     def test_every_example_gets_this_node(self):
@@ -150,6 +166,7 @@ class Init(unittest.TestCase):
         for step in ("check", "storage", "cache"):
             self.assertIn(f"would run: pvebakery {step}", out)
         self.assertIn("without recipes/hello-ubuntu", out)
+        self.assertIn("recipes/hello-almalinux", out)
         self.assertIn(f"node1 set to {NODE} in launch-templates/hello.yml", out)
         self.assertEqual(sorted(os.listdir(self.d)), [], "nothing written")
 

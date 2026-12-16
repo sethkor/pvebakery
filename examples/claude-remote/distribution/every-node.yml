@@ -1,0 +1,7 @@
+# Distribution configuration: every image goes to every online node (the nodes are the regions), so a guest can start
+# (or HA can move it) anywhere; each node keeps the newest builds of each recipe. The runner keeps a pruned image
+# in its recycle bin for lifecycle.recycleDays (optional, default 7; 0: no bin).
+name: every-node
+description: Copy each image to every node; keep the newest 3 per recipe
+lifecycle:
+  keep: 3

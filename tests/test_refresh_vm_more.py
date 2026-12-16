@@ -1314,7 +1314,11 @@ class RefreshMore(bakery.RefreshBase):
             self.assertIn(msg, str(cm.exception))
             with open(os.path.join(tmp, rel), "w", encoding="utf-8") as f:
                 f.write(orig)
-        bad("hello", lambda d: d.update(dataVolume={"sizeGiB": 1, "mountPoint": "/srv"}), "same-identity only")
+        # two slots take a data volume only with a baked check (the new slot's, before the volume moves over)
+        bad("hello", lambda d: d.update(dataVolume={"sizeGiB": 1, "mountPoint": "/srv"},
+                                        healthCheck={"command": "true"}), "needs healthCheck.baked")
+        bad("hello-dispatcher", lambda d: d.update(dataVolume={"sizeGiB": 1, "mountPoint": "/srv"}),
+            "dataVolume: not with readBack")
         for mp in ("srv", "/", "/srv,backup=1", "/srv/../etc", "/srv/.", "/srv/", "/srv data", "/srv'x"):
             bad("hello-same", lambda d, m=mp: d.update(dataVolume={"sizeGiB": 1, "mountPoint": m}),
                 "mountPoint an absolute path")

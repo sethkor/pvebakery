@@ -1,0 +1,72 @@
+# Claude Code from Anthropic's signed apt repository, the stable channel, pinned to the exact version the recipe
+# resolved from the claude-code-stable source (pvebakery.yaml's `sources`), so a new stable release makes the
+# pipeline due and the image's manifest records which version it holds. The repository is removed again after the
+# install, so nothing in the image upgrades it, and DISABLE_UPDATES=1 is set for every login and service: a new
+# release means a new image. The repository key is read with a throwaway gpg home, so no /root/.gnupg stays behind.
+name: claude-code
+description: Claude Code CLI, stable channel, pinned; repository key fingerprint checked; no repository left configured
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The exact claude-code package version (e.g. 2.1.292-1), from the recipe's {resolve claude-code-stable}
+phases:
+  - name: build
+    steps:
+      - name: Prerequisites
+        action: ExecuteBash
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends ca-certificates curl gnupg
+      - name: RepositoryKey
+        action: ExecuteBash
+        inputs:
+          commands:
+            - install -d -m 0755 /etc/apt/keyrings
+            - g=$(mktemp -d) && trap 'rm -rf "$g"' EXIT
+            - curl -fsSL --proto '=https' https://downloads.claude.ai/keys/claude-code.asc -o /etc/apt/keyrings/claude-code.asc
+            # The release signing key as published on code.claude.com/docs/en/setup. apt trusts every key in a
+            # signed-by file, so the file must hold exactly one key, and it must be that one.
+            - 'test "$(gpg --homedir "$g" --show-keys --with-colons /etc/apt/keyrings/claude-code.asc | awk -F: ''$1 == "pub" {n++} $1 == "fpr" && !f {fp = $10; f = 1} END {print n " " fp}'')" = "1 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"'
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" > /etc/apt/sources.list.d/claude-code.list
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends 'claude-code={{ version }}'
+            - rm -f /etc/apt/sources.list.d/claude-code.list /etc/apt/keyrings/claude-code.asc
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            # Never updates itself: for logins (pam_env reads /etc/environment) and, in their units, for services
+            - grep -qx 'DISABLE_UPDATES=1' /etc/environment || echo 'DISABLE_UPDATES=1' >> /etc/environment
+  - name: validate
+    steps:
+      - name: Version
+        action: ExecuteBash
+        inputs:
+          commands:
+            - v='{{ version }}'
+            - u=${v#*:}
+            - grep -q "^${u%-*} (Claude Code)" <<<"$(claude --version)"
+            - test "$(dpkg-query -W -f '${Version}' claude-code)" = "$v"
+            - grep -qx 'DISABLE_UPDATES=1' /etc/environment
+      - name: NoRepository
+        action: ExecuteBash
+        inputs:
+          commands:
+            # if, not !: the step runs under set -e, which a negated command never trips
+            - if grep -rqs downloads.claude.ai /etc/apt/sources.list /etc/apt/sources.list.d/; then exit 1; fi
+            - test ! -e /root/.gnupg
+  - name: test
+    steps:
+      - name: Runs
+        action: ExecuteBash
+        timeoutSeconds: 120
+        inputs:
+          commands:
+            - v='{{ version }}'
+            - u=${v#*:}
+            - grep -q "^${u%-*} (Claude Code)" <<<"$(claude --version)"

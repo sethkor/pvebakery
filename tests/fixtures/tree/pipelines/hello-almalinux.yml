@@ -1,0 +1,14 @@
+# The hello recipe on AlmaLinux, otherwise as pipelines/hello.yml; AlmaLinux's security advisories make it due.
+# Disabled: set enabled: true to build it too (no launch template uses it: launch one by copying
+# launch-templates/hello.yml with recipe: hello-almalinux and other VMIDs). Its recipe's parent, the AlmaLinux cloud
+# image, is cached on every node all the same, as every recipe's is: delete recipes/hello-almalinux/ and this file if
+# you don't want it.
+name: hello-almalinux
+description: The VM example on AlmaLinux
+recipe: hello-almalinux/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: false

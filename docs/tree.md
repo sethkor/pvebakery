@@ -51,7 +51,7 @@ the next. `test` runs in a separate test instance made from the exported image, 
 
 | Action | Inputs | What it does |
 |---|---|---|
-| `ExecuteBash` | `{commands: [<string>, …]}`, a non-empty list | Runs the commands as one bash script with `set -euo pipefail`: it stops at the first command that fails, and stderr names that command's line. In a VM recipe every step must be ASCII once its parameters are filled in (this action's commands, and every value a file action writes into its script: `path`, `content`, `permissions`, `owner`, `group`), as must every shell command a launch template runs in a VM (`healthCheck`, `launchCommand`, `handoverCheck`): the guest agent takes nothing else. `check` refuses one before any instance exists, naming the character and its line (in a step, its line in `commands` or in the input's value), with the recipe's values and the defaults filled in; a `resolve:` source's value is known only at build time, when the step fails naming the character and its line in the generated script (for `ExecuteBash`, the command's line + 2). A component's files are exempt (they're uploaded as base64), and a container takes any bytes |
+| `ExecuteBash` | `{commands: [<string>, …]}`, a non-empty list | Runs the commands as one bash script with `set -euo pipefail`: it stops at the first command that fails, and stderr names that command's line. In a VM recipe every step must be ASCII once its parameters are filled in (this action's commands, and every value a file action writes into its script: `path`, `content`, `permissions`, `owner`, `group`), as must every shell command a launch template runs in a VM (`healthCheck`, `launchCommand`, `handoverCheck`, `idleCheck`): the guest agent takes nothing else. `check` refuses one before any instance exists, naming the character and its line (in a step, its line in `commands` or in the input's value), with the recipe's values and the defaults filled in; a `resolve:` source's value is known only at build time, when the step fails naming the character and its line in the generated script (for `ExecuteBash`, the command's line + 2). A component's files are exempt (they're uploaded as base64), and a container takes any bytes |
 | `CreateFile` | A non-empty list of `{path, content, permissions, owner, group, overwrite}` | Writes `content` to `path`. With `overwrite: false` an existing file is left alone |
 | `CreateFolder` | A non-empty list of `{path, permissions, owner, group}` | `mkdir -p` |
 | `SetFilePermissions` | A non-empty list of `{path, permissions, owner, group, recursive}`; `permissions` required | `chmod` (`chmod -R` with `recursive: true`), then `chown` if `owner` or `group` is given |
@@ -243,7 +243,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (a minute or two, not measured, with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -285,7 +285,7 @@ two-slots template may have.
 | `network.mac` | no | Upper-case `XX:XX:XX:XX:XX:XX`. Not for `two-slots`. Left out, Proxmox picks one |
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
-| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dnf`, `/var/lib/dpkg`, `/var/lib/rpm`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
+| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dnf`, `/var/lib/dpkg`, `/var/lib/rpm`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1`. With `two-slots` it is handed from the old slot to the new one at each refresh ([below](#a-two-slots-data-volume)), and needs `healthCheck.baked` and no `readBack` |
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
@@ -308,6 +308,8 @@ two-slots template may have.
 | `githubRunner.app` | with `githubRunner` | Same-identity VMs only. A name: `/usr/local/lib/<app>/github-app.sh` on the node, a GitHub App helper the site writes and installs, answering `registration-token` and `status` |
 | `githubRunner.register` | with `githubRunner` | An argv list run as root in the guest with a registration token on its stdin, after the launch command; the first item an absolute path; no spaces, quotes or `$`. The launch then waits up to a minute for GitHub to see the runner online. A refresh never stops a runner that is on a job |
 | `refreshWindow` | no | `"HH:MM-HH:MM"`, start and end different, in the site config's `timezone` (else the node's local time). May wrap past midnight. Outside it the daily run leaves the guest alone; a refresh asked for by name ignores it |
+| `idleCheck.command` | with `idleCheck` | A shell command run as root in the running guest (each running slot of a two-slots guest; 120 s at most) just before a refresh would stop or swap it: exit 0 means idle and the refresh goes ahead. Anything else, a timeout or an agent error included, means busy: the guest is left alone and the next window (or run, without `refreshWindow`) asks again. A first launch, or a guest that isn't running, isn't asked. `pvebakery refresh --force <name>` skips it; a refresh by name without `--force` still asks |
+| `idleCheck.maxSkips` | no | An integer from 1 to 365 (default 7): after this many windows with the guest busy since its refresh became due (runs under 12 hours apart count once; the count ends when it is refreshed or found up to date), a ⚠️ a day says the refresh is waiting. It is never forced |
 | `secretRotation` | no | `auto`, `notify` or `manual`: what the scheduled run does when one of the guest's secrets changed: a `secrets.dir` file as much as a source's value. `auto` swaps it onto the same image (inside `refreshWindow`), `notify` posts a ⚠️ once a day, `manual` never checks. Default: `auto` for `two-slots`, `notify` for `same-identity` ([config.md](config.md#secret-rotation)) |
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
@@ -317,6 +319,56 @@ including a new value in the file or the manager: a refresh by name compares eac
 when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)).
 The scheduled run checks secrets too, once a day, as `secretRotation` says. `ha`, `replicate` and `files` are brought in line
 on every run.
+
+### A two-slots data volume
+
+A `two-slots` template with a `dataVolume` keeps one volume (the VM's `scsi1`) for good and hands it to each new slot,
+so the new image boots and is checked before the old one stops, as same-identity can't, and the state survives, as
+plain two-slots can't. A refresh:
+
+1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too) from
+   its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
+   yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
+2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
+   One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot runs
+   as before, the new one is stopped (held), nothing was down; the old slot's replication to that target comes back
+   only once the job's removal has finished and the guest is next activated.
+3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
+4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
+5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
+   scsi1`), on the same node and storage. Proxmox renames it to the new VMID's.
+6. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
+   `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
+   each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
+
+The guest is down from step 4 to step 6: typically a minute or two (the old slot's shutdown, the move, the new slot's
+boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), the move, and the boot and health
+check's tries; a failure then adds a put-back, another boot and check. The new slot boots twice without the volume
+mounted: for the baked check, and after the move (its fstab line is written then, by the mount after boot), so
+`RequiresMountsFor=` alone doesn't hold a service back. A service that uses the volume starts from the launch command,
+which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
+
+A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
+which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
+is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
+(the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
+(SIGKILL, a node reboot) leaves the marker, and the next run, whatever the window or `enabled` say, puts the volume
+back the same way first; the refresh after that tries again. Throughout, the slot holding the volume is the active
+one, running or not, and is never destroyed; both slots holding one is refused, touching neither.
+
+A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
+volume, as same-identity's first launch does.
+
+To roll back, don't start the stopped old slot by hand: it has no volume, no HA, no replication and onboot 0, and
+guests.json still names the other slot. Set the template's `pin` to the previous image and run `pvebakery refresh
+<name>`: the free slot is made again from that image and the volume is handed over to it, as at any refresh. Taking `dataVolume` out of a template
+leaves the volume on its slot: the next refresh refuses to destroy that slot once it's the idle one (held), until the
+volume is moved or deleted by hand.
+
+What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
+its put-back, a move that fails, a volume found on neither slot (neither started), a run cut off mid-handover and
+resumed, the first launch with a blank volume, and both slots holding a volume. What isn't, and rests on Proxmox's own behaviour: `move_disk` with `target-vmid` on a
+real node (the stub moves the config line and renames the volume), and the real timings.
 
 ### warm-pool
 
@@ -436,8 +488,8 @@ unaudited. A hook pushes data; code belongs in the image
 - No two containers share a `hostname`.
 - A `pin` is an image of the template's own recipe, with the right extension for its kind.
 - A `launchHook` names a file in `launch-hooks/`.
-- Strategy and kind rules: `dataVolume` same-identity only; `mac` not with two-slots, `macs` two-slots only; two-slots
-  needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
+- Strategy and kind rules: `dataVolume` with two-slots needs `healthCheck.baked` and no `readBack`; `mac` not with
+  two-slots, `macs` two-slots only; two-slots needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
   `swapMiB` and `hostKey` containers only; `hostname` and `launchHook` same-identity containers only; `replaces` and
   `githubRunner` same-identity VMs only; `haRule` same-identity or two-slots, with `ha`; `ha` needs `replicate`.
 - No file in the tree names the `local` storage or `/var/lib/vz`.

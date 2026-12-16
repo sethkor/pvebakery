@@ -14,8 +14,8 @@ import signal
 import subprocess
 import time
 
-from pvebakery import (common, config, configdrift, containers, distribution, guest, instance, pipeline, pool, pve,
-                       recovery, schedule, secretprints, secretsrc, times, twoslots)
+from pvebakery import (common, config, configdrift, containers, distribution, guest, idlecheck, instance, pipeline,
+                       pool, pve, recovery, schedule, secretprints, secretsrc, times, twoslots)
 
 
 def public_key(text, what):
@@ -197,12 +197,13 @@ def first_creation_failed(e, what):
                        "the next refresh makes it again")
 
 
-def refresh(tree, name, now, log, force=False, rotate=False):
+def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
     launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
     and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
-    work); returns a one-line summary, or None if up to date. Raises BuildFailed (the guest that was running before
-    still runs, or is put back) or another error."""
+    work); returns a one-line summary, or None if up to date or its idleCheck says the guest is busy
+    (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running
+    before still runs, or is put back) or another error."""
     lt = tree["launch-templates"][name]
     if lt["refresh"] == "warm-pool":
         return pool.refresh_pool(tree, name, now, log)
@@ -212,6 +213,8 @@ def refresh(tree, name, now, log, force=False, rotate=False):
     cur = state.get(name) or {}
     if cur.get("swap"):   # a same-identity swap that was cut off (SIGKILL, node reboot): put back first
         return (recovery.resume_ct if containers.is_lxc(tree, lt) else recovery.resume_swap)(lt, name, cur, state, log)
+    if cur.get("handover"):   # a two-slots data volume handover that was cut off: the volume back first
+        return twoslots.resume_handover(lt, name, cur, state, log)
     image = target_image(tree, lt)
     if not image:
         return None
@@ -285,6 +288,8 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                        f"should be there now, its row comes out of guests.json and the next refresh makes it; "
                        f"if not, a PR disables its launch template", log)
         if not rotating:
+            if lt.get("idleCheck"):   # up to date: a count of busy windows it had ends (a rotation's: once it's gone)
+                idlecheck.forget_idle(name, log, now)
             return None
         forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
     content = "vztmpl" if lxc else "import"
@@ -300,6 +305,12 @@ def refresh(tree, name, now, log, force=False, rotate=False):
     if not lxc and lt["refresh"] == "two-slots":
         check_image(lt["node"], image)
     disk = recipe_disk(tree, image, lt)
+    # The guest that runs now asked whether it's idle (idleCheck) before anything about it changes: a busy one waits for
+    # the next window, and nothing below runs. After the cheap refusals above, so a refresh that couldn't run anyway
+    # isn't counted as a busy window.
+    if not idlecheck.idle_gate(lt, name, cur, image, lxc, now, log, by_name=force, skip=skip_idle,
+                               rotation=rotating):
+        return None
     # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle
     # slot's destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read fails
     # with the guest that runs now untouched, and a guest left alone isn't failed for it.
@@ -329,25 +340,43 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                 log.line(f"{sg.name}: on {sg.node}, not the template's {lt['node']} (HA moved it); handled there")
             present.append(v)
         # The active slot is the one running (the state file only breaks a tie): never take a running slot as idle.
+        # With a data volume, the slot holding it is the active one, running or not (a handover that failed half-way
+        # and couldn't put it back): it's never taken as idle, so never destroyed.
         running = [v for v in present if slots[v].status() == "running"]
-        active = cur.get("active") if cur.get("active") in running else (running[0] if running else None)
-        if len(running) == 2:
-            slots[b if active == a else a].retire()
+        src = twoslots.data_holder(slots, present) if lt.get("dataVolume") else None
+        active = src or (cur.get("active") if cur.get("active") in running else (running[0] if running else None))
+        for v in running:
+            if v != active:
+                slots[v].retire()
         idle = b if active == a else a
         if idle in present:
             old = slots[idle]
             cfg = old.config()
+            if twoslots.data_disk(cfg):   # data_holder found none there: never destroy a data volume
+                raise instance.BuildFailed("refresh", "data volume", f"VM {idle} has a data volume; not destroying it")
             if cfg.get("scsi0"):   # a leftover whose import failed has none: nothing to export, destroyed as before
                 m = guest.NOTE_IMAGE.search(str(cfg.get("description", "")))   # host-side: the image it was made from
                 export_journal(old, cfg["scsi0"].split(",", 1)[0], m.group(1) if m else None, "its destroy", log)
             old.destroy()   # the slot's previous rollback copy, on whichever node it was
-        g = guest.Guest(lt, idle, log)   # made on the template's node
+        g = guest.Guest(lt, idle, log)   # made on the template's node, or beside the data volume it's to take over
         g.values = values
+        if src is not None and slots[src].node != g.node:
+            if image not in pve.cached_files(slots[src].node, "import"):
+                raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on "
+                                           f"{slots[src].node}, where VM {src} and its data volume are now, yet")
+            log.line(f"{name}: the new slot is made on {slots[src].node}, beside VM {src}'s data volume")
+            g.node = slots[src].node
         try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) is removed
             g.create_from(image, disk)
+            if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's
+                pve.api_task(g.node, "set", g.api("/config"), "--scsi1",
+                             f"{instance.DISK_STORAGE}:{lt['dataVolume']['sizeGiB']},discard=on")
             g.start()
-            g.prepare()
-            g.activate()
+            # With a volume to take over, only what the image and the launch make true without it (handover_data
+            # does the rest), and not active (HA, replication) until it has the volume.
+            g.prepare(data=src is None)
+            if src is None:
+                g.activate()
             # Last, once nothing else can fail: its keys back into SECRETS_DIR. A failure before this leaves the old
             # slot's key, and the old slot, in place.
             log.read_back.extend(g.read_back())
@@ -364,6 +393,14 @@ def refresh(tree, name, now, log, force=False, rotate=False):
         # the old slot stopped only once the new one has used it. A handover that
         # fails puts the old key back and keeps the old slot active (BuildFailed, held).
         handed = twoslots.handover(lt, g, name, image, active, log) if active and lt.get("readBack") else None
+        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log)
+                 if src is not None else None)
+        if moved is not None:
+            try:   # in HA and replicated now it has the volume (replication sends it in full once)
+                g.activate()
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+                    OSError) as e:
+                log.line(f"{name}: VM {idle} not in HA/replication yet ({type(e).__name__}); the next run tries")
         # The new slot is active from here (its key may already be read back): record it first, so a retire that
         # fails can't leave the state naming the old slot, and say exactly what happened.
         state[name] = {"active": idle, "image": image, "at": times.stamp(now),
@@ -374,7 +411,9 @@ def refresh(tree, name, now, log, force=False, rotate=False):
         except OSError as e:   # /etc/pve/priv read-only without quorum: say which slot really runs
             raise instance.BuildFailed("refresh", "state", f"VM {idle} runs {image} and is active, but guests.json still "
                               f"names the old slot ({type(e).__name__}: {e})"
-                              + (f"; VM {active} wasn't retired and still runs" if active else "")) from None
+                              + (f"; its data volume handover's marker stays, so the next run moves the volume back "
+                                 f"to VM {active}" if moved is not None
+                                 else f"; VM {active} wasn't retired and still runs" if active else "")) from None
         if active:
             try:
                 slots[active].retire()   # kept, stopped, not started at boot: the rollback, where it ran
@@ -385,7 +424,9 @@ def refresh(tree, name, now, log, force=False, rotate=False):
             except Exception as e:
                 raise instance.BuildFailed("refresh", "retire", retire_failed(idle, image, active, e)) from None
         summary = (f"{name} refreshed: VM {idle} runs {image}"
-                   + (f"; VM {active} ({cur.get('image')}) stopped for rollback" if active else "") + ", no downtime"
+                   + (f"; VM {active} ({cur.get('image')}) stopped for rollback" if active else "")
+                   + (f"; data volume handed over from VM {src}, {moved} s down" if moved is not None
+                      else ", no downtime")
                    + (f"; handover: VM {idle}'s check passed {handed}, VM {active} stopped {twoslots.clock_hms()}"
                       if handed else "")
                    + (f"; {configdrift.drift_text(drift)} applied" if drift else ""))
@@ -693,18 +734,19 @@ def refresh_template_node(tree, name, row, image, now, log):
     return part
 
 
-def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, rotate=False):
+def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, rotate=False, skip_idle=False):
     """Every enabled launch template (or the ones named), one after another. Returns the number of failures.
     A template with a refreshWindow (a quiet hour) is skipped outside it unless `force` (a refresh asked for by
     name), checked by `clock()` when the run reaches it (`now` without one). `rotate`: the scheduled run (`pvebakery
     refresh` with no names), which checks up-to-date guests' secrets (secretprints.rotation_check); a build's
-    refreshes never do. Slack: ✅ per refresh, ❌ per failure (the old guest's state in the message), and one notice
-    naming the guests whose fingerprints were baselined."""
+    refreshes never do. `skip_idle`: `refresh --force` (by name), which doesn't ask a guest's idleCheck. Slack: ✅ per
+    refresh, ❌ per failure (the old guest's state in the message), and one notice naming the guests whose
+    fingerprints were baselined."""
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
     try:
-        return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate)
+        return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate, skip_idle)
     finally:
         if getattr(log, "baselined", None):
             common.slack(f":information_source: {secretprints.baseline_text(log.baselined)}", alert=False)
@@ -806,15 +848,16 @@ def hold_warning(name, h, now, log):
                f"launch template changes. `{config.hint('refresh', name=name)}` tries it now", log)
 
 
-def refresh_each(tree, now, only, log, force, clock, rotate=False):
+def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=False):
     # Warm pools after every other guest: a pool follows its dispatcher's active slot and key, so it comes after a
     # refresh of the dispatcher in the same run.
     fails = 0
     waiting = []
     # A swap that was cut off is put back whatever the window or `enabled` say: the guest may be down or on an
-    # untested disk until then (resume_swap; a container's resume_ct).
+    # untested disk until then (resume_swap; a container's resume_ct; a two-slots data volume's resume_handover).
     try:
-        cut_off = {n for n, g in common.load_json(guest.guests_path()).items() if isinstance(g, dict) and g.get("swap")}
+        cut_off = {n for n, g in common.load_json(guest.guests_path()).items()
+                   if isinstance(g, dict) and (g.get("swap") or g.get("handover"))}
     except (OSError, ValueError) as e:   # each guest's refresh() reads it again: its own ❌
         log.line(f"guests.json unreadable ({type(e).__name__}); no cut-off swap found")
         cut_off = set()
@@ -833,7 +876,7 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False):
         if h:
             hold_warning(name, h, now, log)
             continue
-        fails += refresh_one(tree, name, lt, now, log, force, rotate)
+        fails += refresh_one(tree, name, lt, now, log, force, rotate, skip_idle)
     # A run that began before a window opened and is still going when it does: the scheduled run's start joined it
     # (the refresh unit, <unit_prefix>-refresh.service, already active), so the guests it skipped get their turn now
     # rather than tomorrow.
@@ -852,7 +895,7 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False):
     return fails
 
 
-def refresh_one(tree, name, lt, now, log, force=False, rotate=False):
+def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=False):
     """One launch template's refresh, its Slack and metrics. Returns 1 for a failure, else 0. A forced swap onto the
     image the guest already runs is never held: nothing tries it again by itself, and a hold
     would stop its up-to-date pass (files, HA, a runner's registration) until the next image. Nor is a scheduled
@@ -863,7 +906,7 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False):
     except (OSError, ValueError, AttributeError):
         same = False
     try:
-        summary = refresh(tree, name, now, log, force, rotate)
+        summary = refresh(tree, name, now, log, force, rotate, skip_idle)
     except secretsrc.SecretUnavailable as e:   # nothing changed: no ❌ and no hold, a ⚠️ a day; retried each run
         rotation = (getattr(log, "rotations", None) or {}).pop(name, None) is not None
         log.line(f"refresh {name}: not refreshed: {e.detail}")
@@ -910,6 +953,8 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False):
     (getattr(log, "rotations", None) or {}).pop(name, None)
     if summary:   # it did something (a None may be a busy runner's, not a pass): a hold it had ends
         clear_hold(name, log)
+        if lt.get("idleCheck"):   # and so does its count of busy windows
+            idlecheck.forget_idle(name, log)
         testing = secretsrc.file_sources_used(log, name)
         common.slack(f":white_check_mark: {summary}" + (
             f"; secrets from file source {', '.join(testing)}: testing only" if testing else ""), alert=False)

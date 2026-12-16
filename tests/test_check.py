@@ -273,7 +273,7 @@ class Check(bakery.TreeCase):
         self.edit("recipes/hello/1.0.0.yml",
                   lambda d: d["components"][0]["parameters"].update(greeting={"resolve": "latest"}))
         # tests/fixtures/pvebakery.yaml's
-        self.fails("resolve: 'latest' isn't one of pvebakery.yaml's sources (github-runner)")
+        self.fails("resolve: 'latest' isn't one of pvebakery.yaml's sources (claude-code-stable, github-runner)")
         with mock.patch.object(pk, "RESOLVABLE", {}):
             self.fails("isn't one of pvebakery.yaml's sources (it declares none)")
 
