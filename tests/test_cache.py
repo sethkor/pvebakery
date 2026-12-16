@@ -289,7 +289,8 @@ class Cache(unittest.TestCase):
                                               "ubuntu-24.04-server-cloudimg", "ubuntu-24.04-standard"])
         self.assertIn("--template ubuntu-24.04-standard_24.04-2_amd64.tar.zst", self.calls(), "through pveam's index")
         self.assertIn(f"--template {alma_ct['file']}", self.calls(), "AlmaLinux's template through pveam's index too")
-        self.assertIn(f"--filename {alma['file']} --url {alma['url']}", self.calls())
+        self.assertIn(f"--filename {alma['file']} --url {alma['url']} --checksum {alma['sha256']} "
+                      "--checksum-algorithm sha256", self.calls())
         self.assertIn(f"--filename {ubuntu['file']} --url {ubuntu['url']} --checksum {ubuntu['sha256']} "
                       "--checksum-algorithm sha256", self.calls(), "cached as .qcow2, fetched as the .img")
         self.assertIn("download-url", self.calls())

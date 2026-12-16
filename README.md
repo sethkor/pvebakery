@@ -41,9 +41,10 @@ flowchart LR
   before the image is published, and records a CVE scan (its counts, or unknown when the scan can't tell, never a
   zero it didn't measure). The integrity baseline is taken from the sealed build.
 - **Rebuild, not patch.** When a parent or a dependency has a security fix, the pipeline is due; guests are
-  refreshed from the new image rather than upgraded in place. Nothing in an image updates itself: apt's timers,
-  unattended-upgrades and, on Ubuntu, Canonical's news, Pro and firmware-metadata timers are taken out at the build,
-  and snapd too unless the recipe keeps it (`keepSnapd`); on AlmaLinux, dnf-automatic's and dnf-makecache's timers.
+  refreshed from the new image rather than upgraded in place. Nothing in an image updates itself: the build takes
+  out, on Debian and Ubuntu, apt's timers and unattended-upgrades (on Ubuntu also Canonical's news, Pro and
+  firmware-metadata timers, and snapd unless the recipe keeps it, `keepSnapd`); on AlmaLinux, dnf-automatic's and
+  dnf-makecache's timers and PackageKit's offline update.
   A recipe can keep what its parent ships instead (`keepAutoUpdates: true`, [tree.md](docs/tree.md#recipes)); its
   guests then drift from their baseline.
 - **Same identity.** A refresh can swap a guest's root disk or root filesystem in place, keeping its VMID, MAC,

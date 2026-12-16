@@ -1,7 +1,7 @@
 # The hello recipe on AlmaLinux 10: the same component, AlmaLinux's GenericCloud image as parent. Unlike Debian and
 # Ubuntu, SELinux is enforcing (the unit runs unconfined, as any service with no policy of its own does) and there is
-# no snapd to purge. Its root disk is 10 GiB, not 4: the GenericCloud image's own disk is 10 GiB, and a build never
-# shrinks a disk.
+# no snapd to purge. Its root disk is 10 GiB, not 4: the GenericCloud image's own disk is 10 GiB (its qcow2 header's
+# virtual size, checked 2026-12-16), and a build never shrinks a disk.
 name: hello-almalinux
 version: 1.0.0
 description: AlmaLinux 10 VM serving the hello page
