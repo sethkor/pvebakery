@@ -5,7 +5,7 @@ The `hello` example as an unprivileged container: the same page and unit, the co
 tree of its own.
 
 OS: Debian 13 (the Proxmox VE standard template), and Ubuntu 24.04 and AlmaLinux 10 (their Proxmox VE templates),
-each off until you set `enabled: true` in its pipeline. The AlmaLinux recipe hasn't been built on a real cluster yet.
+each off until you set `enabled: true` in its pipeline.
 
 | File | What |
 |---|---|

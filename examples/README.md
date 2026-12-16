@@ -20,8 +20,7 @@ its recipe, change `parent:` and add a pipeline for it, as `hello-ubuntu` and `h
 OS, but an example listed only as Debian 13 hasn't been built on the others, so check its steps there. A step that
 installs packages is the usual difference: Debian and Ubuntu have `apt-get`, AlmaLinux has `dnf` (as `hello-ct`'s
 component 1.1.0 shows). A recipe's name needn't say its OS: the `-ubuntu` and `-almalinux` suffixes only tell each
-example's recipes apart, and `hello` and `hello-ct` are the Debian 13 ones. The AlmaLinux recipes haven't been built
-on a real cluster yet.
+example's recipes apart, and `hello` and `hello-ct` are the Debian 13 ones.
 
 [secret-sources](secret-sources/) isn't a tree: it holds the reference secret-source wrappers, for 1Password and AWS
 ([docs/secret-sources.md](../docs/secret-sources.md)).

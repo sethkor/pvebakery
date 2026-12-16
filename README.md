@@ -96,7 +96,7 @@ tree: [docs/tree.md](docs/tree.md).
 - **Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents, amd64 only.** Images are built from Debian 13 (the cloud image
   for VMs, the Proxmox VE standard template for containers), Ubuntu 24.04 LTS (the same two: its cloud image and
   Proxmox VE's Ubuntu 24.04 standard template) or AlmaLinux 10 (its GenericCloud image and Proxmox VE's
-  `almalinux-10-default` template; not yet built on a real cluster). Each parent names its security index and its CVE scanner: for both Debian parents
+  `almalinux-10-default` template). Each parent names its security index and its CVE scanner: for both Debian parents
   these are Debian's (the `trixie-security` index and `debsecan`); both Ubuntu parents use Ubuntu's (`noble-security`,
   and Canonical's security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check` refuses less for a VM and warns for a container); both AlmaLinux parents use AlmaLinux's (BaseOS's and AppStream's advisories, and its ALSA OVAL with `oscap`).
 - **Root SSH between nodes**, as a standard Proxmox VE cluster sets up, with host keys pinned by the cluster's
