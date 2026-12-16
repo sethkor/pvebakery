@@ -27,8 +27,9 @@ failed. It connects outwards only (HTTPS to Anthropic), so it needs no inbound r
 whatever outbound access your work does (GitHub for clones, say). Don't set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
 or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
 
-Everything `rc` writes is on the data volume: `~/.claude` (the login, workspace trust, transcripts, child logs), the
-clones under `work/`, and the server's debug log under `/data/log`. The root disk is disposable.
+Everything `rc` writes is on the data volume: `~/.claude` (the login, transcripts, child logs) and `~/.claude.json`
+(workspace trust, account details), the clones under `work/`, and the server's debug log under `/data/log` (rotated
+weekly, 4 kept). `rc` has a fixed UID and GID (650), so the files stay its own in every image. The root disk is disposable.
 
 There's no sshd. The guest is reached through its agent (`qm guest exec`, the Proxmox API), as root on a node.
 
@@ -37,7 +38,8 @@ There's no sshd. The guest is reached through its agent (`qm guest exec`, the Pr
 Two slots with a data volume ([docs/tree.md](../../docs/tree.md#a-two-slots-data-volume)): the new image boots in the
 free slot from its root disk alone and must pass `healthCheck.baked` (`claude --version`). Then the old slot shuts
 down, the volume moves over, and the new slot starts the server and passes `claude-remote-check` (the volume mounted,
-Anthropic's API reachable, and the server running once you've logged in). Expect about a minute without the server; a
+Anthropic's API reachable, and the server running and not restarting once you've logged in). Expect about a minute
+plus the new slot's boot without the server; a
 session that was cut off can be resumed from your device, since its transcript is on the volume.
 
 That happens only when `claude-remote-idle` (the `idleCheck`) exits 0: no session processes under the server, and
@@ -59,17 +61,20 @@ As root on the guest's node, with `VMID` the active slot (9071 or 9072):
 
 ```sh
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 tmux new-session -d -s login -c /data/rc/work 'claude auth login'
-qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -p -t login   # open the URL it shows
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t login   # open the URL it shows
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t login 'CODE' Enter
 ```
 
 `claude remote-control` asks whether to trust its working directory, and exits with `Workspace not trusted` when it
-can't ask (as under systemd), so answer it once the same way, then start the service:
+can't ask (as under systemd), so answer it once the same way: read the prompt, answer it (`y` for `Trust
+/data/rc/work? [y/N]`, or whatever the prompt you see asks for), read the pane again until the server says it's
+ready, then stop it and start the service:
 
 ```sh
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 tmux new-session -d -s trust -c /data/rc/work 'claude remote-control --name NAME --spawn same-dir'
-qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -p -t trust   # the Trust /data/rc/work? prompt
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t trust   # the trust prompt
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t trust y Enter
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t trust   # ready?
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux kill-session -t trust
 qm guest exec VMID -- systemctl restart claude-remote.service
 ```

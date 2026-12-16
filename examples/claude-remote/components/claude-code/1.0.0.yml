@@ -49,7 +49,8 @@ phases:
         inputs:
           commands:
             - v='{{ version }}'
-            - grep -q "^${v%-*} (Claude Code)" <<<"$(claude --version)"
+            - u=${v#*:}
+            - grep -q "^${u%-*} (Claude Code)" <<<"$(claude --version)"
             - test "$(dpkg-query -W -f '${Version}' claude-code)" = "$v"
             - grep -qx 'DISABLE_UPDATES=1' /etc/environment
       - name: NoRepository
@@ -67,4 +68,5 @@ phases:
         inputs:
           commands:
             - v='{{ version }}'
-            - grep -q "^${v%-*} (Claude Code)" <<<"$(claude --version)"
+            - u=${v#*:}
+            - grep -q "^${u%-*} (Claude Code)" <<<"$(claude --version)"
