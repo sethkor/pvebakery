@@ -39,7 +39,7 @@ and [github-actions-runner/components/github-actions-runner/1.0.0.yml](../exampl
 | `steps[].name` | yes | Letters, digits, `_` and `-`, starting with a letter or digit, up to 128 characters. Unique within the phase. `files` is reserved |
 | `steps[].action` | yes | `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions` or `Reboot` |
 | `steps[].inputs` | yes | The action's inputs (below) |
-| `steps[].onFailure` | no | `Abort` (default), `Continue` or `Ignore`. `Continue` and `Ignore` both log the failure and carry on with the next step. A step that times out always aborts the build. A step that aborts it is named in the ❌ with at most 8 lines of its output: stdout's last lines (apt's and dpkg's progress left out: apt runs dpkg on a pseudo-terminal, so dpkg's and a package script's errors are on stdout), then `--- stderr ---` and stderr's, and the path of the step's log on the node that ran the pipeline, which has all of it |
+| `steps[].onFailure` | no | `Abort` (default), `Continue` or `Ignore`. `Continue` and `Ignore` both log the failure and carry on with the next step. A step that times out always aborts the build. A step that aborts it is named in the ❌ with the path of its log on the node that ran the pipeline, which has all of it, then at most 8 lines of its output: stdout's last lines (apt's and dpkg's progress left out: apt runs dpkg on a pseudo-terminal, so dpkg's and a package script's errors are on stdout; kept when they're all there is), then `--- stderr ---` and stderr's |
 | `steps[].timeoutSeconds` | no | A positive integer, default `7200`. `-1` means 24 hours |
 | `steps[].maxAttempts` | no | An integer ≥ 1, default `1`. A failed step is run again up to this many times in all |
 

@@ -551,6 +551,8 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(pk.step_output("o0", j(e)), j(["o0", "--- stderr ---"] + e[-6:]))
         self.assertEqual(pk.step_output("Get:1 http://x y\nFetched 3 kB in 1s\n  Unpacking a ...\n", "E: x"), "E: x",
                          "progress only: as if stdout were empty")
+        self.assertEqual(pk.step_output("Unpacking a ...\nSetting up a (1.0) ...\n", ""),
+                         "Unpacking a ...\nSetting up a (1.0) ...", "progress only, no stderr: unfiltered")
         self.assertEqual(pk.step_output("Err:1 http://x y\n  404  Not Found\nE: Unable to fetch\n", ""),
                          "Err:1 http://x y\n  404  Not Found\nE: Unable to fetch", "apt's errors stay")
 

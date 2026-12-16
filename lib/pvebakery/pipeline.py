@@ -87,9 +87,14 @@ def step_output(out, err, n=8):
     apt's and dpkg's progress left out, then `--- stderr ---` and stderr's last lines. Both, because apt runs dpkg on
     a pseudo-terminal: dpkg's and a maintainer script's errors go to stdout, and stderr has only apt's `E: Sub-process
     /usr/bin/dpkg returned an error code (1)` and the step's own line. Each stream gets at least half the room when
-    the other has more than its half. Only one stream with anything in it: its tail, without the marker."""
-    o = [ln for ln in (out or "").strip().splitlines() if ln.strip() and not APT_PROGRESS.match(ln.lstrip())]
+    the other has more than its half. Only one stream with anything in it: its tail, without the marker. Nothing but
+    progress on stdout and nothing on stderr (a step that timed out mid-install): stdout's tail unfiltered, whose
+    last `Setting up …` names the package that hung."""
+    raw = [ln for ln in (out or "").strip().splitlines() if ln.strip()]
+    o = [ln for ln in raw if not APT_PROGRESS.match(ln.lstrip())]
     e = (err or "").strip().splitlines()
+    if not e and not o:
+        return "\n".join(raw[-n:])
     if not e or not o:
         return "\n".join((e or o)[-n:])
     room = n - 1   # the marker's line
