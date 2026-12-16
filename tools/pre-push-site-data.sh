@@ -5,11 +5,12 @@
 # remote has), against a denylist kept OUTSIDE the repo; a branch that isn't this checkout's HEAD is refused.
 # A tag (a signed release tag, CONTRIBUTING.md's Releasing): its commit must already be on the remote's default
 # branch (its remote-tracking HEAD, else its main or master; origin's only when the push goes to origin, by name or
-# URL), so the commit was scanned when it was pushed;
-# a tag of a tag is refused, and so is any tag from a coding agent's session (CLAUDECODE set: releases are the
-# maintainer's). Its name, tagger and message (a trailing signature block dropped) are scanned like a commit's. Refuses on any
-# finding; deletions pass. The scanner it runs is the one on the local `main` branch, not the checkout's, so a
-# branch that weakens tools/ doesn't weaken its own check (before main has the scanner, the checkout's is used).
+# URL), so the commit was scanned when it was pushed; a tag of a tag is refused, and so is any tag from a coding
+# agent's session (CLAUDECODE set: releases are the maintainer's). Its name, tagger and message are scanned like a
+# commit's; its signature is dropped only when git verifies it, and a tag whose signature doesn't verify is refused.
+# Refuses on any finding; deletions pass. The scanner it runs is the one on the local `main` branch, not the
+# checkout's, so a branch that weakens tools/ doesn't weaken its own check (before main has the scanner, the
+# checkout's is used).
 #
 # Install, once per clone (hooks aren't versioned, so a new clone or machine needs it again):
 #
@@ -51,6 +52,9 @@ fi
 # main's allowlist (tools/site-data-allow: what is meant to be published, a release key's public half), never the
 # branch's being pushed: a branch can't allow its own finding
 git show refs/heads/main:tools/site-data-allow >"$tmp/allow" 2>/dev/null || : >"$tmp/allow"
+# main's release keys (.github/allowed_signers), the only SSH keys whose tag signature is taken as one: a branch can't
+# add its own. A PGP signature verifies against your own keyring
+git show refs/heads/main:.github/allowed_signers >"$tmp/signers" 2>/dev/null || : >"$tmp/signers"
 # Attributes from the empty tree (git 2.40+) keep a real binary as "Binary files differ"; older git (Debian 12) gets
 # --text, whose raw bytes are why the log's NULs are stripped below
 attrs=--attr-source=$(git hash-object -t tree /dev/null)
@@ -79,26 +83,30 @@ while read -r _lref lsha rref _rsha; do
         rc=1; continue
       fi
       # The pushed name, and an annotated tag's whole object (its own tag name, the tagger's name and email, the
-      # message) with only the signature dropped, which the scan would take for key material; a lightweight tag has
-      # only its name. The signature is what git takes it to be, the last BEGIN … SIGNATURE line to the end, and only
-      # when that block ends the object with an END line and holds nothing but base64 between: a block quoted in
-      # the message, anything after it, or a line base64 can't be (a space, say) is scanned. Lines of bare letters
-      # and digits in a trailing block do pass unscanned, as a real signature's must. NULs stripped first, as for
-      # the log
+      # message) with only its signature's base64 dropped, which the scan would take for key material; a lightweight
+      # tag has only its name. The signature is what git takes it to be, from the last line starting as one does (PGP,
+      # X.509 or SSH) to the end, and its base64 is dropped only when its one END line is the object's last and `git
+      # verify-tag` verifies it; any other line in it (a PGP armour header such as Comment: or Version:, free text the
+      # signature doesn't cover) is still scanned. A tag with such a line that fails either is refused (a key not in
+      # main's allowed_signers, a PGP key not in your keyring, text after or between END lines, or a made-up block in
+      # an unsigned tag's message) and scanned in full. The BEGIN line is found before NULs are stripped (as for the
+      # log), so a NUL can't make a line look like one to the scan
       if ! { rm -rf "$tmp/tag" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
       { printf 'tag %s\n' "${rref#refs/tags/}"
         if [ "$(git cat-file -t "$lsha")" = tag ]; then
-          git cat-file tag "$lsha" | tr -d '\000' | awk '
-            { l[NR] = $0 }
-            /^-----BEGIN [A-Z ]*SIGNATURE-----$/ { b = NR }
-            END {
-              n = NR
-              if (b && l[NR] ~ /^-----END [A-Z ]*SIGNATURE-----$/) {
-                n = b - 1
-                for (i = b + 1; i < NR; i++) if (l[i] !~ /^[A-Za-z0-9+\/=]*$/) n = NR
-              }
-              for (i = 1; i <= n; i++) print l[i]
-            }'
+          n=$(git cat-file tag "$lsha" |
+            grep -a -n -E '^-----BEGIN (PGP SIGNATURE|PGP MESSAGE|SIGNED MESSAGE|SSH SIGNATURE)-----' |
+            tail -n 1 | cut -d: -f1)
+          if [ -n "$n" ] && { ! git cat-file tag "$lsha" | tr -d '\000' | awk -v n="$n" '
+                { l = $0 } NR > n && /^-----END / { e++; at = NR }
+                END { exit !(e == 1 && at == NR && l ~ /^-----END [A-Z ]+-----$/) }' ||
+              ! git -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag "$lsha" >/dev/null 2>&1; }; then
+            echo "pre-push: $rref: its signature doesn't verify (an SSH key in main's .github/allowed_signers, a" \
+              "PGP key in your keyring) or doesn't end the tag; refused, and scanned whole" >&2
+            rc=1; n=
+          fi
+          git cat-file tag "$lsha" | tr -d '\000' |
+            awk -v n="${n:-0}" '!n || NR < n || (NR > n && !/^[A-Za-z0-9+\/=]*$/ && !/^-----END /)'
         fi
       } >"$tmp/tag/tag.txt" || { rc=1; continue; }
       scan --denylist "$deny" --allow "$tmp/allow" "$tmp/tag" >&2 || rc=1
