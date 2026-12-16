@@ -1,12 +1,14 @@
 """`pvebakery init`: a first setup, on a node after install.sh, of what README's "Try it" step 2 does by hand: the site
 config from the release's examples/pvebakery.yaml with this node as runner.node, with --example NAME that example's
-tree where the config's `tree` says with this node in its launch templates, then `check`, `storage` and `cache`
-(--no-storage: `check` only).
+tree where the config's `tree` says with its launch templates' `node: node1` set to this node, then `check`, `storage`
+and `cache` (--no-storage: `check` only).
 
 What it writes, and never over anything:
 - the site config, at config.CONFIG_DEFAULT (/etc/pve/pvebakery/pvebakery.yaml) only, created with O_EXCL. Refused
-  if it's there, if another config is given (--config, $PVEBAKERY_CONFIG), or while the older per-node CONFIG_OLD is
-  there, unless --ignore-legacy (the old file is then never read, and `check` says so until it's removed).
+  if it's there, if another config is given (--config, $PVEBAKERY_CONFIG), if the cluster has pvebakery state already
+  (the example's state.dir: pvebakery ran here with a config init can't see, such as another node's older per-node
+  one), or while this node's older per-node CONFIG_OLD is there, unless --ignore-legacy (the old file is then never
+  read, and `check` says so until it's removed).
 - with --example, the tree: refused unless the path is missing or an empty directory. It's copied into a staging
   directory beside the path first and renamed into place only after the config is written, so a refusal or a failed
   config write (no quorum: /etc/pve is read-only then) leaves neither; a rename that fails after it leaves the config
@@ -96,13 +98,18 @@ def init_site(example=None, as_shipped=False, ignore_legacy=False, no_storage=Fa
         return init_refuse(f"{config.CONFIG_MOUNT} isn't mounted or can't be read (is pve-cluster running?)")
     try:
         example_cfg = config.load_config(INIT_CONFIG)
-        tree = config.config_env(example_cfg, os.environ)["tree"]   # $PVEBAKERY_ROOT: the tests'
+        env_cfg = config.config_env(example_cfg, os.environ)   # $PVEBAKERY_ROOT, _STATE_DIR: the tests'
+        tree, state = env_cfg["tree"], env_cfg["state.dir"]
         with open(INIT_CONFIG, encoding="utf-8") as f:
             text, k = INIT_NODE.subn(lambda m: m.group(1) + node, f.read())
     except (config.ConfigError, OSError, UnicodeDecodeError) as e:
         return init_refuse(f"the release's example config can't be read: {e}")
     if example_cfg["runner.node"] != "node1" or k != 1:
         return init_refuse(f"{INIT_CONFIG}: expected one `node: node1` (runner.node) to set to this node")
+    if os.path.lexists(state):
+        return init_refuse(f"{state} is there: pvebakery has run on this cluster already, with a site config init "
+                           f"didn't find here (another node's {config.CONFIG_OLD}?): move that one to {target} "
+                           f"(README.md, \"Moving the site config to /etc/pve\") rather than start again")
 
     files, changed, drop = [], [], ()
     if example is not None:
@@ -169,8 +176,8 @@ def init_site(example=None, as_shipped=False, ignore_legacy=False, no_storage=Fa
             os.rename(staging, tree)   # onto a missing or empty directory only: anything else fails
         except OSError as e:
             shutil.rmtree(staging, ignore_errors=True)
-            print(f"{config.LOG_PREFIX}: init: {target} is written, but the tree isn't ({e}): copy examples/"
-                  f"{example} to {tree} by hand, or remove {target} and run init again", file=sys.stderr)
+            print(f"{config.LOG_PREFIX}: init: {target} is written, but the tree isn't ({e}): remove {target}, "
+                  f"empty {tree} and run init again", file=sys.stderr)
             return 1
     print(f"written: {target}" + (f" and {tree}" if staging else ""))
 

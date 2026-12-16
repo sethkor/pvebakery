@@ -33,7 +33,8 @@ class Init(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("PVEBAKERY_")}
         self.env.update({"PVEBAKERY_CONFIG_DEFAULT": self.conf, "PVEBAKERY_CONFIG_OLD": self.old,
                          "PVEBAKERY_CONFIG_MOUNT": os.path.join(self.d, "no-cluster-filesystem"),
-                         "PVEBAKERY_ROOT": self.tree, "PVEBAKERY_NODE": NODE, "PVEBAKERY_MOUNTS": ""})
+                         "PVEBAKERY_ROOT": self.tree, "PVEBAKERY_NODE": NODE, "PVEBAKERY_MOUNTS": "",
+                         "PVEBAKERY_STATE_DIR": os.path.join(self.d, "pve", "priv", "lib")})
 
     def init(self, *args):
         p = subprocess.run([sys.executable, "-I", bakery.BIN, "init", *args], env=self.env, capture_output=True,
@@ -120,6 +121,14 @@ class Init(unittest.TestCase):
         self.assertConfig()
         self.assertIn("is never read while", out)   # check's warning, until it's removed
 
+    def test_refuses_a_cluster_with_state(self):
+        os.makedirs(self.env["PVEBAKERY_STATE_DIR"])   # pvebakery ran, with another node's per-node config
+        rc, out = self.init("--example", "hello")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("pvebakery has run on this cluster already", out)
+        self.assertFalse(os.path.exists(self.conf))
+        self.assertFalse(os.path.exists(self.tree))
+
     def test_refuses_a_tree_path_that_isnt_empty(self):
         self.put(os.path.join(self.tree, "mine.yml"), "x\n")
         rc, out = self.init("--example", "hello")
@@ -163,7 +172,8 @@ class Steps(unittest.TestCase):
         for name, value in (("CONFIG_DEFAULT", self.conf), ("CONFIG_OLD", os.path.join(t.name, "old.yaml")),
                             ("CONFIG_FILE", None), ("CONFIG_MOUNT", os.path.join(t.name, "none"))):
             bakery.patch(self, name, value)
-        env = mock.patch.dict(os.environ, {"PVEBAKERY_ROOT": self.tree, "PVEBAKERY_NODE": NODE})
+        env = mock.patch.dict(os.environ, {"PVEBAKERY_ROOT": self.tree, "PVEBAKERY_NODE": NODE,
+                                           "PVEBAKERY_STATE_DIR": os.path.join(t.name, "pve", "priv", "lib")})
         env.start()
         self.addCleanup(env.stop)
 

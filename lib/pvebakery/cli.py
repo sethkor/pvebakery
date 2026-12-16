@@ -4,10 +4,11 @@
                                                  root, on the node to be the runner, once after install.sh: the site
                                                  config from examples/pvebakery.yaml with this node as runner.node,
                                                  never over one that's there (nor beside the older per-node one
-                                                 unless --ignore-legacy); --example: that example's tree, with this
-                                                 node in its launch templates, into an empty tree path (--as-shipped:
-                                                 every file of it); then check, storage and cache (--no-storage:
-                                                 check only); --dry-run: says what it would write and run
+                                                 unless --ignore-legacy); --example: that example's tree, node1 set
+                                                 to this node in its launch templates, into an empty tree path
+                                                 (--as-shipped: every file of it); then check, storage and cache
+                                                 (--no-storage: check only); --dry-run: says what it would write and
+                                                 run
     pvebakery check [--root DIR]                 validate every file of the tree and their references
     pvebakery sources [--root DIR]               resolve every dependency source now (network), as JSON
     pvebakery run --dry-run [PIPELINE ...]       what each pipeline would build and why; builds nothing
