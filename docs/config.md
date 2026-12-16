@@ -474,6 +474,33 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.3.1** (fixes): nothing to change in the site config or the tree.
+  - **New images make `guest.config_dir` 0755 and root's, and their integrity baseline records it,** so an audit
+    reports a later change to its mode or owner. A component that set another mode or owner on it now gets 0755
+    root's; a symlink or file at that path fails the build. Images built before this keep skipping the entry.
+  - **`install.sh` never prunes a release a running pvebakery process was started from.** When one was started
+    through `current` or `/usr/local/sbin/pvebakery`, so its release can't be read, it skips the prune that time
+    and names the pids; an install once none runs that way prunes.
+  - **`install.sh --with-op` removes the keyrings, debsig policy and repository file it added when `apt-get` fails,**
+    so a rejected key no longer breaks every later `apt-get update` on that node. Files an earlier run left stay.
+  - **A same-identity VM's refresh checks the image copy it uses:** on the node the VM runs on now for a swap, on the
+    template's node for a first creation. A bad copy on the template's node no longer holds a swap that doesn't use it.
+  - **Output the guest agent cut short is refused where it's parsed:** the build's package list and a refresh's
+    reads of guest files fail their step, and the CVE scan records unknown. **Ubuntu's OVAL scan records unknown**
+    when no notice says "No subscription required" (Canonical rewording it), rather than counting free fixes as Pro.
+  - **A container build's ssl-cert purge also removes an older `naming.unit_prefix`'s `-early.conf` drop-in,** when
+    it's pvebakery's unchanged text; edited ones and the site's own stay.
+  - **`check` names unknown keys deeper in a document** (component parameters and steps, launch template secrets and
+    files, warm pool workers, …) beside the first other problem, rather than once that's fixed. Which lines it gives
+    changes, not whether a tree passes.
+  - **A baseline with no link rules has `# skip-link:` with nothing after the colon,** no trailing space: an audit
+    tool of your own that compares that line exactly should accept both.
+  - **`check` and a `file` secret source refuse malformed YAML as "not YAML",** naming the file: a control
+    character, nesting a few hundred levels deep, or a tag on a value it can't be (`!!int x`) used to end `check` with
+    a traceback or a resolve with an unexplained error.
+  - **`examples/labgate` makes its gateway user with UID and GID 640** before labgate's `install.sh`, so every image
+    owns the data volume the same way. A tree copied from the example before this: copy the component's new `User`
+    step too ([its README](../examples/labgate/README.md)).
 - **v0.3.0** (installing on a cluster): nothing to change in the site config or the tree.
   - **The site config's default path is now `/etc/pve/pvebakery/pvebakery.yaml`,** one file for every node;
     `/etc/pvebakery/pvebakery.yaml` is still read when that isn't there. To move it:
