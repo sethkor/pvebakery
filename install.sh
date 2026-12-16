@@ -45,7 +45,7 @@
 # Every installed release carries this script: /usr/local/lib/pvebakery/current/install.sh --this-node runs it again
 # on a node that never had the tarball unpacked.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases, and
-# any older one current pointed at, the units ran or a running pvebakery process was started from; while one runs
+# any older one current pointed at, the units ran or a pvebakery process root runs was started from; while one runs
 # through current or /usr/local/sbin/pvebakery, none is removed.
 #
 # DESTDIR=DIR installs under DIR instead of / and skips the package check, systemd and the other nodes (the tests use
@@ -124,22 +124,37 @@ echo "install.sh: pvebakery $version in $dest"
 
 # The releases running pvebakery processes were started from, from their command lines: a long job started by units
 # that named an older release (A, while B and then C are installed) runs from it. One started through current or
-# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time. Any argument
-# counts (an editor open on the entry too): that only ever keeps more.
+# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time. Only root's
+# processes count, and only the program they run: argv[0], or for a python interpreter its script argument (an
+# editor open on the entry, or a guest's process that isn't root on the host, doesn't stop the prune).
 proc=/proc
 [[ -z $root ]] || proc=${PVEBAKERY_PROC:-}   # the tests' stand-in; none: no process is looked at
 running='' unsure='' cmdlines=()
 [[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
 for c in "${cmdlines[@]}"; do
-  args=$( { tr '\0' '\n' < "$c"; } 2>/dev/null) || continue   # gone since the glob
-  pid=${c%/cmdline} pid=${pid##*/}
-  while IFS= read -r a; do
-    case $a in
-      */usr/local/lib/pvebakery/*/bin/pvebakery) v=${a##*/usr/local/lib/pvebakery/} v=${v%%/*}
-        if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running+=" $v"; else unsure+=" $pid"; fi ;;
-      */usr/local/sbin/pvebakery) unsure+=" $pid" ;;
-    esac
-  done <<<"$args"
+  pid=${c%/cmdline} pid=${pid##*/} uid=''
+  { while read -r k v _; do [[ $k == Uid: ]] && { uid=$v; break; }; done < "$proc/$pid/status"; } 2>/dev/null ||
+    continue   # gone since the glob (set -e would end the install here)
+  [[ $uid == 0 ]] || continue   # not root's
+  argv=()
+  { mapfile -t -d '' argv < "$c"; } 2>/dev/null || continue
+  prog=${argv[0]-}
+  if [[ ${prog##*/} == python3* ]]; then   # its script: the first argument that isn't an option
+    prog='' i=1
+    while (( i < ${#argv[@]} )); do
+      case ${argv[i]} in
+        -c|-m|-) break ;;                       # no script file
+        -W|-X) i=$((i + 2)) ;;                  # an option with a separate value
+        -*) i=$((i + 1)) ;;
+        *) prog=${argv[i]}; break ;;
+      esac
+    done
+  fi
+  case $prog in
+    */usr/local/lib/pvebakery/*/bin/pvebakery) v=${prog##*/usr/local/lib/pvebakery/} v=${v%%/*}
+      if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running+=" $v"; else unsure+=" $pid"; fi ;;
+    */usr/local/sbin/pvebakery) unsure+=" $pid" ;;
+  esac
 done
 
 # The two newest releases stay (the one before is a rollback: docs/install.md, "Rolling back"), and so do the one
