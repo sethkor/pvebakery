@@ -8,7 +8,8 @@
                                                  to this node in its launch templates, into an empty tree path
                                                  (--as-shipped: every file of it); then check, storage and cache
                                                  (--no-storage: check only); --dry-run: says what it would write and
-                                                 run
+                                                 run. A stand-in node it leaves (an example's node2), or this node
+                                                 named twice, is a note, to fix by hand
     pvebakery check [--root DIR]                 validate every file of the tree and their references
     pvebakery sources [--root DIR]               resolve every dependency source now (network), as JSON
     pvebakery run --dry-run [PIPELINE ...]       what each pipeline would build and why; builds nothing
