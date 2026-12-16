@@ -8,9 +8,9 @@ import datetime
 
 # ---- times -----------------------------------------------------------------------------------------------
 # Every time the pipeline writes (state.json, backoff.json, holds.json, idle.json, guests.json, daily.json's sources,
-# parents.json, the manifests, metrics.jsonl) or prints, logs or posts is UTC with a Z: "2026-11-25T22:13Z", or "22:13:05Z" /
-# "22:13Z" for a short stamp, always through stamp(). A stored time without a zone is read as the node's local time
-# (read_time). Two things are local on purpose: a launch template's refreshWindow (the node's local time: in_window)
+# parents.json, the manifests, metrics.jsonl) or prints, logs or posts is UTC with a Z: "2026-11-25T22:13Z", or
+# "22:13:05Z" / "22:13Z" for a short stamp, always through stamp(). A stored time without a zone is read as the node's
+# local time (read_time). Two things are local on purpose: a launch template's refreshWindow (the node's local time: in_window)
 # and the day in daily.json's "alerted" (the node's calendar day, a dedupe key that is never shown: warn_once).
 # Comparisons are between aware UTC datetimes.
 UTC = datetime.timezone.utc

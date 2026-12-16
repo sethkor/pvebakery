@@ -6,7 +6,6 @@ hello's guests are VMs 9001/9002 (two slots) and hello-same 9003 (same identity)
 import datetime
 import io
 import os
-import shutil
 from contextlib import redirect_stdout
 
 import bakery
@@ -29,6 +28,11 @@ class IdleCheck(bakery.RefreshBase):
         self.lt = self.tree["launch-templates"]["hello-same"]
         self.lt["idleCheck"] = {"command": PROBE}
         self.lt["refreshWindow"] = "02:00-05:00"   # build_tree drops the fixture's: these tests need one
+
+    def image(self, v):
+        """The image VM <v>'s root disk came from (a swap imports a new disk; the VM's own `image` is its first)."""
+        st = self.node()
+        return st["images_of"].get(st["vms"][str(v)]["cfg"]["scsi0"].split(",")[0])
 
     def probes(self):
         return [s for _, s in self.node().get("scripts", []) if PROBE in s]
@@ -69,7 +73,7 @@ class IdleCheck(bakery.RefreshBase):
         before = len(self.calls())
         fails, out = self.refresh_at(night(17))
         self.assertEqual(fails, 0, "busy isn't a failure")
-        self.assertEqual(self.vm(SAME)["image"], IMG1)
+        self.assertEqual(self.image(SAME), IMG1)
         self.assertNotIn(f"qemu/{SAME}/status/shutdown", self.calls()[before:], "never stopped")
         self.assertIn(f"hello-same: not refreshed now: VM {SAME} isn't idle (exit 1: boom); window 1 of 7", out)
         self.assertEqual(self.idle()["hello-same"]["skips"], 1)
@@ -78,7 +82,7 @@ class IdleCheck(bakery.RefreshBase):
         self.node(fail=[])
         fails, out = self.refresh_at(night(18))
         self.assertEqual(fails, 0, out)
-        self.assertEqual(self.vm(SAME)["image"], IMG2)
+        self.assertEqual(self.image(SAME), IMG2)
         self.assertIn(f"hello-same: idleCheck passed in VM {SAME}", out)
         self.assertIn(f"hello-same refreshed: VM {SAME} runs {IMG2}", self.posts[-1][1])
         self.assertNotIn("hello-same", self.idle(), "the count ends with the refresh")
@@ -102,7 +106,7 @@ class IdleCheck(bakery.RefreshBase):
         self.refresh_at(night(19))
         self.assertEqual(len([t for a, t in self.posts if a]), 2)
         self.assertEqual(self.idle()["hello-same"]["skips"], 3)
-        self.assertEqual(self.vm(SAME)["image"], IMG1, "never forced")
+        self.assertEqual(self.image(SAME), IMG1, "never forced")
 
     def test_outside_its_window_it_isnt_asked(self):
         self.first_then_built()
@@ -115,21 +119,21 @@ class IdleCheck(bakery.RefreshBase):
         self.node(refuse={str(SAME): {"guest-exec": -1}})
         fails, out = self.refresh_at(night(17))
         self.assertEqual(fails, 0, out)
-        self.assertEqual(self.vm(SAME)["image"], IMG1)
+        self.assertEqual(self.image(SAME), IMG1)
         self.assertIn(f"VM {SAME} isn't idle (not known", out)
 
     def test_by_name_it_still_asks_and_counts_nothing_and_force_skips_it(self):
         self.first_then_built()
         self.node(fail=[PROBE])
         fails, out = self.refresh_at(night(17, 12), "hello-same", force=True)
-        self.assertEqual(self.vm(SAME)["image"], IMG1)
+        self.assertEqual(self.image(SAME), IMG1)
         self.assertIn(f"VM {SAME} isn't idle (exit 1: boom); `pvebakery refresh --force hello-same` refreshes it "
                       "anyway", out)
         self.assertNotIn("hello-same", self.idle(), "a refresh by name isn't a window")
         n = len(self.probes())
         fails, out = self.refresh_at(night(17, 12), "hello-same", force=True, skip_idle=True)
         self.assertEqual(fails, 0, out)
-        self.assertEqual(self.vm(SAME)["image"], IMG2)
+        self.assertEqual(self.image(SAME), IMG2)
         self.assertEqual(len(self.probes()), n, "--force: not asked")
         self.assertIn("idleCheck skipped (--force)", out)
 
@@ -183,6 +187,10 @@ class IdleCheck(bakery.RefreshBase):
 
 class IdleCheckSchema(bakery.TreeCase):
 
+    @property
+    def path(self):
+        return os.path.join(self.root, "launch-templates", "hello-same.yml")
+
     def with_check(self, check):
         self.edit(os.path.join("launch-templates", "hello-same.yml"), lambda doc: doc.update(idleCheck=check))
 
@@ -198,7 +206,9 @@ class IdleCheckSchema(bakery.TreeCase):
                            ("true", "idleCheck: {command"),
                            ({"command": "echo é"}, "idleCheck command: non-ASCII")):
             with self.subTest(check=check):
-                shutil.rmtree(self.root)
-                self.setUp()
+                with open(self.path, encoding="utf-8") as f:
+                    orig = f.read()
                 self.with_check(check)
                 self.fails(msg)
+                with open(self.path, "w", encoding="utf-8") as f:
+                    f.write(orig)
