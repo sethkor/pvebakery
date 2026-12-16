@@ -133,8 +133,9 @@ running='' unsure='' cmdlines=()
 [[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
 for c in "${cmdlines[@]}"; do
   pid=${c%/cmdline} pid=${pid##*/} uid=''
-  { while read -r k v _; do [[ $k == Uid: ]] && { uid=$v; break; }; done < "$proc/$pid/status"; } 2>/dev/null
-  [[ $uid == 0 ]] || continue   # not root's, or gone since the glob
+  { while read -r k v _; do [[ $k == Uid: ]] && { uid=$v; break; }; done < "$proc/$pid/status"; } 2>/dev/null ||
+    continue   # gone since the glob (set -e would end the install here)
+  [[ $uid == 0 ]] || continue   # not root's
   argv=()
   { mapfile -t -d '' argv < "$c"; } 2>/dev/null || continue
   prog=${argv[0]-}

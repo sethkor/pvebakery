@@ -412,13 +412,15 @@ class Install(unittest.TestCase):
 
     def processes(self, uids=None, **cmdlines):
         """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline, and its status's Uid line from
-        uids (pid<N>: uid; root's by default)."""
+        uids (pid<N>: uid; root's by default; None: no status, as for a process gone since the glob)."""
         proc = os.path.join(self.d, "proc")
         for pid, argv in cmdlines.items():
             os.makedirs(os.path.join(proc, pid[3:]))
             with open(os.path.join(proc, pid[3:], "cmdline"), "wb") as f:
                 f.write(b"".join(a.encode() + b"\0" for a in argv))
             uid = (uids or {}).get(pid, 0)
+            if uid is None:   # gone between /proc's glob and its status read
+                continue
             with open(os.path.join(proc, pid[3:], "status"), "w", encoding="utf-8") as f:
                 f.write(f"Name:\tx\nUmask:\t0022\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t0\t0\t0\t0\n")
         os.makedirs(os.path.join(proc, "self"), exist_ok=True)   # not a pid: never read
@@ -456,14 +458,16 @@ class Install(unittest.TestCase):
                       p.stdout)
 
     def test_only_roots_processes_running_the_entry_stop_the_prune(self):
-        """An editor open on the entry, or a process that isn't root's (a guest's), doesn't name a release it runs."""
+        """An editor open on the entry, or a process that isn't root's (a guest's), doesn't name a release it runs; a
+        process gone between the glob and its status read is skipped, not the end of the install."""
         for v in ("1.0.0", "1.1.0"):
             self.assertEqual(self.install(v).returncode, 0)
-        self.processes(uids={"pid4243": 100000},
+        self.processes(uids={"pid4243": 100000, "pid4246": None},
                        pid4242=["vim", "/usr/local/sbin/pvebakery"],
                        pid4243=["/usr/bin/python3", "-I", "/usr/local/sbin/pvebakery", "refresh"],
                        pid4244=["watch", "/usr/local/lib/pvebakery/current/bin/pvebakery", "status"],
-                       pid4245=["/usr/bin/python3", "-c", "x", "/usr/local/sbin/pvebakery"])
+                       pid4245=["/usr/bin/python3", "-c", "x", "/usr/local/sbin/pvebakery"],
+                       pid4246=["/usr/bin/python3", "-I", "/usr/local/sbin/pvebakery", "run", "x"])
         p = self.install("1.2.0")
         self.assertEqual(p.returncode, 0, p.stderr)
         lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
