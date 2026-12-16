@@ -71,6 +71,55 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(self.state()["hello-ct-ubuntu"]["sources"]["ubuntu-24.04-standard"], "24.04-2")
         self.assertEqual(self.node()["cts"], {}, "both destroyed")
 
+    def test_an_almalinux_container_from_proxmoxs_almalinux_template(self):
+        """hello-ct-almalinux: Proxmox's AlmaLinux 10 template (an xz tarball) as the parent, the rpm family's steps
+        (dnf upgrade, component 1.1.0's dnf branch, dnf's no-updates step and container seal, rpm's package list), the
+        ALSA OVAL scan in the test container, and the baseline skipping NetworkManager's eth0 keyfile and
+        /etc/sysconfig/network instead of Debian's /etc/network/interfaces
+        (https://github.com/sethkor/pvebakery/issues/115)."""
+        f = "almalinux-10-default_20250930_amd64.tar.xz"
+        with open(os.path.join(pk.VZTMPL_DIR, f), "wb") as fh:
+            fh.write(b"ALMA-TEMPLATE")
+        self.parent = {"version": "20250930", "file": f, "sha512": hashlib.sha512(b"ALMA-TEMPLATE").hexdigest()}
+        self.node(oval_out="oval 2026-12-09T23:11:00 10 1200 2\n"
+                           "alsa ALSA-2026:1234 free CVE-2026-1111:high:N\n"
+                           "alsa ALSA-2026:1240 free CVE-2026-2222:medium:L\nend 2\n")
+        t = bakery.tree()
+        self.tree["pipelines"] = {"hello-ct-almalinux": dict(t["pipelines"]["hello-ct-almalinux"], enabled=True)}
+        rc, out = self.run_it("hello-ct-almalinux")
+        self.assertEqual(rc, 0, out)
+        c = self.calls()
+        self.assertRegex(c, rf"pct create \d+ pvebakery:vztmpl/{re.escape(f)} "
+                            r"--hostname bake-hello-ct-almalinux-1-build")
+        self.assertIn("sha512sum " + os.path.join(pk.VZTMPL_DIR, f), c, "its parent, hashed")
+        build, tst = self.scripts("build"), self.scripts("test")
+        rpm = pk.FAMILIES["rpm"]
+        self.assertTrue(any(rpm.upgrade in sc for sc in build), "dnf upgrade, not apt's")
+        self.assertFalse(any(pk.FAMILIES["deb"].upgrade in sc for sc in build))
+        self.assertTrue(any("dnf install -y -q python3" in sc for sc in build), "component 1.1.0's dnf branch")
+        nu = next(sc for sc in build if "dnf-makecache.timer" in sc)
+        self.assertIn(pk.no_updates("almalinux-10-standard", {}), nu)
+        self.assertNotIn("apt-daily.timer", nu)
+        self.assertTrue(any("dnf clean all" in sc for sc in build), "dnf's container seal")
+        self.assertTrue(any(rpm.package_list in sc for sc in build), "rpm's package list")
+        self.assertTrue(any(rpm.owned_check.split("@DIR@")[0] in sc for sc in build), "rpm's config dir owner check")
+        self.assertEqual(sum("oscap oval eval" in sc for sc in tst), 1, "scanned in the test container")
+        self.assertTrue(any("org.almalinux.alsa" in sc for sc in tst), "with AlmaLinux's ALSA OVAL")
+        self.assertFalse(any("debsecan" in sc for sc in tst + build))
+        with open(os.path.join(self.d, "lib", "images", "hello-ct-almalinux", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
+                         ("lxc", "almalinux-10-standard", "20250930"))
+        for x in ("bash 5.2.26-6.el10", "python3 3.12.11-2.el10"):
+            self.assertIn(x, m["packages"], "rpm's package list, in the manifest")
+        self.assertEqual(m["cves"]["scanner"], "oscap oval eval, AlmaLinux ALSA OVAL")
+        self.assertEqual((m["cves"]["fixable"], m["cves"]["high"], m["cves"]["remote"]), (2, 1, 1))
+        self.assertIn("/etc/NetworkManager/system-connections/eth0.nmconnection", m["baseline"]["skip"])
+        self.assertIn("/etc/sysconfig/network", m["baseline"]["skip"])
+        self.assertNotIn("/etc/network/interfaces", m["baseline"]["skip"])
+        self.assertEqual(self.state()["hello-ct-almalinux"]["sources"]["almalinux-10-standard"], "20250930")
+        self.assertEqual(self.node()["cts"], {}, "both destroyed")
+
     def test_keep_auto_updates_holds_apts_timers_in_the_test_container(self):
         """keepAutoUpdates: true: the test container boots with apt's timers live, so they're held once it's up and
         before its first test phase; the build container never runs the hold."""
