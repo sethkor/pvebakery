@@ -699,7 +699,9 @@ def record_baseline(inst, log, skip=BASELINE_SKIP, skip_links=()):
     # The rules travel with the list, so an audit reads exactly the paths and skips this build used.
     header = (f"# {config.BASELINE_HEADER} baseline v{BASELINE_FORMAT}\n# paths: {' '.join(BASELINE_PATHS)}\n"
               f"# skip: {' '.join(skip)}\n"
-              f"# meta-skip: {' '.join(BASELINE_META_SKIP)}\n# skip-link: {' '.join(skip_links)}\n").encode()
+              f"# meta-skip: {' '.join(BASELINE_META_SKIP)}\n"
+              # no trailing space when there are none (every VM's, a container's whose ssl-cert was purged)
+              f"# skip-link:{''.join(' ' + r for r in skip_links)}\n").encode()
     body = b"\n".join(kept) + b"\n# meta\n" + b"".join(b"%s\0%s\0%s\0" % (h.encode(), p, t) for h, p, t in entries)
     return gzip.compress(header + body, mtime=0), len(kept)
 
