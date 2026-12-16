@@ -33,6 +33,7 @@ healthCheck:
   baked: >-
     /usr/sbin/sshd -t
     && test -x /usr/local/bin/labgate-api
+    && ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key >/dev/null
     && test "$(readlink /etc/ssh/authorized_keys/labgate)" = /etc/pvebakery/labgate-authorized-keys
   command: >-
     mountpoint -q /var/lib/labgate
