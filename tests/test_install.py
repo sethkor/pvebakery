@@ -312,13 +312,16 @@ class Install(unittest.TestCase):
 
     def test_the_site_config_it_names(self):
         """With no $PVEBAKERY_CONFIG it looks where pvebakery does (under DESTDIR here): /etc/pve's, then the old
-        per-node path, saying which and warning when both are there; with neither it names /etc/pve's."""
+        per-node path, saying which and warning when both are there; with neither it names /etc/pve's. Its Next
+        names pvebakery init only when there's no site config yet, as init refuses when one is there."""
         del self.env["PVEBAKERY_CONFIG"]
         pve = os.path.join(self.root, "etc", "pve", "pvebakery", "pvebakery.yaml")
         old = os.path.join(self.root, "etc", "pvebakery", "pvebakery.yaml")
+        init = "pvebakery init, as root on the node to be the runner"
         p = self.install("1.2.3")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("the site config: /etc/pve/pvebakery/pvebakery.yaml, once for every node", p.stdout)
+        self.assertIn(init, p.stdout)
         self.assertNotIn("WARNING", p.stderr)
         os.makedirs(os.path.dirname(old))
         with open(old, "w", encoding="utf-8") as f:
@@ -327,6 +330,9 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("the site config is /etc/pvebakery/pvebakery.yaml, on this node only: to keep one copy for "
                       "every node, move it to /etc/pve/pvebakery/pvebakery.yaml", p.stdout)
+        self.assertIn("the site config: /etc/pvebakery/pvebakery.yaml, the same file on every node, is there "
+                      "already: pvebakery check validates it", p.stdout)
+        self.assertNotIn(init, p.stdout)
         self.assertNotIn("WARNING", p.stderr)
         os.makedirs(os.path.dirname(pve))
         with open(pve, "w", encoding="utf-8") as f:
@@ -340,6 +346,10 @@ class Install(unittest.TestCase):
         p = self.install("1.2.3")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("WARNING", p.stderr)
+        self.assertIn("the site config: /etc/pve/pvebakery/pvebakery.yaml, once for every node, in the cluster "
+                      "filesystem, is there already", p.stdout)
+        self.assertNotIn(init, p.stdout)
+
 
     def test_its_options(self):
         p = self.install("1.2.3", "--other")
@@ -410,13 +420,19 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("1.0.0", os.listdir(lib), "the units ran it until 1.2.0's were written")
 
-    def processes(self, **cmdlines):
-        """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline."""
+    def processes(self, uids=None, **cmdlines):
+        """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline, and its status's Uid line from
+        uids (pid<N>: uid; root's by default; None: no status, as for a process gone since the glob)."""
         proc = os.path.join(self.d, "proc")
         for pid, argv in cmdlines.items():
             os.makedirs(os.path.join(proc, pid[3:]))
             with open(os.path.join(proc, pid[3:], "cmdline"), "wb") as f:
                 f.write(b"".join(a.encode() + b"\0" for a in argv))
+            uid = (uids or {}).get(pid, 0)
+            if uid is None:   # gone between /proc's glob and its status read
+                continue
+            with open(os.path.join(proc, pid[3:], "status"), "w", encoding="utf-8") as f:
+                f.write(f"Name:\tx\nUmask:\t0022\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t0\t0\t0\t0\n")
         os.makedirs(os.path.join(proc, "self"), exist_ok=True)   # not a pid: never read
         self.env["PVEBAKERY_PROC"] = proc
 
@@ -450,6 +466,34 @@ class Install(unittest.TestCase):
         self.assertIn("pvebakery 1.0.0 not removed: pvebakery runs through current or /usr/local/sbin/pvebakery "
                       "(pid 4242), so which release it runs from isn't known; an install once none does removes them",
                       p.stdout)
+
+    def test_only_roots_processes_running_the_entry_stop_the_prune(self):
+        """An editor open on the entry, or a process that isn't root's (a guest's), doesn't name a release it runs; a
+        process gone between the glob and its status read is skipped, not the end of the install."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.processes(uids={"pid4243": 100000, "pid4246": None},
+                       pid4242=["vim", "/usr/local/sbin/pvebakery"],
+                       pid4243=["/usr/bin/python3", "-I", "/usr/local/sbin/pvebakery", "refresh"],
+                       pid4244=["watch", "/usr/local/lib/pvebakery/current/bin/pvebakery", "status"],
+                       pid4245=["/usr/bin/python3", "-c", "x", "/usr/local/sbin/pvebakery"],
+                       pid4246=["/usr/bin/python3", "-I", "/usr/local/sbin/pvebakery", "run", "x"])
+        p = self.install("1.2.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.1.0", "1.2.0"])
+        self.assertIn("pvebakery 1.0.0 removed", p.stdout)
+
+    def test_a_python_options_value_isnt_taken_for_the_script(self):
+        """`python3 -X dev <entry>` runs the entry, not `dev`: its release stays."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.processes(pid4242=["/usr/bin/python3.13", "-X", "dev", "-I",
+                                "/usr/local/lib/pvebakery/1.0.0/bin/pvebakery", "run", "x"])
+        p = self.install("1.2.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.0.0", "1.1.0", "1.2.0"])
 
     def test_a_bad_version_installs_nothing(self):
         r = release(self.d, "1.0.0")

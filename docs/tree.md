@@ -85,7 +85,7 @@ the archive must be at most 1 MiB as base64.
 | `version` | yes | `x.y.z`, as its file name |
 | `description` | no | Free text |
 | `kind` | yes | `vm` or `lxc` (an unprivileged container) |
-| `parent` | yes | `debian-13-genericcloud` (Debian 13) or `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS) for `kind: vm`, `debian-13-standard` (Debian 13) or `ubuntu-24.04-standard` (Ubuntu 24.04 LTS) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
+| `parent` | yes | `debian-13-genericcloud` (Debian 13), `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS) or `almalinux-10-genericcloud` (AlmaLinux 10) for `kind: vm`, `debian-13-standard` (Debian 13), `ubuntu-24.04-standard` (Ubuntu 24.04 LTS) or `almalinux-10-standard` (AlmaLinux 10) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
 | `components` | yes | A non-empty list, run in order |
 | `components[].name` | yes | A component's name |
 | `components[].version` | yes | One of its versions; the file must exist |
@@ -146,7 +146,8 @@ included; holding its refreshes (`snap refresh --hold`) is then the recipe's own
 
 **`keepAutoUpdates`.** pvebakery's model is rebuild, not patch: a security fix reaches a guest as a new image and a
 refresh, so the build takes out everything that would update a guest by itself (unattended-upgrades, apt's timers
-and, on Ubuntu, its fetchers and new-release prompt; [design](design.md)). Set `keepAutoUpdates: true` to keep them
+and, on Ubuntu, its fetchers and new-release prompt; on AlmaLinux, dnf-automatic's and dnf-makecache's timers;
+[design](design.md)). Set `keepAutoUpdates: true` to keep them
 as the parent has them instead. That keeps only what the parent ships: the Ubuntu cloud image and Debian's genericcloud
 image both have unattended-upgrades, enabled, so their guests install security updates by themselves; Proxmox's
 container templates have none, so there the
@@ -189,7 +190,7 @@ many are kept. See [hello/distribution/every-node.yml](../examples/hello/distrib
 |---|---|---|
 | `name` | yes | As the file name |
 | `description` | no | Free text |
-| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent) on each node. The smallest `keep` set in any distribution file applies to every recipe; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
+| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent; of a parent no recipe names, none that `pvebakery cache` recorded) on each node. The smallest `keep` set in any distribution file applies to every recipe; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
 | `lifecycle.recycleDays` | no | An integer from 0 to 365 (default 7): the days an image the lifecycle prunes stays in the runner's recycle bin before it is deleted for good. The smallest value set in any distribution file applies; `0` turns the bin off (and empties it). Pin an image in a launch template to take it back out ([design](design.md#the-recycle-bin)) |
 
 Removed keys `nodes` and `storage` are refused by name: delete them.
@@ -242,7 +243,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (about a minute with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) (with a data volume and an idle check) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (a minute or two, not measured, with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -284,7 +285,7 @@ two-slots template may have.
 | `network.mac` | no | Upper-case `XX:XX:XX:XX:XX:XX`. Not for `two-slots`. Left out, Proxmox picks one |
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
-| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dpkg`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1`. With `two-slots` it is handed from the old slot to the new one at each refresh ([below](#a-two-slots-data-volume)), and needs `healthCheck.baked` and no `readBack` |
+| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dnf`, `/var/lib/dpkg`, `/var/lib/rpm`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1`. With `two-slots` it is handed from the old slot to the new one at each refresh ([below](#a-two-slots-data-volume)), and needs `healthCheck.baked` and no `readBack` |
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
@@ -328,19 +329,26 @@ plain two-slots can't. A refresh:
 1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too) from
    its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
    yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
-2. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
-3. Retires the old slot (out of HA, not started at boot, shut down) and waits for its replication jobs to be gone,
-   then shuts the new slot down too.
-4. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
+2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
+   One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot runs
+   as before, the new one is stopped (held), nothing was down; the old slot's replication to that target comes back
+   only once the job's removal has finished and the guest is next activated.
+3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
+4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
+5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
    scsi1`), on the same node and storage. Proxmox renames it to the new VMID's.
-5. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
+6. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
    `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
    each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
 
-The guest is down from step 3 to step 5, about a minute plus its boot. Services that use the volume should wait for
-it (`RequiresMountsFor=` the mount point), since the new slot boots once without it.
+The guest is down from step 4 to step 6: typically a minute or two (the old slot's shutdown, the move, the new slot's
+boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), the move, and the boot and health
+check's tries; a failure then adds a put-back, another boot and check. The new slot boots twice without the volume
+mounted: for the baked check, and after the move (its fstab line is written then, by the mount after boot), so
+`RequiresMountsFor=` alone doesn't hold a service back. A service that uses the volume starts from the launch command,
+which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
 
-A failure from step 3 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
+A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
 is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
 (the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
@@ -351,9 +359,9 @@ one, running or not, and is never destroyed; both slots holding one is refused, 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
 
-Rolling back by hand to the stopped old slot means moving the volume back first, as root on its node: stop the active
-slot (`ha-manager` first if it's in HA), `qm disk move <active> scsi1 --target-vmid <old> --target-disk scsi1`, then
-start the old slot; the next refresh then takes the old slot as the active one. Taking `dataVolume` out of a template
+To roll back, don't start the stopped old slot by hand: it has no volume, no HA, no replication and onboot 0, and
+guests.json still names the other slot. Set the template's `pin` to the previous image and run `pvebakery refresh
+<name>`: the free slot is made again from that image and the volume is handed over to it, as at any refresh. Taking `dataVolume` out of a template
 leaves the volume on its slot: the next refresh refuses to destroy that slot once it's the idle one (held), until the
 volume is moved or deleted by hand.
 

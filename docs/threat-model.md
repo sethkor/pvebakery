@@ -56,7 +56,7 @@ flowchart LR
     CS["cluster filesystem<br/>state, secrets"]
   end
   subgraph upstream["untrusted: upstream and network"]
-    DEB["Debian and Ubuntu cloud images<br/>SHA512SUMS, SHA256SUMS (HTTPS)"]
+    DEB["Debian, Ubuntu and AlmaLinux cloud images<br/>SHA512SUMS, SHA256SUMS, CHECKSUM (HTTPS)"]
     PVE["Proxmox templates<br/>signed index (pveam)"]
     SRC["apt indexes,<br/>GitHub releases"]
   end
@@ -85,30 +85,36 @@ flowchart LR
 Can serve different bytes. **Mitigation:**
 
 - A VM parent's checksum comes from its upstream's checksum file over HTTPS (`upstream.resolve_parent`): Debian's
-  `SHA512SUMS` from `cloud.debian.org`, Ubuntu's `SHA256SUMS` from `cloud-images.ubuntu.com`. Proxmox checks the
+  `SHA512SUMS` from `cloud.debian.org`, Ubuntu's `SHA256SUMS` from `cloud-images.ubuntu.com`, AlmaLinux's `CHECKSUM`
+  from `repo.almalinux.org`. Proxmox checks the
   download against it (`parents.cache_parent`: `download-url --checksum`, with the parent's algorithm). Ubuntu also
-  publishes `SHA256SUMS.gpg`, which pvebakery doesn't check: the trust is HTTPS to Canonical's host, as for Debian.
+  publishes `SHA256SUMS.gpg`, and AlmaLinux `CHECKSUM.asc`, which pvebakery doesn't check: the trust is HTTPS to the
+  distribution's host, as for Debian.
 - A container parent's version and sha512 come from the node's own template index, whose signature `pveam update`
   checked (`upstream.resolve_parent`, `parse_pve_template`), and `pveam` checks the download against that index.
 - Every build hashes the cached parent again before using it, with its upstream's algorithm, whoever put it there; a
   mismatch is deleted and the build backs off (`pipeline.build`).
-- The security indexes (Debian's on `deb.debian.org`, Ubuntu's `main` and `universe` on `security.ubuntu.com`) are read
-  over HTTPS and only make pipelines due: a tampered one can start a build or hold one back, never change what goes
+- The security indexes (Debian's on `deb.debian.org`, Ubuntu's `main` and `universe` on `security.ubuntu.com`,
+  AlmaLinux's BaseOS and AppStream `updateinfo` on `repo.almalinux.org`, each checked against the sha256 its
+  unsigned `repomd.xml` gives) are read over HTTPS and only make pipelines due: a tampered one can start a build or hold one back, never change what goes
   into an image, and one that can't be read or parses short is an alert, never "no fixes"
   (`integrity.security_index`).
 - Resolved versions are restricted to Debian-version characters before they reach a build step
   (`upstream.safe_version`), and a GitHub release's tag and asset digest are checked for shape, and against the
   release notes' own SHA line where there is one (`upstream.parse_github_release`).
-- apt inside build instances checks packages with the repositories' keys.
+- apt and dnf inside build instances check packages with the repositories' keys.
 - The Ubuntu CVE scan's OVAL file comes from `security-metadata.canonical.com` over HTTPS only (Canonical publishes no
   signature or checksum for it), into the test instance, which is thrown away. A tampered file can only misreport
   the CVE counts in the manifest, never change the image; one older than 14 days, for another release, or that leaves
   a notice evaluated as error or unknown or missing from oscap's results is recorded as unknown, and so is one where
   no notice says "No subscription required", as when Canonical rewords it
-  (`integrity.OVAL_EXTRACT`). `oscap` comes from Ubuntu's archive through the instance's apt.
+  (`integrity.OVAL_EXTRACT`). `oscap` comes from Ubuntu's archive through the instance's apt. The AlmaLinux scan's
+  ALSA OVAL comes from `security.almalinux.org` on the same terms (HTTPS only, the same age and evaluation
+  checks; its definition ids carry no release, so the release check rests on the URL, built from the image's own major
+  version), `oscap` from AppStream through dnf.
 
-**Not covered:** pvebakery verifies no signature itself; Canonical's OVAL is only as good as HTTPS to its
-host; a GitHub release asset is only as good as GitHub's record of
+**Not covered:** pvebakery verifies no signature itself; Canonical's and AlmaLinux's OVAL are only as good as HTTPS
+to their hosts; a GitHub release asset is only as good as GitHub's record of
 the upload, and checked only if the component that downloads it takes the resolved `sha256` (`check` doesn't require
 it); an upstream that is itself compromised and signs or checksums what it serves; a replayed older signed template
 index (residual risks).
@@ -120,7 +126,7 @@ A component, or something it installed, misbehaves. **Mitigation:**
 - Build and test instances are tagged and made in the infrastructure's VMID range (`instance.Instance.create`,
   `instance.free_vmid`), and guest VMIDs can't fall in a build range (`schema.check_all`).
 - The image is tested from the exported artefact in a fresh instance, not the one that built it (`pipeline.build`).
-- What comes back is data, never run on the node: the package list, `dpkg -S` and the baseline are parsed
+- What comes back is data, never run on the node: the package list, `dpkg -S` (`rpm -qa`) and the baseline are parsed
   (`integrity.record_baseline`, `meta_records`); a container's filesystem is exported and a guest's extracted as the
   container's mapped root, with symlinks checked (`instance.Container.export`, `guest.CtGuest.extract`).
 - What comes back is bounded: `pct exec` output to 64 MiB (`common.run_capped`), output read back through a file in
@@ -147,6 +153,13 @@ build runs component code in an unprivileged container on the node's own kernel.
 - Keys read back from a guest are checked to be exactly one ed25519 public key (`launch.public_key`), as are a
   warm-pool worker's host keys (`pool`).
 - The integrity baseline (of `/usr`, `/etc`, `/boot` and `/opt`) lets an audit you run compare it with its image.
+
+- An AlmaLinux VM's guest agent takes every command (its packaged allow-list, which leaves out `guest-exec`, is emptied)
+  and runs them in a permissive SELinux domain (`virt_qemu_ga_t`; `instance.EL_AGENT`), as a Debian or Ubuntu
+  guest's agent runs as unconfined root: whoever can call a VM's agent on Proxmox is root in it either way. The rest
+  of the guest stays enforcing. The maintainer chose this over EL's own boolean, `virt_qemu_ga_run_unconfined`, which
+  lets the agent run unconfined only the programs in its `fsfreeze-hook.d` directories (upstream selinux-policy's
+  `virt_supplementary.te`), so a guest-exec of a shell would stay confined and a build's steps would fail.
 
 **Not covered:** persistence on a data volume, which outlives the root by design; a same-identity put-back restores
 the old root, compromised or not; files outside the baseline's paths (`/root`, `/home`, `/var`); a container guest
@@ -177,8 +190,9 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
 | A rotated secret breaking a guest | A scheduled rotation is a swap with the usual checks: two-slots (`auto` by default) keeps the old slot running if the new one fails; same-identity guests only warn by default (`notify`), since their swap stops the guest. A rotation that fails isn't tried again with the same values; a ⚠️ a day says so | `secretprints.rotation_check`, `launch.refresh_one` |
 | A secret source's command hanging or flooding the runner | A fixed environment, a timeout, a new session whose whole process group is killed, at most 60 KiB of output; a source that times out or exits 75 isn't run again in that run | `secretsrc` |
 | A refresh interrupted half-way | A same-identity swap writes a marker before the stop; the next run puts the old root back first. Two-slots is reconciled from what runs | `launch.refresh`, `recovery.resume_swap` |
-| Secrets in an image | Secrets go into guests at launch, never at build; test secrets only into the test instance's tmpfs, which is always destroyed; the seal clears machine ID, host keys and `/tmp` | `pipeline.build` (`SEAL`), `instance.SEAL_LXC` |
+| Secrets in an image | Secrets go into guests at launch, never at build; test secrets only into the test instance's tmpfs, which is always destroyed; the seal clears machine ID, host keys and `/tmp` | `instance.SEAL`, `instance.SEAL_LXC` (the deb profile's seals, `integrity.FAMILIES`), run by `pipeline.build` |
 | Destroying something pvebakery doesn't own | Only instances with the build tag in a build range, and guests with the guest tag and their template's `lt-<name>`; storage deletes only match pvebakery's own names | `instance.destroy_vm`, `guest.Guest.ours`, `distribution.remove_file` |
+| `init` writing over a site's own config or tree | It creates the site config only where none is (exclusive create, at `/etc/pve/pvebakery/pvebakery.yaml` only), refuses where the cluster has pvebakery state already, and beside this node's older per-node config unless told, and copies an example tree only into a missing or empty directory, staged beside it and renamed into place after the config is written; it writes nothing else, and only the release's own examples | `siteinit.init_site` |
 | Two runs at once | One runner by rule (fails closed when unsure, and alerts); a lock per node and a cluster-wide run record | `jobs.is_runner`, `jobs.other_job` |
 | A malformed tree | `check` refuses unknown keys and broken references; every command runs it first | `schema.check_all` |
 | A secret-source credential leaking while it's set up | `set-credential` takes it from a prompt that doesn't echo or from stdin (never argv, so never in `ps` or shell history), writes it 0600 beside the old one and renames it over, only under `/etc/pve/priv/pvebakery/sources/`, and prints only the path; `check` reports a credential file as readable, missing or empty, a CLI's version line and a test read's result as `secret-source test` does, never a value | `sourcesetup.set_credential`, `sourcesetup.check` |

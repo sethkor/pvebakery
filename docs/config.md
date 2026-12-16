@@ -15,7 +15,9 @@ read, so an existing install keeps working); with none, every setting is its def
 `$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
 document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
 file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
-root: keep it where only root can write.
+root: keep it where only root can write. On a new install, `pvebakery init` writes it from
+[examples/pvebakery.yaml](../examples/pvebakery.yaml) with the node it runs on as `runner.node`, and never over a
+config that's there (README.md, [Commands](../README.md#commands)).
 
 ## Where it lives
 
@@ -257,7 +259,7 @@ registration), so a secret that can't be read never skips that work. What it doe
 - **What a rotation costs.** A two-slots rotation destroys the idle slot, the rollback to the previous image: after
   it, the rollback is the same image with the old values. With `readBack` it runs the handover and
   `hooks.after_readback`, as any refresh does; with a `dataVolume` it hands the volume over, so the guest is down for
-  about a minute, as at a refresh. A same-identity rotation drops the older root disks it had kept. Any
+  a minute or two (not measured), as at a refresh. A same-identity rotation drops the older root disks it had kept. Any
   template drift the guest has is applied with it, as a refresh by name would.
 
 Make the old and new values overlap: between rotating in the manager and the guest's swap, the guest holds the old
@@ -442,9 +444,9 @@ template, `{vmid}` a guest's VMID. Each is one line whose only fields are those 
 The dependency sources recipes resolve: a recipe parameter `{resolve: <name>}` is the source's current version, and
 `{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and
 the image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
-letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`) and not ending in
+letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`, `almalinux-`) and not ending in
 `-security`. Those names are kept for the built-in parent images and security indexes (one per parent's distribution),
-today's (`debian-security`, `ubuntu-security`) and later ones, so a new built-in never takes a name a site already
+today's (`debian-security`, `ubuntu-security`, `almalinux-security`) and later ones, so a new built-in never takes a name a site already
 uses. The parent images are built in ([Not configurable](#not-configurable-yet)).
 
 | `type` | Keys | Fields | Resolves |
@@ -478,7 +480,7 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **v0.3.1** (fixes): nothing to change in the site config or the tree.
+- **v0.3.1** (fixes): nothing to change in the site config or the tree (except a copy of `examples/labgate`).
   - **New images make `guest.config_dir` 0755 and root's, and their integrity baseline records it,** so an audit
     reports a later change to its mode or owner. A component that set another mode or owner on it now gets 0755
     root's; a symlink or file at that path fails the build. Images built before this keep skipping the entry.
@@ -568,13 +570,15 @@ These are fixed in the code today; each is a candidate for a setting:
 
 - The build instances' cloud-init user data (`naming.snippet` names its file, pvebakery writes it): a build that
   needs more at first boot (an apt proxy to install the guest agent, say) can't add it yet.
-- The parent images (Debian 13's and Ubuntu 24.04's cloud images for VMs, Proxmox VE's `debian-13-standard` and
-  `ubuntu-24.04-standard` templates for containers) and their security indexes (Debian's for the Debian parents,
-  `ubuntu-security` for Ubuntu's). The other dependency sources are the site's: [`sources`](#sources).
+- The parent images (Debian 13's, Ubuntu 24.04's and AlmaLinux 10's cloud images for VMs, Proxmox VE's
+  `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` templates for containers) and their
+  security indexes (Debian's for the Debian parents, `ubuntu-security` for Ubuntu's, `almalinux-security` for
+  AlmaLinux's). The other dependency sources are the site's: [`sources`](#sources).
 - Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
   unprivileged with `nesting=1`.
 - The CVE scanner in each test instance: each parent's own (`debsecan` for both Debian parents, `oscap` with
-  Canonical's USN OVAL for both Ubuntu parents). A parent with none records its images' CVEs as unknown. `oscap`
+  Canonical's USN OVAL for both Ubuntu parents, `oscap` with AlmaLinux's ALSA OVAL for both AlmaLinux parents). A
+  parent with none records its images' CVEs as unknown. `oscap` with the USN OVAL
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,

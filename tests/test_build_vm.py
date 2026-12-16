@@ -404,8 +404,8 @@ class Build(Helpers, bakery.BuildBase):
 
     def test_the_config_dir_is_made_0755_and_roots_for_the_baseline(self):
         """OWNED_CHECK under bash with a fake dpkg (chown left out: CI isn't root): unowned, guest.config_dir is made
-        0755 whatever the umask, or set 0755 when a component left it 0700; one that's a symlink or a file is refused
-        (exit 6) and left as it is; owned (exit 5), nothing is made. The build fails on 6 and 7, naming why."""
+        0755 whatever the umask, or set 0755 when a component left it 0700 or g+s; one that's a symlink or a file is
+        refused (exit 6) and left as it is; owned (exit 5), nothing is made. The build fails on 6 and 7, naming why."""
         bindir = os.path.join(self.d, "fakebin")
         os.makedirs(bindir)
         dpkg = os.path.join(bindir, "dpkg")
@@ -426,6 +426,12 @@ class Build(Helpers, bakery.BuildBase):
         os.mkdir(tight, 0o700)
         self.assertEqual(run(tight), 0)
         self.assertEqual(os.stat(tight).st_mode & 0o7777, 0o755, "a component's 0700 set to 0755")
+        sgid = os.path.join(self.d, "etc-sgid")
+        os.mkdir(sgid)
+        os.chmod(sgid, 0o2775)
+        self.assertEqual(run(sgid), 0)
+        self.assertEqual(os.stat(sgid).st_mode & 0o7777, 0o755, "a component's g+s cleared too (GNU chmod keeps it "
+                         "on a directory for a four-digit mode)")
         link, file = os.path.join(self.d, "etc-link"), os.path.join(self.d, "etc-file")
         os.symlink(tight, link)
         open(file, "w").close()
@@ -772,6 +778,57 @@ class Build(Helpers, bakery.BuildBase):
                                 "debian-13-genericcloud-amd64-20261015-2632.qcow2",
                                 "img-hello-1.0.0-2.qcow2", "img-hello-1.0.0-3.qcow2",
                                 "img-hello-1.0.0-4.qcow2", "someone-elses.qcow2"])
+
+    def test_a_parent_no_recipe_names_keeps_no_build_cache_recorded(self):
+        """A built-in parent no recipe names (any version, enabled or not) loses every build cache() recorded (its
+        record, parents.json, lists them), on the runner and on the other nodes, the newest too; a parent still named
+        keeps its newest `keep`. A file of the same name the record doesn't list (a template downloaded by hand) is
+        only trimmed to `keep`, as before; with no record, nothing more than that goes."""
+        for vs in self.tree["recipes"].values():   # no recipe names Debian's cloud image any more
+            for r in vs.values():
+                if r["parent"] == "debian-13-genericcloud":
+                    r["parent"] = "ubuntu-24.04-server-cloudimg"
+        self.assertNotIn("debian-13-genericcloud", pk.named_parents(self.tree))
+        self.assertIn("ubuntu-24.04-server-cloudimg", pk.named_parents(self.tree))
+        r = self.remote("node3")
+        os.makedirs(r)
+        debian = [f"debian-13-genericcloud-amd64-202610{d:02d}-2600.qcow2" for d in (1, 2, 3)]
+        by_hand = "debian-13-genericcloud-amd64-20261104-2600.qcow2"   # the newest, not in the record
+        ubuntu = [f"ubuntu-24.04-server-cloudimg-amd64-202610{d:02d}.qcow2" for d in (1, 2, 3)]
+
+        def lay_out():
+            for f in [*debian, by_hand, *ubuntu, "someone-elses.qcow2"]:
+                with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+            for f in debian:   # and the runner's own
+                with open(os.path.join(pk.IMPORT_DIR, f), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        record = os.path.join(self.d, "parents.json")
+        self.patch("PARENTS_RECORD", record)
+
+        lay_out()   # no record yet: trimmed to keep-two's 2, as before
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("debian-")), [debian[2], by_hand])
+
+        with open(record, "w", encoding="utf-8") as f:
+            json.dump({"debian-13-genericcloud": {"newest": "20261003-2600", "builds": {
+                d.split("-amd64-")[1].removesuffix(".qcow2"): {"file": d, "nodes": {}} for d in debian}}}, f)
+        lay_out()
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertEqual(sorted(os.listdir(r)), sorted([by_hand, *ubuntu[1:], "someone-elses.qcow2"]),
+                         "every Debian build cache() recorded goes; one it never recorded stays")
+        self.assertFalse([f for f in os.listdir(pk.IMPORT_DIR) if f in debian], "the runner's too")
+        self.assertIn(f"lifecycle: {debian[2]} deleted on node3", out)
+
+    def test_a_container_parent_lives_in_vztmpl_whatever_its_compression(self):
+        """A container parent is a .tar.zst or Proxmox's .tar.xz (AlmaLinux's): both are in vztmpl, so the lifecycle
+        prunes them there, not in import, where removing one would fail on the runner and miss it on the others."""
+        self.assertEqual(pk.image_dir("almalinux-10-default_20250930_amd64.tar.xz"), pk.VZTMPL_DIR)
+        self.assertEqual(pk.image_dir("debian-13-standard_13.1-2_amd64.tar.zst"), pk.VZTMPL_DIR)
+        self.assertEqual(pk.image_dir("AlmaLinux-10-GenericCloud-10.1-20251125.0.x86_64.qcow2"), pk.IMPORT_DIR)
 
     def node3_with_old_builds(self):
         """node3 holding hello's builds 0.9.0-1 and 1.0.0-2 to -6 (no manifests: newest by build number)."""

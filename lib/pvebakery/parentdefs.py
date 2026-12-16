@@ -20,9 +20,11 @@ class SecurityIndex:
 
     name      its key: in the daily run's record and alert (`source:<name>`), in a --sources-file (tests), and kept
               from site config sources (config checks that)
-    family    the package family it lists (deb: an apt Packages index); a parent's family must match it
-    urls      the index itself: one xz-compressed Packages file per archive component (Debian's main; Ubuntu's main
-              and universe), read as one index, a package's newest version across them winning
+    family    the package family it lists (deb: an apt Packages index; rpm: a repository's updateinfo, its security
+              advisories); a parent's family must match it
+    urls      the index itself, one url per archive component, read as one index, a package's newest version across
+              them winning: deb, an xz-compressed Packages file each (Debian's main; Ubuntu's main and universe); rpm,
+              each repository's repomd.xml (AlmaLinux's BaseOS and AppStream), whose updateinfo it names and checks
     title     how an alert names it
     minimum   fewer packages than this parsed from any one of its urls is a format change, not "no fixes": refused
     """
@@ -40,6 +42,11 @@ SECURITY = {s.name: s for s in (
     SecurityIndex(name="ubuntu-security", family="deb", title="Ubuntu's security index",
                   urls=tuple(f"https://security.ubuntu.com/ubuntu/dists/noble-security/{c}/binary-amd64/Packages.xz"
                              for c in ("main", "universe"))),
+    # BaseOS and AppStream: the cloud image's packages come from both. Each repository's updateinfo (the advisories
+    # dnf itself reads), its security ones only; the same metadata the build's dnf sees, where Alma's OVAL can lag it
+    SecurityIndex(name="almalinux-security", family="rpm", title="AlmaLinux's security advisories",
+                  urls=tuple(f"https://repo.almalinux.org/almalinux/10/{r}/x86_64/os/repodata/repomd.xml"
+                             for r in ("BaseOS", "AppStream"))),
 )}
 
 
@@ -48,8 +55,8 @@ class CveScanner:
     """One built-in CVE scanner: what a test instance runs to count the vulnerabilities with a fix in its image.
 
     name      its key: a parent's `scanner`, and the implementation integrity.CVE_SCANS runs (script and parser)
-    family    the package family it reads (deb: dpkg's status, against the distribution's tracker); a parent's family
-              must match it
+    family    the package family it reads (deb: dpkg's status; rpm: rpm's database; each against the
+              distribution's own advisories); a parent's family must match it
     title     how the docs and a log line name it
     memory    the least memoryMiB a test instance running it needs (with less, `check` refuses a VM pipeline and
               warns for a container one: schema.memory_short), and why, for its message; 0 for no minimum
@@ -68,6 +75,10 @@ SCANNERS = {s.name: s for s in (
     CveScanner(name="ubuntu-oval", family="deb", title="oscap with Canonical's USN OVAL (Ubuntu security notices)",
                memory=2048, memory_why="its CVE scan (oscap evaluating the USN OVAL) peaks near 1 GiB and is killed "
                                        "out of memory with less"),
+    # The same oscap evaluation as ubuntu-oval (integrity.OVAL_SCAN), with AlmaLinux's ALSA OVAL: a sixth of the
+    # USN file's size (16 MB against Noble's, checked 2026-12-16), so no memory minimum until a build measures one
+    CveScanner(name="almalinux-oval", family="rpm", title="oscap with AlmaLinux's ALSA OVAL (AlmaLinux security "
+                                                          "advisories)"),
 )}
 
 
@@ -77,10 +88,12 @@ class Parent:
 
     name      the recipes' `parent:`, and its source name (resolve, the dry run's `resolved`, parents.json)
     kind      the recipe kind it's for: vm (a disk image into <storage>:import) or lxc (a template into :vztmpl)
-    family    the package family its builds, seals and scans assume: deb (apt and dpkg), the only one today; its
+    family    the package family its builds, seals and scans assume (integrity.FAMILIES, its profile: the upgrade,
+              seals, package list, version order and the rest): deb (apt and dpkg) or rpm (dnf and rpm); its
               security index lists the same family, and its CVE scanner reads it
-    distro    the distribution: debian or ubuntu. Picks what the seal's no-updates step adds to NO_UPDATES
-              (integrity.no_updates, NO_UPDATES_DISTRO)
+    distro    the distribution: debian, ubuntu or almalinux. Picks what the seal's no-updates step adds to its family's
+              (integrity.no_updates, NO_UPDATES_DISTRO) and a container's network file the baseline skips
+              (BASELINE_SKIP_LXC_NET); a distribution in neither adds nothing
     snapd     whether its images ship snapd: the seal then purges it unless the recipe sets `keepSnapd: true`
     security  the name of its security index (SECURITY): its pipelines are due when that index holds a newer version
               of a package in their newest image, and only that index's fixes count for them
@@ -91,7 +104,9 @@ class Parent:
                 build `build_re`, a pattern with no capturing group, its newest the highest version as upstream.vkey
                 orders them), holding the image (`remote`, {build} substituted; "" when it's `file`) and a checksum
                 file (`sums`, `checksum`'s algorithm) that names it; the image is cached as `file` ({build}
-                substituted), so each build has its own name, with the extension Proxmox reads its format from;
+                substituted), so each build has its own name, with the extension Proxmox reads its format from.
+                `folder` "" is a flat listing: every build's image directly in the index, found by its own file name
+                (`remote` or `file`, {build} the build), beside one checksum file for them all (AlmaLinux's);
               pve-template: the node's own Proxmox VE template index (pveam's, signature-checked), the newest amd64
                 build of `package`, with the sha512 the index records
     file_re   a cached build's file name, its version the first group: what's pruned and what may be deleted
@@ -144,7 +159,28 @@ BUILTIN = {p.name: p for p in (
            package="ubuntu-24.04-standard",
            checksum="sha512", file_re=re.compile(r"ubuntu-24\.04-standard_(24\.04-\d+(?:\.\d+)?)_amd64\.tar\.zst"),
            security="ubuntu-security", scanner="ubuntu-oval"),
+    # AlmaLinux's GenericCloud image (cloud-init; default user almalinux), a flat listing with one CHECKSUM (sha256)
+    # for every file in it. The build is <minor release>-<date>.<n> (10.3-20261207.0); the -latest alias and the ext4
+    # variant never match build_re
+    Parent(name="almalinux-10-genericcloud", kind="vm", family="rpm", distro="almalinux", source="cloud-index",
+           index="https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/", folder="",
+           build_re=r"10\.\d+-\d{8}\.\d+", file="AlmaLinux-10-GenericCloud-{build}.x86_64.qcow2", sums="CHECKSUM",
+           checksum="sha256",
+           file_re=re.compile(r"AlmaLinux-10-GenericCloud-(10\.\d+-\d{8}\.\d+)\.x86_64\.qcow2"),
+           security="almalinux-security", scanner="almalinux-oval"),
+    # Proxmox's AlmaLinux 10 template (the linuxcontainers.org build it publishes as almalinux-10-default, an xz
+    # tarball; version a date, 20250930 checked 2026-12-16), from the same signed index as Debian's. No cloud-init
+    Parent(name="almalinux-10-standard", kind="lxc", family="rpm", distro="almalinux", source="pve-template",
+           package="almalinux-10-default",
+           checksum="sha512", file_re=re.compile(r"almalinux-10-default_(\d{8})_amd64\.tar\.xz"),
+           security="almalinux-security", scanner="almalinux-oval"),
 )}
+
+
+def named_parents(tree):
+    """The parents the recipes in <tree> name: every recipe version's `parent`, enabled or not, used by a pipeline or
+    not. The ones cached (parents.cache); a built-in parent not in it keeps no build (distribution.distribute)."""
+    return {r["parent"] for vs in tree["recipes"].values() for r in vs.values()}
 
 
 def parent_of_file(name):

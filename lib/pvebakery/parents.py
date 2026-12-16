@@ -86,10 +86,11 @@ def cache(tree, record_path, now):
 
     Old builds are pruned by distribute()'s lifecycle, which keeps the newest `keep` on each node (the smallest
     lifecycle.keep of the distribution files, else 5): old parents too, VM (debian-13-genericcloud,
-    ubuntu-24.04-server-cloudimg) and LXC (debian-13-standard, ubuntu-24.04-standard). Every recipe's parent, whether
-    or not a pipeline uses the recipe or is enabled.
+    ubuntu-24.04-server-cloudimg) and LXC (debian-13-standard, ubuntu-24.04-standard), and every build of a parent no
+    recipe names any more. Every recipe's parent (parentdefs.named_parents), whether or not a pipeline uses the recipe
+    or is enabled.
     A source that can't be reached keeps what's cached and counts as a failure only if no node has any build."""
-    parents = sorted({r["parent"] for vs in tree["recipes"].values() for r in vs.values()})
+    parents = sorted(parentdefs.named_parents(tree))
     record = read_record(record_path)
     try:
         nodes, offline = pve.online_nodes()

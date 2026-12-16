@@ -215,8 +215,11 @@ def put_data_back(old, new, log):
             log.line(f"{new.name}: not stopped ({type(e).__name__}); stop it by hand")
         raise instance.BuildFailed("refresh", "restore", f"the data volume is on neither or both of VM {old.vmid} "
                                    f"and VM {new.vmid} (or their configs can't be read): VM {old.vmid} not started, "
-                                   f"VM {new.vmid} stopped. Find scsi1 by hand (root, `qm config`) before anything "
-                                   "else; the next run tries the put-back again")
+                                   f"VM {new.vmid} stopped. Find the volume by hand before anything else (root: "
+                                   "`qm config` on both; one in no config, or an unusedN, shows in `pvesm list`: "
+                                   "attach it to one slot as scsi1, `qm set <vmid> --scsi1 <volume>`); never delete "
+                                   "the marker before it's that slot's scsi1, since a refresh would then destroy what "
+                                   "it takes for an empty slot. The next run tries the put-back again")
     new.retire()   # out of HA first (it may have got there), so nothing starts it again beside the old one
     if where == "new":
         new.drop_replicas()
@@ -228,24 +231,54 @@ def put_data_back(old, new, log):
 
 def handover_data(lt, new, old, name, image, state, cur, now, log):
     """The data volume from slot <old> (running or not) to the new slot <new> (running, baked check passed, not yet
-    active): <old> retired (out of HA, not started at boot, shut down) and its replicas dropped, <new> stopped, the
-    volume moved, <new> started with it and checked in full (start_with_data). Returns the seconds the guest was down.
+    active): <old>'s replicas dropped while it still runs, so a replication target that's offline fails it before
+    anything stops (then <old> is replicated again and still runs, <new> is stopped, held); then <old> retired (out of
+    HA, not started at boot, shut down), <new> stopped, the volume moved, <new> started with it and checked in full
+    (start_with_data). Returns the seconds the guest was down.
     A marker in guests.json first (none, no stop: a refresh that can't record it changes nothing), so a run cut off
     here is put back by the next one (resume_handover). Anything failing after the marker puts the volume back
     (put_data_back), SIGTERM ignored until it's done, and raises BuildFailed step `handover` (held); the marker is
     cleared only once that put-back worked. A put-back that fails too raises step `restore` (not held: the marker
     makes the next run try it again), or the stop it was, so the run still ends."""
+    def give_up(e, why):
+        """Before anything stopped: <new> retired (stopped, kept for a look), <old> as it was."""
+        try:
+            new.retire()
+        except Exception as e2:
+            log.line(f"{new.name}: not stopped ({type(e2).__name__}); stop it by hand")
+        if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
+            raise e
+        return instance.BuildFailed("refresh", "handover" if why else "state", why or (
+            f"VM {old.vmid} not stopped: guests.json not writable ({type(e).__name__}), so a handover cut off "
+            f"couldn't be found; it runs {cur.get('image')} as before"))
+
+    # Its replication jobs gone before the volume leaves it (they name its old volume id), first, while it still
+    # runs: one that can't be removed (a target offline) then costs no downtime.
+    try:
+        old.drop_replicas()
+    except BaseException as e:
+        if lt.get("replicate"):
+            try:
+                old.replicate(True)
+            except Exception as e2:
+                log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
+        raise give_up(e, f"VM {old.vmid}'s replication jobs couldn't be removed "
+                         f"({getattr(e, 'detail', None) or type(e).__name__}): nothing stopped, VM {old.vmid} runs "
+                         f"{cur.get('image')} as before, VM {new.vmid} stopped") from None
     state[name] = dict(cur, handover={"from": old.vmid, "to": new.vmid, "image": image, "at": times.stamp(now)})
     try:
         common.write_json(guest.guests_path(), state)
     except OSError as e:
-        raise instance.BuildFailed("refresh", "state", f"VM {old.vmid} not stopped: guests.json not writable "
-                                   f"({type(e).__name__}), so a handover cut off couldn't be found; it runs "
-                                   f"{cur.get('image')} as before") from None
+        state[name] = cur
+        if lt.get("replicate"):
+            try:
+                old.replicate(True)
+            except Exception as e2:
+                log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
+        raise give_up(e, None) from None
     down = time.monotonic()
     try:
         old.retire()
-        old.drop_replicas()   # its jobs gone before the volume leaves it (they name its old volume id)
         new.stop()
         move_data(old, new, log)
         start_with_data(new)
@@ -282,21 +315,29 @@ def resume_handover(lt, name, cur, state, log):
     same-identity swap's resume puts its old disk back; the next refresh tries the image again. Always raises
     BuildFailed (step `resume`, never held) saying what it found and did; a put-back that fails keeps the marker."""
     h = cur["handover"]
+    if lt["refresh"] != "two-slots" or not lt.get("dataVolume"):
+        raise instance.BuildFailed("refresh", "resume", f"a data volume handover from VM {h.get('from')} to VM "
+                                   f"{h.get('to')} was cut off, but the template no longer has a two-slots dataVolume: "
+                                   "nothing touched. Find scsi1 by hand (root, `qm config`), then delete the row's "
+                                   "`handover` from guests.json")
     old, new = guest.Guest(lt, h["from"], log), guest.Guest(lt, h["to"], log)
     for g in (old, new):
         g.node = launch.guest_node(g.vmid) if g.exists() else None
         if not g.node or not g.ours():
             raise instance.BuildFailed("refresh", "resume", f"a data volume handover from VM {old.vmid} to VM "
                                        f"{new.vmid} was cut off, and VM {g.vmid} is missing, on an offline node or "
-                                       "not ours: nothing touched; the marker in guests.json stays")
+                                       "not ours: nothing touched; the marker in guests.json stays (once it's "
+                                       "settled by hand, delete the row's `handover`)")
     log.line(f"{name}: a data volume handover onto {h.get('image')} ({times.shown_time(h.get('at'))}) was cut off; "
              f"putting it back on VM {old.vmid}")
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
     try:
         done = put_data_back(old, new, log)
-    except instance.BuildFailed as e:
-        if e.stage == "stopped":
-            raise
-        raise instance.BuildFailed("refresh", "resume", f"the cut-off handover not put back: {e.detail}") from None
+    except Exception as e:
+        raise instance.BuildFailed("refresh", "resume", "the cut-off handover not put back: "
+                                   f"{getattr(e, 'detail', None) or type(e).__name__}") from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     state[name] = {k: v for k, v in cur.items() if k != "handover"}
     state[name]["active"] = old.vmid
     try:

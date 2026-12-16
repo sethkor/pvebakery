@@ -69,19 +69,32 @@ Run it in your tree's CI; the commands that build or refresh run it first and st
 
 A source is somewhere a version is resolved from:
 
-- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS, and Ubuntu
+- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS, Ubuntu
   24.04 LTS's (`ubuntu-24.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over HTTPS, cached as
   a `.qcow2` named for its build (Ubuntu names the same qcow2 `.img` in every build's folder, and Proxmox's import
-  storage takes its format from the extension); for containers, Proxmox VE's `debian-13-standard` and
-  `ubuntu-24.04-standard` templates, from the node's own template index, which `pveam update` fetches and checks
+  storage takes its format from the extension), and AlmaLinux 10's GenericCloud image
+  (`almalinux-10-genericcloud`), from `repo.almalinux.org`'s flat listing (every build's file side by side, its `-latest`
+  alias and `ext4` variant never taken) with the one `CHECKSUM` (sha256) over HTTPS; for containers, Proxmox VE's
+  `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
+  tarball) templates, from the node's own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
   file names and checksum algorithm, its security index, its CVE scanner, whether its images ship snapd). A later
-  parent is added there as a new name for a recipe's `parent`, with no site config to change. Each build's check of
-  the cached parent uses its upstream's algorithm (sha512 or sha256);
+  parent is added there as a new name for a recipe's `parent`, with no site config to change. Each parent also names
+  its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
+  package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
+  no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
+  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh`, `rpm -qa` for the package list and
+  the ownership check, rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included),
+  dnf-automatic's and dnf-makecache's timers masked, and a seal that sets SELinux labels back (`restorecon`, below). The
+  snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an
+  rpm image. Each build's check of the cached parent uses its upstream's algorithm (sha512 or sha256);
 - **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a
   package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents, Ubuntu's
-  (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents. Each
+  (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents, and AlmaLinux's
+  (`almalinux-security`) for both AlmaLinux parents: BaseOS's and AppStream's `updateinfo`, the advisories dnf itself
+  reads, each found through its repository's `repomd.xml` and checked against the sha256 it gives, its security
+  advisories' packages read as one index. Each
   pipeline is matched only against its own parent's index. The daily run reads the indexes its enabled pipelines'
   parents use, and records and alerts on each under its own name, as it does sources; one no enabled pipeline uses
   isn't read;
@@ -128,7 +141,8 @@ the runner), in a VMID range of its own, and every build and test instance carri
 only thing pvebakery ever destroys without a launch template naming it.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
-agent, and sshd's password login off, which stays in the image). Then `apt full-upgrade`, each component's `build` and
+agent, and sshd's password login off, which stays in the image). Then `apt full-upgrade` (`dnf upgrade` on an rpm
+parent), each component's `build` and
 `validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
 integrity baseline (below), and an export of the zvol to qcow2.
 
@@ -148,7 +162,19 @@ would remove any other package fails the build instead of removing it.
 **Container:** `pct create` from the cached template, the same phases through `pct exec`, a seal, the baseline, and an
 export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
 from the container's config at every start, the network file its distribution's (`/etc/network/interfaces` on
-Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu; `integrity.BASELINE_SKIP_LXC_NET`).
+Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's `eth0.nmconnection` and
+`/etc/sysconfig/network`'s hostname on AlmaLinux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux VM's baseline
+skips what its cloud-init and NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`,
+`/etc/resolv.conf`; `integrity.BASELINE_SKIP_VM_DISTRO`).
+
+**SELinux** (an AlmaLinux VM; Proxmox containers run none): the build instance's user data empties the guest agent's
+RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
+`virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
+system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). Files a
+step writes can carry the label of the directory they were made in rather than the policy's, so the seal runs
+`restorecon -R` over every tree a build writes in, once, instead of a full relabel (`/.autorelabel`) at every guest's
+first boot.
 The build container is restarted once after `apt full-upgrade`: Proxmox edits some files at every container start
 (the console tty in `container-getty@.service`), and a package the upgrade installed may have just replaced one, so
 the image would hold the package's copy and every guest Proxmox's. Then, before the components, ssl-cert is purged
@@ -192,7 +218,7 @@ would hide every CA's hash link there too, so it's skipped by its target instead
 `/etc/ssl/certs`, named like a hash link (`????????.*`), whose target is exactly `ssl-cert-snakeoil.pem` or
 `/etc/ssl/certs/ssl-cert-snakeoil.pem` (`integrity.BASELINE_SKIP_LINKS_SNAKEOIL`). OpenSSL trusts a certificate there
 only through its hash link, so this is what lets root in a guest swap a CA of its own in for the snakeoil certificate
-unseen ([threat model](threat-model.md)); an image whose ssl-cert is purged skips none of it. The rules are in the
+unseen ([threat model](threat-model.md#a3-controls-a-running-guest)); an image whose ssl-cert is purged skips none of it. The rules are in the
 manifest's `baseline.skipLinks` and in the baseline's `# skip-link:` header line, space-separated like `# skip:`, each
 `<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`, and
 never a path any part of which is named like code) and whose target, the link's text as `find -printf %l` prints it,
@@ -208,7 +234,10 @@ is deleted and the build backs off, so the next run downloads it again.
 phase (with `keepAutoUpdates: true`, after stopping and masking apt's timers in it and waiting for a run already
 started, so nothing installs updates under the tests; `integrity.TEST_HOLD_APT`), the health checks of the launch
 templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent's
-own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both Ubuntu parents,
+own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both AlmaLinux
+parents, the same `oscap` evaluation as Ubuntu's below with AlmaLinux's ALSA OVAL
+(`security.almalinux.org`, one definition per advisory, every fix free, its CVEs' impact read as Ubuntu's priorities:
+Important as high); for both Ubuntu parents,
 OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
 that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
 `security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
@@ -234,12 +263,15 @@ the instance's `/run` (0600, removed afterwards), read in chunks of `AGENT_OUTPU
 and checked against the file's size and sha256 (`instance.Instance.exec_large`): Proxmox VE 9 times out a single
 `exec-status` answer of a few MB (measured 2026-12-11, Proxmox VE 9), and an Ubuntu 24.04 image's baseline is about
 5.7 MB, about 15 reads. A read whose agent call fails is tried twice more (the reads are idempotent), and all the reads
-together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. Any
-command's stdout the agent itself cut (its `out-truncated`) is refused wherever pvebakery parses it: the package
-list and a refresh's read of a guest's file fail their step, the CVE scan is recorded as unknown, and the
-`apt-cache madison` check counts the image's missing fixes as tried. A command whose exit code is all that's read (a
-component's phase, a health or handover check) behaves as before (`instance.Instance.exec`'s `cut`). A
-container's comes back the same way, through `pct exec`'s pipe, in one read.
+together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. The
+readers whose result a short read would quietly change refuse a command's stdout the agent itself cut (its
+`out-truncated`): the package list, a refresh's read-back of a guest's file and the warm pool's key reads fail their
+step, the CVE scan is recorded as unknown, and the `apt-cache madison` check counts the image's missing fixes as
+tried. The other reads of a command's stdout don't check it, as each fails safe on short output or reads too little
+to be cut: the file sync's comparison, the warm pool's file, state and clock reads, the config directory's check and
+the data volume's marker. A command whose exit code is all that's read (a component's phase, a health or handover
+check) behaves as before (`instance.Instance.exec`'s `cut`). A container's comes back the same way, through
+`pct exec`'s pipe, in one read.
 
 **`baselineSkip`** lists the files a recipe's guests write after the build, from its launch or its own services, so an
 audit doesn't report them as drift: `baselineSkip: [/etc/pvebakery/app/state/*]`. A pattern must be under
@@ -293,9 +325,16 @@ differ. `secrets_present` and the record's `testSecrets` map cover the file entr
 
 Every published image, its manifest and its baseline are copied to every online node's storage (`storage.pve_id`)
 over the cluster's root SSH, with host keys pinned by the cluster's `ssh_known_hosts`, and the checksum is checked
-again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent. N is the smallest
-`lifecycle.keep` set in any distribution file, applied to every recipe and parent alike, or 5 when none sets one. So a
-distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2.
+again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent a recipe names. N is
+the smallest `lifecycle.keep` set in any distribution file, applied to every recipe and parent alike, or 5 when none
+sets one. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2. A built-in parent that no
+recipe names (any version, enabled or not) keeps none of the builds its record, `parents.json`, lists: they're all
+deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
+whether it downloaded it or found it already there. pvebakery treats a file in its storage named like a parent's build
+as its own: one downloaded there by hand is trimmed to the newest N too, and once `cache` has recorded that build
+(it was there when a recipe named the parent), it goes with the rest when no recipe names the parent. Only a build the
+record never listed is kept for being unnamed. The lifecycle runs under the run lock a build holds, so it never deletes
+a parent a build is starting from.
 
 Two kinds of older image are never pruned, however many builds come after them: one a launch template pins, and one
 a guest still runs (the image its note names, on any node; say a guest whose refresh is held after a failure, or whose
@@ -398,7 +437,7 @@ Four strategies:
 
 | Strategy | Kinds | How | Use for |
 |---|---|---|---|
-| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`). A `dataVolume` is handed over: the old slot stops, the volume moves to the new one, which starts with it (about a minute down) | Guests whose clients follow a name, not a MAC |
+| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`). A `dataVolume` is handed over: the old slot stops, the volume moves to the new one, which starts with it (a minute or two down, not measured) | Guests whose clients follow a name, not a MAC |
 | `same-identity` | VM, container | Swap the root disk (VM) or root filesystem (container) in place, keeping VMID, MAC, HA, replication and data volume. If the new root fails its health check, the old one is put back | Gateways and anything addressed by its identity |
 | `warm-pool` | VM | N disposable workers, each snapshotted `clean` after launch, handed out and rolled back by a dispatcher you run; refreshed one at a time so the pool never empties | Short-lived, untrusted jobs |
 | `template` | VM | A template VM on each node the launch template lists in `templates` (two VMIDs used in turn), for linked clones made by something else (a CI runner manager, say) | Ephemeral runners |
@@ -528,7 +567,7 @@ from the plugin's documentation and pvebakery's code:
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
-| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent; an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
+| Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent (none it downloaded of one no recipe names); an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
 | Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |

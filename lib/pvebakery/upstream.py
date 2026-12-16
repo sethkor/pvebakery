@@ -24,14 +24,15 @@ def vkey(v):
     return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.findall(r"\d+|[A-Za-z]+", v)]
 
 
-def parse_cloud_index(index, build_re, folder="{build}"):
+def parse_cloud_index(index, build_re, folder="{build}", entry=None):
     """Newest build in a cloud image index: the highest, by vkey (the order the lifecycle prunes in), of the builds
     whose folder is <folder> with {build} all <build_re> (a parent's own pattern, so daily/, latest/, release/ and the
-    like are never one)."""
-    pre, _, post = folder.partition("{build}")
-    builds = re.findall(rf'href="{re.escape(pre)}({build_re}){re.escape(post)}/"', index)
+    like are never one). With <entry> (a file name with {build}), a flat listing instead: the builds whose file, not
+    folder, is <entry> with {build} all <build_re> (so a -latest alias or another variant is never one)."""
+    pre, _, post = (entry or folder).partition("{build}")
+    builds = re.findall(rf'href="{re.escape(pre)}({build_re}){re.escape(post)}{"" if entry else "/"}"', index)
     if not builds:
-        raise ValueError("no build folders in the index")
+        raise ValueError(f"no build {'files' if entry else 'folders'} in the index")
     return max(builds, key=vkey)
 
 
@@ -64,8 +65,8 @@ def parse_pve_template(rows, package):
     /nodes/<node>/aplinfo: dicts with package, version, location or template, sha512sum), or the index's own text."""
     if isinstance(rows, str):
         rows = parse_stanzas(rows)
-    rows = [d for d in rows if isinstance(d, dict) and d.get("package") == package
-            and str(d.get("location") or d.get("template") or "").endswith("_amd64.tar.zst")]
+    rows = [d for d in rows if isinstance(d, dict) and d.get("package") == package   # zstd, or xz (AlmaLinux's)
+            and re.search(r"_amd64\.tar\.(zst|xz)$", str(d.get("location") or d.get("template") or ""))]
     if not rows:
         raise ValueError(f"{package} amd64 not in the template index")
     best = max(rows, key=lambda d: vkey(str(d["version"])))
@@ -148,11 +149,12 @@ def resolve_parent(p):
     algorithm's name; url for a cloud image}. The file must be one of p's names (file_re), or it couldn't be pruned
     or checked later: raises otherwise."""
     if p.source == "cloud-index":
-        build = parse_cloud_index(fetch(p.index), p.build_re, p.folder)
-        d, f = p.folder.format(build=build), p.file.format(build=build)
+        flat = p.folder == ""   # every build's file directly in the index, one checksum file for them all
+        build = parse_cloud_index(fetch(p.index), p.build_re, p.folder, (p.remote or p.file) if flat else None)
+        d, f = "" if flat else p.folder.format(build=build) + "/", p.file.format(build=build)
         remote = (p.remote or p.file).format(build=build)   # its name upstream; cached as f
-        src = {"version": build, "file": f, "url": f"{p.index}{d}/{remote}",
-               p.checksum: parse_sums(fetch(f"{p.index}{d}/{p.sums}"), remote, p.checksum)}
+        src = {"version": build, "file": f, "url": f"{p.index}{d}{remote}",
+               p.checksum: parse_sums(fetch(f"{p.index}{d}{p.sums}"), remote, p.checksum)}
     elif p.source == "pve-template":
         # The node's own template index (pveam update fetches it and checks Proxmox's signature on it; Proxmox
         # runs that daily), not a fresh download: Proxmox serves the index over plain HTTP. What's left: pveam update
@@ -169,7 +171,8 @@ def resolve_parent(p):
 
 def safe_version(v):
     """A version from a remote index goes into step scripts as a parameter: only Debian version characters, and a
-    digit first (Debian policy 5.6.12), so it can't read as an option."""
+    digit first (Debian policy 5.6.12), so it can't read as an option. Every built-in parent's build fits (AlmaLinux's
+    cloud 10.3-20261207.0 and template 20250930 too)."""
     if not isinstance(v, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.+~:-]{0,63}", v):
         raise ValueError(f"version {v!r} has characters a Debian version doesn't")
     return v

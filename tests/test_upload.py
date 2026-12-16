@@ -194,8 +194,10 @@ class ScriptsAreAscii(unittest.TestCase):
         for name in ("integrity.OVAL_SCAN", "integrity.OVAL_EXTRACT", "integrity.CVE_SCAN", "integrity.NO_UPDATES",
                      "integrity.NO_UPDATES_UBUNTU", "integrity.KEEP_AUTO_UPDATES", "integrity.PURGE_SNAPD",
                      "integrity.OWNED_CHECK",
-                     "integrity.PACKAGE_LIST", "pipeline.SEAL", "pipeline.UPGRADE", "instance.SEAL_LXC",
-                     "instance.CT_READY"):
+                     "integrity.PACKAGE_LIST", "instance.SEAL", "instance.UPGRADE", "instance.SEAL_LXC",
+                     "instance.CT_READY", "integrity.ALMA_OVAL_SCAN", "integrity.NO_UPDATES_DNF",
+                     "integrity.TEST_HOLD_DNF", "integrity.OWNED_CHECK_RPM", "integrity.RPM_PACKAGE_LIST",
+                     "instance.SEAL_DNF", "instance.SEAL_LXC_DNF", "instance.UPGRADE_DNF"):
             self.assertIn("pvebakery." + name, found, "the sweep sees it")
         for name, v in found.items():
             with self.subTest(name):

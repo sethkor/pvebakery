@@ -19,15 +19,36 @@ from pvebakery import common, config, pve
 # ---- building and testing a VM image ----------------------------------------------------------------------
 # The build and test instances' cloud-init user data (SNIPPET), written to the build node's storage before each VM
 # build (pipeline.build): only the guest agent, which pvebakery drives them through. No keys or passwords: nobody
-# logs in. The cloud image's default user (debian, ubuntu) still exists (cloud-init makes it, locked, with no
-# credentials); launch templates add whatever access a guest gets. The build instance becomes the image, so what
+# logs in. The cloud image's default user (debian, ubuntu, almalinux) still exists (cloud-init makes it, locked, with
+# no credentials); launch templates add whatever access a guest gets. The build instance becomes the image, so what
 # cloud-init sets here stays in it: `ssh_pwauth: false` leaves sshd's PasswordAuthentication no in every VM image.
-USER_DATA = """#cloud-config
+# One file for every parent (a node's builds share it), so what only an EL parent needs is a no-op elsewhere
+# (EL_AGENT): its agent package ships an allow-list (FILTER_RPC_ARGS in /etc/sysconfig/qemu-ga) without guest-exec,
+# which pvebakery drives everything through, so the list is emptied (all of the agent's commands, as Debian's and
+# Ubuntu's agents have them); and with SELinux enforcing, what the agent runs stays in the agent's own domain
+# (virt_qemu_ga_t), confined to far less than a build's steps do, so that one domain is made permissive (a policy
+# module, CIL's typepermissive; the rest of the system stays enforcing), where semodule is there. Both stay in the
+# image: a launch and a refresh drive the guest through the same agent. Only while the list isn't empty yet (once, in
+# a build instance: never in a test instance or a guest, never on Debian or Ubuntu), and then the agent is restarted
+# to read it: at boot (bootcmd, before the package installs, for an image that ships the agent) and again before the
+# agent is started (runcmd, for one the packages just installed). An agent restarted while it refuses guest-exec has
+# nothing running to lose, and a refused exec is tried again (Instance.agent).
+EL_AGENT = (
+    "if grep -q '^FILTER_RPC_ARGS=.' /etc/sysconfig/qemu-ga 2>/dev/null; then"
+    " sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
+    " if command -v semodule >/dev/null; then"
+    " printf '(typepermissive virt_qemu_ga_t)\\\\n' > /run/permissive_qemu_ga.cil"
+    " && semodule -i /run/permissive_qemu_ga.cil; fi;"
+    " systemctl restart qemu-guest-agent; fi")
+USER_DATA = f"""#cloud-config
 # pvebakery's build and test instances: the guest agent only (pvebakery writes this file before each VM build)
 package_update: true
 packages:
   - qemu-guest-agent
+bootcmd:
+  - [sh, -c, "{EL_AGENT}"]
 runcmd:
+  - [sh, -c, "{EL_AGENT}"]
   - [systemctl, enable, --now, qemu-guest-agent]
 disable_root: true
 ssh_pwauth: false
@@ -447,7 +468,8 @@ exit 1
 # first boot: pct create, or a refresh, deletes the file, which makes a guest's first start a first boot); the host keys
 # come from `pct create` or the launch template. The shutdown that follows writes nothing under /var/log (the node
 # never deletes inside the container's tree): from here the journal lives in /run only (a runtime drop-in, gone with
-# the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go.
+# the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go. The
+# deb family's (integrity.FAMILIES), as SEAL and UPGRADE below; the rpm family's are the *_DNF ones after them.
 SEAL_LXC = """set -eu
 mkdir -p /run/systemd/journald.conf.d
 printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
@@ -459,6 +481,76 @@ rm -f /etc/ssh/ssh_host_*
 : > /etc/machine-id
 rm -f /var/lib/dbus/machine-id
 journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+find /var/log -type f -delete
+sync
+"""
+# A VM's seal: apt's cache and lists, temporary files, root's history and the host keys gone, and cloud-init's state,
+# logs and the machine-id cleaned, so a guest's first boot is cloud-init's first. The deb family's (integrity.FAMILIES).
+SEAL = """set -eu
+apt-get clean
+rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+cloud-init clean --logs --machine-id
+journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+fstrim -a || true
+sync
+"""
+# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock;
+# wait for both rather than fail on a lock, since a failed build isn't retried with the same inputs.
+UPGRADE = """set -eu
+export DEBIAN_FRONTEND=noninteractive
+cloud-init status --wait >/dev/null || true
+apt-get -o DPkg::Lock::Timeout=600 update
+apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
+"""
+# The rpm family's (dnf and rpm: AlmaLinux). dnf waits for another dnf's lock by itself (dnf-makecache.timer's, at
+# first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the repositories' metadata now,
+# not a cache the parent image was made with. A changed config file a package ships is written beside the site's as
+# .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a container: its wait is skipped.
+UPGRADE_DNF = """set -eu
+cloud-init status --wait >/dev/null 2>&1 || true
+dnf -y upgrade --refresh
+"""
+# SELinux, where it's enforcing (a VM: Proxmox containers run none): the steps' files are written by processes in
+# the guest agent's domain, so a file a component made can carry a label the policy wouldn't give it, which a
+# confined service then can't read. Each one is set back to what the policy says (restorecon, over every tree a
+# build writes in), here, once, rather than a full relabel at each guest's first boot (/.autorelabel: a reboot and
+# minutes on every launch, and on a label the baseline doesn't record anyway). restorecon resets only a file's type,
+# and not a "customizable" one a component set with chcon on purpose. A failure fails the seal.
+RESTORECON = """selinux=$(getenforce 2>/dev/null || echo Disabled)
+if command -v restorecon >/dev/null && [ "$selinux" != Disabled ]; then
+  for d in /etc /usr /opt /var /root /home /srv /boot; do
+    if [ -e "$d" ]; then restorecon -R "$d"; fi
+  done
+fi
+"""
+# A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
+# makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, the labels set back.
+SEAL_DNF = """set -eu
+dnf clean all
+rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+cloud-init clean --logs --machine-id
+""" + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
+journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+fstrim -a || true
+sync
+"""
+# A container's seal, as SEAL_LXC with dnf's cache in place of apt's (and the same labels step, a no-op where
+# SELinux is off, as it is in a Proxmox container).
+SEAL_LXC_DNF = """set -eu
+mkdir -p /run/systemd/journald.conf.d
+printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
+systemctl restart systemd-journald
+systemctl stop systemd-update-utmp.service 2>/dev/null || true
+dnf clean all
+rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+: > /etc/machine-id
+rm -f /var/lib/dbus/machine-id
+""" + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 find /var/log -type f -delete
 sync

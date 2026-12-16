@@ -12,6 +12,7 @@ and PyYAML only. The modules, lowest first:
     pve           the cluster's commands: pvesh and its tasks, nodes, storage, root SSH to another node
     recycle       the recycle bin: pruned images held for lifecycle.recycleDays before they're deleted
     nodeinstall   install-nodes: this node's release onto the cluster's other nodes
+    siteinit      init: the site config and an example tree, a first setup after install
     releases      release skew: a node on another pvebakery release than the runner's
     schema        the tree loaded and checked
     upstream      the dependency sources a recipe resolves
