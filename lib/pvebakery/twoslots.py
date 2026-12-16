@@ -282,21 +282,29 @@ def resume_handover(lt, name, cur, state, log):
     same-identity swap's resume puts its old disk back; the next refresh tries the image again. Always raises
     BuildFailed (step `resume`, never held) saying what it found and did; a put-back that fails keeps the marker."""
     h = cur["handover"]
+    if lt["refresh"] != "two-slots" or not lt.get("dataVolume"):
+        raise instance.BuildFailed("refresh", "resume", f"a data volume handover from VM {h.get('from')} to VM "
+                                   f"{h.get('to')} was cut off, but the template no longer has a two-slots dataVolume: "
+                                   "nothing touched. Find scsi1 by hand (root, `qm config`), then delete the row's "
+                                   "`handover` from guests.json")
     old, new = guest.Guest(lt, h["from"], log), guest.Guest(lt, h["to"], log)
     for g in (old, new):
         g.node = launch.guest_node(g.vmid) if g.exists() else None
         if not g.node or not g.ours():
             raise instance.BuildFailed("refresh", "resume", f"a data volume handover from VM {old.vmid} to VM "
                                        f"{new.vmid} was cut off, and VM {g.vmid} is missing, on an offline node or "
-                                       "not ours: nothing touched; the marker in guests.json stays")
+                                       "not ours: nothing touched; the marker in guests.json stays (once it's "
+                                       "settled by hand, delete the row's `handover`)")
     log.line(f"{name}: a data volume handover onto {h.get('image')} ({times.shown_time(h.get('at'))}) was cut off; "
              f"putting it back on VM {old.vmid}")
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
     try:
         done = put_data_back(old, new, log)
-    except instance.BuildFailed as e:
-        if e.stage == "stopped":
-            raise
-        raise instance.BuildFailed("refresh", "resume", f"the cut-off handover not put back: {e.detail}") from None
+    except Exception as e:
+        raise instance.BuildFailed("refresh", "resume", "the cut-off handover not put back: "
+                                   f"{getattr(e, 'detail', None) or type(e).__name__}") from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     state[name] = {k: v for k, v in cur.items() if k != "handover"}
     state[name]["active"] = old.vmid
     try:

@@ -335,8 +335,11 @@ plain two-slots can't. A refresh:
    `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
    each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
 
-The guest is down from step 3 to step 5, about a minute plus its boot. Services that use the volume should wait for
-it (`RequiresMountsFor=` the mount point), since the new slot boots once without it.
+The guest is down from step 3 to step 5: typically a minute or two (the old slot's shutdown, the move, the new slot's
+boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), waiting out the old slot's
+replication jobs (up to 5 minutes more: a replication target that's offline costs all of it), the move, and the boot and
+health check's tries; a failure then adds a put-back, another boot and check. Services that use the volume should wait
+for it (`RequiresMountsFor=` the mount point), since the new slot boots once without it.
 
 A failure from step 3 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
@@ -349,9 +352,9 @@ one, running or not, and is never destroyed; both slots holding one is refused, 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
 
-Rolling back by hand to the stopped old slot means moving the volume back first, as root on its node: stop the active
-slot (`ha-manager` first if it's in HA), `qm disk move <active> scsi1 --target-vmid <old> --target-disk scsi1`, then
-start the old slot; the next refresh then takes the old slot as the active one. Taking `dataVolume` out of a template
+To roll back, don't start the stopped old slot by hand: it has no volume, no HA, no replication and onboot 0, and
+guests.json still names the other slot. Set the template's `pin` to the previous image and run `pvebakery refresh
+<name>`: the free slot is made again from that image and the volume is handed over to it, as at any refresh. Taking `dataVolume` out of a template
 leaves the volume on its slot: the next refresh refuses to destroy that slot once it's the idle one (held), until the
 volume is moved or deleted by hand.
 
