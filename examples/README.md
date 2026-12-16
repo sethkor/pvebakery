@@ -15,7 +15,7 @@ you can point `tree:` at it to try it, or copy its files into your own tree. On 
 
 The OS is the recipe's `parent:`, one per recipe. "(off)" means that recipe's pipeline has `enabled: false`, so it isn't
 built until you set `enabled: true`. pvebakery's parents are Debian 13, Ubuntu 24.04 and AlmaLinux 10, amd64 only
-(a cloud image for a VM, the Proxmox VE standard template for a container). To build an example on another OS, copy
+(a cloud image for a VM, the Proxmox VE template for a container). To build an example on another OS, copy
 its recipe, change `parent:` and add a pipeline for it, as `hello-ubuntu` and `hello-almalinux` do; components name no
 OS, but an example listed only as Debian 13 hasn't been built on the others, so check its steps there. A step that
 installs packages is the usual difference: Debian and Ubuntu have `apt-get`, AlmaLinux has `dnf` (as `hello-ct`'s

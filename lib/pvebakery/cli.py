@@ -397,7 +397,8 @@ def main(argv=None):
         sources = dryrun.resolve_all(wanted)
     for s in wanted:
         cur = sources.get(s, {})
-        print(f"source {s}: {cur.get('version') or 'unreachable (' + str(cur.get('error')) + ')'}",
+        why = "unverified" if cur.get("unverified") else "unreachable"   # as the plan's reasons below say it
+        print(f"source {s}: {cur.get('version') or why + ' (' + str(cur.get('error')) + ')'}",
               file=sys.stderr if a.due else sys.stdout)
     # A --sources-file (tests) carries the security indexes too, each under its name, as {package: version}.
     names = integrity.security_names(tree, [n for n in tree["pipelines"] if not a.pipelines or n in a.pipelines])

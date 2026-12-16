@@ -92,6 +92,7 @@ class Init(unittest.TestCase):
         self.assertIn(f"\nnode: {NODE}\n", self.read(self.tree, "launch-templates", "hello-same.yml"))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ubuntu")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-almalinux")))
+        self.assertIn("ok: ", out)
 
     def test_as_shipped_keeps_hello_cts_other_component_version(self):
         rc, out = self.init("--example", "hello-ct", "--as-shipped", "--no-storage")

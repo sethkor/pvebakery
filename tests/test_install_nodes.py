@@ -44,7 +44,7 @@ class InstallNodes(unittest.TestCase):
         bakery.patch(self, "SSH", self.ssh)
         bakery.patch(self, "INSTALL_LIB", self.lib)
         bakery.patch(self, "RELEASE", release(self.d, "1.2.3"))
-        bakery.patch(self, "is_root", lambda: True)
+        bakery.patch(self, "is_root", lambda: True, "nodeinstall")
         bakery.patch(self, "CONFIG_FILE", conf)   # the config this run read (--config or $PVEBAKERY_CONFIG)
         self.conf = conf
         self.stub.in_process(self, pk)
@@ -109,7 +109,7 @@ class InstallNodes(unittest.TestCase):
         self.assertIn("not installed on node2: to install it there, run pvebakery install-nodes --all-nodes", out)
 
     def test_root_only(self):
-        bakery.patch(self, "is_root", lambda: False)
+        bakery.patch(self, "is_root", lambda: False, "nodeinstall")
         rc, out = self.main("--all-nodes")
         self.assertEqual((rc, self.installed()), (1, None), out)
         self.assertIn("needs root", out)

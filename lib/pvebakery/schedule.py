@@ -105,7 +105,9 @@ def daily(tree, now, state_path=None):
         if cur.get("unverified"):   # a signature that doesn't check out may be tampering: no grace, its own key
             warn_once(rec, f"unverified:{s}", now, f":warning: image pipeline: {s} unverified: its checksum file "
                       f"doesn't verify by the pinned key ({cur.get('error')}); no build takes it, and images keep "
-                      f"their current age until it verifies. Check the upstream before trusting its next build")
+                      f"their current age until it verifies. The cause may be this node's (sqv missing or timing "
+                      f"out, a bad shipped keyring: the error says which) or the upstream's: check both before "
+                      f"trusting its next build")
         elif down_long_enough(last, now):
             warn_once(rec, f"source:{s}", now, f":warning: image pipeline: {s} unreachable "
                       f"{'since ' + times.shown_time(last) if last else 'and never reached'} ({cur.get('error')}); images "
