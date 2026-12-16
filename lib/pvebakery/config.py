@@ -183,9 +183,10 @@ CONFIG = {
     # unit_prefix: the systemd units the daily run starts (<unit_prefix>@<pipeline>.service,
     # <unit_prefix>-refresh.service) and the transient ones a refresh starts (<unit_prefix>-handover-…,
     # <unit_prefix>-reapply-…), and the ssl-cert.service drop-in a container image may get (<unit_prefix>-early.conf,
-    # integrity.strip_snakeoil; integrity.purge_ssl_cert removes it). instance_prefix: build and test instances are
-    # <instance_prefix>-<pipeline>-<n>-build and -test. log_prefix: pvebakery's errors and warnings and its summary
-    # lines start "<log_prefix>: ", and its HA and replication comments and a warm pool's clean snapshot say it too.
+    # integrity.strip_snakeoil; integrity.purge_ssl_cert removes it, and an older prefix's if it's unchanged).
+    # instance_prefix: build and test instances are <instance_prefix>-<pipeline>-<n>-build and -test. log_prefix:
+    # pvebakery's errors and warnings and its summary lines start "<log_prefix>: ", and its HA and replication
+    # comments and a warm pool's clean snapshot say it too.
     "naming.temp_suffix": (".pvebakery-new", re.compile(r"\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}")),
     "naming.host_key_dropin": ("pvebakery-host-key.conf", HOST_KEY_FILE),
     "naming.seal_dropin": ("zz-pvebakery-seal.conf", SEAL_FILE),   # starts zz-: sorts last

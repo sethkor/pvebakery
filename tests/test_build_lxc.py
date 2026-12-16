@@ -604,7 +604,8 @@ class BuildLxc(Lxc, bakery.BuildBase):
     def test_the_ssl_cert_purge_takes_a_parents_drop_in_with_it(self):
         """A parent image built here may hold ssl-cert.service's <unit_prefix>-early.conf: purged, ssl-cert takes it
         with it (named from naming.unit_prefix at the call), and its directory when nothing else is in it; another
-        drop-in there stays. Kept, the drop-in stays too."""
+        drop-in there stays. One under an older prefix goes only if it's byte for byte SSL_CERT_EARLY (pvebakery's);
+        an edited one, a link to it or an empty one stays. Kept, the drop-in stays too."""
         def purge(prefix, files, sim="Purg ssl-cert [1.1.3]\\n"):
             root = os.path.join(self.d, f"root-{len(os.listdir(self.d))}")
             bindir = os.path.join(root, "fakebin")
@@ -612,7 +613,11 @@ class BuildLxc(Lxc, bakery.BuildBase):
             os.makedirs(bindir)
             os.makedirs(dropins)
             for f in files:
-                open(os.path.join(dropins, f), "w").close()
+                if isinstance(files, dict) and files[f].startswith("->"):
+                    os.symlink(files[f][2:], os.path.join(dropins, f))
+                    continue
+                with open(os.path.join(dropins, f), "w", encoding="utf-8") as fh:
+                    fh.write(files[f] if isinstance(files, dict) else "")
             for name, body in (("dpkg-query", "printf '%s' 'install ok installed'\n"),
                                ("apt-get", f'case "$*" in *" -s "*|-s*) printf \'{sim}\';; esac\n')):
                 with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
@@ -631,6 +636,18 @@ class BuildLxc(Lxc, bakery.BuildBase):
         r, dropins = purge("kt-units", ["kt-units-early.conf", "pvebakery-early.conf", "local.conf"])
         self.assertEqual(sorted(os.listdir(dropins)), ["local.conf", "pvebakery-early.conf"],
                          "only <unit_prefix>-early.conf goes; the directory stays while something is in it")
+        ours = pk.SSL_CERT_EARLY
+        target = os.path.join(self.d, "ours.conf")
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(ours)
+        r, dropins = purge("kt-units", {"kt-units-early.conf": ours, "pvebakery-early.conf": ours,
+                                        "old-early.conf": ours + "TimeoutStartSec=5min\n",
+                                        "link-early.conf": "->" + target, "empty-early.conf": "", "local.conf": ours})
+        self.assertEqual(sorted(os.listdir(dropins)), ["empty-early.conf", "link-early.conf", "local.conf",
+                                                       "old-early.conf"],
+                         "an older prefix's unchanged drop-in goes; an edited one, a link, another name stay")
+        r, dropins = purge("pvebakery", {"old-early.conf": ours})
+        self.assertFalse(os.path.lexists(dropins), "the older prefix's alone: it goes, and the emptied directory")
         r, dropins = purge("pvebakery", ["pvebakery-early.conf"],
                            sim="Purg ssl-cert [1.1.3]\\nPurg postfix [3.10.4-1]\\n")
         self.assertIn("ssl-cert kept", r.stdout)

@@ -153,7 +153,8 @@ The build container is restarted once after `apt full-upgrade`: Proxmox edits so
 (the console tty in `container-getty@.service`), and a package the upgrade installed may have just replaced one, so
 the image would hold the package's copy and every guest Proxmox's. Then, before the components, ssl-cert is purged
 (`integrity.purge_ssl_cert()`), with its snakeoil certificate, key and hash link (and the `ssl-cert.service` drop-in
-below, where the parent image has it): Proxmox's `pct create` deletes that key and installs a unit that makes a new
+below, where the parent image has it; one named under an older `unit_prefix` too, if it's byte for byte the one
+pvebakery writes): Proxmox's `pct create` deletes that key and installs a unit that makes a new
 pair, named for the guest, at its first boot, so they'd differ in every guest. When the purge would remove another
 package (one that needs ssl-cert: a template's mail server, say), or a component installs it again, it stays, and the
 baseline skips the certificate and key (`integrity.BASELINE_SKIP_SNAKEOIL`, in the manifest's `baseline.skip`) and their

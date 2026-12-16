@@ -549,7 +549,9 @@ def no_updates(parent, recipe):
 # its hash link and Proxmox's unit (left by the build container's own create) go too: with no key in the image, a
 # guest's create installs no unit. So does the ssl-cert.service drop-in a parent image built here holds
 # (SSL_CERT_EARLY, as <unit_prefix>-early.conf: purge_ssl_cert()), now for a unit that no longer exists, with its
-# directory when nothing else is in it.
+# directory when nothing else is in it. One named under an older unit_prefix (the prefix changed between the
+# parent's build and this one) goes too, but only when it's byte for byte SSL_CERT_EARLY, so identifiably
+# pvebakery's: an edited one, or another *-early.conf, stays.
 # A parent without ssl-cert: nothing to do.
 PURGE_SSL_CERT = """set -eu
 export DEBIAN_FRONTEND=noninteractive
@@ -569,6 +571,11 @@ rm -f /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/ssl/private/ssl-cert-snakeoil.ke
   /etc/systemd/system/first-boot-complete.target.wants/proxmox-regenerate-snakeoil.service \\
   /etc/systemd/system/proxmox-regenerate-snakeoil.service \\
   /etc/systemd/system/ssl-cert.service.d/@SSL_CERT_DROPIN@
+for f in /etc/systemd/system/ssl-cert.service.d/*-early.conf; do   # an older prefix's, if it's exactly ours
+  if [ -f "$f" ] && [ ! -L "$f" ] && printf '%s' '@SSL_CERT_EARLY@' | cmp -s - "$f"; then
+    rm -f -- "$f"
+  fi
+done
 rmdir /etc/systemd/system/first-boot-complete.target.wants 2>/dev/null || true
 rmdir /etc/systemd/system/ssl-cert.service.d 2>/dev/null || true
 echo "ssl-cert purged"
@@ -577,8 +584,9 @@ echo "ssl-cert purged"
 
 def purge_ssl_cert():
     """PURGE_SSL_CERT with the drop-in it removes named <unit_prefix>-early.conf (config.UNIT_PREFIX, read at each
-    call), as strip_snakeoil() writes it."""
-    return PURGE_SSL_CERT.replace("@SSL_CERT_DROPIN@", config.UNIT_PREFIX + "-early.conf")
+    call), as strip_snakeoil() writes it, and SSL_CERT_EARLY, which an older prefix's must match to go too."""
+    return (PURGE_SSL_CERT.replace("@SSL_CERT_DROPIN@", config.UNIT_PREFIX + "-early.conf")
+            .replace("@SSL_CERT_EARLY@", SSL_CERT_EARLY))
 
 
 # A container image that keeps ssl-cert (PURGE_SSL_CERT kept it) holds the snakeoil pair the build container's first
