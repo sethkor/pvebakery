@@ -116,8 +116,9 @@ SEAL_FILE = re.compile(r"zz-[A-Za-z0-9_.-]{1,56}\.conf")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # a tree's names (components, recipes, …) and a source's
 PARENTS = {n: p.kind for n, p in parentdefs.BUILTIN.items()}   # parent image → recipe kind (built in: parentdefs)
 # Source names kept for built-in parents and security indexes, present and future: any name starting with a distro
-# prefix or ending in -security (a site's own source can't take a name a later built-in one needs).
-RESERVED_SOURCE_PREFIXES = ("debian-", "ubuntu-", "almalinux-")
+# prefix or ending in -security (a site's own source can't take a name a later built-in one needs). The prefixes are
+# each built-in parent's distribution and -, in parentdefs.BUILTIN's order, so a new parent's distribution is kept too.
+RESERVED_SOURCE_PREFIXES = tuple(dict.fromkeys(f"{p.distro}-" for p in parentdefs.BUILTIN.values()))
 RESERVED_SOURCE_SUFFIX = "-security"
 # The dependency sources a recipe can resolve ({resolve: <source>[, field: <field>]}) are the site's: `sources`, each
 # with one of these types: (its keys, its optional keys, the fields a recipe can name, version first).
