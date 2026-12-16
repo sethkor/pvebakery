@@ -52,6 +52,7 @@ phases:
           commands:
             # sshd reads the gateway user's keys through this link, dangling until the first launch. Its target is in
             # guest.config_dir (pvebakery.yaml; /etc/pvebakery by default), which the integrity baseline skips
+            - install -d -m 0755 -o root -g root /etc/ssh/authorized_keys
             - ln -sfn /etc/pvebakery/labgate-authorized-keys /etc/ssh/authorized_keys/labgate
             - install -m 0755 -o root -g root /tmp/pvebakery-components/labgate/labgate-launch /usr/local/sbin/labgate-launch
   - name: validate
@@ -70,7 +71,7 @@ phases:
             - /usr/sbin/sshd -t
             # No keys in the image: no authorized_keys, no device key, no Slack webhook
             - test ! -e /etc/pvebakery/labgate-authorized-keys
-            - test ! -s /var/lib/labgate/.config/labgate/secrets.env
+            - if grep -qv '^#' /var/lib/labgate/.config/labgate/secrets.env; then exit 1; fi   # install.sh's comment only
             - test ! -e /etc/labgate/slack-webhook
   - name: test
     steps:

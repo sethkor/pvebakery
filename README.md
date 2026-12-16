@@ -242,8 +242,9 @@ launch template changed; here it finds `hello` up to date.
 pvebakery refresh hello
 ```
 
-From here, [examples/](examples/) has two more trees: `hello-ct` (a container) and a GitHub Actions runner image. Each
-passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml), and its README says what it shows.
+From here, [examples/](examples/) has three more trees: `hello-ct` (a container), a GitHub Actions runner image and
+labgate's API gateway in a container. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
+and its README says what it shows.
 The timers are on already: from here the daily run builds `hello` when it's due.
 
 ## Install
@@ -358,7 +359,7 @@ systemctl daemon-reload
 - [Threat model](docs/threat-model.md): what pvebakery trusts, what it protects, and what it doesn't
 - [Configuration](docs/config.md): the site config, `pvebakery.yaml`
 - [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
-- [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image
+- [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container)
 
 ## Support
 

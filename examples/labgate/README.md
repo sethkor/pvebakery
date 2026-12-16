@@ -8,7 +8,7 @@ launched with its callers' keys and kept on the same identity across refreshes. 
 |---|---|
 | `components/labgate/1.0.0.yml` | Downloads the release the recipe pins, checks the tarball's sha256 before unpacking it into `/opt/labgate`, and runs its `install.sh --no-auto-updates` with the `labgate.yaml` beside it; links sshd's key file for the gateway user to the launch's copy and installs `labgate-launch`. Its validate and test phases check the install with no device and no keys: the version, the config, sshd's settings, and `help --json` through the forced command, as a caller's key would run it |
 | `recipes/labgate/1.0.0.yml` | `kind: lxc`, parent the Proxmox VE Debian 13 standard template, labgate 0.1.0 and its tarball's sha256, a 2 GiB root disk (labgate's `create-lxc.sh` size) |
-| `infrastructure/default.yml` | As in `hello`. Its build instances also reach `github.com` and `release-assets.githubusercontent.com` (the release tarball) |
+| `infrastructure/default.yml` | As in `hello`. Its build instances need HTTPS to `github.com` and `release-assets.githubusercontent.com` (the release tarball) |
 | `distribution/every-node.yml` | As in `hello` |
 | `pipelines/labgate.yml` | Rebuilt when a new parent or a Debian security fix appears, and at least every 30 days |
 | `launch-templates/labgate.yml` | A `same-identity` container, CT 9061, 1 core, 256 MiB, no swap; the callers' keys from a secret, checked at every launch and refresh; the gateway user's home on a data volume; its SSH host key kept. Disabled until you've written the keys |
@@ -30,12 +30,11 @@ No key of any kind is baked in, and a test instance gets none, so it can reach n
   install -m 0600 ./authorized_keys /etc/pve/priv/pvebakery/secrets/labgate-authorized-keys
   ```
 
-  At every launch and refresh, `labgate-launch` checks them with labgate's `install.sh --check-keys` (a bad key
+  Then set `enabled: true` in the launch template. At every launch and refresh, `labgate-launch` checks them with labgate's `install.sh --check-keys` (a bad key
   fails the launch) and copies them to `/etc/pvebakery/labgate-authorized-keys`, which
   `/etc/ssh/authorized_keys/labgate` links to. That file is in the guest's config directory, which the integrity
   baseline skips, so it isn't drift. To change the keys, change the secret: the daily run posts that it changed
-  (`secretRotation`'s `notify`), and `pvebakery refresh labgate` puts the new ones in. Then set `enabled: true` in
-  the launch template.
+  (`secretRotation`'s `notify`), and `pvebakery refresh labgate` puts the new ones in.
 - **Device keys** live in the gateway user's secrets file, `/var/lib/labgate/.config/labgate/secrets.env`, on the
   data volume, so they survive every refresh. Set each one from your admin key, `ssh -t labgate@labgate.home.arpa
   setkey UNIFI_NETWORK_API_KEY` (or the guest's address, such as 192.0.2.61), or fetch them at boot from a secrets
@@ -43,8 +42,11 @@ No key of any kind is baked in, and a test instance gets none, so it can reach n
   holds references, not secrets, so it can go in the image as a component file, like `labgate.yaml`.
 - **Slack webhooks** (optional): add the secrets `labgate-slack-webhook` and, for the routine channel,
   `labgate-slack-webhook-routine` to the launch template's `secrets`, and set `notify: slack` in `labgate.yaml`.
-  `labgate-launch` installs them into `/etc/labgate`, where labgate reads them; an integrity audit then reports
+  `labgate-launch` installs them into `/etc/labgate`, where labgate reads them; every integrity audit then reports
   those files as added since the build.
+
+The paths under `/etc/pvebakery` (`labgate-launch`, the component's link and checks, the launch template's health
+check) are the site config's `guest.config_dir` default: a site that sets it changes them with it.
 
 ## A new labgate release
 
