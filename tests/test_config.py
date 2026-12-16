@@ -498,6 +498,19 @@ class Sources(ConfigBase):
             with self.subTest(msg=msg):
                 self.fails(text, msg, line)
 
+    def test_reserved_prefixes_are_every_parents_distribution_and_documented(self):
+        """The reserved source prefixes come from parentdefs.BUILTIN (one per parent's distribution), so a new parent
+        reserves its own; docs/config.md's sources section lists exactly them
+        (https://github.com/sethkor/pvebakery/issues/114)."""
+        want = tuple(dict.fromkeys(f"{p.distro}-" for p in pk.module("parentdefs").BUILTIN.values()))
+        self.assertEqual(pk.RESERVED_SOURCE_PREFIXES, want, "each parent's distribution once, in BUILTIN's order")
+        self.assertEqual(want, ("debian-", "ubuntu-", "almalinux-"), "today's parents")
+        self.assertTrue(all(n.startswith(pk.RESERVED_SOURCE_PREFIXES) for n in pk.PARENTS), "every parent's name")
+        with open(os.path.join(bakery.REPO, "docs", "config.md"), encoding="utf-8") as f:
+            line = re.search(r"not starting with a built-in distro prefix \(([^)]*)\)", f.read())
+        self.assertIsNotNone(line, "docs/config.md's sources section names the reserved prefixes")
+        self.assertEqual(re.findall(r"`([^`]+)`", line.group(1)), list(pk.RESERVED_SOURCE_PREFIXES))
+
 
 class Names(ConfigBase):
     """naming.* and guest.*: the fixed names a site can keep its own of (test_names.py: each reaches every use), each
