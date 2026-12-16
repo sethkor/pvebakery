@@ -71,7 +71,8 @@ phases:
             - /usr/sbin/sshd -t
             # No keys in the image: no authorized_keys, no device key, no Slack webhook
             - test ! -e /etc/pvebakery/labgate-authorized-keys
-            - if grep -qv '^#' /var/lib/labgate/.config/labgate/secrets.env; then exit 1; fi   # install.sh's comment only
+            - test -f /var/lib/labgate/.config/labgate/secrets.env
+            - if grep -qvE '^(#|$)' /var/lib/labgate/.config/labgate/secrets.env; then exit 1; fi   # install.sh's comment only
             - test ! -e /etc/labgate/slack-webhook
   - name: test
     steps:
