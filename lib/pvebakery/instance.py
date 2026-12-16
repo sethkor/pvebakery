@@ -37,8 +37,8 @@ EL_AGENT = (
     "if grep -q '^FILTER_RPC_ARGS=.' /etc/sysconfig/qemu-ga 2>/dev/null; then"
     " sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
     " if command -v semodule >/dev/null; then"
-    " printf '(typepermissive virt_qemu_ga_t)\\\\n' > /run/pvebakery_qemu_ga.cil"
-    " && semodule -i /run/pvebakery_qemu_ga.cil; fi;"
+    " printf '(typepermissive virt_qemu_ga_t)\\\\n' > /run/permissive_qemu_ga.cil"
+    " && semodule -i /run/permissive_qemu_ga.cil; fi;"
     " systemctl restart qemu-guest-agent; fi")
 USER_DATA = f"""#cloud-config
 # pvebakery's build and test instances: the guest agent only (pvebakery writes this file before each VM build)
