@@ -153,6 +153,24 @@ class IdleCheck(bakery.RefreshBase):
         self.assertNotIn("hello-same", self.idle())
         self.assertIn("refresh hello-same: its count of busy windows cleared", out)
 
+    def test_a_rotations_count_outlives_the_runs_that_dont_check_its_secrets(self):
+        self.first_then_built()
+        self.refresh_at(night(17))   # onto image 2: up to date from here
+        # a busy rotation counted last night (its secrets are checked once a day, so tonight's runs see no drift)
+        row = {"skips": 3, "first": "2026-10-14T17:00Z", "last": "2026-10-17T17:00Z", "rotation": True}
+        pk.write_json(pk.idle_path(), {"hello-same": dict(row)})
+        self.refresh_at(night(18))
+        self.assertEqual(self.idle()["hello-same"], row, "kept: the rotation it counts may still be pending")
+        # a rotation's next busy window adds to it
+        lines = []
+        log = type("Log", (), {"line": lambda _, text: lines.append(text)})()
+        skips, _ = pk.note_skip("hello-same", datetime.datetime(2026, 10, 19, 3), log, rotation=True)
+        self.assertEqual(skips, 4)
+        self.assertTrue(self.idle()["hello-same"]["rotation"])
+        # over ROTATION_KEEP since its last busy window: gone (the drift went, or the rotation was made)
+        self.refresh_at(night(22))
+        self.assertNotIn("hello-same", self.idle())
+
     def test_a_busy_two_slots_guest_gets_no_new_slot(self):
         self.tree["launch-templates"]["hello"]["idleCheck"] = {"command": PROBE}
         self.first_then_built("hello")
