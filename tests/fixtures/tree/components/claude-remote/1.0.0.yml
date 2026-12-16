@@ -44,7 +44,7 @@ phases:
         action: ExecuteBash
         inputs:
           commands:
-            - test "$(getent passwd rc | cut -d: -f6)" = /data/rc
+            - test "$(getent passwd rc | cut -f6 -d:)" = /data/rc
             - test "$(id -u rc):$(id -g rc)" = 650:650
             - systemctl is-enabled -q claude-remote.service
             - for s in launch check idle; do test -x "/usr/local/sbin/claude-remote-$s"; done
