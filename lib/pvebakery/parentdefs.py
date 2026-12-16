@@ -77,10 +77,12 @@ class Parent:
 
     name      the recipes' `parent:`, and its source name (resolve, the dry run's `resolved`, parents.json)
     kind      the recipe kind it's for: vm (a disk image into <storage>:import) or lxc (a template into :vztmpl)
-    family    the package family its builds, seals and scans assume: deb (apt and dpkg), the only one today; its
-              security index lists the same family, and its CVE scanner reads it
-    distro    the distribution: debian or ubuntu. Picks what the seal's no-updates step adds to NO_UPDATES
-              (integrity.no_updates, NO_UPDATES_DISTRO)
+    family    the package family its builds, seals and scans assume (integrity.FAMILIES, its profile: the upgrade,
+              seals, package list, version order and the rest): deb (apt and dpkg), the only one today; its security
+              index lists the same family, and its CVE scanner reads it
+    distro    the distribution: debian or ubuntu. Picks what the seal's no-updates step adds to its family's
+              (integrity.no_updates, NO_UPDATES_DISTRO) and a container's network file the baseline skips
+              (BASELINE_SKIP_LXC_NET); a distribution in neither adds nothing
     snapd     whether its images ship snapd: the seal then purges it unless the recipe sets `keepSnapd: true`
     security  the name of its security index (SECURITY): its pipelines are due when that index holds a newer version
               of a package in their newest image, and only that index's fixes count for them
@@ -145,6 +147,12 @@ BUILTIN = {p.name: p for p in (
            checksum="sha512", file_re=re.compile(r"ubuntu-24\.04-standard_(24\.04-\d+(?:\.\d+)?)_amd64\.tar\.zst"),
            security="ubuntu-security", scanner="ubuntu-oval"),
 )}
+
+
+def named_parents(tree):
+    """The parents the recipes in <tree> name: every recipe version's `parent`, enabled or not, used by a pipeline or
+    not. The ones cached (parents.cache); a built-in parent not in it keeps no build (distribution.distribute)."""
+    return {r["parent"] for vs in tree["recipes"].values() for r in vs.values()}
 
 
 def parent_of_file(name):
