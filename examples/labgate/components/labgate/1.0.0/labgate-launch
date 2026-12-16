@@ -1,0 +1,25 @@
+#!/bin/sh
+# labgate-launch: the labgate launch template's launchCommand, run by pvebakery as root at every launch and refresh,
+# after the secrets are written and the data volume is mounted. Installed by the labgate component.
+#   1. Checks the callers' keys (the secret labgate-authorized-keys) with labgate's own install.sh: restrict, a role,
+#      from= on every key. Then copies them, 0644, to the file /etc/ssh/authorized_keys/labgate links to. A bad key
+#      fails the launch, and sshd keeps the keys it had.
+#   2. Runs install.sh again, from the release kept in /opt/labgate: on a new data volume it makes the gateway user's
+#      home, secrets file and state directory; on one that has them it changes nothing. The packages are in the image,
+#      so it needs no network.
+#   3. Installs the Slack webhooks, if the launch template names their secrets (labgate-slack-webhook, and
+#      labgate-slack-webhook-routine), into /etc/labgate.
+set -eu
+secrets=/etc/pvebakery/secrets
+keys=/etc/pvebakery/labgate-authorized-keys
+/opt/labgate/install.sh --check-keys --keys "$secrets/labgate-authorized-keys"
+install -m 0644 -o root -g root "$secrets/labgate-authorized-keys" "$keys.new"
+mv -f "$keys.new" "$keys"
+set -- --no-auto-updates
+if [ -f "$secrets/labgate-slack-webhook" ]; then
+  set -- "$@" --slack-webhook "$secrets/labgate-slack-webhook"
+fi
+if [ -f "$secrets/labgate-slack-webhook-routine" ]; then
+  set -- "$@" --slack-routine-webhook "$secrets/labgate-slack-webhook-routine"
+fi
+exec /opt/labgate/install.sh "$@"

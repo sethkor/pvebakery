@@ -1,0 +1,42 @@
+# Launch template, same identity, for labgate in an unprivileged container: CT 9061, sized as labgate's own
+# create-lxc.sh makes it (1 core, 256 MiB), but with no swap, which keeps the tmpfs secrets off the node's swap. A
+# refresh swaps its root filesystem and keeps its VMID, MAC, host name, SSH host key (callers pin it) and data
+# volume: the gateway user's home, /var/lib/labgate, with its device keys (secrets.env) and state. Disabled until
+# you've written the callers' keys into the secrets directory (the README says how): a launch without them fails.
+#
+# At every launch and refresh, the launch command checks the callers' authorized_keys (the secret) with labgate's
+# install.sh and puts them where sshd reads them, then runs install.sh again to make the gateway user's home on the
+# data volume. To post to Slack, add the secret labgate-slack-webhook (and labgate-slack-webhook-routine) to
+# `secrets` and set `notify: slack` in the component's labgate.yaml.
+name: labgate
+description: labgate's API gateway, same identity, its callers' keys from a secret and its device keys on a data volume
+recipe: labgate
+refresh: same-identity
+vmids: [9061]
+node: node1
+hostname: labgate
+cores: 1
+memoryMiB: 256
+swapMiB: 0
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:61
+dataVolume:
+  sizeGiB: 1
+  mountPoint: /var/lib/labgate
+hostKey: labgate-ssh-host-ed25519
+secrets: [labgate-authorized-keys]
+launchCommand: /usr/local/sbin/labgate-launch
+healthCheck:
+  baked: >-
+    /usr/sbin/sshd -t
+    && test -x /usr/local/bin/labgate-api
+    && test "$(readlink /etc/ssh/authorized_keys/labgate)" = /etc/pvebakery/labgate-authorized-keys
+  command: >-
+    mountpoint -q /var/lib/labgate
+    && test "$(stat -c %U:%a /var/lib/labgate)" = labgate:700
+    && test -f /var/lib/labgate/.config/labgate/secrets.env
+    && test -s /etc/pvebakery/labgate-authorized-keys
+enabled: false

@@ -1,0 +1,16 @@
+# The labgate image: Debian 13 (Proxmox VE's standard container template) and the labgate release pinned here, its
+# version and the tarball's sha256 from the release's SHA256SUMS. A new labgate release is a new recipe version with
+# both changed; to follow releases instead, resolve them from a github-release source as the github-actions-runner
+# example does (the README says how). The root disk is labgate's own create-lxc.sh's 2 GiB.
+name: labgate
+version: 1.0.0
+description: Debian 13 container running labgate's API gateway, with no keys
+kind: lxc
+parent: debian-13-standard
+components:
+  - name: labgate
+    version: 1.0.0
+    parameters:
+      version: 0.1.0
+      sha256: 723e06517678708fdea12f05642ce3235c4b58a690c137a90e4be57c658988a8
+rootDiskGiB: 2

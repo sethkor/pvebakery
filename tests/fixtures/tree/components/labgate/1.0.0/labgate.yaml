@@ -1,0 +1,7 @@
+# labgate's config, baked into the image as /etc/labgate/labgate.yaml (root 0644): yours goes here, and a change is a
+# new component version (and recipe version) and a rebuild. Every setting with its default: the release's
+# packaging/config/labgate.yaml.example. No keys here: device keys go in the secrets file on the data volume.
+notify: none
+targets:
+  unifi-network:                # UniFi Network on a UniFi OS console
+    url: https://unifi.home.arpa
