@@ -284,13 +284,18 @@ def unbin_pins(tree, log=print):
 def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
     of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py), and
-    parent builds beyond the newest KEEP deleted.
+    parent builds beyond the newest KEEP deleted: every build of a parent no recipe in <tree> names
+    (parentdefs.named_parents).
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
     previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
     # A distribution file holds only lifecycle.keep: every image goes to every online node's <STORAGE>:import (VM)
     # or :vztmpl (LXC).
     keep = lifecycle_keep(tree)
+    # A parent no recipe names any more keeps no build: cache() fetches it again if a recipe names it later. Safe
+    # beside a build: distribute runs under run.lock, as a build does (a build distributes when it's done), so no
+    # build is creating its instance from a parent file deleted here; and a build's recipe is in its own tree.
+    named = parentdefs.named_parents(tree)
     local = pve.here()
     try:
         nodes, offline = pve.online_nodes()
@@ -338,7 +343,7 @@ def distribute(tree, log=print):
 
     def prune(n):
         """Lifecycle on <n>: per recipe the newest `keep` builds (never one the runner still wants, nor one a guest
-        still runs), and the newest `keep` builds of each parent."""
+        still runs), and the newest `keep` builds of each parent a recipe names; none of one no recipe names."""
         have = ours(n)
         mine, held = {}, []
         for f in have:
@@ -366,7 +371,8 @@ def distribute(tree, log=print):
         for p in parentdefs.BUILTIN.values():
             # Newest first by the version in the name, in Debian's order (13.10-1 after 13.9-1), not the name's
             builds = (f for f in have if p.file_re.fullmatch(f))
-            for f in sorted(builds, key=lambda f: upstream.vkey(p.file_re.fullmatch(f).group(1)), reverse=True)[keep:]:
+            k = keep if p.name in named else 0
+            for f in sorted(builds, key=lambda f: upstream.vkey(p.file_re.fullmatch(f).group(1)), reverse=True)[k:]:
                 remove_file(n, local, f, log)
 
     def failed(n, e):

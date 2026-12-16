@@ -138,24 +138,6 @@ def run_phase(inst, tree, recipe, phase, resolved, log):
                 log.line(f"{name}: failed, {st['onFailure']}")
 
 
-SEAL = """set -eu
-apt-get clean
-rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.bash_history
-rm -f /etc/ssh/ssh_host_*
-cloud-init clean --logs --machine-id
-journalctl --rotate >/dev/null 2>&1 || true
-journalctl --vacuum-time=1s >/dev/null 2>&1 || true
-fstrim -a || true
-sync
-"""
-# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock;
-# wait for both rather than fail on a lock, since a failed build isn't retried with the same inputs.
-UPGRADE = """set -eu
-export DEBIAN_FRONTEND=noninteractive
-cloud-init status --wait >/dev/null || true
-apt-get -o DPkg::Lock::Timeout=600 update
-apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
-"""
 
 
 def health_command(lt):
@@ -419,14 +401,15 @@ def build(tree, name, state, now, commit=""):
 
         # Build stage: build instance, upgrade, build + validate phases, packages, seal, export.
         stage = "build"
+        fam = integrity.family_of(recipe["parent"])   # its parent's package family: the upgrade, seal and the rest
         t = time.monotonic()
         b = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-build", log)
         instances.append(b)
         b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"])
-        code, out, err = b.exec(UPGRADE, instance.UPGRADE_TIMEOUT)
+        code, out, err = b.exec(fam.upgrade, instance.UPGRADE_TIMEOUT)
         log.step("build-upgrade", out, err)
         if code != 0:
-            raise instance.BuildFailed("build", "apt full-upgrade", ("timed out" if code is None else f"exit {code}")
+            raise instance.BuildFailed("build", fam.upgrade_what, ("timed out" if code is None else f"exit {code}")
                               + "\n" + common.tail(err or out))
         log.line("build-upgrade: ok")
         if not vm:
@@ -448,22 +431,23 @@ def build(tree, name, state, now, commit=""):
         log.step("build-no-updates", out, err)
         if code != 0:
             raise instance.BuildFailed("build", "no in-place updates", common.tail(err or out))
-        code, pkgs, err = b.exec(integrity.PACKAGE_LIST, 120)
+        code, pkgs, err = b.exec(fam.package_list, 120)
         if code != 0:
             raise instance.BuildFailed("build", "package list", common.tail(err))
         if instance.stdout_cut(b):
             raise instance.BuildFailed("build", "package list", "the guest agent cut it (over its output limit)")
-        integrity.check_config_dir_unowned(b, log)   # packages are final: the baseline will skip config_dir's files
+        # packages are final: the baseline will skip config_dir's files
+        integrity.check_config_dir_unowned(b, log, family=fam.name)
         # Before the seal empties apt's lists. Known limit: these are the lists as the build phases left them, not as
         # the upgrade saw them; a component that runs its own `apt-get update` can let a mirror that caught up in
         # between count a fix the upgrade never saw as tried. A window of minutes.
-        seen = integrity.apt_seen(b, [x for x in pkgs.split("\n") if x], index, log)
+        seen = fam.seen(b, [x for x in pkgs.split("\n") if x], index, log)
         if not vm:   # after the components and with no restart before the seal: nothing makes the pair again
             code, out, err = b.exec(integrity.strip_snakeoil(), 120)
             log.step("build-snakeoil", out, err)
             if code != 0:
                 raise instance.BuildFailed("build", "snakeoil", common.tail(err or out))
-        code, out, err = b.exec(SEAL if vm else instance.SEAL_LXC.replace("@SEAL_DROPIN@", config.SEAL_DROPIN), 600)
+        code, out, err = b.exec(fam.seal if vm else fam.seal_lxc.replace("@SEAL_DROPIN@", config.SEAL_DROPIN), 600)
         log.step("build-seal", out, err)
         if code != 0:
             raise instance.BuildFailed("build", "seal", common.tail(err or out))
@@ -486,10 +470,10 @@ def build(tree, name, state, now, commit=""):
         instances.append(tv)
         tv.create(out_file, infra, recipe["rootDiskGiB"], image=True)   # a container: the image's cron files back
         if recipe.get("keepAutoUpdates"):   # apt's timers live in the image: held here, before any test runs
-            code, out, err = tv.exec(integrity.TEST_HOLD_APT, 1200, "test-hold-apt")
+            code, out, err = tv.exec(fam.test_hold, 1200, "test-hold-apt")
             log.step("test-hold-apt", out, err)
             if code != 0:
-                raise instance.BuildFailed("test", "apt's timers", ("timed out" if code is None else f"exit {code}")
+                raise instance.BuildFailed("test", fam.hold_what, ("timed out" if code is None else f"exit {code}")
                                            + "\n" + common.tail(err or out))
             log.line("test-hold-apt: ok")
         for sec, content in test_secrets.items():
@@ -542,7 +526,7 @@ def build(tree, name, state, now, commit=""):
         state[name] = {"recipe": p["recipe"], "sources": versions, "built": manifest["created"], "build": n,
                        "image": image,
                        "securityTried": integrity.security_tried(manifest["packages"], index,
-                                                                 prev.get("securityTried"), seen)}
+                                                                 prev.get("securityTried"), seen, fam.name)}
         log.line(f"pipeline {name}: {image} built and tested in {round(time.monotonic() - started)} s, "
                  f"{config.STORAGE}:{store}/{image}{ext} on {runner}"
                  + (f", built on {node}" if node != runner else ""))
