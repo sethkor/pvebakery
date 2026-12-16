@@ -1,0 +1,103 @@
+# hello's page and unit for a container, run through `pct exec` instead of the guest agent. Proxmox VE's standard
+# Debian template has no python3, so build installs it: with apt on Debian and Ubuntu, with dnf on AlmaLinux. test
+# also checks that the pipeline's test secret reached the test instance as a secret should: root's only, mode 0600.
+# 1.1.0 is 1.0.0 with dnf added: a version is never edited, so 1.0.0 stays for the recipes that use it.
+name: hello-ct
+description: Serves a one-line page on port 8080 from a small systemd unit, in a container
+schemaVersion: 1.0
+parameters:
+  - greeting:
+      type: string
+      default: hello from pvebakery, in a container
+      description: The page's text
+  - port:
+      type: string
+      default: "8080"
+      description: The TCP port the page is served on
+  - secretsDir:
+      type: string
+      default: /run/pvebakery/secrets
+      description: Where the test instance gets its testSecrets (pvebakery.yaml's guest.test_secrets_dir, by default this)
+phases:
+  - name: build
+    steps:
+      - name: Python
+        action: ExecuteBash
+        inputs:
+          commands:
+            - |
+              if command -v apt-get >/dev/null; then
+                export DEBIAN_FRONTEND=noninteractive
+                apt-get update -q
+                apt-get install -y -q --no-install-recommends python3-minimal
+              elif command -v dnf >/dev/null; then
+                dnf install -y -q python3
+              else
+                echo "neither apt-get nor dnf: no way to install python3" >&2
+                exit 1
+              fi
+      - name: PageDirectory
+        action: CreateFolder
+        inputs:
+          - path: /var/www/hello
+            permissions: "0755"
+      - name: Page
+        action: CreateFile
+        inputs:
+          - path: /var/www/hello/index.html
+            content: |
+              {{ greeting }}
+            permissions: "0644"
+            overwrite: true
+      - name: Unit
+        action: CreateFile
+        inputs:
+          - path: /etc/systemd/system/hello.service
+            content: |
+              [Unit]
+              Description=The hello page
+              After=network.target
+
+              [Service]
+              ExecStart=/usr/bin/python3 -m http.server {{ port }} --directory /var/www/hello
+              DynamicUser=yes
+              ProtectSystem=strict
+              ProtectHome=yes
+              NoNewPrivileges=yes
+
+              [Install]
+              WantedBy=multi-user.target
+            permissions: "0644"
+            overwrite: true
+      - name: Enable
+        action: ExecuteBash
+        inputs:
+          commands:
+            - systemctl enable hello.service
+  - name: validate
+    steps:
+      - name: UnitIsValid
+        action: ExecuteBash
+        inputs:
+          commands:
+            - systemd-analyze verify /etc/systemd/system/hello.service
+            - systemctl is-enabled -q hello.service
+  - name: test
+    steps:
+      - name: PageIsServed
+        action: ExecuteBash
+        timeoutSeconds: 120
+        inputs:
+          commands:
+            - |
+              for i in $(seq 30); do
+                got=$(python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode().strip())' "http://127.0.0.1:{{ port }}/" 2>/dev/null) && break
+                sleep 2
+              done
+              test "$got" = '{{ greeting }}'
+      - name: TestSecretArrived
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test -s '{{ secretsDir }}/hello-ct-test-secret'
+            - test "$(stat -c %a:%U '{{ secretsDir }}' '{{ secretsDir }}/hello-ct-test-secret' | tr '\n' ' ')" = "700:root 600:root "
