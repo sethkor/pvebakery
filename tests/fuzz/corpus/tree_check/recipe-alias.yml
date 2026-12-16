@@ -1,0 +1,4 @@
+recipes/hello/1.0.0.yml
+name: &n hello
+version: 1.0.0
+kind: *n

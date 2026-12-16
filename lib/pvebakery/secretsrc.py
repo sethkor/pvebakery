@@ -340,6 +340,10 @@ def _file_value(spec, ref):
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         raise _Failed(f"{path}:{mark.line + 1 if mark else '?'}: not YAML") from None
+    except (ValueError, KeyError, AttributeError, TypeError):   # an explicit tag on a scalar it can't be (!!int x)
+        raise _Failed(f"{path}: not YAML: a tagged value it can't read") from None
+    except RecursionError:   # PyYAML composes recursively: a few hundred nested [ or { (fuzz_file_source)
+        raise _Failed(f"{path}: not YAML: nested too deeply") from None
     finally:
         loader.dispose()
     return _checked_value(value.encode("utf-8"))

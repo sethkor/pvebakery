@@ -1,0 +1,3 @@
+# a file source: ref: value
+"app/db-password": 'it''s a secret'
+example.com/token: abc123

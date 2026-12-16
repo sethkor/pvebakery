@@ -1,0 +1,62 @@
+# Fuzzing: the Atheris harnesses in tests/fuzz/ (the tree check and a `file` secret source's file), each for a bounded
+# time from its seed corpus in the repo. Weekly and by hand (Run workflow), never on pull requests or pushes, so PR
+# checks stay fast; not a required check. A finding fails the job: the log has the traceback and the input, as Base64
+# (the last step prints it), and nothing is uploaded. A finding that may be security-relevant goes through private
+# vulnerability reporting (SECURITY.md); a run's log in a public repository is public, so a maintainer may delete that
+# run's logs once it's reported. CONTRIBUTING.md has the rest.
+# No secrets, a read-only token. GitHub's runners only: atheris has wheels for Linux x86_64, CPython 3.12 to 3.14
+# (tests/fuzz/requirements.txt, pinned by version and hash), and a public repository has no self-hosted runner.
+# Actions are pinned by full commit SHA (Dependabot keeps them current).
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+  pull_request:   # TEMPORARY: this PR's own run only; removed before merge
+    paths: [".github/workflows/fuzz.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [tree_check, file_source]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: atheris and PyYAML, pinned by version and hash
+        run: python -m pip install --disable-pip-version-check -q --require-hashes -r tests/fuzz/requirements.txt
+      # 60 s from the seeds; one input running over 10 s is a finding (a hang). New inputs go to a scratch corpus
+      # first (libFuzzer writes to its first directory), so the seeds in the repo are only read
+      - name: Fuzz for 60 s
+        env:
+          HARNESS: ${{ matrix.harness }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus" "$RUNNER_TEMP/findings"
+          python "tests/fuzz/fuzz_$HARNESS.py" -max_total_time=60 -timeout=10 -max_len=8192 -rss_limit_mb=2048 \
+            -print_final_stats=1 -artifact_prefix="$RUNNER_TEMP/findings/" \
+            "$RUNNER_TEMP/corpus" "tests/fuzz/corpus/$HARNESS"
+      # libFuzzer prints an input itself only up to 256 bytes: each finding's whole input, so it can be run again
+      - name: The finding's input, as Base64
+        if: failure()
+        run: |
+          for f in "$RUNNER_TEMP"/findings/*; do
+            [[ -f $f ]] || continue
+            echo "== $(basename "$f") ($(stat -c %s "$f") bytes; base64 -d it into a file to run it again)"
+            base64 -w0 "$f"
+            echo
+          done

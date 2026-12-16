@@ -1,0 +1,4 @@
+recipes/hello/1.0.0.yml
+name: hello
+version: !!int one
+rootDiskGiB: !!float x

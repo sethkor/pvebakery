@@ -1,0 +1,14 @@
+recipes/hello/1.0.0.yml
+# Image recipe: a parent image, ordered components with their parameters, and a root disk. A version is never edited
+# once a pipeline has built it: to change it, add 1.0.1.
+name: hello
+version: 1.0.0
+description: Debian 13 VM serving the hello page
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: hello
+    version: 1.0.0
+    parameters:
+      greeting: hello from pvebakery
+rootDiskGiB: 4

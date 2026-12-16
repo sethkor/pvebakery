@@ -705,6 +705,11 @@ class Strict(bakery.TreeCase):
                 self.raw("distribution/every-node.yml", f"name: every-node\nlifecycle: {odd}\n")
                 self.fails("not YAML")
 
+    def test_deep_nesting_is_not_yaml_not_a_crash(self):
+        # PyYAML composes recursively: a few hundred nested [ would be a RecursionError (tests/fuzz/)
+        self.raw("distribution/every-node.yml", "name: every-node\nlifecycle: " + "[" * 2000 + "]" * 2000 + "\n")
+        self.fails("not YAML: nested too deeply")
+
 
 class PreferredNode(bakery.TreeCase):
     """infrastructure preferredNode: a node name, only beside node: runner (the fallback)."""

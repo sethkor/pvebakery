@@ -1,0 +1,21 @@
+launch-templates/hello.yml
+# Launch template, two slots: VMs 9001 and 9002 in turn. A refresh starts the newest image in the free slot and, once
+# it's healthy, stops the old one and keeps it for rollback: no downtime, but the guest's MAC and address change, so
+# reach it by name.
+name: hello
+description: The hello page, two slots
+recipe: hello
+refresh: two-slots
+vmids: [9001, 9002]
+node: node1
+cores: 1
+memoryMiB: 1024
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+secrets: []
+healthCheck:
+  # baked: true from the image alone, so the build's test instance runs it too
+  baked: systemctl is-active -q hello.service
+enabled: true
