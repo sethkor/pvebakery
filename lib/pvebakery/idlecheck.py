@@ -16,6 +16,7 @@ IDLE_MAX_SKIPS = 7       # idleCheck.maxSkips's default: the windows a refresh w
 # Two skips closer than this are one window: the daily timer runs twice a night (02:15 and 03:00), and a window that
 # opens during a run gets its guest again at the run's end.
 IDLE_GAP = datetime.timedelta(hours=12)
+ROTATION_KEEP = datetime.timedelta(days=2)   # a rotation is checked once a day: a count older than this has ended
 
 
 def idle_path():
@@ -51,8 +52,9 @@ def idle_probe(lt, vmid, lxc, log):
     return False, what + (f": {said[:200]}" if said else ""), True
 
 
-def note_skip(name, now, log):
-    """One more window <name> waited in (none if the last was under IDLE_GAP ago); returns (skips, first). Not
+def note_skip(name, now, log, rotation=False):
+    """One more window <name> waited in (none if the last was under IDLE_GAP ago); returns (skips, first). <rotation>:
+    the swap it waits for is a secret rotation's, which forget_idle keeps while the rotation is still pending. Not
     writable (no quorum): counted from what was there, and the next run tries again."""
     try:
         rec = common.load_json(idle_path())
@@ -69,7 +71,8 @@ def note_skip(name, now, log):
                 return row["skips"], row.get("first") or stamp
         except (TypeError, ValueError):
             pass
-    row = {"skips": (row["skips"] if row else 0) + 1, "first": (row or {}).get("first") or stamp, "last": stamp}
+    row = {"skips": (row["skips"] if row else 0) + 1, "first": (row or {}).get("first") or stamp, "last": stamp,
+           **({"rotation": True} if rotation else {})}
     if rec is not None:
         rec[name] = row
         try:
@@ -79,11 +82,20 @@ def note_skip(name, now, log):
     return row["skips"], row["first"]
 
 
-def forget_idle(name, log):
+def forget_idle(name, log, now=None):
     """<name> was refreshed or is up to date: its count of busy windows ends. Best effort, and a write only when
-    there was one."""
+    there was one. <now>: called because the guest is up to date, which a pending secret rotation's guest also is on
+    the runs that don't check its secrets (one a day, secretprints.SECRETS_CHECK_GAP): a rotation's count is kept
+    then, unless its last busy window was over ROTATION_KEEP ago (the drift is gone, or the rotation was made)."""
     try:
         rec = common.load_json(idle_path())
+        row = rec.get(name)
+        if now is not None and isinstance(row, dict) and row.get("rotation"):
+            try:
+                if times.as_utc(now) - times.read_time(row["last"]) < ROTATION_KEEP:
+                    return
+            except (KeyError, TypeError, ValueError):
+                pass
         if rec.pop(name, None) is not None:
             common.write_json(idle_path(), rec)
             log.line(f"refresh {name}: its count of busy windows cleared")
@@ -91,7 +103,7 @@ def forget_idle(name, log):
         log.line(f"refresh {name}: its count of busy windows not cleared ({type(e).__name__})")
 
 
-def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False):
+def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False, rotation=False):
     """True if the refresh of <name> onto <image> may stop or swap its running guest now: the template has no
     idleCheck, <skip> (`refresh --force`), or the check passes in every running guest of the template (each of its
     VMIDs, not guests.json's `active`: a two-slots refresh retires whichever slot runs, and a guest whose row was lost
@@ -123,7 +135,7 @@ def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False):
         log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); `{force}` refreshes it anyway")
         return False
     most = ic.get("maxSkips", IDLE_MAX_SKIPS)
-    skips, first = note_skip(name, now, log)
+    skips, first = note_skip(name, now, log, rotation)
     log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); window {skips} of {most}, the next "
              "one tries again")
     if skips >= most:

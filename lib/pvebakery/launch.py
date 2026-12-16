@@ -286,8 +286,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                        f"should be there now, its row comes out of guests.json and the next refresh makes it; "
                        f"if not, a PR disables its launch template", log)
         if not rotating:
-            if lt.get("idleCheck"):   # up to date: a count of busy windows it had ends
-                idlecheck.forget_idle(name, log)
+            if lt.get("idleCheck"):   # up to date: a count of busy windows it had ends (a rotation's: once it's gone)
+                idlecheck.forget_idle(name, log, now)
             return None
         forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
     content = "vztmpl" if lxc else "import"
@@ -306,7 +306,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     # The guest that runs now asked whether it's idle (idleCheck) before anything about it changes: a busy one waits for
     # the next window, and nothing below runs. After the cheap refusals above, so a refresh that couldn't run anyway
     # isn't counted as a busy window.
-    if not idlecheck.idle_gate(lt, name, cur, image, lxc, now, log, by_name=force, skip=skip_idle):
+    if not idlecheck.idle_gate(lt, name, cur, image, lxc, now, log, by_name=force, skip=skip_idle,
+                               rotation=rotating):
         return None
     # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle
     # slot's destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read fails
