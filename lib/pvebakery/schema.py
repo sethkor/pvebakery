@@ -114,23 +114,23 @@ def entries(v):
 
 
 # The keys of the mappings deeper in a document: (required, optional), for keys() and unknown_keys() alike
-PARAM_SPEC = (("type",), ("default", "description"))
-PHASE = (("name", "steps"), ())
-STEP = (("name", "action", "inputs"), ("onFailure", "timeoutSeconds", "maxAttempts"))
-STEP_INPUTS = {"ExecuteBash": (("commands",), ()), "Reboot": ((), ("delaySeconds",))}
-RECIPE_COMPONENT = (("name", "version"), ("parameters",))
-RESOLVED_PARAM = (("resolve",), ("pin", "field"))
-SOURCE_SECRET = (("source", "ref", "as"), ())
-FROM_SECRET = (("from", "as"), ())
-FILE = (("path",), ("content", "knownHost", "from"))
-READ_BACK = (("from", "to"), ())
-HANDOVER_CHECK = (("command",), ())
-GITHUB_RUNNER = (("app", "register"), ())
-WORKER = (("vmid", "node", "mac", "address"), ())
-AUTHORIZED_KEY = (("from", "to", "fromAddresses"), ())
-ACL = (("user", "role"), ())
-POOL = (("file", "state"), ())
-TEMPLATE_ROW = (("node", "vmids"), ())
+PARAM_SPEC_KEYS = (("type",), ("default", "description"))
+PHASE_KEYS = (("name", "steps"), ())
+STEP_KEYS = (("name", "action", "inputs"), ("onFailure", "timeoutSeconds", "maxAttempts"))
+STEP_INPUTS_KEYS = {"ExecuteBash": (("commands",), ()), "Reboot": ((), ("delaySeconds",))}
+RECIPE_COMPONENT_KEYS = (("name", "version"), ("parameters",))
+RESOLVED_PARAM_KEYS = (("resolve",), ("pin", "field"))
+SOURCE_SECRET_KEYS = (("source", "ref", "as"), ())
+FROM_SECRET_KEYS = (("from", "as"), ())
+FILE_KEYS = (("path",), ("content", "knownHost", "from"))
+READ_BACK_KEYS = (("from", "to"), ())
+HANDOVER_CHECK_KEYS = (("command",), ())
+GITHUB_RUNNER_KEYS = (("app", "register"), ())
+WORKER_KEYS = (("vmid", "node", "mac", "address"), ())
+AUTHORIZED_KEY_KEYS = (("from", "to", "fromAddresses"), ())
+ACL_KEYS = (("user", "role"), ())
+POOL_KEYS = (("file", "state"), ())
+TEMPLATE_ROW_KEYS = (("node", "vmids"), ())
 
 
 def early_component(doc, where):
@@ -138,32 +138,32 @@ def early_component(doc, where):
     for i, p in enumerate(entries(doc.get("parameters"))):
         if isinstance(p, dict) and len(p) == 1:
             (pname, spec), = p.items()
-            unknown_keys(spec, f"{where}: parameters[{i}] {pname}", *PARAM_SPEC)
+            unknown_keys(spec, f"{where}: parameters[{i}] {pname}", *PARAM_SPEC_KEYS)
     for ph in entries(doc.get("phases")):
-        unknown_keys(ph, f"{where}: phase", *PHASE)
+        unknown_keys(ph, f"{where}: phase", *PHASE_KEYS)
         if not isinstance(ph, dict) or "name" not in ph:
             continue
         for st in entries(ph.get("steps")):
-            unknown_keys(st, f"{where}: phase {ph['name']}: step", *STEP)
-            if isinstance(st, dict) and "name" in st and st.get("action") in STEP_INPUTS:
+            unknown_keys(st, f"{where}: phase {ph['name']}: step", *STEP_KEYS)
+            if isinstance(st, dict) and "name" in st and st.get("action") in STEP_INPUTS_KEYS:
                 unknown_keys(st.get("inputs"), f"{where}: phase {ph['name']}: step {st['name']}: inputs",
-                             *STEP_INPUTS[st["action"]])
+                             *STEP_INPUTS_KEYS[st["action"]])
 
 
 def early_recipe(doc, w):
     """A recipe's components and their resolved parameters (unknown_keys)."""
     for c in entries(doc.get("components")):
-        unknown_keys(c, f"{w}: component", *RECIPE_COMPONENT)
+        unknown_keys(c, f"{w}: component", *RECIPE_COMPONENT_KEYS)
         if isinstance(c, dict) and "name" in c and "version" in c and isinstance(c.get("parameters"), dict):
             for k, val in c["parameters"].items():
-                unknown_keys(val, f"{w}: component {c['name']}/{c['version']} {k}", *RESOLVED_PARAM)
+                unknown_keys(val, f"{w}: component {c['name']}/{c['version']} {k}", *RESOLVED_PARAM_KEYS)
 
 
 def early_secrets(sec, w, entry, from_form=True):
     """A secrets list's entries: {source, ref, as}, or (<from_form>, a launch template's) {from, as} (unknown_keys)."""
     for s in entries(sec):
         if isinstance(s, dict) and ("source" in s or from_form):
-            unknown_keys(s, f"{w}: {entry}", *(SOURCE_SECRET if "source" in s else FROM_SECRET))
+            unknown_keys(s, f"{w}: {entry}", *(SOURCE_SECRET_KEYS if "source" in s else FROM_SECRET_KEYS))
 
 
 def early_launch_template(doc, w):
@@ -172,22 +172,22 @@ def early_launch_template(doc, w):
     refresh = doc.get("refresh")
     if refresh == "template":
         for r in entries(doc.get("templates")):
-            unknown_keys(r, f"{w}: templates", *TEMPLATE_ROW)
+            unknown_keys(r, f"{w}: templates", *TEMPLATE_ROW_KEYS)
         return
     for f in entries(doc.get("files")):
-        unknown_keys(f, f"{w}: file", *FILE)
+        unknown_keys(f, f"{w}: file", *FILE_KEYS)
     if refresh == "warm-pool":
         for r in entries(doc.get("workers")):
-            unknown_keys(r, f"{w}: worker", *WORKER)
-        unknown_keys(doc.get("authorizedKey"), f"{w}: authorizedKey", *AUTHORIZED_KEY)
-        unknown_keys(doc.get("acl"), f"{w}: acl", *ACL)
-        unknown_keys(doc.get("pool"), f"{w}: pool", *POOL)
+            unknown_keys(r, f"{w}: worker", *WORKER_KEYS)
+        unknown_keys(doc.get("authorizedKey"), f"{w}: authorizedKey", *AUTHORIZED_KEY_KEYS)
+        unknown_keys(doc.get("acl"), f"{w}: acl", *ACL_KEYS)
+        unknown_keys(doc.get("pool"), f"{w}: pool", *POOL_KEYS)
         return
     early_secrets(doc.get("secrets"), w, "secret")
     for r in entries(doc.get("readBack")):
-        unknown_keys(r, f"{w}: readBack", *READ_BACK)
-    unknown_keys(doc.get("handoverCheck"), f"{w}: handoverCheck", *HANDOVER_CHECK)
-    unknown_keys(doc.get("githubRunner"), f"{w}: githubRunner", *GITHUB_RUNNER)
+        unknown_keys(r, f"{w}: readBack", *READ_BACK_KEYS)
+    unknown_keys(doc.get("handoverCheck"), f"{w}: handoverCheck", *HANDOVER_CHECK_KEYS)
+    unknown_keys(doc.get("githubRunner"), f"{w}: githubRunner", *GITHUB_RUNNER_KEYS)
 
 
 # Keys an earlier pvebakery checked but never used, now refused by name (pre-1.0: no silent ignore), with what to do.
@@ -308,7 +308,7 @@ def check_component(doc, where):
         pw = f"{where}: parameters[{i}]"
         want(isinstance(p, dict) and len(p) == 1, pw, "each parameter is a one-key mapping {name: {type: …}}")
         (pname, spec), = p.items()
-        keys(spec, f"{pw} {pname}", *PARAM_SPEC)
+        keys(spec, f"{pw} {pname}", *PARAM_SPEC_KEYS)
         want(spec["type"] == "string", f"{pw} {pname}", "type must be string (AWSTOE's only parameter type)")
         want(isinstance(spec.get("default", ""), str), f"{pw} {pname}",
              "default must be a string (quote it: AWSTOE parameters are strings, and a recipe's values are)")
@@ -318,7 +318,7 @@ def check_component(doc, where):
     want(isinstance(phases, list) and phases, where, "phases must be a non-empty list")
     seen = []
     for ph in phases:
-        keys(ph, f"{where}: phase", *PHASE)
+        keys(ph, f"{where}: phase", *PHASE_KEYS)
         pn = ph["name"]
         pw = f"{where}: phase {pn}"
         want(pn in config.PHASES, pw, f"phase must be one of {', '.join(config.PHASES)}")
@@ -327,7 +327,7 @@ def check_component(doc, where):
         want(isinstance(ph["steps"], list) and ph["steps"], pw, "steps must be a non-empty list")
         names = set()
         for st in ph["steps"]:
-            keys(st, f"{pw}: step", *STEP)
+            keys(st, f"{pw}: step", *STEP_KEYS)
             sw = f"{pw}: step {st['name']}"
             want(isinstance(st["name"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", st["name"]), sw,
                  "step names: letters, digits, _ and - (no spaces)")
@@ -358,12 +358,12 @@ def check_inputs(action, inputs, w):
     path, and step_script() uses content, permissions, owner, group, overwrite and recursive (their exact AWSTOE
     schema is checked by `awstoe validate` in CI)."""
     if action == "ExecuteBash":
-        keys(inputs, f"{w}: inputs", *STEP_INPUTS[action])
+        keys(inputs, f"{w}: inputs", *STEP_INPUTS_KEYS[action])
         want(isinstance(inputs["commands"], list) and inputs["commands"]
              and all(isinstance(c, str) for c in inputs["commands"]),
              w, "ExecuteBash commands: a non-empty list of strings")
     elif action == "Reboot":
-        keys(inputs, f"{w}: inputs", *STEP_INPUTS[action])
+        keys(inputs, f"{w}: inputs", *STEP_INPUTS_KEYS[action])
         want(is_int(inputs.get("delaySeconds", 0), 0), w, "Reboot delaySeconds: an integer ≥ 0")
     else:
         want(isinstance(inputs, list) and inputs, w, f"{action} inputs: a non-empty list")
@@ -546,7 +546,7 @@ def _check_all(root, found):
                 want(isinstance(doc["components"], list) and doc["components"], w,
                      "components must be a non-empty list")
                 for c in doc["components"]:
-                    keys(c, f"{w}: component", *RECIPE_COMPONENT)
+                    keys(c, f"{w}: component", *RECIPE_COMPONENT_KEYS)
                     cw = f"{w}: component {c['name']}/{c['version']}"
                     skip_if_failed(f"components/{c['name']}", f"components/{c['name']}/{c['version']}.yml")
                     want((c["name"], str(c["version"])) in params, cw, "no such component version")
@@ -556,7 +556,7 @@ def _check_all(root, found):
                     for k, val in given.items():
                         want(k in declared, cw, f"parameter {k} is not declared by the component")
                         if isinstance(val, dict):
-                            keys(val, f"{cw} {k}", *RESOLVED_PARAM)
+                            keys(val, f"{cw} {k}", *RESOLVED_PARAM_KEYS)
                             want(val["resolve"] in config.RESOLVABLE, f"{cw} {k}",
                                  f"resolve: {val['resolve']!r} isn't one of pvebakery.yaml's sources "
                                  f"({', '.join(sorted(config.RESOLVABLE)) or 'it declares none'})")
@@ -635,7 +635,7 @@ def _check_all(root, found):
             want(isinstance(ts, list), w, "testSecrets: a list")
             for s in ts:   # checked as a launch template's secrets are, but no {from, as} form
                 if isinstance(s, dict) and "source" in s:
-                    keys(s, f"{w}: testSecrets entry", *SOURCE_SECRET)
+                    keys(s, f"{w}: testSecrets entry", *SOURCE_SECRET_KEYS)
                     want(isinstance(s.get("source"), str) and s["source"] in config.SECRET_SOURCES, w,
                          f"testSecrets: source {s.get('source')!r} isn't one of pvebakery.yaml's secrets.sources "
                          f"({', '.join(sorted(config.SECRET_SOURCES)) or 'it declares none'})")
@@ -774,14 +774,14 @@ def _check_all(root, found):
             want(isinstance(sec, list), w, "secrets: a list")
             for s in sec:
                 if isinstance(s, dict) and "source" in s:
-                    keys(s, f"{w}: secret", *SOURCE_SECRET)
+                    keys(s, f"{w}: secret", *SOURCE_SECRET_KEYS)
                     want(isinstance(s.get("source"), str) and s["source"] in config.SECRET_SOURCES, w,
                          f"secrets: source {s.get('source')!r} isn't one of pvebakery.yaml's secrets.sources "
                          f"({', '.join(sorted(config.SECRET_SOURCES)) or 'it declares none'})")
                     want(secret_ref_problem(s.get("ref")) is None, w,
                          f"secrets: {s.get('as')}'s ref {secret_ref_problem(s.get('ref'))}")
                 elif isinstance(s, dict):
-                    keys(s, f"{w}: secret", *FROM_SECRET)
+                    keys(s, f"{w}: secret", *FROM_SECRET_KEYS)
                 want(secret_source(s) is not None, w,
                      f"secrets: names of files in {guest.SECRETS_DIR}/ (or {{from: <path under it>, as: <name>}}, or "
                      "{source: <secrets.sources name>, ref: <ref>, as: <name>}), never values")
@@ -797,7 +797,7 @@ def _check_all(root, found):
             rb = doc.get("readBack") or []
             want(isinstance(rb, list), w, "readBack: a list")
             for r in rb:
-                keys(r, f"{w}: readBack", *READ_BACK)
+                keys(r, f"{w}: readBack", *READ_BACK_KEYS)
                 want(GUEST_PATH.fullmatch(str(r["from"])) and FLAT_NAME.fullmatch(str(r["to"]))
                      and str(r["to"]).endswith("-active.pub"), w,
                      f"readBack: from an absolute path in the guest, to a <name>-active.pub in {guest.SECRETS_DIR}/ "
@@ -810,7 +810,7 @@ def _check_all(root, found):
                  "handoverCheck: with readBack, and only then (the command that shows the new slot's key is taken: the "
                  "old slot is stopped only once it passes)")
             if isinstance(hc, dict):
-                keys(hc, f"{w}: handoverCheck", *HANDOVER_CHECK)
+                keys(hc, f"{w}: handoverCheck", *HANDOVER_CHECK_KEYS)
                 want(isinstance(hc.get("command"), str) and hc["command"], w, "handoverCheck: command, a shell command")
             else:
                 want(hc is None, w, "handoverCheck: {command: <a shell command>}")
@@ -881,7 +881,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     want(isinstance(rows, list) and rows, w, "workers: one row per worker")
     macs, addrs = set(), set()
     for r in rows:
-        keys(r, f"{w}: worker", *WORKER)
+        keys(r, f"{w}: worker", *WORKER_KEYS)
         v = r["vmid"]
         want(is_int(v, 100, 999999999), w, f"worker vmid: a VMID, got {v!r}")
         want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
@@ -895,17 +895,17 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
         macs.add(r["mac"])
         addrs.add(r["address"])
     ak = doc["authorizedKey"]
-    keys(ak, f"{w}: authorizedKey", *AUTHORIZED_KEY)
+    keys(ak, f"{w}: authorizedKey", *AUTHORIZED_KEY_KEYS)
     want(GUEST_PATH.fullmatch(str(ak["from"])) and GUEST_PATH.fullmatch(str(ak["to"])), w,
          "authorizedKey: from (in the dispatcher) and to (in each worker), absolute paths")
     want(isinstance(ak["fromAddresses"], list) and ak["fromAddresses"]
          and all(ipv4(a) for a in ak["fromAddresses"]), w,
          "authorizedKey fromAddresses: the dispatcher slots' addresses")
-    keys(doc["acl"], f"{w}: acl", *ACL)
+    keys(doc["acl"], f"{w}: acl", *ACL_KEYS)
     want(re.fullmatch(r"[A-Za-z0-9._-]+@[A-Za-z0-9._-]+", str(doc["acl"]["user"]))
          and re.fullmatch(r"[A-Za-z0-9_-]+", str(doc["acl"]["role"])), w,
          "acl: the user (user@realm) and role whose entry on /vms/<worker> a recreate puts back")
-    keys(doc["pool"], f"{w}: pool", *POOL)
+    keys(doc["pool"], f"{w}: pool", *POOL_KEYS)
     want(GUEST_PATH.fullmatch(str(doc["pool"]["file"])) and GUEST_PATH.fullmatch(str(doc["pool"]["state"])), w,
          "pool: file (the dispatcher's worker list) and state (what it holds now), absolute paths")
     check_files(doc.get("files"), w)
@@ -949,7 +949,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     want(isinstance(rows, list) and rows, w, "templates: one row per node, {node, vmids}")
     nodes = set()
     for r in rows:
-        keys(r, f"{w}: templates", *TEMPLATE_ROW)
+        keys(r, f"{w}: templates", *TEMPLATE_ROW_KEYS)
         want(isinstance(r["node"], str) and config.NODE_NAME.fullmatch(r["node"]) and r["node"] not in nodes, w,
              "templates node: a node name, one row each")
         nodes.add(r["node"])
@@ -1106,7 +1106,7 @@ def check_files(files, w):
     want(isinstance(files, list), w, "files: a list")
     paths = set()
     for f in files:
-        keys(f, f"{w}: file", *FILE)
+        keys(f, f"{w}: file", *FILE_KEYS)
         want(GUEST_PATH.fullmatch(str(f["path"])) and not str(f["path"]).startswith(guest.GUEST_SECRETS + "/"), w,
              f"files: an absolute path (not under {guest.GUEST_SECRETS}: that's what secrets are for)")
         below = str(f["path"])[len(config.GUEST_CONFIG_DIR):]
@@ -1157,7 +1157,7 @@ def check_runner_keys(doc, w, lxc):
                         and int(str(rp).split(":")[1]) not in doc["vmids"]), w,
          "replaces: ct:<vmid> or vm:<vmid>, another guest's")
     if gr is not None:
-        keys(gr, f"{w}: githubRunner", *GITHUB_RUNNER)
+        keys(gr, f"{w}: githubRunner", *GITHUB_RUNNER_KEYS)
         want(re.fullmatch(r"[a-z][a-z0-9-]{0,40}", str(gr["app"])), w,
              "githubRunner app: a name (/usr/local/lib/<app>/github-app.sh on the node)")
         reg = gr["register"]
