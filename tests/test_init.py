@@ -200,8 +200,8 @@ class Init(unittest.TestCase):
         rc, out = self.init("--example", "github-actions-runner", "--dry-run")
         self.assertEqual(rc, 0, out)
         self.assertIn("note: launch-templates/runner-ephemeral.yml still names node2, the example's stand-in", out)
-        self.assertEqual(pk.init_node_notes([("launch-templates/x.yml", b"# node: node7\nnode: other-host\n", 0)], "other-host"),
-                         [], "a comment isn't a row")
+        lt = [("launch-templates/x.yml", b"# node: node7\nnode: other-host\n", 0)]
+        self.assertEqual(pk.init_node_notes(lt, "other-host"), [], "a comment isn't a row")
         rc, out = self.init("--example", "hello", "--dry-run")
         self.assertNotIn("note:", out)
 
