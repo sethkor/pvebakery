@@ -6,7 +6,7 @@ launched with its callers' keys and kept on the same identity across refreshes. 
 
 | File | What |
 |---|---|
-| `components/labgate/1.0.0.yml` | Downloads the release the recipe pins, checks the tarball's sha256 before unpacking it into `/opt/labgate`, and runs its `install.sh --no-auto-updates` with the `labgate.yaml` beside it; links sshd's key file for the gateway user to the launch's copy and installs `labgate-launch`. Its validate and test phases check the install with no device and no keys: the version, the config, sshd's settings, and `help --json` through the forced command, as a caller's key would run it |
+| `components/labgate/1.0.0.yml` | Downloads the release the recipe pins, checks the tarball's sha256 before unpacking it into `/opt/labgate`, makes the gateway user `labgate` with a fixed UID and GID (640), and runs its `install.sh --no-auto-updates` with the `labgate.yaml` beside it; links sshd's key file for the gateway user to the launch's copy and installs `labgate-launch`. Its validate and test phases check the install with no device and no keys: the version, the config, sshd's settings, and `help --json` through the forced command, as a caller's key would run it |
 | `recipes/labgate/1.0.0.yml` | `kind: lxc`, parent the Proxmox VE Debian 13 standard template, labgate 0.1.0 and its tarball's sha256, a 2 GiB root disk (labgate's `create-lxc.sh` size) |
 | `infrastructure/default.yml` | As in `hello`. Its build instances need HTTPS to `github.com` and `release-assets.githubusercontent.com` (the release tarball) |
 | `distribution/every-node.yml` | As in `hello` |
@@ -46,7 +46,20 @@ No key of any kind is baked in, and a test instance gets none, so it can reach n
   those files as added since the build.
 
 The paths under `/etc/pvebakery` (`labgate-launch`, the component's link and checks, the launch template's health
-check) are the site config's `guest.config_dir` default: a site that sets it changes them with it.
+check) are the site config's `guest.config_dir` default: a site that sets it changes them with it. The component's
+`/tmp/pvebakery-components/labgate/` paths (its `labgate.yaml` and `labgate-launch`) are `naming.component_dir`'s
+default, hard-coded the same way: a site that changes that setting edits those lines too.
+
+## The gateway user's UID
+
+The data volume's files belong to the gateway user by number, so every image must give it the same one: a refresh
+whose new image fails its health check swaps the old image back and re-runs only the launch hook, and that image's
+user must still own its home. The component makes the user and its group, `labgate`, with UID and GID 640 before
+labgate's `install.sh` runs, which then finds the user and keeps it. 640 is mid-way through Debian's and Ubuntu's
+system range (100 to 999), where nothing is static: `adduser --system` counts up from 100 and `useradd --system` down
+from 999. If your parent image already uses 640, the build fails at that step: pick another free number in the
+component (its `User` step and its validate check). `labgate-launch` still gives everything under the home to the
+user at every launch, for a volume an image with another UID made.
 
 ## A new labgate release
 
