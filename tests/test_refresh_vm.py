@@ -757,16 +757,21 @@ class Refresh(bakery.RefreshBase):
         self.assertIn(f"hello-same refreshed: VM 9003 runs {IMG2}", self.posts[-1][1])
         self.assertNotIn("hello-same", self.holds())
 
-    def test_same_identity_first_creation_checks_the_template_nodes_copy(self):
-        check, checked = pk.check_image, []
+    def test_same_identity_first_creation_refused_on_the_template_nodes_copy_is_held(self):
+        # the check where it's made comes before the secrets and anything made, as its own step: held
+        self.run_it()   # image 1 built and on every node; no template enabled yet
+        checked = []
 
-        def record(node, image):
+        def refuse(node, image):
             checked.append((node, image))
-            return check(node, image)
-        self.patch("check_image", record)
+            raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+        self.patch("check_image", refuse)
         self.enable("hello-same")
-        self.assertEqual(self.run_it()[0], 0)
-        self.assertEqual(set(checked), {(OTHER, IMG1)}, "checked where it's made, and only there")
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 1, out)
+        self.assertEqual(checked, [(OTHER, IMG1)], "where it's made")
+        self.assertNotIn("9003", self.node().get("vms", {}), "nothing made")
+        self.assertEqual(self.holds()["hello-same"]["step"], "image check")
 
     def test_same_identity_whose_node_is_offline_isnt_touched(self):
         before = self.moved_same(node_down=True)   # its node offline: /cluster/resources says "unknown"
@@ -1211,8 +1216,8 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(self.holds()["hello-same"]["step"], "image check", "held: a planted file doesn't mend itself")
 
     def test_the_image_is_checked_where_the_guest_runs_before_the_marker(self):
-        """The second check (the node the guest runs on now, which HA may have changed) comes before the swap marker
-        and the stop, like the first: refused there, the guest is untouched and nothing is left to resume."""
+        """A swap's one check (the node the guest runs on now, which HA may have changed) comes before the swap marker
+        and the stop: refused there, the guest is untouched and nothing is left to resume."""
         self.enable("hello-same")
         self.run_it()
         self.run_it()   # 9003 on image 2
@@ -1221,12 +1226,11 @@ class Refresh(bakery.RefreshBase):
 
         def check(node, image):
             calls.append(node)
-            if len(calls) > 1:   # the first, on the template's node, passes; the one where it runs refuses
-                raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
+            raise pk.BuildFailed("refresh", "image check", f"{image} on {node}: planted. Nothing was changed.")
         self.patch("check_image", check)
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertEqual(len(calls), 2, "checked up front, then where the guest runs")
+        self.assertEqual(calls, [OTHER], "checked once, where the guest runs")
         self.assertEqual((self.vm(9003)["status"], self.disk_of()), ("running", disk))
         self.assertNotIn("swap", self.guests()["hello-same"])
 

@@ -432,6 +432,9 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                     raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on {g.node}, where "
                                       f"VM {vmid} is now, yet")
                 log.line(f"{g.name}: on {g.node}, not the template's {lt['node']} (HA moved it); swapped there")
+            # Where it runs now (HA may have moved it), before anything else here: a refusal comes ahead of a busy runner,
+            # unreadable secrets, the marker and the stop.
+            check_image(g.node, image)
             if lt.get("githubRunner") and g.status() == "running":
                 # Never in the middle of a job: the next refresh run tries again. Not
                 # knowing counts as busy. A job that starts between this and the shutdown is cut short (accepted).
@@ -454,7 +457,6 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                 return None
             fields, before, drifted = new_fields
             g.values = secretsrc.read_secrets(lt, log)   # before the marker and the stop
-            check_image(g.node, image)   # where it runs now (HA may have moved it), and before the marker and the stop
             # Before the stop, the swap's marker: a run cut off where nothing can put old_disk back (SIGKILL after
             # TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts old_disk back before
             # anything else (resume_swap). No marker, no stop.
