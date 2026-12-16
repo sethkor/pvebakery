@@ -182,36 +182,26 @@ ZFS option sets up, and:
 Run everything as root on the node.
 
 **1. Install** a release, as [Install](#install) says in its first block. Its timers are on, but they do nothing until
-step 2 writes the site config; after that, the daily run at 02:15 and 03:00 builds `hello` when it's due, as step 4
+step 2 writes the site config; after that, the daily run at 02:15 and 03:00 builds `hello` when it's due, as step 3
 does by hand.
 
-**2. The site config and the tree.** Copy the example config into the cluster filesystem, where every node reads
-it, and the `hello` tree onto this node, and make this node the runner and the guest's node. The tree drops what
-this walkthrough doesn't use: the Ubuntu recipe and pipeline, and the `hello-same` guest, which needs a fixed
-address on your network.
+**2. The site config, the tree and the parent image.** `init` writes the site config,
+`/etc/pve/pvebakery/pvebakery.yaml`, from the release's example with this node as the runner; it's in the cluster
+filesystem, so every node reads it. `--example hello` copies the `hello` tree to the config's `tree`,
+`/etc/pvebakery/tree`, with this node as the guest's node. The tree drops what this walkthrough doesn't use: the
+Ubuntu recipe and pipeline, and the `hello-same` guest, which needs a fixed address on your network.
 
 ```sh
-mkdir -p /etc/pve/pvebakery /etc/pvebakery
-cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pve/pvebakery/
-cp -r /usr/local/lib/pvebakery/current/examples/hello /etc/pvebakery/tree
-cd /etc/pvebakery/tree
-rm -r README.md recipes/hello-ubuntu pipelines/hello-ubuntu.yml launch-templates/hello-same.yml
-sed -i "s/node: node1/node: $(hostname -s)/" /etc/pve/pvebakery/pvebakery.yaml launch-templates/hello.yml
-pvebakery check
+pvebakery init --example hello
 ```
 
-`check` validates the tree and prints `ok:` with what it holds, or every problem it finds, one line each, and
-exits 1.
+Then it runs three commands. `check` validates the tree and prints `ok:` with what it holds, or every problem it
+finds, one line each. `storage` makes the `rpool/pvebakery` datasets and adds the `pvebakery` storage. `cache`
+downloads the Debian 13 cloud image and checks it against Debian's checksums. A step that fails stops `init`, with
+the config and tree in place, and it names the commands left to run. `init` never writes over a site config or into a
+tree that isn't empty; `--dry-run` says what it would write and run, and does neither.
 
-**3. Storage and the parent image.** `storage` makes the `rpool/pvebakery` datasets and adds the `pvebakery` storage;
-`cache` downloads the Debian 13 cloud image and checks it against Debian's checksums.
-
-```sh
-pvebakery storage
-pvebakery cache
-```
-
-**4. Build and launch.** `run` builds the image in a build instance, tests a fresh instance made from it, and copies
+**3. Build and launch.** `run` builds the image in a build instance, tests a fresh instance made from it, and copies
 it to every node. A build then refreshes the guests of its recipe, so it launches `hello`: VM 9001, from the new
 image. Its page is on port 8080 (`curl http://<its address>:8080/` says `hello from pvebakery`); the VM's summary in
 the web UI shows its address.
@@ -220,7 +210,7 @@ the web UI shows its address.
 pvebakery run hello
 ```
 
-**5. Change the component and rebuild.** A component or recipe version is never edited once it's built: a change is a
+**4. Change the component and rebuild.** A component or recipe version is never edited once it's built: a change is a
 new version. Add the component's `1.0.1`, which serves the page on port 8081, a recipe `1.0.1` that uses it, point the
 pipeline at that recipe, and build again.
 
@@ -237,7 +227,7 @@ pvebakery run hello
 9001 and keeps it for rollback. The page is now on port 8081, at 9002's address: a new slot has a new MAC, so it may
 get another address from DHCP.
 
-**6. Refresh.** The build has refreshed `hello` already. `refresh` does it by hand, for when a guest was skipped or its
+**5. Refresh.** The build has refreshed `hello` already. `refresh` does it by hand, for when a guest was skipped or its
 launch template changed; here it finds `hello` up to date.
 
 ```sh
@@ -268,23 +258,26 @@ upgrades. What it installs and where, the other nodes, checking a release's prov
 
 Then, once:
 
-1. **The site config**, on any one node. It goes in the cluster filesystem (`/etc/pve`), so every node reads the
-   same file. Start from the example, then set `runner.node` (the node that builds and refreshes) and your storage
-   ([docs/config.md](docs/config.md); [docs/install.md](docs/install.md#the-site-config) says when to run
-   `install.sh` again).
+1. **The site config**, as root on the node to be the runner (the node that builds and refreshes):
 
    ```sh
-   mkdir -p /etc/pve/pvebakery
-   cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pve/pvebakery/
+   pvebakery init
    ```
 
+   It writes `/etc/pve/pvebakery/pvebakery.yaml` from [examples/pvebakery.yaml](examples/pvebakery.yaml), with this
+   node as `runner.node`; it's in the cluster filesystem, so every node reads the same file. Set your storage in it
+   ([docs/config.md](docs/config.md); [docs/install.md](docs/install.md#the-site-config) says when to run
+   `install.sh` again). If the tree is there already, or with `--example hello` (an example tree copied onto this
+   node to start from, as [Try it](#try-it) does), init then runs `check`, `storage` and `cache` (steps 2, 4 and 5);
+   `--no-storage` stops after `check`, so you can set the storage first.
 2. **The tree**, on every node, at the config's `tree` (default `/etc/pvebakery/tree`): your components, recipes,
    pipelines and launch templates, usually a git checkout ([docs/tree.md](docs/tree.md)). Validate it:
    `pvebakery check`.
 3. **Secret sources**, only if guests take secrets from 1Password or AWS:
    [docs/install.md](docs/install.md#secret-sources).
-4. **Storage**, on the runner: `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node.
-5. **Cache**, on the runner: `pvebakery cache` fetches the parent images.
+4. **Storage**, on the runner, unless `init` ran it: `pvebakery storage` makes the ZFS datasets and the Proxmox
+   storage on every node.
+5. **Cache**, on the runner, unless `init` ran it: `pvebakery cache` fetches the parent images.
 6. **Run**: `pvebakery run --dry-run` says what would build and why; `pvebakery run PIPELINE` builds one now.
 
 From then on the daily timer builds what's due and refreshes the guests. `pvebakery --help` lists every command.
