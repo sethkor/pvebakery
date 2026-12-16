@@ -36,7 +36,7 @@ No key of any kind is baked in, and a test instance gets none, so it can reach n
   baseline skips, so it isn't drift. To change the keys, change the secret: the daily run posts that it changed
   (`secretRotation`'s `notify`), and `pvebakery refresh labgate` puts the new ones in.
 - **Device keys** live in the gateway user's secrets file, `/var/lib/labgate/.config/labgate/secrets.env`, on the
-  data volume, so they survive every refresh. Set each one from your admin key, `ssh -t labgate@labgate.home.arpa
+  data volume, so they survive every refresh. Set each one from your admin key, `ssh -t labgate@labgate.example.com
   setkey UNIFI_NETWORK_API_KEY` (or the guest's address, such as 192.0.2.61), or fetch them at boot from a secrets
   manager with labgate's `secret-refs` file (labgate's `docs/design.md`, "Plug in any secret manager"); the file
   holds references, not secrets, so it can go in the image as a component file, like `labgate.yaml`.

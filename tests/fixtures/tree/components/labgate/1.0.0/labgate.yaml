@@ -4,4 +4,4 @@
 notify: none
 targets:
   unifi-network:                # UniFi Network on a UniFi OS console
-    url: https://unifi.home.arpa
+    url: https://unifi.example.com
