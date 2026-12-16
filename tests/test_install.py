@@ -448,7 +448,8 @@ class Install(unittest.TestCase):
         lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
         self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.0.0", "1.1.0", "1.2.0"])
         self.assertIn("pvebakery 1.0.0 not removed: pvebakery runs through current or /usr/local/sbin/pvebakery "
-                      "(pid 4242)", p.stdout)
+                      "(pid 4242), so which release it runs from isn't known; an install once none does removes them",
+                      p.stdout)
 
     def test_a_bad_version_installs_nothing(self):
         r = release(self.d, "1.0.0")

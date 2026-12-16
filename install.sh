@@ -45,7 +45,8 @@
 # Every installed release carries this script: /usr/local/lib/pvebakery/current/install.sh --this-node runs it again
 # on a node that never had the tarball unpacked.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases, and
-# any older one current pointed at, the units ran or a running pvebakery process was started from.
+# any older one current pointed at, the units ran or a running pvebakery process was started from; while one runs
+# through current or /usr/local/sbin/pvebakery, none is removed.
 #
 # DESTDIR=DIR installs under DIR instead of / and skips the package check, systemd and the other nodes (the tests use
 # it; there $PVEBAKERY_SYSTEMCTL, when it's set, stands in for systemctl, $PVEBAKERY_PROC, when it's set, for /proc,
@@ -123,13 +124,14 @@ echo "install.sh: pvebakery $version in $dest"
 
 # The releases running pvebakery processes were started from, from their command lines: a long job started by units
 # that named an older release (A, while B and then C are installed) runs from it. One started through current or
-# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time.
+# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time. Any argument
+# counts (an editor open on the entry too): that only ever keeps more.
 proc=/proc
 [[ -z $root ]] || proc=${PVEBAKERY_PROC:-}   # the tests' stand-in; none: no process is looked at
 running= unsure= cmdlines=()
 [[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
 for c in "${cmdlines[@]}"; do
-  args=$(tr '\0' '\n' < "$c" 2>/dev/null) || continue   # gone since the glob
+  args=$( { tr '\0' '\n' < "$c"; } 2>/dev/null) || continue   # gone since the glob
   pid=${c%/cmdline} pid=${pid##*/}
   while IFS= read -r a; do
     case $a in
@@ -150,7 +152,7 @@ for v in "${old[@]}"; do
 done
 if [[ -n $unsure && ${#prune[@]} != 0 ]]; then
   echo "install.sh: pvebakery ${prune[*]} not removed: pvebakery runs through current or /usr/local/sbin/pvebakery" \
-    "(pid$unsure), so which release it runs from isn't known; the next install removes them"
+    "(pid$unsure), so which release it runs from isn't known; an install once none does removes them"
   prune=()
 fi
 for v in "${prune[@]}"; do

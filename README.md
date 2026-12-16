@@ -294,7 +294,8 @@ On each node, `install.sh` installs `python3-yaml` if it's missing, puts the rel
 (`pvebakery@<pipeline>.service`, `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your
 `naming.unit_prefix`), enables the timers, installs the reference
 [secret-source wrappers](docs/secret-sources.md) into `/usr/local/sbin` (never over a file there it didn't write)
-and keeps the previous release as a rollback (and any older one a running job was started from). Until there's
+and keeps the previous release as a rollback, and any older one a running job was started from (none is removed
+while a job started through `/usr/local/sbin/pvebakery` runs, since which release it runs isn't known). Until there's
 a site config the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It
 never writes your site config or tree. Then, once:
 
