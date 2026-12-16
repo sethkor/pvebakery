@@ -28,6 +28,7 @@ class IdleCheck(bakery.RefreshBase):
         super().setUp()
         self.lt = self.tree["launch-templates"]["hello-same"]
         self.lt["idleCheck"] = {"command": PROBE}
+        self.lt["refreshWindow"] = "02:00-05:00"   # build_tree drops the fixture's: these tests need one
 
     def probes(self):
         return [s for _, s in self.node().get("scripts", []) if PROBE in s]
@@ -56,7 +57,7 @@ class IdleCheck(bakery.RefreshBase):
 
     def test_a_first_launch_isnt_asked(self):
         self.enable("hello-same")
-        self.lt.pop("refreshWindow")
+        self.lt.pop("refreshWindow", None)
         self.node(fail=[PROBE])
         self.assertEqual(self.run_it()[0], 0)
         self.assertEqual(self.vm(SAME)["status"], "running")
@@ -138,10 +139,15 @@ class IdleCheck(bakery.RefreshBase):
         self.refresh_at(night(17))
         self.assertEqual(self.idle()["hello-same"]["skips"], 1)
         self.refresh_at(night(17, 12), "hello-same", force=True, skip_idle=True)
+        self.assertNotIn("hello-same", self.idle(), "the forced refresh ended it")
+        # a count left behind (its clear failed, say): the up-to-date pass ends it, without asking
+        pk.write_json(pk.idle_path(), {"hello-same": {"skips": 4, "first": "2026-10-13T17:00Z",
+                                                      "last": "2026-10-16T17:00Z"}})
         n = len(self.probes())
-        self.refresh_at(night(18))
+        fails, out = self.refresh_at(night(18))
         self.assertEqual(len(self.probes()), n, "up to date: nothing to ask")
         self.assertNotIn("hello-same", self.idle())
+        self.assertIn("refresh hello-same: its count of busy windows cleared", out)
 
     def test_a_busy_two_slots_guest_gets_no_new_slot(self):
         self.tree["launch-templates"]["hello"]["idleCheck"] = {"command": PROBE}
@@ -154,6 +160,25 @@ class IdleCheck(bakery.RefreshBase):
         self.node(fail=[])
         self.refresh_at(night(18), "hello")
         self.assertEqual((self.vm(9002)["image"], self.vm(9001)["status"]), (IMG2, "stopped"))
+
+
+    def test_two_slots_asks_the_slot_that_runs_not_the_one_guests_json_names(self):
+        # guests.json names a stopped slot (a rollback started by hand, say): the running one is what a swap retires
+        self.tree["launch-templates"]["hello"]["idleCheck"] = {"command": PROBE}
+        self.enable("hello")
+        self.run_it()   # 9001
+        self.run_it()   # 9002 runs, 9001 stopped
+        st = self.guests()
+        st["hello"]["active"] = 9001
+        pk.write_json(pk.guests_path(), st)
+        self.tree["launch-templates"]["hello"]["enabled"] = False
+        self.run_it()   # image 3, not refreshed
+        self.tree["launch-templates"]["hello"]["enabled"] = True
+        self.node(fail=[PROBE])
+        fails, out = self.refresh_at(night(17), "hello")
+        self.assertIn("hello: not refreshed now: VM 9002 isn't idle", out)
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("stopped", "running"),
+                         "the stopped slot not destroyed, the busy one not retired")
 
 
 class IdleCheckSchema(bakery.TreeCase):

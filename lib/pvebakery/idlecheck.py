@@ -23,32 +23,32 @@ def idle_path():
     return os.path.join(os.path.dirname(guest.guests_path()), "idle.json")
 
 
-def idle_probe(lt, active, lxc, log):
-    """(idle, why) for guest <active>, the one a refresh would stop: its idleCheck command, run where it is now (HA
-    may have moved it). A guest that isn't running, isn't ours or can't be placed is idle here: there's nothing to
-    interrupt, and the refresh's own checks refuse what they refuse. Not knowing (an agent error, a check that ran
-    out of time) is busy, as a runner whose state can't be read is."""
+def idle_probe(lt, vmid, lxc, log):
+    """(idle, why, asked) for guest <vmid>: its idleCheck command, run where it is now (HA may have moved it). A guest
+    that doesn't exist, isn't running, isn't ours or can't be placed is idle and not asked (<asked> False): there's
+    nothing to interrupt, and the refresh's own checks refuse what they refuse. Not knowing (an agent error, a check
+    that ran out of time) is busy, as a runner whose state can't be read is."""
     try:
-        where = launch.guest_node(active)
+        where = launch.guest_node(vmid)
         if not where:
-            return True, None
-        g = (guest.CtGuest if lxc else guest.Guest)(lt, active, log)
+            return True, None, False
+        g = (guest.CtGuest if lxc else guest.Guest)(lt, vmid, log)
         g.node = where
         if not g.ours() or g.status() != "running":
-            return True, None
+            return True, None, False
         code, out, err = g.exec(lt["idleCheck"]["command"], IDLE_EXEC, "idle check")
     except instance.BuildFailed as e:
         if e.stage == "stopped":   # systemd stopping the run: the run ends here
             raise
-        return False, f"not known: {e.detail}"
+        return False, f"not known: {e.detail}", True
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, RuntimeError, ValueError,
             KeyError) as e:
-        return False, f"not known ({type(e).__name__})"
+        return False, f"not known ({type(e).__name__})", True
     if code == 0:
-        return True, None
+        return True, None, True
     said = common.tail(err or out or "", 1).strip()
     what = f"no answer in {IDLE_EXEC} s" if code is None else f"exit {code}"
-    return False, what + (f": {said[:200]}" if said else "")
+    return False, what + (f": {said[:200]}" if said else ""), True
 
 
 def note_skip(name, now, log):
@@ -93,32 +93,43 @@ def forget_idle(name, log):
 
 def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False):
     """True if the refresh of <name> onto <image> may stop or swap its running guest now: the template has no
-    idleCheck, <skip> (`refresh --force`), no guest runs yet, or the check passes in the active guest. Else False,
-    said in the log: a scheduled run counts the window (note_skip) and, from maxSkips on, posts a ⚠️ a day that it
-    still isn't forced; a refresh asked for by name (<by_name>) counts nothing and says how to force it."""
+    idleCheck, <skip> (`refresh --force`), or the check passes in every running guest of the template (each of its
+    VMIDs, not guests.json's `active`: a two-slots refresh retires whichever slot runs, and a guest whose row was lost
+    is asked all the same; one that isn't running, a first launch's above all, isn't asked). Else False, said in the
+    log: a scheduled run counts the window (note_skip) and, from maxSkips on, posts a ⚠️ a day that it still isn't
+    forced; a refresh asked for by name (<by_name>) counts nothing and says how to force it."""
     ic = lt.get("idleCheck")
-    active = cur.get("active")
-    if not ic or active is None:
+    if not ic:
         return True
     word = "CT" if lxc else "VM"
     if skip:
-        log.line(f"{name}: idleCheck skipped (--force); {word} {active} may be busy")
+        log.line(f"{name}: idleCheck skipped (--force); the guest may be busy")
         return True
-    ok, why = idle_probe(lt, active, lxc, log)
-    if ok:
-        log.line(f"{name}: idleCheck passed in {word} {active}")
+    asked, busy = [], None
+    for vmid in lt["vmids"]:
+        ok, why, did = idle_probe(lt, vmid, lxc, log)
+        if did:
+            asked.append(vmid)
+        if not ok:
+            busy = (vmid, why)
+            break
+    if busy is None:
+        if asked:
+            log.line(f"{name}: idleCheck passed in {word} {', '.join(map(str, asked))}")
         return True
+    vmid, why = busy
     force = config.hint("refresh_force", name=name)
     if by_name:
-        log.line(f"{name}: not refreshed now: {word} {active} isn't idle ({why}); `{force}` refreshes it anyway")
+        log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); `{force}` refreshes it anyway")
         return False
     most = ic.get("maxSkips", IDLE_MAX_SKIPS)
     skips, first = note_skip(name, now, log)
-    log.line(f"{name}: not refreshed now: {word} {active} isn't idle ({why}); window {skips} of {most}, the next "
+    log.line(f"{name}: not refreshed now: {word} {vmid} isn't idle ({why}); window {skips} of {most}, the next "
              "one tries again")
     if skips >= most:
-        schedule.daily_warn(name, f"idle:{name}", now, f":warning: guest {name}: {word} {active} wasn't idle in "
-                            f"{skips} refresh windows since {times.shown_time(first)} ({why}), so it still runs "
-                            f"{cur.get('image')}, not {image}. It's never forced: each window tries again, and "
-                            f"`{force}` refreshes it now", log)
+        waits = (f"its swap onto the image it runs ({image}) still waits" if cur.get("image") == image
+                 else f"it still runs {cur.get('image')}, not {image}")
+        schedule.daily_warn(name, f"idle:{name}", now, f":warning: guest {name}: {word} {vmid} wasn't idle in "
+                            f"{skips} refresh windows since {times.shown_time(first)} ({why}), so {waits}. It's "
+                            f"never forced: each window tries again, and `{force}` refreshes it now", log)
     return False

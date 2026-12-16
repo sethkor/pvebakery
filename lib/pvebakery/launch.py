@@ -201,9 +201,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
     launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
     and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
-    work); returns a one-line summary, or None if up to date or its idleCheck says the guest is busy (idlecheck.idle_gate;
-    <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running before still runs, or
-    is put back) or another error."""
+    work); returns a one-line summary, or None if up to date or its idleCheck says the guest is busy
+    (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running
+    before still runs, or is put back) or another error."""
     lt = tree["launch-templates"][name]
     if lt["refresh"] == "warm-pool":
         return pool.refresh_pool(tree, name, now, log)
