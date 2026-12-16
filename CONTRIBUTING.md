@@ -27,8 +27,9 @@ When they do open:
   it runs on the node (`qm`, `pct`, `pvesh`, `zfs`) comes with Proxmox VE.
 - **Shell that shellcheck can see:** a new script that runs on a node or in a guest goes in a `.sh` file. Some older
   ones are still Python strings (the seal, the baseline and extract scripts); moving one out is a welcome change.
-- **No site data:** run `tools/scan-site-data.sh --history --allow tools/site-data-allow .` (CI passes `main`'s copy
-  of `tools/site-data-allow`), and again with `--denylist` your own site's patterns, kept outside the repo (see
+- **No site data:** run `tools/scan-site-data.sh --history --allow tools/site-data-allow .` (CI runs `main`'s copy
+  of the scanner with `main`'s `tools/site-data-allow`, so a branch can't weaken or allow its own check), and again
+  with `--denylist` your own site's patterns, kept outside the repo (see
   `tools/denylist.example`). Examples use documentation addresses (RFC 5737 `192.0.2.0/24`, RFC 3849 `2001:db8::/32`),
   the documentation MAC block (RFC 7042 `00:00:5e:00:53:xx`), `example.com`/`example.net`, and generic node names
   (`node1`, `node2`), as `examples/README.md` lists.
