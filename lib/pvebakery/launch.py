@@ -293,7 +293,11 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                           "the guest that runs now keeps running, and the next refresh tries again")
     if image not in pve.cached_files(lt["node"], content):
         raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:{content} on {lt['node']} yet")
-    if not lxc:   # up front: a refused file costs no rollback slot (a container's is checked before its marker)
+    # Up front for two slots: a refused file costs no rollback slot, and the new slot is made on the template's node. A
+    # same-identity VM's is checked where its copy is used: the template's node for a first creation, the node it runs
+    # on now for a swap (HA may have moved it), so a bad copy on the template's node never holds a swap that doesn't
+    # use it. A container's is checked before its marker.
+    if not lxc and lt["refresh"] == "two-slots":
         check_image(lt["node"], image)
     disk = recipe_disk(tree, image, lt)
     # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle
@@ -392,6 +396,7 @@ def refresh(tree, name, now, log, force=False, rotate=False):
         if why:
             raise instance.BuildFailed("refresh", "replaces", f"VM {vmid} not started: {why}")
         if not g.exists():
+            check_image(g.node, image)   # the template's node, where it's made
             g.values = secretsrc.read_secrets(lt, log)   # before anything is made
             try:   # the import and resize too, so a timed-out import can't leave it without its data volume
                 g.create_from(image, disk)
@@ -427,6 +432,9 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                     raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on {g.node}, where "
                                       f"VM {vmid} is now, yet")
                 log.line(f"{g.name}: on {g.node}, not the template's {lt['node']} (HA moved it); swapped there")
+            # Where it runs now (HA may have moved it), before anything else here: a refusal comes ahead of a busy runner,
+            # unreadable secrets, the marker and the stop.
+            check_image(g.node, image)
             if lt.get("githubRunner") and g.status() == "running":
                 # Never in the middle of a job: the next refresh run tries again. Not
                 # knowing counts as busy. A job that starts between this and the shutdown is cut short (accepted).
@@ -449,7 +457,6 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                 return None
             fields, before, drifted = new_fields
             g.values = secretsrc.read_secrets(lt, log)   # before the marker and the stop
-            check_image(g.node, image)   # where it runs now (HA may have moved it), and before the marker and the stop
             # Before the stop, the swap's marker: a run cut off where nothing can put old_disk back (SIGKILL after
             # TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts old_disk back before
             # anything else (resume_swap). No marker, no stop.
