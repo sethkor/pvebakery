@@ -242,7 +242,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) (with a data volume and an idle check) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (about a minute with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) (with a data volume and an idle check) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -284,7 +284,7 @@ two-slots template may have.
 | `network.mac` | no | Upper-case `XX:XX:XX:XX:XX:XX`. Not for `two-slots`. Left out, Proxmox picks one |
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
-| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dpkg`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
+| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dpkg`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1`. With `two-slots` it is handed from the old slot to the new one at each refresh ([below](#a-two-slots-data-volume)), and needs `healthCheck.baked` and no `readBack` |
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
@@ -318,6 +318,49 @@ including a new value in the file or the manager: a refresh by name compares eac
 when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)).
 The scheduled run checks secrets too, once a day, as `secretRotation` says. `ha`, `replicate` and `files` are brought in line
 on every run.
+
+### A two-slots data volume
+
+A `two-slots` template with a `dataVolume` keeps one volume (the VM's `scsi1`) for good and hands it to each new slot,
+so the new image boots and is checked before the old one stops, as same-identity can't, and the state survives, as
+plain two-slots can't. A refresh:
+
+1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too) from
+   its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
+   yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
+2. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
+3. Retires the old slot (out of HA, not started at boot, shut down) and waits for its replication jobs to be gone,
+   then shuts the new slot down too.
+4. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
+   scsi1`), on the same node and storage. Proxmox renames it to the new VMID's.
+5. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
+   `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
+   each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
+
+The guest is down from step 3 to step 5, about a minute plus its boot. Services that use the volume should wait for
+it (`RequiresMountsFor=` the mount point), since the new slot boots once without it.
+
+A failure from step 3 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
+which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
+is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
+(the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
+(SIGKILL, a node reboot) leaves the marker, and the next run, whatever the window or `enabled` say, puts the volume
+back the same way first; the refresh after that tries again. Throughout, the slot holding the volume is the active
+one, running or not, and is never destroyed; both slots holding one is refused, touching neither.
+
+A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
+volume, as same-identity's first launch does.
+
+Rolling back by hand to the stopped old slot means moving the volume back first, as root on its node: stop the active
+slot (`ha-manager` first if it's in HA), `qm disk move <active> scsi1 --target-vmid <old> --target-disk scsi1`, then
+start the old slot; the next refresh then takes the old slot as the active one. Taking `dataVolume` out of a template
+leaves the volume on its slot: the next refresh refuses to destroy that slot once it's the idle one (held), until the
+volume is moved or deleted by hand.
+
+What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
+its put-back, a move that fails, a volume found on neither slot (neither started), a run cut off mid-handover and
+resumed, the first launch with a blank volume, and both slots holding a volume. What isn't, and rests on Proxmox's own behaviour: `move_disk` with `target-vmid` on a
+real node (the stub moves the config line and renames the volume), and the real timings.
 
 ### warm-pool
 
@@ -437,8 +480,8 @@ unaudited. A hook pushes data; code belongs in the image
 - No two containers share a `hostname`.
 - A `pin` is an image of the template's own recipe, with the right extension for its kind.
 - A `launchHook` names a file in `launch-hooks/`.
-- Strategy and kind rules: `dataVolume` same-identity only; `mac` not with two-slots, `macs` two-slots only; two-slots
-  needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
+- Strategy and kind rules: `dataVolume` with two-slots needs `healthCheck.baked` and no `readBack`; `mac` not with
+  two-slots, `macs` two-slots only; two-slots needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
   `swapMiB` and `hostKey` containers only; `hostname` and `launchHook` same-identity containers only; `replaces` and
   `githubRunner` same-identity VMs only; `haRule` same-identity or two-slots, with `ha`; `ha` needs `replicate`.
 - No file in the tree names the `local` storage or `/var/lib/vz`.

@@ -31,7 +31,7 @@ and PyYAML only. The modules, lowest first:
     containers    a same-identity container's refresh and an LXC template's first launch
     recovery      a same-identity swap that failed or was cut short
     idlecheck     a launch template's idleCheck: a busy guest's refresh waits for its next window
-    twoslots      a two-slots swap's handover
+    twoslots      a two-slots swap's handovers: a key read back, a data volume
     pool          a warm pool's refresh
     launch        launch templates' refreshes
     schedule      the timers' runs: daily and the weekly summary

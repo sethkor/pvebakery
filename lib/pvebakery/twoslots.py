@@ -1,5 +1,5 @@
 """pvebakery.twoslots: a two-slots swap's handover: the key read back, the after-readback hook run, the
-new slot's handoverCheck, and the re-apply after a run.
+new slot's handoverCheck, and the re-apply after a run; and a data volume handed from the old slot to the new one.
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -7,10 +7,11 @@ call, which is where tests patch it.
 import itertools
 import os
 import shlex
+import signal
 import subprocess
 import time
 
-from pvebakery import common, config, guest, instance, pve, schedule, times
+from pvebakery import common, config, guest, instance, launch, pipeline, pve, recovery, schedule, times
 
 
 def clock_hms():
@@ -134,3 +135,173 @@ def reapply(log, names=None):
         common.slack(f":x: {what} changed but the re-apply didn't start ({type(e).__name__}): {config.hint('redeploy')}",
               alert=True)
         return False
+
+
+# ---- a two-slots template's data volume ---------------------------------------------------------------------------
+# One volume (scsi1) that outlives every slot, on exactly one slot at a time: the new slot boots from its image alone
+# and passes its baked check, then the old slot is stopped, the volume is reassigned to the new slot on the same node
+# and storage (Proxmox's move_disk with target-vmid, `qm disk move --target-vmid`), and the new slot is started with it
+# and checked in full. The invariants: the volume is never on two slots, never deleted (a slot holding it is never
+# destroyed), and a slot found holding it is the active one, running or not. A handover cut off part-way leaves a
+# marker in guests.json (`handover`), and the next run puts the volume back on the slot it came from (resume_handover).
+
+
+def data_disk(cfg):
+    """The data volume (scsi1) a VM's config holds, as a volume id, or None."""
+    v = cfg.get("scsi1")
+    return str(v).split(",", 1)[0] if v else None
+
+
+def data_holder(slots, present):
+    """The slot (VMID) of <present> that holds the data volume, or None. Both holding one is refused: something made
+    or moved one by hand, and pvebakery can't tell which is the guest's data."""
+    holders = [v for v in present if data_disk(slots[v].config())]
+    if len(holders) > 1:
+        raise instance.BuildFailed("refresh", "data volume", f"VMs {holders[0]} and {holders[1]} both have a data volume "
+                                   "(scsi1); not touching either slot: keep the guest's one, and move or delete the "
+                                   "other by hand (root)")
+    return holders[0] if holders else None
+
+
+def move_data(src, dst, log):
+    """The data volume from stopped VM <src> to stopped VM <dst> as its scsi1, on their node and storage (POST
+    move_disk with target-vmid: Proxmox renames the volume to <dst>'s and moves the config line in one task). The
+    callers stop both first, stricter than Proxmox needs, so the volume is never in use on either side while it
+    moves."""
+    if src.node != dst.node:
+        raise instance.BuildFailed("refresh", "handover", f"VM {src.vmid} is on {src.node} and VM {dst.vmid} on "
+                                   f"{dst.node}: a data volume moves only within a node")
+    pve.api_task(src.node, "create", src.api("/move_disk"), "--disk", "scsi1", "--target-vmid", str(dst.vmid),
+                 "--target-disk", "scsi1", timeout=600)
+    log.line(f"{src.name}: its data volume moved to VM {dst.vmid}")
+
+
+def data_on(old, new):
+    """Where the data volume is now: "old", "new", or None when neither config shows one (or either can't be read)."""
+    try:
+        o, n = data_disk(old.config()), data_disk(new.config())
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    return "old" if o and not n else "new" if n and not o else None
+
+
+def start_with_data(g, activate=False):
+    """A slot started with the data volume: mounted (mount_data), the launch command, then the whole health check.
+    <activate>: active (onboot, HA, replication) as soon as it runs, before its checks: a put-back's old slot, which
+    was the active guest before and stays it even if a check then fails."""
+    if g.status() != "running":
+        g.start()
+    if activate:
+        g.activate()
+    g.mount_data()
+    g.launch_command()
+    if not g.healthy():
+        raise instance.BuildFailed("refresh", "health check", f"{g.name}: `{pipeline.health_command(g.lt)}` didn't pass "
+                                   f"in {guest.HEALTH_TRIES} tries with the data volume")
+
+
+def put_data_back(old, new, log):
+    """The handover undone: <new> retired (out of HA, not started at boot, stopped) and kept for a look, the volume
+    back on <old> (from <new> if it got there), and <old> started, active again (onboot, HA, replication) and checked.
+    Returns what it did; raises BuildFailed (step `restore`) when it can't: the volume found on neither or both of
+    them (then <new> is stopped all the same, best effort, and <old> isn't started, so the volume is never in use
+    twice), a move back that fails, or <old> failing to start or pass its check (then it's left as far as it got,
+    active). The guest may be down until someone looks; the caller keeps the marker."""
+    where = data_on(old, new)
+    if where is None:
+        try:
+            new.retire()
+        except Exception as e:
+            log.line(f"{new.name}: not stopped ({type(e).__name__}); stop it by hand")
+        raise instance.BuildFailed("refresh", "restore", f"the data volume is on neither or both of VM {old.vmid} "
+                                   f"and VM {new.vmid} (or their configs can't be read): VM {old.vmid} not started, "
+                                   f"VM {new.vmid} stopped. Find scsi1 by hand (root, `qm config`) before anything "
+                                   "else; the next run tries the put-back again")
+    new.retire()   # out of HA first (it may have got there), so nothing starts it again beside the old one
+    if where == "new":
+        new.drop_replicas()
+        move_data(new, old, log)
+    start_with_data(old, activate=True)
+    log.line(f"{old.name}: active again with its data volume")
+    return f"the data volume back on VM {old.vmid}, which runs again; VM {new.vmid} stopped, kept for a look"
+
+
+def handover_data(lt, new, old, name, image, state, cur, now, log):
+    """The data volume from slot <old> (running or not) to the new slot <new> (running, baked check passed, not yet
+    active): <old> retired (out of HA, not started at boot, shut down) and its replicas dropped, <new> stopped, the
+    volume moved, <new> started with it and checked in full (start_with_data). Returns the seconds the guest was down.
+    A marker in guests.json first (none, no stop: a refresh that can't record it changes nothing), so a run cut off
+    here is put back by the next one (resume_handover). Anything failing after the marker puts the volume back
+    (put_data_back), SIGTERM ignored until it's done, and raises BuildFailed step `handover` (held); the marker is
+    cleared only once that put-back worked. A put-back that fails too raises step `restore` (not held: the marker
+    makes the next run try it again), or the stop it was, so the run still ends."""
+    state[name] = dict(cur, handover={"from": old.vmid, "to": new.vmid, "image": image, "at": times.stamp(now)})
+    try:
+        common.write_json(guest.guests_path(), state)
+    except OSError as e:
+        raise instance.BuildFailed("refresh", "state", f"VM {old.vmid} not stopped: guests.json not writable "
+                                   f"({type(e).__name__}), so a handover cut off couldn't be found; it runs "
+                                   f"{cur.get('image')} as before") from None
+    down = time.monotonic()
+    try:
+        old.retire()
+        old.drop_replicas()   # its jobs gone before the volume leaves it (they name its old volume id)
+        new.stop()
+        move_data(old, new, log)
+        start_with_data(new)
+    except BaseException as e:
+        log.line(f"{name}: the data volume's handover failed ({e}); putting it back on VM {old.vmid}")
+        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
+        try:
+            try:
+                done = put_data_back(old, new, log)
+            except BaseException as e2:
+                # Not held (step restore, as a same-identity put-back that failed): the marker makes the next run try
+                # the put-back again. A stop stays a stop, so the run ends here.
+                r = instance.BuildFailed("refresh", "restore", f"the data volume's handover to VM {new.vmid} on "
+                                         f"{image} failed and putting it back failed too ({type(e2).__name__}: "
+                                         f"{getattr(e2, 'detail', e2)}); the guest may be down")
+                raise recovery.restore_failed(e, r) from None
+            state[name] = cur   # put back: the marker goes
+            try:
+                common.write_json(guest.guests_path(), state)
+            except OSError as e3:   # the next run finds the volume on the old slot and only says so
+                log.line(f"{name}: the handover's marker not cleared ({type(e3).__name__})")
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
+            raise
+        raise instance.BuildFailed("refresh", "handover", f"VM {new.vmid} on {image}: "
+                                   f"{getattr(e, 'detail', None) or type(e).__name__}; {done}") from None
+    return round(time.monotonic() - down)
+
+
+def resume_handover(lt, name, cur, state, log):
+    """guests.json holds a data volume handover's marker: the run that wrote it was cut off (SIGKILL, a node reboot).
+    Whatever it got to, the volume goes back on the slot it came from, which runs again (put_data_back), as a
+    same-identity swap's resume puts its old disk back; the next refresh tries the image again. Always raises
+    BuildFailed (step `resume`, never held) saying what it found and did; a put-back that fails keeps the marker."""
+    h = cur["handover"]
+    old, new = guest.Guest(lt, h["from"], log), guest.Guest(lt, h["to"], log)
+    for g in (old, new):
+        g.node = launch.guest_node(g.vmid) if g.exists() else None
+        if not g.node or not g.ours():
+            raise instance.BuildFailed("refresh", "resume", f"a data volume handover from VM {old.vmid} to VM "
+                                       f"{new.vmid} was cut off, and VM {g.vmid} is missing, on an offline node or "
+                                       "not ours: nothing touched; the marker in guests.json stays")
+    log.line(f"{name}: a data volume handover onto {h.get('image')} ({times.shown_time(h.get('at'))}) was cut off; "
+             f"putting it back on VM {old.vmid}")
+    try:
+        done = put_data_back(old, new, log)
+    except instance.BuildFailed as e:
+        if e.stage == "stopped":
+            raise
+        raise instance.BuildFailed("refresh", "resume", f"the cut-off handover not put back: {e.detail}") from None
+    state[name] = {k: v for k, v in cur.items() if k != "handover"}
+    state[name]["active"] = old.vmid
+    try:
+        common.write_json(guest.guests_path(), state)
+    except OSError as e:
+        done += f"; the marker not cleared ({type(e).__name__}), so the next run checks again"
+    raise instance.BuildFailed("refresh", "resume", f"a handover onto {h.get('image')} was cut off: {done}; the next "
+                               "refresh tries the image again")

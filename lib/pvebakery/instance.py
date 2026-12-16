@@ -50,7 +50,9 @@ SHUTDOWN_TIMEOUT = 300
 # A same-identity put-back after a SIGTERM (restore_identity, then the runner): the shutdown and its wait, the start's
 # agent wait, the registration and GitHub seeing it, and 5 minutes for the config calls. The TimeoutStopSec of every
 # unit that runs a refresh or a build must be at least this, so systemd doesn't SIGKILL a put-back half done; a
-# SIGKILL anyway (a node reboot) is resume_swap's, or a container's resume_ct.
+# SIGKILL anyway (a node reboot) is resume_swap's, or a container's resume_ct. A two-slots data volume's put-back
+# (twoslots.put_data_back: two shutdowns, a replica drop, the move, a start and the whole health check) can take
+# longer: a SIGKILL in it leaves its marker, and the next run's resume_handover finishes it.
 PUT_BACK_WORST = 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT + 300 + 60 + 300   # 300 + 60: the registration
 UPGRADE_TIMEOUT = 1800
 READ_TIMEOUT = 120   # seconds for each read of exec_large's output, and its removal

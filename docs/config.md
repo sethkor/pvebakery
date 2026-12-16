@@ -256,7 +256,8 @@ registration), so a secret that can't be read never skips that work. What it doe
   node offline, a runner on a job) is tried at the next day's check.
 - **What a rotation costs.** A two-slots rotation destroys the idle slot, the rollback to the previous image: after
   it, the rollback is the same image with the old values. With `readBack` it runs the handover and
-  `hooks.after_readback`, as any refresh does. A same-identity rotation drops the older root disks it had kept. Any
+  `hooks.after_readback`, as any refresh does; with a `dataVolume` it hands the volume over, so the guest is down for
+  about a minute, as at a refresh. A same-identity rotation drops the older root disks it had kept. Any
   template drift the guest has is applied with it, as a refresh by name would.
 
 Make the old and new values overlap: between rotating in the manager and the guest's swap, the guest holds the old
@@ -322,7 +323,8 @@ container refreshed onto an image built before a `host_key_dropin` change gets t
 image's baseline skips only the old one, so an audit of running containers reports it as drift until the images are
 rebuilt. `data_label` needs care: a VM's data volume keeps the label it was made with, so after a change every same-
 identity refresh of a VM with a data volume fails closed (the volume isn't mounted, and the refresh says which label it
-has) until the label and the name agree again. Either set the name back, or relabel each volume (`e2label <device> <new
+has) until the label and the name agree again; so does every two-slots refresh of one, at the new slot's check with
+the volume, which puts the volume back. Either set the name back, or relabel each volume (`e2label <device> <new
 label>` in the guest) and, at the same time, change `LABEL=<old>` to `LABEL=<new>` in that guest's `/etc/fstab`: with
 only the relabel, a reboot before the next refresh leaves the volume unmounted (its fstab line is `nofail`) and the
 guest's services writing into the empty mount point on the root disk. No data is lost either way: a volume that has a

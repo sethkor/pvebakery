@@ -4,7 +4,7 @@ The `hello` example as an unprivileged container: the same page and unit, the co
 `pct exec` instead of the guest agent, and an image exported as a root filesystem archive (`.tar.zst`). A complete
 tree of its own.
 
-OS: Debian 13 (the Proxmox VE standard template), and Ubuntu 24.04 (the standard template) with its pipeline disabled.
+OS: Debian 13 (the Proxmox VE standard template), and Ubuntu 24.04 (the standard template), off until you set `enabled: true` in its pipeline.
 
 | File | What |
 |---|---|
