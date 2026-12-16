@@ -104,7 +104,7 @@ Can serve different bytes. **Mitigation:**
   signature or checksum for it), into the test instance, which is thrown away. A tampered file can only misreport
   the CVE counts in the manifest, never change the image; one older than 14 days, for another release, or that leaves
   a notice evaluated as error or unknown or missing from oscap's results is recorded as unknown, and so is one where
-  no notice has either phrase that tells a free fix from a Pro-only one, as when Canonical rewords them
+  no notice says "No subscription required", as when Canonical rewords it
   (`integrity.OVAL_EXTRACT`). `oscap` comes from Ubuntu's archive through the instance's apt.
 
 **Not covered:** pvebakery verifies no signature itself; Canonical's OVAL is only as good as HTTPS to its

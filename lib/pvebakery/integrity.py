@@ -744,8 +744,11 @@ OVAL_MAX_AGE_DAYS = 14
 # argv: the OVAL file, oscap's results, the release's codename, the oldest the file may be (days). Prints
 # `oval <timestamp> <codename> <notices> <true>`, then for each true notice `usn <USN-…|-> <free|pro> <cves>` (cves
 # `<CVE-…>:<priority>:<CVSS attack vector N, A, L, P or ->`, comma-separated, or -), then `end <true>`. Exits 3, the
-# reason on stderr, when it can't tell (an XML file it can't read included, or no notice with either phrase that
-# tells free from Pro: reworded, they would count every notice as free).
+# reason on stderr, when it can't tell (an XML file it can't read included, or no notice saying "No subscription
+# required": every release's file has notices with a free fix, so none means Canonical reworded it, and notices with
+# both kinds of fix would count as Pro, hiding fixable CVEs. "Available with Ubuntu Pro" reworded alone counts Pro-only
+# notices as free: more fixable, never fewer, and a new release may have no Pro-only notice, so its absence isn't
+# refused).
 OVAL_EXTRACT = r"""
 import datetime, re, sys
 import xml.etree.ElementTree as ET
@@ -768,7 +771,7 @@ def parse(path):
 
 oval, results, codename, max_age = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 prefix = f"oval:com.ubuntu.{codename}:def:"
-stamp, notices, phrased = None, {}, 0
+stamp, notices, free_notices = None, {}, 0
 for _, el in parse(oval):
     if el.tag == C + "timestamp" and stamp is None:
         stamp = (el.text or "").strip()
@@ -784,7 +787,7 @@ for _, el in parse(oval):
             # A notice is free if any of its fixes needs no subscription (decided per notice, not per package);
             # Livepatch notices (LSN-..., no USN) are a Pro service
             free_fix, pro_fix = "No subscription required" in desc, "Available with Ubuntu Pro" in desc
-            phrased += free_fix or pro_fix
+            free_notices += free_fix
             pro = (usn == "-" or pro_fix) and not free_fix
             cves = []
             for c in md.iter(D + "cve"):
@@ -796,9 +799,8 @@ for _, el in parse(oval):
         el.clear()
 if not stamp:
     fail("no generator timestamp")
-if notices and not phrased:   # Canonical reworded both: every notice would count as free, none as Pro
-    fail(f"none of the {len(notices)} notices says 'No subscription required' or 'Available with Ubuntu Pro': "
-         "can't tell free from Pro")
+if notices and not free_notices:   # reworded: a notice with a free fix and a Pro one would count as Pro
+    fail(f"none of the {len(notices)} notices says 'No subscription required': can't tell free from Pro")
 try:
     made = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 except ValueError:
