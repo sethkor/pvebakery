@@ -7,6 +7,7 @@ what the validator doesn't: documentation-only addresses and MACs, node names, t
 unchanged, each README's file list. Needs PyYAML (python3-yaml), like pvebakery itself: without it this file fails,
 never skips."""
 import glob
+import importlib
 import ipaddress
 import os
 import re
@@ -21,7 +22,7 @@ REPO = os.path.dirname(HERE)
 # parentdefs directly, standard library only: tests/bakery.py would set its PVEBAKERY_* test environment, which
 # test_pvebakery_check's `pvebakery check` must not inherit (it checks the example site config as it is)
 sys.path.insert(0, os.path.join(REPO, "lib"))
-from pvebakery import parentdefs  # noqa: E402
+parentdefs = importlib.import_module("pvebakery.parentdefs")
 EXAMPLES = os.path.join(REPO, "examples")
 # Every directory under examples/ holding a recipes/ folder (not secret-sources/, the wrappers)
 EXAMPLE_TREES = tuple(sorted(n for n in os.listdir(EXAMPLES) if os.path.isdir(os.path.join(EXAMPLES, n, "recipes"))))
