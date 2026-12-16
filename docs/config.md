@@ -433,6 +433,7 @@ template, `{vmid}` a guest's VMID. Each is one line whose only fields are those 
 | Key | Default |
 |---|---|
 | `refresh` | `pvebakery refresh {name}` |
+| `refresh_force` | `pvebakery refresh --force {name}`: a refresh that doesn't ask the guest's `idleCheck` |
 | `redeploy` | `run hooks.after_readback again` |
 | `ha_stop` | `ha-manager set vm:{vmid} --state stopped` |
 
@@ -441,9 +442,9 @@ template, `{vmid}` a guest's VMID. Each is one line whose only fields are those 
 The dependency sources recipes resolve: a recipe parameter `{resolve: <name>}` is the source's current version, and
 `{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and
 the image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
-letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`) and not ending in
+letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`, `almalinux-`) and not ending in
 `-security`. Those names are kept for the built-in parent images and security indexes (one per parent's distribution),
-today's (`debian-security`, `ubuntu-security`) and later ones, so a new built-in never takes a name a site already
+today's (`debian-security`, `ubuntu-security`, `almalinux-security`) and later ones, so a new built-in never takes a name a site already
 uses. The parent images are built in ([Not configurable](#not-configurable-yet)).
 
 | `type` | Keys | Fields | Resolves |
@@ -567,13 +568,15 @@ These are fixed in the code today; each is a candidate for a setting:
 
 - The build instances' cloud-init user data (`naming.snippet` names its file, pvebakery writes it): a build that
   needs more at first boot (an apt proxy to install the guest agent, say) can't add it yet.
-- The parent images (Debian 13's and Ubuntu 24.04's cloud images for VMs, Proxmox VE's `debian-13-standard` and
-  `ubuntu-24.04-standard` templates for containers) and their security indexes (Debian's for the Debian parents,
-  `ubuntu-security` for Ubuntu's). The other dependency sources are the site's: [`sources`](#sources).
+- The parent images (Debian 13's, Ubuntu 24.04's and AlmaLinux 10's cloud images for VMs, Proxmox VE's
+  `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` templates for containers) and their
+  security indexes (Debian's for the Debian parents, `ubuntu-security` for Ubuntu's, `almalinux-security` for
+  AlmaLinux's). The other dependency sources are the site's: [`sources`](#sources).
 - Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
   unprivileged with `nesting=1`.
 - The CVE scanner in each test instance: each parent's own (`debsecan` for both Debian parents, `oscap` with
-  Canonical's USN OVAL for both Ubuntu parents). A parent with none records its images' CVEs as unknown. `oscap`
+  Canonical's USN OVAL for both Ubuntu parents, `oscap` with AlmaLinux's ALSA OVAL for both AlmaLinux parents). A
+  parent with none records its images' CVEs as unknown. `oscap` with the USN OVAL
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,

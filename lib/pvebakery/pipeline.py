@@ -436,9 +436,10 @@ def build(tree, name, state, now, commit=""):
             raise instance.BuildFailed("build", "package list", "the guest agent cut it (over its output limit)")
         # packages are final: the baseline will skip config_dir's files
         integrity.check_config_dir_unowned(b, log, family=fam.name)
-        # Before the seal empties apt's lists. Known limit: these are the lists as the build phases left them, not as
-        # the upgrade saw them; a component that runs its own `apt-get update` can let a mirror that caught up in
-        # between count a fix the upgrade never saw as tried. A window of minutes.
+        # Before the seal empties apt's lists (dnf's cache). Known limit: these are the lists as the build phases left
+        # them, not as the upgrade saw them; a component that runs its own `apt-get update` (dnf refreshes expired
+        # metadata itself) can let a mirror that caught up in between count a fix the upgrade never saw as tried. A
+        # window of minutes.
         seen = fam.seen(b, [x for x in pkgs.split("\n") if x], index, log)
         if not vm:   # after the components and with no restart before the seal: nothing makes the pair again
             code, out, err = b.exec(integrity.strip_snakeoil(), 120)
@@ -467,7 +468,7 @@ def build(tree, name, state, now, commit=""):
         tv = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-test", log)
         instances.append(tv)
         tv.create(out_file, infra, recipe["rootDiskGiB"], image=True)   # a container: the image's cron files back
-        if recipe.get("keepAutoUpdates"):   # apt's timers live in the image: held here, before any test runs
+        if recipe.get("keepAutoUpdates"):   # apt's (dnf's) timers live in the image: held here, before any test runs
             code, out, err = tv.exec(fam.test_hold, 1200, "test-hold-apt")
             log.step("test-hold-apt", out, err)
             if code != 0:
