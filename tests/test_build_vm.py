@@ -514,6 +514,48 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(text.count("```"), 2, text)
         self.assertIn("boom break out here", text)
 
+    def test_a_failed_steps_error_on_stdout_is_posted(self):
+        # apt runs dpkg on a pseudo-terminal: the real error is on stdout, stderr has only apt's summary and the
+        # step's line; the progress around it is left out, and the post says where all of it is
+        out = ("Reading package lists...\nBuilding dependency tree...\nSetting up grub-efi-amd64 (2.12-1) ...\n"
+               "grub-install: error: cannot find EFI directory.\n"
+               "dpkg: error processing package grub-efi-amd64 (--configure):\n"
+               " installed grub-efi-amd64 package post-installation script subprocess returned error exit status 1\n"
+               + "".join(f"Processing triggers for pkg{i} (1.0) ...\n" for i in range(12))
+               + "Errors were encountered while processing:\n grub-efi-amd64\n")
+        err = ("E: Sub-process /usr/bin/dpkg returned an error code (1)\n"
+               "step: failed at line 1 of its commands (exit 100)\n")
+        self.node(fail=["build|mkdir -p '/var/www/hello'"], fail_out=out, err=err)
+        rc, _ = self.run_it()
+        self.assertEqual(rc, 1)
+        text = self.posts[-1][1]
+        self.assertIn("failed at build (hello PageDirectory)", text)
+        for want in ("dpkg: error processing package grub-efi-amd64", "Errors were encountered while processing:",
+                     "--- stderr ---", "E: Sub-process /usr/bin/dpkg returned an error code (1)",
+                     "step: failed at line 1 of its commands (exit 100)"):
+            self.assertIn(want, text)
+        self.assertNotIn("Processing triggers", text, "apt's progress is left out")
+        self.assertLess(text.index("Errors were encountered"), text.index("--- stderr ---"))
+        path = re.search(r"all its output in (\S+\.log)", text).group(1)
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("Processing triggers for pkg11", f.read(), "the step's log has all of it")
+
+    def test_step_output(self):
+        e = [f"e{i}" for i in range(10)]
+        o = [f"o{i}" for i in range(10)]
+        j = "\n".join
+        self.assertEqual(pk.step_output("", j(e)), j(e[-8:]), "stderr alone: its tail, as before")
+        self.assertEqual(pk.step_output(j(o), ""), j(o[-8:]))
+        self.assertEqual(pk.step_output(j(o), j(e)), j(o[-3:] + ["--- stderr ---"] + e[-4:]), "8 lines at most")
+        self.assertEqual(pk.step_output(j(o), "e0"), j(o[-6:] + ["--- stderr ---", "e0"]))
+        self.assertEqual(pk.step_output("o0", j(e)), j(["o0", "--- stderr ---"] + e[-6:]))
+        self.assertEqual(pk.step_output("Get:1 http://x y\nFetched 3 kB in 1s\n  Unpacking a ...\n", "E: x"), "E: x",
+                         "progress only: as if stdout were empty")
+        self.assertEqual(pk.step_output("Unpacking a ...\nSetting up a (1.0) ...\n", ""),
+                         "Unpacking a ...\nSetting up a (1.0) ...", "progress only, no stderr: unfiltered")
+        self.assertEqual(pk.step_output("Err:1 http://x y\n  404  Not Found\nE: Unable to fetch\n", ""),
+                         "Err:1 http://x y\n  404  Not Found\nE: Unable to fetch", "apt's errors stay")
+
     def test_a_reboot_step_waits_for_the_agent(self):
         comp = self.tree["components"]["hello"]["1.0.0"]
         comp["phases"][0]["steps"].append({"name": "Restart", "action": "Reboot", "inputs": {}})

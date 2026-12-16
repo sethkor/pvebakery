@@ -163,15 +163,15 @@ def step_script(action, inputs):
     """The bash a step runs inside the instance. ExecuteBash: its commands, stopping at the first that fails (as
     AWSTOE does) and saying where on stderr: its line in the step's `commands`, from 1 (one per command, unless a
     command spans lines). Only the line's number, never its text: a silent check (`test`, `grep -q`) otherwise fails
-    with an empty log, and stderr's tail goes to Slack. The file actions:
+    with an empty log, and the outputs' tail goes to Slack. The file actions:
     mkdir/chmod/chown/a quoted write."""
     q = lambda x: "'" + str(x).replace("'", "'\\''") + "'"
     if action == "ExecuteBash":
         # Line 1 is set, line 2 the trap, so the commands' line n is the script's n + 2. The trap runs where set -e
         # stops the script, and only there (not in an if, a || or a $(…)). No set -E: it would also fire inside a
         # $(…) whose failure the step handles, a false line; so a failure inside a function a step defines (none
-        # does today) still stops it without the line. Its stderr always has the line, so the ❌ post's tail
-        # (BuildFailed's tail(err or out)) is stderr's: stdout stays in the step's log only.
+        # does today) still stops it without the line. Its stderr always has the line, last in the ❌ post's
+        # tail (pipeline.step_output: stdout's last lines, then stderr's).
         return ("set -euo pipefail\n"
                 "trap 'echo \"step: failed at line $((LINENO - 2)) of its commands (exit $?)\" >&2' ERR\n"
                 + "\n".join(inputs["commands"]) + "\n")

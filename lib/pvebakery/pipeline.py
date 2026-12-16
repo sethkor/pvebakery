@@ -75,6 +75,35 @@ def upload_files(inst, name, b64, log, step):
     log.line(f"{step}: unpacked in {d} ({len(chunks)} chunk(s), sha256 {sha[:12]})")
 
 
+# apt's and dpkg's progress lines, left out of a failed step's ❌: never the error, and enough of them push it out of
+# the tail. Not apt's `Err:` or `E:` lines, nor dpkg's `dpkg: error …`
+APT_PROGRESS = re.compile(r"(Get|Hit|Ign):\d+ |Fetched \d|Reading package lists|Building dependency tree"
+                          r"|Reading state information|\(Reading database|Selecting previously unselected package"
+                          r"|Preparing to unpack|Unpacking |Setting up |Processing triggers for |Progress: \[")
+
+
+def step_output(out, err, n=8):
+    """A failed step's output as its ❌ and the recorded failure show it, <n> lines at most: stdout's last lines,
+    apt's and dpkg's progress left out, then `--- stderr ---` and stderr's last lines. Both, because apt runs dpkg on
+    a pseudo-terminal: dpkg's and a maintainer script's errors go to stdout, and stderr has only apt's `E: Sub-process
+    /usr/bin/dpkg returned an error code (1)` and the step's own line. Each stream gets at least half the room when
+    the other has more than its half. Only one stream with anything in it: its tail, without the marker. Nothing but
+    progress on stdout and nothing on stderr (a step that timed out mid-install): stdout's tail unfiltered, whose
+    last `Setting up …` names the package that hung."""
+    raw = [ln for ln in (out or "").strip().splitlines() if ln.strip()]
+    o = [ln for ln in raw if not APT_PROGRESS.match(ln.lstrip())]
+    e = (err or "").strip().splitlines()
+    if not e and not o:
+        return "\n".join(raw[-n:])
+    if not e or not o:
+        return "\n".join((e or o)[-n:])
+    room = n - 1   # the marker's line
+    so = min(len(o), room // 2)
+    se = min(len(e), room - so)
+    so = min(len(o), room - se)
+    return "\n".join(o[-so:] + ["--- stderr ---"] + e[-se:])
+
+
 class Log:
     """One directory per run (like AWSTOE's TOE_<date>_<id>): a file per step, and run.log for the summary."""
 
@@ -88,9 +117,12 @@ class Log:
             f.write(f"{at} {text}\n")
         print(text, flush=True)
 
+    def step_file(self, name):
+        """The file step <name>'s whole output goes to: stdout, then `--- stderr ---` and stderr, each attempt's."""
+        return os.path.join(self.dir, re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".log")
+
     def step(self, name, out, err):
-        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-        with open(os.path.join(self.dir, f"{safe}.log"), "a", encoding="utf-8") as f:
+        with open(self.step_file(name), "a", encoding="utf-8") as f:
             f.write(out or "")
             if err:
                 f.write("\n--- stderr ---\n" + err)
@@ -133,8 +165,9 @@ def run_phase(inst, tree, recipe, phase, resolved, log):
                 # bake its later writes into the image, so a timeout always aborts, whatever onFailure says.
                 if code is None or st.get("onFailure", "Abort") == "Abort":
                     raise instance.BuildFailed(phase, f"{c['name']} {st['name']}",
-                                               ("timed out" if code is None else f"exit {code}") + "\n"
-                                               + common.tail(err or out))
+                                               ("timed out" if code is None else f"exit {code}")
+                                               + f", all its output in {log.step_file(name)}\n"
+                                               + step_output(out, err))
                 log.line(f"{name}: failed, {st['onFailure']}")
 
 
@@ -184,7 +217,7 @@ def baked_checks(tree, rn, inst, log):
         log.step(f"test-{n}-baked", out, err)
         if code != 0:
             raise instance.BuildFailed("test", f"{n} baked health check", f"`{lt['healthCheck']['baked']}`: "
-                              + ("timed out" if code is None else f"exit {code}") + "\n" + common.tail(err or out))
+                              + ("timed out" if code is None else f"exit {code}") + "\n" + step_output(out, err))
         log.line(f"test: launch template {n}'s baked health check passed")
 
 
