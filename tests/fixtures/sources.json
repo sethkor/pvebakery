@@ -1,4 +1,15 @@
 {
+ "almalinux-10-genericcloud": {
+  "file": "AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.qcow2",
+  "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+  "url": "https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/AlmaLinux-10-GenericCloud-10.3-20261207.0.x86_64.qcow2",
+  "version": "10.3-20261207.0"
+ },
+ "almalinux-10-standard": {
+  "file": "almalinux-10-default_20250930_amd64.tar.xz",
+  "sha512": "88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888",
+  "version": "20250930"
+ },
  "debian-13-genericcloud": {
   "file": "debian-13-genericcloud-amd64-20261015-2632.qcow2",
   "sha512": "45f7941cab427163e6f86fbb92faf6159e25e4c9927fbf7a0d354adacd28c79e9135b4c0e2f92fa7251b872fb8cf39ad7719c80e8703e8937b580c0eeed63c97",

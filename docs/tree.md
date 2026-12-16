@@ -85,7 +85,7 @@ the archive must be at most 1 MiB as base64.
 | `version` | yes | `x.y.z`, as its file name |
 | `description` | no | Free text |
 | `kind` | yes | `vm` or `lxc` (an unprivileged container) |
-| `parent` | yes | `debian-13-genericcloud` (Debian 13) or `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS) for `kind: vm`, `debian-13-standard` (Debian 13) or `ubuntu-24.04-standard` (Ubuntu 24.04 LTS) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
+| `parent` | yes | `debian-13-genericcloud` (Debian 13), `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS) or `almalinux-10-genericcloud` (AlmaLinux 10) for `kind: vm`, `debian-13-standard` (Debian 13), `ubuntu-24.04-standard` (Ubuntu 24.04 LTS) or `almalinux-10-standard` (AlmaLinux 10) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
 | `components` | yes | A non-empty list, run in order |
 | `components[].name` | yes | A component's name |
 | `components[].version` | yes | One of its versions; the file must exist |
@@ -146,7 +146,8 @@ included; holding its refreshes (`snap refresh --hold`) is then the recipe's own
 
 **`keepAutoUpdates`.** pvebakery's model is rebuild, not patch: a security fix reaches a guest as a new image and a
 refresh, so the build takes out everything that would update a guest by itself (unattended-upgrades, apt's timers
-and, on Ubuntu, its fetchers and new-release prompt; [design](design.md)). Set `keepAutoUpdates: true` to keep them
+and, on Ubuntu, its fetchers and new-release prompt; on AlmaLinux, dnf-automatic's and dnf-makecache's timers;
+[design](design.md)). Set `keepAutoUpdates: true` to keep them
 as the parent has them instead. That keeps only what the parent ships: the Ubuntu cloud image and Debian's genericcloud
 image both have unattended-upgrades, enabled, so their guests install security updates by themselves; Proxmox's
 container templates have none, so there the
@@ -284,7 +285,7 @@ two-slots template may have.
 | `network.mac` | no | Upper-case `XX:XX:XX:XX:XX:XX`. Not for `two-slots`. Left out, Proxmox picks one |
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
-| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dpkg`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
+| `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dnf`, `/var/lib/dpkg`, `/var/lib/rpm`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). `same-identity` only. A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1` |
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |

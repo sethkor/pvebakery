@@ -1035,9 +1035,10 @@ MOUNT_POINT = re.compile(r"(/(?!\.\.?(/|$))[A-Za-z0-9_.-]+)+")                  
 # A dataVolume never goes over the system's own files: not on or under these trees (the OS, its config, the kernel's
 # and systemd's virtual filesystems), and not on these directories themselves (their subdirectories hold data, as
 # /var/lib/<app> does). /srv, /opt, /home, /mnt and the rest are free.
-# /var/run and /var/lock link into /run; /var/lib/{apt,dpkg,systemd} hold the image's package and init state.
+# /var/run and /var/lock link into /run; /var/lib/{apt,dpkg,rpm,dnf,systemd} hold the image's package and init state.
 SYSTEM_TREES = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run", "/sbin",
-                "/sys", "/usr", "/var/lib/apt", "/var/lib/dpkg", "/var/lib/systemd", "/var/lock", "/var/run")
+                "/sys", "/usr", "/var/lib/apt", "/var/lib/dnf", "/var/lib/dpkg", "/var/lib/rpm", "/var/lib/systemd",
+                "/var/lock", "/var/run")
 SYSTEM_DIRS = ("/root", "/tmp", "/var", "/var/cache", "/var/lib", "/var/log", "/var/spool", "/var/tmp")
 
 

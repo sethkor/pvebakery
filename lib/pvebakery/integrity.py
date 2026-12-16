@@ -6,6 +6,7 @@ call, which is where tests patch it.
 """
 import base64
 import gzip
+import hashlib
 import json
 import re
 import shlex
@@ -62,9 +63,20 @@ BASELINE_META_SKIP = ("/boot/efi",)
 BASELINE_SKIP_LXC = ("/etc/timezone", "/etc/resolv.conf", "/etc/ssh/sshd_config.d/" + config.HOST_KEY_DROPIN)
 # Where Proxmox writes a container's network, by distribution: ifupdown's file on Debian; on Ubuntu (17.10 and
 # later) systemd-networkd's, one file per interface named for it, and a container here has only eth0 (checked
-# against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11); a distribution not here adds none. Its systemd
-# preset (00-pve.preset) and console getty link are the same at every start, so they're no drift and not skipped.
-BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/etc/systemd/network/eth0.network",)}
+# against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11); on AlmaLinux 10, NetworkManager's keyfile for
+# eth0, and the HOSTNAME line in /etc/sysconfig/network, rewritten when that file is there (Setup/CentOS.pm, which
+# Proxmox uses for AlmaLinux: from release 10 a keyfile, no network-scripts; checked 2026-12-16); a distribution not
+# here adds none. Its systemd preset (00-pve.preset) and console getty link are the same at every start, so they're no
+# drift and not skipped.
+BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/etc/systemd/network/eth0.network",),
+                         "almalinux": ("/etc/NetworkManager/system-connections/eth0.nmconnection",
+                                       "/etc/sysconfig/network")}
+# A VM's, beyond BASELINE_SKIP, by distribution: what its cloud-init writes at a guest's first boot that Debian's and
+# Ubuntu's don't. On AlmaLinux, cloud-init renders the network as NetworkManager keyfiles, one per interface named
+# for it (cloud-init-<interface>.nmconnection, matched by MAC), and NetworkManager writes /etc/resolv.conf itself, a
+# file, not systemd-resolved's link. Measured on no guest yet: the first real build checks it.
+BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
+                                         "/etc/resolv.conf")}
 # A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
 # certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
 # Ubuntu's too: snakeoil_fixup) deletes the key and installs a first-boot unit that makes a new pair, named for the
@@ -96,9 +108,10 @@ def baseline_skip(recipe, vm, packages=()):
     """The baseline's skip list for <recipe> (its document): a VM's or a container's built-in skips (a container's
     network file its parent's distribution's, and the snakeoil pair when <packages>, the image's "name version"
     lines, still hold ssl-cert), then the recipe's own baselineSkip patterns. A distribution with no network file in
-    BASELINE_SKIP_LXC_NET adds none."""
-    net = BASELINE_SKIP_LXC_NET.get(parentdefs.BUILTIN[recipe["parent"]].distro, ())
-    lxc = () if vm else net + BASELINE_SKIP_LXC
+    BASELINE_SKIP_LXC_NET adds none, and one not in BASELINE_SKIP_VM_DISTRO adds nothing to a VM's."""
+    distro = parentdefs.BUILTIN[recipe["parent"]].distro
+    net = BASELINE_SKIP_LXC_NET.get(distro, ())
+    lxc = BASELINE_SKIP_VM_DISTRO.get(distro, ()) if vm else net + BASELINE_SKIP_LXC
     if keeps_ssl_cert(vm, packages):
         lxc += BASELINE_SKIP_SNAKEOIL
     return BASELINE_SKIP + lxc + tuple(recipe.get("baselineSkip") or ())
@@ -193,7 +206,7 @@ def security_index(name):
     for url in feed.urls:
         req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
         with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-            part = fam.parse_index(r.read(), name)
+            part = fam.parse_index(r.read(), name, url)
         if len(part) < feed.minimum:   # a security archive lists hundreds: an empty parse is a format change
             raise ValueError(f"{url} parsed to {len(part)} packages")
         for p, v in part.items():
@@ -202,8 +215,9 @@ def security_index(name):
     return index
 
 
-def deb_index(data, name):
-    """{package: newest version} from one xz-compressed apt Packages file (<data>, its bytes; <name>, for the log)."""
+def deb_index(data, name, url=None):
+    """{package: newest version} from one xz-compressed apt Packages file (<data>, its bytes; <name>, for the log;
+    <url>, where it came from, unused: the file is the whole index)."""
     import lzma
     return parse_packages(lzma.decompress(data).decode("utf-8", "replace"), name)
 
@@ -246,15 +260,24 @@ def security_fixes(manifest, index, tried=None, family="deb"):
     compared as package family <family> (FAMILIES) orders versions.
     <tried> is {pkg: version} a build already tried and couldn't take (security_tried): left out, so a fix the image
     can't have (a component's pin, a package that isn't installed) doesn't rebuild it on every apply. A version that
-    doesn't parse is skipped with a line, never an exception: `run --due` must always finish."""
-    out = []
+    doesn't parse is skipped with a line, never an exception: `run --due` must always finish. A package listed at
+    more than one version (rpm's installonly kernels) is matched at its newest, the one the image boots."""
+    cmp = FAMILIES[family].cmp
+    newest = {}
     for line in manifest.get("packages") or []:
         p, _, have = line.partition(" ")
+        try:
+            if p not in newest or (have and newest[p] and cmp(have, newest[p]) > 0):
+                newest[p] = have
+        except ValueError:   # one that doesn't parse: the first listed stays, and is skipped below if it's that one
+            pass
+    out = []
+    for p, have in newest.items():
         fixed = (index or {}).get(p)
         if not fixed or not have or (tried or {}).get(p) == fixed:
             continue
         try:
-            if FAMILIES[family].cmp(fixed, have) > 0:
+            if cmp(fixed, have) > 0:
                 out.append((p, have, fixed))
         except ValueError as e:
             print(f"{config.LOG_PREFIX}: {manifest.get('image')}: {p}: {e}; skipped", file=sys.stderr)
@@ -520,7 +543,7 @@ if dpkg-query -W -f '${Status}' snapd 2>/dev/null | grep -qx 'install ok install
   rm -f /etc/systemd/system/cloud-final.service.wants/snapd.seeded.service   # cloud-final's want of it, if left
 fi
 """
-NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU}
+NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU, "almalinux": ""}
 
 
 KEEP_AUTO_UPDATES = "set -eu\necho 'automatic updates kept as the parent has them (keepAutoUpdates: true)'\n"
@@ -559,6 +582,277 @@ echo "apt's timers stopped and masked in the test instance; the image keeps them
 """
 
 
+# ---- the rpm family: dnf and rpm (AlmaLinux) --------------------------------------------------------------------
+# What the deb family's pieces above do, for an rpm image: its version order, its security index, the seen check,
+# the owned check, its package list, its no-updates step and its test hold. FAMILIES below names them.
+
+RPM_PART = re.compile(r"[A-Za-z0-9._+~^]+")   # a version or a release: rpm refuses a '-' in either
+
+
+def rpm_split(v):
+    """(epoch, version, release) the way rpm reads `[epoch:]version-release`: the epoch ends at the first ':', the
+    release starts after the last '-'. ValueError for an EVR rpm wouldn't take (no release, an empty part)."""
+    epoch, _, rest = v.partition(":") if ":" in v else ("0", "", v)
+    ver, _, rel = rest.rpartition("-")
+    if not (re.fullmatch(r"[0-9]+", epoch) and RPM_PART.fullmatch(ver) and RPM_PART.fullmatch(rel)):
+        raise ValueError(f"not an rpm version: {v!r}")
+    return int(epoch), ver, rel
+
+
+def _ascii_alpha(c):
+    return "a" <= c <= "z" or "A" <= c <= "Z"
+
+
+def _ascii_digit(c):
+    return "0" <= c <= "9"
+
+
+def rpmvercmp(a, b):
+    """-1, 0 or 1 as rpm's rpmvercmp orders two versions (or two releases): alternating runs of digits (numerically)
+    and letters (by byte), anything else a separator; ~ before everything, even the end; ^ after the end but before
+    anything else; a run of digits newer than one of letters."""
+    if a == b:
+        return 0
+    i = j = 0
+    while i < len(a) or j < len(b):
+        while i < len(a) and not (_ascii_alpha(a[i]) or _ascii_digit(a[i])) and a[i] not in "~^":
+            i += 1
+        while j < len(b) and not (_ascii_alpha(b[j]) or _ascii_digit(b[j])) and b[j] not in "~^":
+            j += 1
+        ca, cb = a[i:i + 1], b[j:j + 1]   # "" at the end
+        if ca == "~" or cb == "~":
+            if ca != "~":
+                return 1
+            if cb != "~":
+                return -1
+            i += 1
+            j += 1
+            continue
+        if ca == "^" or cb == "^":
+            if not ca:
+                return -1
+            if not cb:
+                return 1
+            if ca != "^":
+                return 1
+            if cb != "^":
+                return -1
+            i += 1
+            j += 1
+            continue
+        if not (ca and cb):
+            break
+        kind = _ascii_digit if _ascii_digit(ca) else _ascii_alpha
+        si, sj = i, j
+        while i < len(a) and kind(a[i]):
+            i += 1
+        while j < len(b) and kind(b[j]):
+            j += 1
+        sa, sb = a[si:i], b[sj:j]
+        if not sb:   # the other run is of the other kind: digits are newer than letters
+            return 1 if kind is _ascii_digit else -1
+        if kind is _ascii_digit:
+            sa, sb = sa.lstrip("0"), sb.lstrip("0")
+            if len(sa) != len(sb):
+                return -1 if len(sa) < len(sb) else 1
+        if sa != sb:
+            return -1 if sa < sb else 1
+    if i >= len(a) and j >= len(b):
+        return 0
+    return -1 if i >= len(a) else 1
+
+
+def rpm_cmp(a, b):
+    """-1, 0 or 1 as rpm orders two EVRs (`rpmdev-vercmp a b`): the epoch (none is 0), then the version, then the
+    release, each by rpmvercmp. ValueError for one rpm wouldn't take."""
+    ea, va, ra = rpm_split(a)
+    eb, vb, rb = rpm_split(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    return rpmvercmp(va, vb) or rpmvercmp(ra, rb)
+
+
+def rpm_evr(epoch, version, release):
+    """An EVR as the package list writes it (RPM_PACKAGE_LIST) and dnf prints it: no epoch when it's 0 or none."""
+    return (f"{epoch}:" if epoch not in (None, "", "0") else "") + f"{version}-{release}"
+
+
+UPDATEINFO_MAX = 256 << 20   # bytes one repository's updateinfo may decompress to (AlmaLinux 10's AppStream: 6 MB)
+REPO_NS = "{http://linux.duke.edu/metadata/repo}"
+
+
+def repomd_updateinfo(data):
+    """(location, sha256) of the updateinfo a repository's repomd.xml (<data>, bytes) names. ValueError when it names
+    none, or one that isn't a plain file in repodata/ with a sha256, so the url built from it stays in the
+    repository."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as e:
+        raise ValueError(f"repomd.xml doesn't parse ({e})") from None
+    for d in root.iter(REPO_NS + "data"):
+        if d.get("type") != "updateinfo":
+            continue
+        loc = d.find(REPO_NS + "location")
+        sums = d.find(REPO_NS + "checksum")
+        href = loc.get("href") if loc is not None else None
+        sha = (sums.text or "").strip() if sums is not None and sums.get("type") == "sha256" else ""
+        if not (href and re.fullmatch(r"repodata/[A-Za-z0-9_.-]+\.xml\.(gz|xz)", href)):
+            raise ValueError(f"repomd.xml's updateinfo isn't a file in repodata/: {href!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("repomd.xml's updateinfo has no sha256")
+        return href, sha
+    raise ValueError("repomd.xml names no updateinfo")
+
+
+def parse_updateinfo(text, name="security index"):
+    """{package: newest fixed EVR} from an updateinfo (<text>, bytes): every package of its security advisories, any
+    architecture but source (<name>, for the log). An EVR rpm wouldn't take is skipped with a line."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise ValueError(f"updateinfo doesn't parse ({e})") from None
+    out = {}
+    for u in root.iter("update"):
+        if u.get("type") != "security":
+            continue
+        for pkg in u.iter("package"):
+            p, arch = pkg.get("name"), pkg.get("arch")
+            if not p or arch == "src" or not (pkg.get("version") and pkg.get("release")):
+                continue
+            v = rpm_evr(pkg.get("epoch"), pkg.get("version"), pkg.get("release"))
+            try:
+                if p not in out and rpm_split(v) or p in out and rpm_cmp(v, out[p]) > 0:
+                    out[p] = v
+            except ValueError:   # one package rpm wouldn't take: the rest of the index still counts
+                print(f"{config.LOG_PREFIX}: {name}: {p} {v!r} isn't an rpm version; skipped", file=sys.stderr)
+    return out
+
+
+def rpm_index(data, name, url):
+    """{package: newest fixed EVR} from one repository: <data> its repomd.xml as fetched from <url>, whose updateinfo
+    (fetched beside it) must match the sha256 repomd.xml gives it, or ValueError. <name>, for the log."""
+    href, sha = repomd_updateinfo(data)
+    base = url.rsplit("/repodata/", 1)[0]
+    req = urllib.request.Request(f"{base}/{href}", headers={"User-Agent": config.USER_AGENT})
+    with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
+        blob = r.read()
+    if hashlib.sha256(blob).hexdigest() != sha:
+        raise ValueError(f"{base}/{href} isn't the file repomd.xml names (sha256 differs)")
+    if href.endswith(".gz"):
+        text = gunzip_capped(blob, UPDATEINFO_MAX)
+    else:
+        import lzma
+        d = lzma.LZMADecompressor()
+        text = d.decompress(blob, UPDATEINFO_MAX + 1)
+        if len(text) > UPDATEINFO_MAX or not d.eof:
+            raise ValueError(f"{href}: over {UPDATEINFO_MAX} bytes decompressed, or cut short")
+    return parse_updateinfo(text, name)
+
+
+RPM_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*")   # what an rpm package name may hold, never a leading -
+
+
+def dnf_seen(b, pkgs, index, log):
+    """apt_seen for the rpm family: {pkg: {EVRs}} the build instance's own dnf offers for each package whose security
+    fix the image still lacks (`dnf repoquery`, after the upgrade and before the seal; every version its enabled
+    repositories hold). {} when nothing is lacking; None when dnf couldn't be asked. A name that fails RPM_NAME isn't
+    asked and counts as seen, so as tried."""
+    if not index:
+        return None
+    lacking = fix_set(security_fixes({"packages": pkgs}, index, family="rpm"))
+    names = sorted(p for p in lacking if RPM_NAME.fullmatch(p))
+    odd = {p: lacking[p] for p in lacking if p not in names}
+    if odd:
+        log.line(f"build: {', '.join(sorted(odd))}: not an rpm package name; not asked of dnf, counted as tried")
+    if not names:
+        return {p: {v} for p, v in odd.items()}
+    code, out, err = b.exec("set -e\ndnf -q repoquery --qf '%{name} %{evr}\\n' " + " ".join(names) + "\n", 300)
+    if code != 0 or instance.stdout_cut(b):
+        why = common.tail(err or out, 2) if code != 0 else "its output cut by the guest agent"
+        log.line(f"build: dnf repoquery failed ({why}); the fixes the image lacks count as tried")
+        return None
+    seen = {p: {v} for p, v in odd.items()}
+    for line in (out or "").splitlines():   # "openssl-libs 1:3.5.1-4.el10_1"
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in names:
+            seen.setdefault(parts[0], set()).add(parts[1].removeprefix("0:"))
+    missed = [f"{p} {v}" for p, v in lacking.items() if p in names and v not in seen.get(p, ())]
+    if missed:
+        log.line(f"build: dnf here doesn't offer {', '.join(missed)} yet (a mirror behind the security index): "
+                 f"not recorded as tried, so the next run builds for it")
+    return seen
+
+
+# OWNED_CHECK for the rpm family, with its exit codes. rpm -qf can't search under a directory (dpkg -S's `*`), and
+# exits 1 alike for "not owned" and for a database it can't read, so instead every file and directory every package
+# lists is read once (rpm -qa, each "<package>: <path>"), and any that is the directory or under it is an owner.
+# A database that can't be read fails rpm -qa: exit 4. No rpm here: exit 3.
+OWNED_CHECK_RPM = """set -u
+command -v rpm >/dev/null || { echo "no rpm in the image" >&2; exit 3; }
+dir=@DIR@
+files=$(rpm -qa --qf '[%{=NAME}: %{FILENAMES}\\n]') || exit 4
+owned=$(printf '%s\\n' "$files" | D="$dir" awk '{
+  i = index($0, ": "); f = substr($0, i + 2)
+  if (i > 0 && (f == ENVIRON["D"] || index(f, ENVIRON["D"] "/") == 1)) print }' | head -n 3)
+if [ -n "$owned" ]; then printf '%s\\n' "$owned"; exit 5; fi
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then exit 6; fi
+mkdir -p "$dir" && chown 0:0 "$dir" && chmod 0755 "$dir" || exit 7
+exit 0
+"""
+
+# The image's packages, "name EVR" per line (rpm_evr's form: no epoch when it's none), sorted, so two builds' lists
+# compare line by line. Every installed package: rpm has no config-files state. An installonly package (the kernel)
+# can be in it at two versions; the newest is the one a fix is matched against (security_fixes). The gpg-pubkey
+# entries (the keys rpm trusts) are listed too, as rpm lists them.
+RPM_PACKAGE_LIST = ("set -o pipefail\n"
+                    "rpm -qa --qf '%{NAME} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n' | LC_ALL=C sort\n")
+
+# NO_UPDATES for the rpm family: dnf-automatic's timers (the package isn't in AlmaLinux's cloud image as published,
+# but a component may install it) and dnf-makecache's, which fetches metadata on its own, each disabled and masked
+# one at a time (a missing unit is masked too, so a later install stays off), with their services, as apt's are;
+# PackageKit's offline update, which applies a prepared update at a reboot, is masked the same way.
+DNF_TIMERS = ("dnf-makecache.timer dnf-automatic.timer dnf-automatic-download.timer dnf-automatic-install.timer "
+              "dnf-automatic-notifyonly.timer")
+NO_UPDATES_DNF = f"""set -eu
+for u in {DNF_TIMERS}; do
+  systemctl disable --now "$u" 2>/dev/null || true
+  systemctl mask "$u"
+  rm -f /etc/systemd/system/*.wants/"$u"
+done
+systemctl mask dnf-makecache.service dnf-automatic.service dnf-automatic-download.service \\
+  dnf-automatic-install.service dnf-automatic-notifyonly.service packagekit-offline-update.service
+"""
+# TEST_HOLD_APT for the rpm family: dnf's timers stopped and masked in the test instance of a keepAutoUpdates
+# recipe, and a run already going waited for (15 minutes at most), as apt's.
+TEST_HOLD_DNF = f"""set -u
+for u in {DNF_TIMERS}; do
+  systemctl stop "$u" 2>/dev/null || true
+  systemctl mask "$u" >/dev/null 2>&1 || echo "couldn't mask $u (a unit file of its own in /etc?): stopped only"
+done
+waited=0
+while :; do
+  busy=
+  for s in dnf-makecache.service dnf-automatic.service dnf-automatic-download.service dnf-automatic-install.service \\
+      dnf-automatic-notifyonly.service; do
+    state=$(systemctl show -p ActiveState --value "$s" 2>/dev/null || true)
+    case "$state" in activating|active|deactivating|reloading) busy="$busy $s"; continue ;; esac
+    if systemctl list-jobs --no-legend 2>/dev/null | grep -q " $s "; then busy="$busy $s"; fi
+  done
+  [ -z "$busy" ] && break
+  if [ "$waited" -ge 900 ]; then
+    echo "dnf's own run still going after 15 minutes:$busy" >&2
+    exit 1
+  fi
+  [ "$waited" -eq 0 ] && echo "waiting for dnf's own run to finish:$busy"
+  sleep 5
+  waited=$((waited + 5))
+done
+echo "dnf's timers stopped and masked in the test instance; the image keeps them"
+"""
+
+
 def no_updates(parent, recipe):
     """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: its family's (FAMILIES;
     deb's is NO_UPDATES), then what its distribution adds (NO_UPDATES_DISTRO; nothing for one not there), then the
@@ -577,10 +871,10 @@ def no_updates(parent, recipe):
 class Family:
     """One package family's profile: what a build runs and reads that depends on the package manager, not on the
     distribution (that's parentdefs.Parent.distro, and the tables keyed by it here). A parent, its security index and
-    its CVE scanner each name one (parentdefs); deb (apt and dpkg: Debian, Ubuntu) is the only one today. Still
-    deb-only outside it, and run only where they apply: the snapd purge (PURGE_SNAPD, for a parent with snapd), a
+    its CVE scanner each name one (parentdefs): deb (apt and dpkg: Debian, Ubuntu) and rpm (dnf and rpm: AlmaLinux).
+    Still deb-only outside it, and run only where they apply: the snapd purge (PURGE_SNAPD, for a parent with snapd), a
     container's ssl-cert purge and snakeoil strip (purge_ssl_cert, strip_snakeoil: each exits 0 with no dpkg-query
-    answer), and the build log's step names (build-upgrade, test-hold-apt).
+    answer, as on an rpm image), and the build log's step names (build-upgrade, test-hold-apt).
 
     name           its key: parentdefs' `family`
     upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)
@@ -594,7 +888,8 @@ class Family:
     test_hold      a keepAutoUpdates image's test instance: its own updates held while the tests run
     hold_what      how a failed hold is named in the build's failure ("apt's timers")
     cmp            (a, b) -> -1, 0 or 1, as the package manager orders two versions; ValueError for one it wouldn't take
-    parse_index    (bytes, name) -> {package: newest version}: one of a security index's urls, as fetched
+    parse_index    (bytes, name, url) -> {package: newest version}: one of a security index's urls, as fetched
+                   from <url> (rpm's, a repomd.xml, fetches the updateinfo it names beside it)
     seen           (instance, packages, index, log) -> {package: {versions}} the build instance's own package manager
                    offers for each fix the image lacks, or None when it couldn't be asked (security_tried)
     """
@@ -619,6 +914,10 @@ FAMILIES = {f.name: f for f in (
            seal_lxc=instance.SEAL_LXC, package_list=PACKAGE_LIST, owned_check=OWNED_CHECK, owner_tool="dpkg -S",
            no_updates=NO_UPDATES, test_hold=TEST_HOLD_APT, hold_what="apt's timers",
            cmp=deb_cmp, parse_index=deb_index, seen=apt_seen),
+    Family(name="rpm", upgrade=instance.UPGRADE_DNF, upgrade_what="dnf upgrade", seal=instance.SEAL_DNF,
+           seal_lxc=instance.SEAL_LXC_DNF, package_list=RPM_PACKAGE_LIST, owned_check=OWNED_CHECK_RPM,
+           owner_tool="rpm -qa", no_updates=NO_UPDATES_DNF, test_hold=TEST_HOLD_DNF, hold_what="dnf's timers",
+           cmp=rpm_cmp, parse_index=rpm_index, seen=dnf_seen),
 )}
 
 
@@ -836,14 +1135,17 @@ def parse_debsecan(out):
 # file (OVAL_EXTRACT, run with the image's own python3), and printed one per line for parse_oval.
 OVAL_URL = "https://security-metadata.canonical.com/oval/com.ubuntu.{codename}.usn.oval.xml.bz2"
 OVAL_MAX_AGE_DAYS = 14
-# argv: the OVAL file, oscap's results, the release's codename, the oldest the file may be (days). Prints
-# `oval <timestamp> <codename> <notices> <true>`, then for each true notice `usn <USN-…|-> <free|pro> <cves>` (cves
+# argv: the OVAL file, oscap's results, the release's codename (AlmaLinux's: its major version), the oldest the file
+# may be (days), and whose file it is: ubuntu (the default) or almalinux. Prints
+# `oval <timestamp> <codename> <notices> <true>`, then for each true notice `usn <USN-…|-> <free|pro> <cves>` (an
+# AlmaLinux one `alsa <ALSA-…> free <cves>`; cves
 # `<CVE-…>:<priority>:<CVSS attack vector N, A, L, P or ->`, comma-separated, or -), then `end <true>`. Exits 3, the
 # reason on stderr, when it can't tell (an XML file it can't read included, or no notice saying "No subscription
 # required": every release's file has notices with a free fix, so none means Canonical reworded it, and notices with
 # both kinds of fix would count as Pro, hiding fixable CVEs. "Available with Ubuntu Pro" reworded alone counts Pro-only
 # notices as free: more fixable, never fewer, and a new release may have no Pro-only notice, so its absence isn't
-# refused).
+# refused). AlmaLinux's advisories are all free, and its CVEs carry Red Hat's impact (Low, Moderate, Important,
+# Critical), read as Ubuntu's priorities (low, medium, high, critical), and a CVSS 3 vector.
 OVAL_EXTRACT = r"""
 import datetime, re, sys
 import xml.etree.ElementTree as ET
@@ -865,7 +1167,9 @@ def parse(path):
 
 
 oval, results, codename, max_age = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-prefix = f"oval:com.ubuntu.{codename}:def:"
+alma = (sys.argv[5] if len(sys.argv) > 5 else "ubuntu") == "almalinux"
+prefix = "oval:org.almalinux.alsa:def:" if alma else f"oval:com.ubuntu.{codename}:def:"
+IMPACT = {"low": "low", "moderate": "medium", "important": "high", "critical": "critical"}
 stamp, notices, free_notices = None, {}, 0
 for _, el in parse(oval):
     if el.tag == C + "timestamp" and stamp is None:
@@ -877,6 +1181,17 @@ for _, el in parse(oval):
             md = el.find(D + "metadata")
             if md is None:
                 fail(f"definition {el.get('id')} has no metadata")
+            if alma:   # every ALSA is free; one with no ALSA reference is still counted, as "-"
+                alsa = next((r.get("ref_id") for r in md.iter(D + "reference") if r.get("source") == "ALSA"), None)
+                cves = []
+                for c in md.iter(D + "cve"):
+                    av = re.search(r"/AV:([NALP])(/|$)", c.get("cvss3") or "")
+                    prio = IMPACT.get((c.get("impact") or "").lower(), "-")
+                    cves.append(f"{(c.text or '').strip()}:{prio}:{av.group(1) if av else '-'}")
+                free_notices += 1
+                notices[el.get("id")] = (alsa or "-", False, cves)
+                el.clear()
+                continue
             usn = next((r.get("ref_id") for r in md.iter(D + "reference") if r.get("source") == "USN"), None) or "-"
             desc = md.findtext(D + "description") or ""
             # A notice is free if any of its fixes needs no subscription (decided per notice, not per package);
@@ -919,7 +1234,7 @@ true = [d for d in notices if got[d] == "true"]
 print(f"oval {stamp} {codename} {len(notices)} {len(true)}")
 for d in true:
     usn, pro, cves = notices[d]
-    print(f"usn {usn} {'pro' if pro else 'free'} {','.join(cves) or '-'}")
+    print(f"{'alsa' if alma else 'usn'} {usn} {'pro' if pro else 'free'} {','.join(cves) or '-'}")
 print(f"end {len(true)}")
 """
 # The codename is the image's own (os-release), checked to be letters before it goes into the URL.
@@ -940,14 +1255,36 @@ cat > "$d/extract.py" <<'PVEBAKERY_OVAL_EOF'
 python3 -I "$d/extract.py" "$d/oval.xml" "$d/results.xml" "$codename" {OVAL_MAX_AGE_DAYS}
 rm -rf "$d"
 """
-OVAL_HEADER = re.compile(r"oval (\S+) ([a-z]+) (\d+) (\d+)")
+# almalinux-oval: the same evaluation with AlmaLinux's ALSA OVAL (one definition per AlmaLinux security advisory),
+# oscap from AppStream, for the image's own major version (os-release's VERSION_ID, digits only). The same terms as
+# Canonical's file: HTTPS only (AlmaLinux signs its repositories' packages, not this file), the same age and evaluation
+# checks, and the instance thrown away.
+ALMA_OVAL_URL = "https://security.almalinux.org/oval/org.almalinux.alsa-{major}.xml.bz2"
+ALMA_OVAL_SCAN = f"""set -eu
+cloud-init status --wait >/dev/null 2>&1 || true
+dnf -y -q install openscap-scanner bzip2 python3 >/dev/null
+command -v curl >/dev/null || dnf -y -q install curl >/dev/null
+major=$(. /etc/os-release && echo "${{VERSION_ID%%.*}}")
+case "$major" in ''|*[!0-9]*) echo "not a release major version: $major" >&2; exit 3;; esac
+d=$(mktemp -d)
+curl -fsS --proto '=https' --tlsv1.2 --retry 2 --max-time 120 -o "$d/oval.xml.bz2" \\
+  "{ALMA_OVAL_URL.replace('{major}', '$major')}"
+bunzip2 "$d/oval.xml.bz2"
+oscap oval eval --without-syschar --results "$d/results.xml" "$d/oval.xml" >/dev/null
+cat > "$d/extract.py" <<'PVEBAKERY_OVAL_EOF'
+{OVAL_EXTRACT}PVEBAKERY_OVAL_EOF
+python3 -I "$d/extract.py" "$d/oval.xml" "$d/results.xml" "$major" {OVAL_MAX_AGE_DAYS} almalinux
+rm -rf "$d"
+"""
+OVAL_HEADER = re.compile(r"oval (\S+) ([a-z0-9]+) (\d+) (\d+)")
 OVAL_CVE = r"CVE-\d{4}-\d+:(?:[a-z]+|-):[NALP-]"
-OVAL_LINE = re.compile(rf"usn (USN-\d+-\d+|-) (free|pro) (-|{OVAL_CVE}(?:,{OVAL_CVE})*)")
-OVAL_MIN_NOTICES = 100   # a release's USN OVAL lists hundreds: fewer is a format change, not a clean image
+OVAL_LINE = re.compile(rf"(?:usn (?:USN-\d+-\d+|-)|alsa (?:ALSA-\d{{4}}:\d+|-)) (free|pro) "
+                       rf"(-|{OVAL_CVE}(?:,{OVAL_CVE})*)")
+OVAL_MIN_NOTICES = 100   # a release's USN or ALSA OVAL lists hundreds: fewer is a format change, not a clean image
 
 
 def parse_oval(out):
-    """OVAL_SCAN's output as counts, {fixable, high, remote, pro}. fixable: the distinct CVEs of the true notices whose
+    """OVAL_SCAN's (or ALMA_OVAL_SCAN's) output as counts, {fixable, high, remote, pro}. fixable: the distinct CVEs of the true notices whose
     fix needs no subscription (as debsecan --only-fixed counts what the archive can fix); high: those of priority high
     or critical; remote: those whose CVSS attack vector is the network; pro: the further CVEs whose only fix is in
     Ubuntu Pro (ESM) or Livepatch. The split is per notice: a notice with any fix that needs no subscription counts
@@ -984,7 +1321,8 @@ def parse_oval(out):
 # output it doesn't understand: cve_scan catches only that (recorded as unparsed), so any other exception would fail
 # the build.
 CVE_SCANS = {"debsecan": (CVE_SCAN, parse_debsecan, "debsecan --only-fixed"),
-             "ubuntu-oval": (OVAL_SCAN, parse_oval, "oscap oval eval, Canonical USN OVAL")}
+             "ubuntu-oval": (OVAL_SCAN, parse_oval, "oscap oval eval, Canonical USN OVAL"),
+             "almalinux-oval": (ALMA_OVAL_SCAN, parse_oval, "oscap oval eval, AlmaLinux ALSA OVAL")}
 
 # What `unknown` records, and how a notification says it. A manifest from before `unknown` has only `error`.
 UNKNOWN = {"no-scanner": "no scanner for its parent", "failed": "scan didn't run",

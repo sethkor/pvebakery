@@ -57,16 +57,18 @@ GUEST_DIR = re.compile(r"/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_
 NEVER_SKIP = ("/etc/acpi", "/etc/alternatives", "/etc/apparmor", "/etc/apparmor.d", "/etc/apt", "/etc/audit",
               "/etc/bash_completion.d", "/etc/binfmt.d", "/etc/ca-certificates", "/etc/cloud", "/etc/console-setup",
               "/etc/containers", "/etc/credstore", "/etc/credstore.encrypted", "/etc/cron.*", "/etc/dbus-1",
-              "/etc/default", "/etc/depmod.d", "/etc/dhcp", "/etc/docker", "/etc/dpkg", "/etc/environment.d",
+              "/etc/default", "/etc/depmod.d", "/etc/dhcp", "/etc/dnf", "/etc/docker", "/etc/dpkg",
+              "/etc/environment.d",
               "/etc/grub.d", "/etc/gss", "/etc/init.d", "/etc/initramfs", "/etc/initramfs-tools", "/etc/iptables",
               "/etc/kernel", "/etc/ld.so.conf.d", "/etc/letsencrypt", "/etc/libvirt", "/etc/logrotate.d",
               "/etc/modprobe.d", "/etc/modules-load.d", "/etc/needrestart", "/etc/netplan", "/etc/network",
               "/etc/networkd-dispatcher", "/etc/NetworkManager", "/etc/nftables.d", "/etc/pam.d", "/etc/perl",
-              "/etc/pkcs11", "/etc/polkit-1", "/etc/ppp", "/etc/profile.d", "/etc/python*", "/etc/qemu", "/etc/rc*.d",
-              "/etc/resolvconf", "/etc/rsyslog.d", "/etc/runit", "/etc/security", "/etc/selinux", "/etc/skel",
-              "/etc/ssh", "/etc/ssl", "/etc/sudoers.d", "/etc/supervisor", "/etc/sv", "/etc/sysctl.d", "/etc/systemd",
-              "/etc/sysusers.d", "/etc/tmpfiles.d", "/etc/udev", "/etc/ufw", "/etc/update-motd.d", "/etc/X11",
-              "/etc/xdg", "/etc/zsh")
+              "/etc/pkcs11", "/etc/pki", "/etc/polkit-1", "/etc/ppp", "/etc/profile.d", "/etc/python*", "/etc/qemu",
+              "/etc/qemu-ga", "/etc/rc*.d", "/etc/resolvconf", "/etc/rpm", "/etc/rsyslog.d", "/etc/runit",
+              "/etc/security", "/etc/selinux", "/etc/skel", "/etc/ssh", "/etc/ssl", "/etc/sudoers.d", "/etc/supervisor",
+              "/etc/sv", "/etc/sysconfig", "/etc/sysctl.d", "/etc/systemd", "/etc/sysusers.d", "/etc/tmpfiles.d",
+              "/etc/udev", "/etc/ufw", "/etc/update-motd.d", "/etc/X11", "/etc/xdg", "/etc/yum", "/etc/yum.repos.d",
+              "/etc/zsh")
 # Directories users inside a guest can write to: a guest directory (root writes secrets there) is never under one.
 USER_WRITABLE = ("/run/lock", "/run/screen", "/run/shm", "/run/user")
 # A recipe's baselineSkip pattern (schema): a file its launch, or the guest's own service, writes after the build, which
@@ -115,7 +117,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")   # a tree's names (components, re
 PARENTS = {n: p.kind for n, p in parentdefs.BUILTIN.items()}   # parent image → recipe kind (built in: parentdefs)
 # Source names kept for built-in parents and security indexes, present and future: any name starting with a distro
 # prefix or ending in -security (a site's own source can't take a name a later built-in one needs).
-RESERVED_SOURCE_PREFIXES = ("debian-", "ubuntu-")
+RESERVED_SOURCE_PREFIXES = ("debian-", "ubuntu-", "almalinux-")
 RESERVED_SOURCE_SUFFIX = "-security"
 # The dependency sources a recipe can resolve ({resolve: <source>[, field: <field>]}) are the site's: `sources`, each
 # with one of these types: (its keys, its optional keys, the fields a recipe can name, version first).
@@ -396,7 +398,8 @@ def _cfg_sources(path, loader, node):
             raise _cfg_err(path, knode, f"{w}: {name} is a built-in security index's name (the daily run's record "
                                         f"and alert); name the source something else")
         if name.startswith(RESERVED_SOURCE_PREFIXES):
-            raise _cfg_err(path, knode, f"{w}: names starting with {' or '.join(RESERVED_SOURCE_PREFIXES)} are "
+            prefixes = ", ".join(RESERVED_SOURCE_PREFIXES[:-1]) + " or " + RESERVED_SOURCE_PREFIXES[-1]
+            raise _cfg_err(path, knode, f"{w}: names starting with {prefixes} are "
                                         f"kept for built-in parents and security indexes; name the source "
                                         f"something else")
         if name.endswith(RESERVED_SOURCE_SUFFIX):
