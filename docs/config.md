@@ -47,10 +47,11 @@ node, so the copies can't drift. What that means for the site config:
   `cp` or an editor; `mv` or `cp -a` from another filesystem tries to keep the owner and mode and may fail.
 - **Both paths present:** `/etc/pve/pvebakery/pvebakery.yaml` wins and `/etc/pvebakery/pvebakery.yaml` is never
   read; `pvebakery check` and `install.sh` warn that it's left behind. Moving an existing install:
-  [README, "Moving the site config to /etc/pve"](../README.md#moving-the-site-config-to-etcpve).
+  [install.md, "Moving the site config to /etc/pve"](install.md#moving-the-site-config-to-etcpve).
 - **Kept elsewhere** (`--config` or `$PVEBAKERY_CONFIG`): the file must be at that path on every node, and the units
-  name it, so `install.sh` runs again with `PVEBAKERY_CONFIG` set ([README, "Install"](../README.md#install)). The
-  config the search finds isn't named in the units: they find it as pvebakery does.
+  name it, so `install.sh` runs again with `PVEBAKERY_CONFIG` set
+  ([install.md, "The site config"](install.md#the-site-config)). The config the search finds isn't named in the
+  units: they find it as pvebakery does.
 
 The tree isn't in `/etc/pve`: it's usually a git checkout, with symlinks and more files than belong in the cluster
 filesystem, so it stays on each node (`tree`, below).
@@ -506,12 +507,12 @@ entry below says what to change; read it before you deploy that release.
 - **v0.3.0** (installing on a cluster): nothing to change in the site config or the tree.
   - **The site config's default path is now `/etc/pve/pvebakery/pvebakery.yaml`,** one file for every node;
     `/etc/pvebakery/pvebakery.yaml` is still read when that isn't there. To move it:
-    [README, "Moving the site config to /etc/pve"](../README.md#moving-the-site-config-to-etcpve). The units no
+    [install.md, "Moving the site config to /etc/pve"](install.md#moving-the-site-config-to-etcpve). The units no
     longer name a config at a default path, so install this release on every node before moving it.
   - **`install.sh` installs on the cluster's other nodes too,** after asking (`--all-nodes`: without;
     `--this-node`: only here), through the new `pvebakery install-nodes [NODE ...]`, and enables the timers at once.
     It needs running again once the site config is written only if that sets `naming.unit_prefix` or
-    `jobs.max_minutes`, or lives outside the default paths (README, Install).
+    `jobs.max_minutes`, or lives outside the default paths ([install.md](install.md#the-site-config)).
   - **Secret sources:** `install.sh` installs the reference wrappers into `/usr/local/sbin`; new
     `pvebakery secret-source set-credential SOURCE` and `pvebakery secret-source check`; `--with-op` adds 1Password's
     apt repository and `op` ([secret-sources.md](secret-sources.md#setting-one-up)).
@@ -581,5 +582,6 @@ These are fixed in the code today; each is a candidate for a setting:
   after 20, 20 and 30 s.
 - Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)). Images are amd64 only.
-- The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them: README.md, "Install"),
-  except the build and refresh units' start limit, which follows [`jobs.max_minutes`](#jobs).
+- The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them:
+  [install.md](install.md#what-installsh-installs)), except the build and refresh units' start limit, which follows
+  [`jobs.max_minutes`](#jobs).

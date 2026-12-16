@@ -11,7 +11,8 @@
 #
 # This catches a release tagged by mistake. It is not what a consumer trusts: whoever can merge to main can change
 # ALLOWED_SIGNERS, and whoever can push a branch can release from a workflow of its own that skips this (its provenance
-# then fails README.md's pinned check), so a consumer checks the signature against a copy of the key it keeps itself.
+# then fails the pinned check in docs/install.md), so a consumer checks the signature against a copy of the key it
+# keeps itself.
 set -euo pipefail
 tag=${1:?usage: verify-release-tag.sh TAG [ALLOWED_SIGNERS] [MAIN]}
 signers=${2:-.github/allowed_signers}

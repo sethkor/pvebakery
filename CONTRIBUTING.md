@@ -95,14 +95,15 @@ rest. A tag push on its own releases nothing.
    it, on `main`, and `tools/verify-release-tag.sh` passes (vX.Y.Z, matching `VERSION`, signed by an allowed key, on
    `main`'s first-parent history) with the tag on the commit the run is for. Then it runs the CI checks again on that
    commit and publishes the tarball, `SHA256SUMS`, and a build provenance attestation of the tarball, attached as
-   `pvebakery-vX.Y.Z.tar.gz.sigstore.json` (README.md, "Install", says how to check both). If `main` moved between
-   the tag and the run, it refuses: tag the new head with a new version.
+   `pvebakery-vX.Y.Z.tar.gz.sigstore.json` (README.md, "Install", checks the sha256; docs/install.md, "Checking a
+   release's provenance", the attestation). If `main` moved between the tag and the run, it refuses: tag the new head
+   with a new version.
 
 Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on
 (it should be), a published release can't be changed at all. Because a release is a Run workflow on `main`, its
-provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify` in README.md checks: a
-release made any other way (a workflow on a pushed branch, say) fails that check. A `v*` tag ruleset blocking updates
-and deletions keeps a published tag where it is.
+provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify` in docs/install.md
+checks: a release made any other way (a workflow on a pushed branch, say) fails that check. A `v*` tag ruleset
+blocking updates and deletions keeps a published tag where it is.
 
 Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s format: `<name> namespaces="git"
 <public key>` per line), merged before the first tag it signs. Consumers that check the signature keep their own

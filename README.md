@@ -261,103 +261,38 @@ echo "$sha  pvebakery-v$v.tar.gz" | sha256sum -c
 tar -xzf pvebakery-v$v.tar.gz && pvebakery-v$v/install.sh
 ```
 
-**Checking a release's provenance** (optional, anywhere with the [GitHub CLI](https://cli.github.com/)): each release
-has a build provenance attestation of its tarball, attached as `pvebakery-vX.Y.Z.tar.gz.sigstore.json`. Check it
-pinned to the release workflow on `main`: without `--signer-workflow` and `--source-ref`, `gh` accepts provenance any
-workflow in the repository made, a branch's too.
+`install.sh` installs pvebakery on this node, then lists the cluster's other nodes and offers to install it on them
+too. Its timers are on, but they do nothing until there's a site config. Running a newer release's `install.sh`
+upgrades. What it installs and where, the other nodes, checking a release's provenance, upgrading and rolling back:
+[docs/install.md](docs/install.md).
 
-```sh
-curl -fLO https://github.com/sethkor/pvebakery/releases/download/v$v/pvebakery-v$v.tar.gz.sigstore.json
-gh attestation verify pvebakery-v$v.tar.gz --bundle pvebakery-v$v.tar.gz.sigstore.json -R sethkor/pvebakery \
-  --signer-workflow sethkor/pvebakery/.github/workflows/release.yml --source-ref refs/heads/main
-```
+Then, once:
 
-The release's tag is signed with the maintainer's SSH key too (`git verify-tag` in a clone, against a copy of the
-key you keep yourself; CONTRIBUTING.md, "Releasing").
+1. **The site config**, on any one node. It goes in the cluster filesystem (`/etc/pve`), so every node reads the
+   same file. Start from the example, then set `runner.node` (the node that builds and refreshes) and your storage
+   ([docs/config.md](docs/config.md); [docs/install.md](docs/install.md#the-site-config) says when to run
+   `install.sh` again).
 
-Once it has installed the release on this node, `install.sh` lists the cluster's other nodes with the release each
-has, and offers to install this one on every online node that has none or an older one:
+   ```sh
+   mkdir -p /etc/pve/pvebakery
+   cp /usr/local/lib/pvebakery/current/examples/pvebakery.yaml /etc/pve/pvebakery/
+   ```
 
-```text
-Other nodes in the cluster (this one, node1, has 1.4.0):
-  node2  not installed   install
-  node3  1.3.2           upgrade
-  node4  offline         skipped: run install-nodes again once it's back
-Install pvebakery 1.4.0 on node2, node3? [y/N]
-```
-
-It goes over the cluster's own root SSH, with the host keys the cluster pins, as `distribute` copies images: it
-sends the release it just installed with its sha256, checks that again on the node before anything there runs, and
-runs that copy's `install.sh --this-node`, one node at a time. A node that fails is named at the end and doesn't stop
-the rest. `--all-nodes` installs on every node offered without asking; `--this-node` installs only here, and so does
-a run with no terminal and no `--all-nodes`. A node that was offline gets it later from `pvebakery install-nodes NODE`
-on any node that has it; until then the weekly summary names it ([release skew](docs/design.md#release-skew)).
-
-On each node, `install.sh` installs `python3-yaml` if it's missing, puts the release in
-`/usr/local/lib/pvebakery/<version>` with `/usr/local/sbin/pvebakery` pointing at it, writes the systemd units
-(`pvebakery@<pipeline>.service`, `pvebakery-refresh.service`, and the daily and weekly-summary timers, named for your
-`naming.unit_prefix`), enables the timers, installs the reference
-[secret-source wrappers](docs/secret-sources.md) into `/usr/local/sbin` (never over a file there it didn't write)
-and keeps the previous release as a rollback, and any older one a running job was started from (none is removed
-while a job started through `/usr/local/sbin/pvebakery` runs, since which release it runs isn't known). Until there's
-a site config the timers exit quietly, so nothing builds yet. Running a newer release's `install.sh` upgrades. It
-never writes your site config or tree. Then, once:
-
-1. **The site config**, once, on any node: `/etc/pve/pvebakery/pvebakery.yaml`, in the cluster filesystem, so every
-   node reads the same file and no copy can drift (`mkdir -p /etc/pve/pvebakery` first; writing it needs quorum).
-   Set `runner.node` (or `runner.check`) and your storage; [docs/config.md](docs/config.md#where-it-lives) has every
-   setting and what the cluster filesystem means for it, and [examples/pvebakery.yaml](examples/pvebakery.yaml) is
-   a full one. The systemd units carry two things from it, `naming.unit_prefix` and `jobs.max_minutes`, and its
-   path if you keep it elsewhere (`PVEBAKERY_CONFIG`, a file that must then be at that path on every node). If you
-   do either, run `/usr/local/lib/pvebakery/current/install.sh --this-node` on every node once it's written, with
-   `PVEBAKERY_CONFIG` set if it's elsewhere; otherwise the timers already on pick it up by themselves. While
-   `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
-2. **The tree**, on every node, where the config's `tree` says (default `/etc/pvebakery/tree`): your components,
-   recipes, pipelines and launch templates, usually a git checkout. `pvebakery check` validates it.
-3. **Secret sources**, if guests take secrets from 1Password or AWS: the provider's CLI on every node that can be the
-   runner (`install.sh --with-op` installs 1Password's `op` from its apt repository, its signing key pinned, here
-   and on the nodes it installs; later, `/usr/local/lib/pvebakery/current/install.sh --this-node --with-op` on this
-   node and `pvebakery install-nodes --all-nodes --with-op` for the other nodes; AWS's CLI is a manual install),
-   the credential once with `pvebakery secret-source set-credential SOURCE`, and `pvebakery secret-source check
-   --ref SOURCE=REF` to see each node can read it ([docs/secret-sources.md](docs/secret-sources.md#setting-one-up)).
-4. **On the runner:** `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node, then
-   `pvebakery cache` fetches the parent images. `pvebakery run --dry-run` says what would build and why.
+2. **The tree**, on every node, at the config's `tree` (default `/etc/pvebakery/tree`): your components, recipes,
+   pipelines and launch templates, usually a git checkout ([docs/tree.md](docs/tree.md)). Validate it:
+   `pvebakery check`.
+3. **Secret sources**, only if guests take secrets from 1Password or AWS:
+   [docs/install.md](docs/install.md#secret-sources).
+4. **Storage**, on the runner: `pvebakery storage` makes the ZFS datasets and the Proxmox storage on every node.
+5. **Cache**, on the runner: `pvebakery cache` fetches the parent images.
+6. **Run**: `pvebakery run --dry-run` says what would build and why; `pvebakery run PIPELINE` builds one now.
 
 From then on the daily timer builds what's due and refreshes the guests. `pvebakery --help` lists every command.
 
-### Moving the site config to /etc/pve
-
-pvebakery 0.2.0 and earlier read `/etc/pvebakery/pvebakery.yaml`, a copy on every node; it's still read when
-`/etc/pve/pvebakery/pvebakery.yaml` isn't there, so an existing install keeps working. To move to the one shared
-file, first install a later release on every node (its units find the config by themselves; 0.2.0's named
-`/etc/pvebakery/pvebakery.yaml`), then on one node (a copy and a remove rather than `mv`, which tries to keep the
-file's owner and mode, and the cluster filesystem sets those itself):
-
-```sh
-mkdir -p /etc/pve/pvebakery
-cp /etc/pvebakery/pvebakery.yaml /etc/pve/pvebakery/ && rm /etc/pvebakery/pvebakery.yaml
-pvebakery check
-```
-
-and remove `/etc/pvebakery/pvebakery.yaml` on every other node: while the `/etc/pve` one is there, the others are
-never read, and `pvebakery check` and `install.sh` warn about a copy left behind. A node can't tell whether its copy
-matched the one you moved, so compare them before removing them if you're not sure they were the same.
-
-**Rolling back** to the release before, on every node: point the links back and rewrite the units from it (the units
-run a release's own path, so `current` alone isn't enough), with the site config the install used (a unit's
-`Environment=PVEBAKERY_CONFIG` line names it, if it isn't at a default path), then reload systemd. Rolling back to
-0.2.0 or earlier means putting a copy back in `/etc/pvebakery` on every node first: they don't read
-`/etc/pve/pvebakery/pvebakery.yaml`.
-
-```sh
-old=X.Y.Z   # the previous release, still in /usr/local/lib/pvebakery
-ln -sfn "$old" /usr/local/lib/pvebakery/current
-/usr/bin/python3 -I /usr/local/lib/pvebakery/$old/bin/pvebakery units /etc/systemd/system   # with PVEBAKERY_CONFIG
-systemctl daemon-reload
-```
-
 ## Docs
 
+- [Install](docs/install.md): what `install.sh` installs, the other nodes, provenance, secret sources, upgrading and
+  rolling back
 - [Design](docs/design.md): concepts, the build and refresh lifecycle, state, scheduling
 - [Threat model](docs/threat-model.md): what pvebakery trusts, what it protects, and what it doesn't
 - [Configuration](docs/config.md): the site config, `pvebakery.yaml`
