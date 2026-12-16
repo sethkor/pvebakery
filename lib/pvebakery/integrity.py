@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from pvebakery import common, config, distribution, instance, parentdefs, pve, upstream
 
@@ -60,8 +62,8 @@ BASELINE_META_SKIP = ("/boot/efi",)
 BASELINE_SKIP_LXC = ("/etc/timezone", "/etc/resolv.conf", "/etc/ssh/sshd_config.d/" + config.HOST_KEY_DROPIN)
 # Where Proxmox writes a container's network, by distribution: ifupdown's file on Debian; on Ubuntu (17.10 and
 # later) systemd-networkd's, one file per interface named for it, and a container here has only eth0 (checked
-# against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11). Its systemd preset (00-pve.preset) and console
-# getty link are the same at every start, so they're no drift and not skipped.
+# against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11); a distribution not here adds none. Its systemd
+# preset (00-pve.preset) and console getty link are the same at every start, so they're no drift and not skipped.
 BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/etc/systemd/network/eth0.network",)}
 # A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
 # certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
@@ -93,8 +95,10 @@ def keeps_ssl_cert(vm, packages):
 def baseline_skip(recipe, vm, packages=()):
     """The baseline's skip list for <recipe> (its document): a VM's or a container's built-in skips (a container's
     network file its parent's distribution's, and the snakeoil pair when <packages>, the image's "name version"
-    lines, still hold ssl-cert), then the recipe's own baselineSkip patterns."""
-    lxc = () if vm else BASELINE_SKIP_LXC_NET[parentdefs.BUILTIN[recipe["parent"]].distro] + BASELINE_SKIP_LXC
+    lines, still hold ssl-cert), then the recipe's own baselineSkip patterns. A distribution with no network file in
+    BASELINE_SKIP_LXC_NET adds none."""
+    net = BASELINE_SKIP_LXC_NET.get(parentdefs.BUILTIN[recipe["parent"]].distro, ())
+    lxc = () if vm else net + BASELINE_SKIP_LXC
     if keeps_ssl_cert(vm, packages):
         lxc += BASELINE_SKIP_SNAKEOIL
     return BASELINE_SKIP + lxc + tuple(recipe.get("baselineSkip") or ())
@@ -183,19 +187,25 @@ def security_index(name):
     if config.SOURCES_FIXTURE:
         with open(config.SOURCES_FIXTURE, encoding="utf-8") as f:
             return json.load(f).get(name)
-    import lzma
     feed = parentdefs.SECURITY[name]
+    fam = FAMILIES[feed.family]
     index = {}
     for url in feed.urls:
         req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
         with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-            part = parse_packages(lzma.decompress(r.read()).decode("utf-8", "replace"), name)
+            part = fam.parse_index(r.read(), name)
         if len(part) < feed.minimum:   # a security archive lists hundreds: an empty parse is a format change
             raise ValueError(f"{url} parsed to {len(part)} packages")
         for p, v in part.items():
-            if p not in index or deb_cmp(v, index[p]) > 0:
+            if p not in index or fam.cmp(v, index[p]) > 0:
                 index[p] = v
     return index
+
+
+def deb_index(data, name):
+    """{package: newest version} from one xz-compressed apt Packages file (<data>, its bytes; <name>, for the log)."""
+    import lzma
+    return parse_packages(lzma.decompress(data).decode("utf-8", "replace"), name)
 
 
 def transient(e):
@@ -220,13 +230,20 @@ def security_name(tree, name):
     return parentdefs.security_of(tree["recipes"][rn][rv]["parent"]).name
 
 
+def family_name(tree, name):
+    """The package family (FAMILIES) pipeline <name>'s images are of: its recipe's parent's."""
+    rn, _, rv = tree["pipelines"][name]["recipe"].partition("/")
+    return parentdefs.BUILTIN[tree["recipes"][rn][rv]["parent"]].family
+
+
 def security_names(tree, pipelines):
     """The security indexes <pipelines> (names in <tree>) are matched against, sorted."""
     return sorted({security_name(tree, n) for n in pipelines})
 
 
-def security_fixes(manifest, index, tried=None):
-    """The packages in <manifest>'s image with a newer version in the security archive: [(pkg, have, fixed)].
+def security_fixes(manifest, index, tried=None, family="deb"):
+    """The packages in <manifest>'s image with a newer version in the security archive: [(pkg, have, fixed)],
+    compared as package family <family> (FAMILIES) orders versions.
     <tried> is {pkg: version} a build already tried and couldn't take (security_tried): left out, so a fix the image
     can't have (a component's pin, a package that isn't installed) doesn't rebuild it on every apply. A version that
     doesn't parse is skipped with a line, never an exception: `run --due` must always finish."""
@@ -237,7 +254,7 @@ def security_fixes(manifest, index, tried=None):
         if not fixed or not have or (tried or {}).get(p) == fixed:
             continue
         try:
-            if deb_cmp(fixed, have) > 0:
+            if FAMILIES[family].cmp(fixed, have) > 0:
                 out.append((p, have, fixed))
         except ValueError as e:
             print(f"{config.LOG_PREFIX}: {manifest.get('image')}: {p}: {e}; skipped", file=sys.stderr)
@@ -257,7 +274,8 @@ def pending_security(tree, indexes, state=None):
             out[name] = None
             continue
         ms = manifests.get(p["recipe"].split("/")[0]) or []
-        fixes = security_fixes(ms[0], index, ((state or {}).get(name) or {}).get("securityTried")) if ms else []
+        tried = ((state or {}).get(name) or {}).get("securityTried")
+        fixes = security_fixes(ms[0], index, tried, family_name(tree, name)) if ms else []
         if fixes:
             out[name] = fixes
     return out
@@ -268,15 +286,16 @@ def fix_set(fixes):
     return {p: fx for p, _, fx in fixes or []}
 
 
-def security_tried(pkgs, index, before, seen=None):
+def security_tried(pkgs, index, before, seen=None, family="deb"):
     """After a good build: the fixes its image still lacks (the image couldn't take them), kept in its state record
     so they don't make it due again; a newer fix for the same package does. Without an index: what was kept before.
     <seen> is {pkg: {versions}} the build instance's apt offered (apt_seen): a fix it didn't offer (a mirror behind
     the index we read) wasn't tried, so it's left out and the next run builds for it again.
-    None (apt couldn't be asked): every fix still lacking counts as tried, as before."""
+    None (apt couldn't be asked): every fix still lacking counts as tried, as before. <family>: the image's package
+    family (FAMILIES), whose order the versions are compared in."""
     if index is None:
         return before or {}
-    lacking = fix_set(security_fixes({"packages": pkgs}, index))
+    lacking = fix_set(security_fixes({"packages": pkgs}, index, family=family))
     if seen is None:
         return lacking
     return {p: fx for p, fx in lacking.items() if fx in seen.get(p, ())}
@@ -289,10 +308,10 @@ def apt_seen(b, pkgs, index, log):
     """{pkg: {versions}} that the build instance's own apt knows for each package whose security fix the image still
     lacks: `apt-cache madison`, after the upgrade and before the seal. {} when nothing is lacking; None when apt
     couldn't be asked (security_tried then keeps its old rule). A name that fails DEB_NAME isn't asked and counts as
-    seen, so as tried."""
+    seen, so as tried. The deb family's seen check (FAMILIES)."""
     if not index:
         return None
-    lacking = fix_set(security_fixes({"packages": pkgs}, index))
+    lacking = fix_set(security_fixes({"packages": pkgs}, index, family="deb"))
     names = sorted(p for p in lacking if DEB_NAME.fullmatch(p))
     # A name Debian couldn't have issued never reaches apt's command line; it counts as tried (as before this check),
     # so it can't make the pipeline due on every run.
@@ -407,12 +426,14 @@ exit 0
 """
 
 
-def check_config_dir_unowned(inst, log, cfg_dir=None):
+def check_config_dir_unowned(inst, log, cfg_dir=None, family="deb"):
     """Raises BuildFailed if a package in <inst> owns guest.config_dir (or its secrets, or anything under it), or if
     that can't be told. The baseline would skip that package's files there. Unowned, the directory is made or set
-    0755 and root's, for the baseline to record; one that isn't a directory, or can't be set, fails the build too."""
+    0755 and root's, for the baseline to record; one that isn't a directory, or can't be set, fails the build too.
+    <family>: the image's package family (FAMILIES), whose owned check runs."""
     d = cfg_dir or config.GUEST_CONFIG_DIR
-    code, out, err = inst.exec(OWNED_CHECK.replace("@DIR@", shlex.quote(d)), 120, "config dir")
+    fam = FAMILIES[family]
+    code, out, err = inst.exec(fam.owned_check.replace("@DIR@", shlex.quote(d)), 120, "config dir")
     if code == 0:
         log.line(f"build-config-dir: no package owns {d}; it's 0755 and root's in the image")
         return
@@ -428,7 +449,8 @@ def check_config_dir_unowned(inst, log, cfg_dir=None):
                                    f"({'; '.join(lines)}): the baseline would skip its files there; set "
                                    f"guest.config_dir to a directory of the site's own, then run this pipeline "
                                    f"again by hand with pvebakery run (a config change alone doesn't start a build)")
-    why = {3: "no dpkg in the image", 4: "dpkg -S failed", None: "timed out"}.get(code, f"exit {code}")
+    why = {3: f"no {fam.owner_tool.split()[0]} in the image", 4: f"{fam.owner_tool} failed",
+           None: "timed out"}.get(code, f"exit {code}")
     raise instance.BuildFailed("build", "config dir", f"can't tell whether a package owns guest.config_dir {d} ({why}"
                                f"{': ' + common.tail(err, 2) if err and code not in (None, 3) else ''})")
 
@@ -539,16 +561,71 @@ echo "apt's timers stopped and masked in the test instance; the image keeps them
 
 
 def no_updates(parent, recipe):
-    """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: NO_UPDATES, then what its
-    distribution adds, then the snapd purge for a parent whose images ship snapd, unless the recipe keeps it. A Debian
-    parent's is NO_UPDATES alone. A recipe with keepAutoUpdates: true keeps the parent's own updates
+    """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: its family's (FAMILIES;
+    deb's is NO_UPDATES), then what its distribution adds (NO_UPDATES_DISTRO; nothing for one not there), then the
+    snapd purge for a parent whose images ship snapd, unless the recipe keeps it. A Debian parent's is NO_UPDATES
+    alone. A recipe with keepAutoUpdates: true keeps the parent's own updates
     (unattended-upgrades, apt's timers and, on Ubuntu, its fetchers and release prompt): its step only says so, then
     purges snapd as above."""
     p = parentdefs.BUILTIN[parent]
     purge = PURGE_SNAPD if p.snapd and not recipe.get("keepSnapd") else ""
     if recipe.get("keepAutoUpdates"):
         return KEEP_AUTO_UPDATES + purge
-    return NO_UPDATES + NO_UPDATES_DISTRO[p.distro] + purge
+    return FAMILIES[p.family].no_updates + NO_UPDATES_DISTRO.get(p.distro, "") + purge
+
+
+@dataclass(frozen=True)
+class Family:
+    """One package family's profile: what a build runs and reads that depends on the package manager, not on the
+    distribution (that's parentdefs.Parent.distro, and the tables keyed by it here). A parent, its security index and
+    its CVE scanner each name one (parentdefs); deb (apt and dpkg: Debian, Ubuntu) is the only one today. Still
+    deb-only outside it, and run only where they apply: the snapd purge (PURGE_SNAPD, for a parent with snapd), a
+    container's ssl-cert purge and snakeoil strip (purge_ssl_cert, strip_snakeoil: each exits 0 with no dpkg-query
+    answer), and the build log's step names (build-upgrade, test-hold-apt).
+
+    name           its key: parentdefs' `family`
+    upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)
+    upgrade_what   how a failed upgrade is named in the build's failure ("apt full-upgrade")
+    seal           a VM image's seal, its last step before the export
+    seal_lxc       a container image's seal; @SEAL_DROPIN@ stands for config.SEAL_DROPIN
+    package_list   the image's installed packages, "name version" per line (the manifest's `packages`)
+    owned_check    whether a package owns guest.config_dir, with OWNED_CHECK's exit codes; @DIR@ stands for it
+    owner_tool     how check_config_dir_unowned's failures name the owned check's tool ("dpkg -S")
+    no_updates     the image's automatic updates off (no_updates() adds the distribution's and the snapd purge)
+    test_hold      a keepAutoUpdates image's test instance: its own updates held while the tests run
+    hold_what      how a failed hold is named in the build's failure ("apt's timers")
+    cmp            (a, b) -> -1, 0 or 1, as the package manager orders two versions; ValueError for one it wouldn't take
+    parse_index    (bytes, name) -> {package: newest version}: one of a security index's urls, as fetched
+    seen           (instance, packages, index, log) -> {package: {versions}} the build instance's own package manager
+                   offers for each fix the image lacks, or None when it couldn't be asked (security_tried)
+    """
+    name: str
+    upgrade: str
+    upgrade_what: str
+    seal: str
+    seal_lxc: str
+    package_list: str
+    owned_check: str
+    owner_tool: str
+    no_updates: str
+    test_hold: str
+    hold_what: str
+    cmp: Callable
+    parse_index: Callable
+    seen: Callable
+
+
+FAMILIES = {f.name: f for f in (
+    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade", seal=instance.SEAL,
+           seal_lxc=instance.SEAL_LXC, package_list=PACKAGE_LIST, owned_check=OWNED_CHECK, owner_tool="dpkg -S",
+           no_updates=NO_UPDATES, test_hold=TEST_HOLD_APT, hold_what="apt's timers",
+           cmp=deb_cmp, parse_index=deb_index, seen=apt_seen),
+)}
+
+
+def family_of(parent):
+    """The package family (FAMILIES) built-in parent <parent>'s images are of."""
+    return FAMILIES[parentdefs.BUILTIN[parent].family]
 
 
 # A container's snakeoil certificate: Proxmox's create (snakeoil_fixup, when the key is there) deletes the template's
