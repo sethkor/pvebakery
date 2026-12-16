@@ -18,8 +18,13 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
+# parentdefs directly, standard library only: tests/bakery.py would set its PVEBAKERY_* test environment, which
+# test_pvebakery_check's `pvebakery check` must not inherit (it checks the example site config as it is)
+sys.path.insert(0, os.path.join(REPO, "lib"))
+from pvebakery import parentdefs  # noqa: E402
 EXAMPLES = os.path.join(REPO, "examples")
-EXAMPLE_TREES = ("hello", "hello-ct", "github-actions-runner", "labgate", "claude-remote")
+# Every directory under examples/ holding a recipes/ folder (not secret-sources/, the wrappers)
+EXAMPLE_TREES = tuple(sorted(n for n in os.listdir(EXAMPLES) if os.path.isdir(os.path.join(EXAMPLES, n, "recipes"))))
 FIXTURE_TREE = os.path.join(HERE, "fixtures", "tree")
 TREES = {**{f"examples/{n}": os.path.join(EXAMPLES, n) for n in EXAMPLE_TREES}, "tests/fixtures/tree": FIXTURE_TREE}
 KINDS = ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates")
@@ -28,8 +33,10 @@ SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 DOC_MAC = re.compile(r"00:00:5E:00:53:[0-9A-F]{2}")
 DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
 NODES = {"node1", "node2"}
-PARENTS = {"debian-13-genericcloud": "vm", "debian-13-standard": "lxc", "ubuntu-24.04-server-cloudimg": "vm",
-           "ubuntu-24.04-standard": "lxc", "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc"}
+PARENTS = {n: p.kind for n, p in parentdefs.BUILTIN.items()}   # built-in parent → recipe kind
+# The OS each built-in parent's name starts with, as the examples' READMEs name it; test_os_names_cover_every_parent
+# keeps it in step with parentdefs.BUILTIN
+OS_NAMES = {"debian-13": "Debian 13", "ubuntu-24.04": "Ubuntu 24.04", "almalinux-10": "AlmaLinux 10"}
 
 
 def load(root):
@@ -154,6 +161,20 @@ class Trees(unittest.TestCase):
                 with open(os.path.join(root, rel), "rb") as a, open(os.path.join(FIXTURE_TREE, rel), "rb") as b:
                     self.assertEqual(a.read(), b.read(), f"examples/{name}/{rel} differs from tests/fixtures/tree's")
 
+    def test_example_trees_are_found(self):
+        """EXAMPLE_TREES is read from examples/ (https://github.com/sethkor/pvebakery/issues/114): an empty or short
+        list would skip the checks below rather than fail them."""
+        self.assertLessEqual({"hello", "hello-ct", "github-actions-runner", "labgate", "claude-remote"},
+                             set(EXAMPLE_TREES))
+
+    def test_os_names_cover_every_parent(self):
+        """Every built-in parent's name starts with exactly one OS_NAMES prefix, so a new parent's OS is named in the
+        READMEs' check, and every prefix is some parent's (https://github.com/sethkor/pvebakery/issues/114)."""
+        for name in PARENTS:
+            self.assertEqual(len([p for p in OS_NAMES if name.startswith(p + "-")]), 1, name)
+        for prefix in OS_NAMES:
+            self.assertTrue(any(n.startswith(prefix + "-") for n in PARENTS), f"OS_NAMES' {prefix} names no parent")
+
     def test_each_examples_readme_lists_its_files(self):
         for name in EXAMPLE_TREES:
             root = os.path.join(EXAMPLES, name)
@@ -166,14 +187,13 @@ class Trees(unittest.TestCase):
     def test_readmes_name_each_examples_kind_and_os(self):
         """examples/README.md's Kind column names its recipes' `kind:`, and its OS column and each example's own "OS:"
         line name exactly the OSes its recipes' parents are, so a reader picking an example isn't misled."""
-        os_names = {"debian-13": "Debian 13", "ubuntu-24.04": "Ubuntu 24.04", "almalinux-10": "AlmaLinux 10"}
         with open(os.path.join(EXAMPLES, "README.md"), encoding="utf-8") as f:
             index = f.read()
         for name in EXAMPLE_TREES:
             recipes = [doc for versions in load(os.path.join(EXAMPLES, name))["recipes"].values()
                        for doc in versions.values()]
             parents = {doc["parent"] for doc in recipes}
-            want = {v for prefix, v in os_names.items() if any(p.startswith(prefix) for p in parents)}
+            want = {v for prefix, v in OS_NAMES.items() if any(p.startswith(prefix + "-") for p in parents)}
             row = re.search(rf"^\| \[{re.escape(name)}\]\({re.escape(name)}/\) \| ([^|]+) \| ([^|]+) \|", index,
                             re.MULTILINE)
             self.assertIsNotNone(row, f"examples/README.md has no row for {name}")
@@ -183,7 +203,7 @@ class Trees(unittest.TestCase):
                 line = re.search(r"^OS: (.+)$", f.read(), re.MULTILINE)
             self.assertIsNotNone(line, f"examples/{name}/README.md has no OS: line")
             for where, text in (("examples/README.md", row.group(2)), (f"examples/{name}/README.md", line.group(1))):
-                self.assertEqual({v for v in os_names.values() if v in text}, want, f"{where}'s OS for {name}")
+                self.assertEqual({v for v in OS_NAMES.values() if v in text}, want, f"{where}'s OS for {name}")
 
 
 class Labgate(unittest.TestCase):
