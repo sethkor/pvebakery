@@ -410,13 +410,17 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("1.0.0", os.listdir(lib), "the units ran it until 1.2.0's were written")
 
-    def processes(self, **cmdlines):
-        """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline."""
+    def processes(self, uids=None, **cmdlines):
+        """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline, and its status's Uid line from
+        uids (pid<N>: uid; root's by default)."""
         proc = os.path.join(self.d, "proc")
         for pid, argv in cmdlines.items():
             os.makedirs(os.path.join(proc, pid[3:]))
             with open(os.path.join(proc, pid[3:], "cmdline"), "wb") as f:
                 f.write(b"".join(a.encode() + b"\0" for a in argv))
+            uid = (uids or {}).get(pid, 0)
+            with open(os.path.join(proc, pid[3:], "status"), "w", encoding="utf-8") as f:
+                f.write(f"Name:\tx\nUmask:\t0022\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t0\t0\t0\t0\n")
         os.makedirs(os.path.join(proc, "self"), exist_ok=True)   # not a pid: never read
         self.env["PVEBAKERY_PROC"] = proc
 
@@ -450,6 +454,32 @@ class Install(unittest.TestCase):
         self.assertIn("pvebakery 1.0.0 not removed: pvebakery runs through current or /usr/local/sbin/pvebakery "
                       "(pid 4242), so which release it runs from isn't known; an install once none does removes them",
                       p.stdout)
+
+    def test_only_roots_processes_running_the_entry_stop_the_prune(self):
+        """An editor open on the entry, or a process that isn't root's (a guest's), doesn't name a release it runs."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.processes(uids={"pid4243": 100000},
+                       pid4242=["vim", "/usr/local/sbin/pvebakery"],
+                       pid4243=["/usr/bin/python3", "-I", "/usr/local/sbin/pvebakery", "refresh"],
+                       pid4244=["watch", "/usr/local/lib/pvebakery/current/bin/pvebakery", "status"],
+                       pid4245=["/usr/bin/python3", "-c", "x", "/usr/local/sbin/pvebakery"])
+        p = self.install("1.2.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.1.0", "1.2.0"])
+        self.assertIn("pvebakery 1.0.0 removed", p.stdout)
+
+    def test_a_python_options_value_isnt_taken_for_the_script(self):
+        """`python3 -X dev <entry>` runs the entry, not `dev`: its release stays."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.processes(pid4242=["/usr/bin/python3.13", "-X", "dev", "-I",
+                                "/usr/local/lib/pvebakery/1.0.0/bin/pvebakery", "run", "x"])
+        p = self.install("1.2.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.0.0", "1.1.0", "1.2.0"])
 
     def test_a_bad_version_installs_nothing(self):
         r = release(self.d, "1.0.0")
