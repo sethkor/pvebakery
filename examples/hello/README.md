@@ -3,7 +3,7 @@
 The smallest useful pipeline for a VM. This directory is a complete tree:
 point `tree:` at it, or copy its files into your own.
 
-OS: Debian 13 (the cloud image), and Ubuntu 24.04 (the cloud image) with its pipeline disabled.
+OS: Debian 13 (the cloud image), and Ubuntu 24.04 (the cloud image), off until you set `enabled: true` in its pipeline.
 
 | File | What |
 |---|---|
