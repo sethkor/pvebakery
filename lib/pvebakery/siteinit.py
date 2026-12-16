@@ -91,8 +91,8 @@ def init_site(example=None, as_shipped=False, ignore_legacy=False, no_storage=Fa
                            f"{target}")
     if os.path.lexists(config.CONFIG_OLD) and not ignore_legacy:
         return init_refuse(f"{config.CONFIG_OLD}, the older per-node site config, is there: move it to {target} "
-                           f"(README.md, \"Moving the site config to /etc/pve\") rather than start again, or give "
-                           f"--ignore-legacy to write a new one from the example beside it (the old one is then "
+                           f"(docs/install.md, \"Moving the site config to /etc/pve\") rather than start again, or "
+                           f"give --ignore-legacy to write a new one from the example beside it (the old one is then "
                            f"never read)")
     if config.cluster_fs_down():
         return init_refuse(f"{config.CONFIG_MOUNT} isn't mounted or can't be read (is pve-cluster running?)")
@@ -109,7 +109,7 @@ def init_site(example=None, as_shipped=False, ignore_legacy=False, no_storage=Fa
     if os.path.lexists(state):
         return init_refuse(f"{state} is there: pvebakery has run on this cluster already, with a site config init "
                            f"didn't find here (another node's {config.CONFIG_OLD}?): move that one to {target} "
-                           f"(README.md, \"Moving the site config to /etc/pve\") rather than start again")
+                           f"(docs/install.md, \"Moving the site config to /etc/pve\") rather than start again")
 
     files, changed, drop = [], [], ()
     if example is not None:
