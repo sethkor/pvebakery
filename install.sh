@@ -7,7 +7,7 @@
 # runner can move; every node runs the timers, and all but the runner exit quietly). Running it again, or a newer
 # release's, upgrades in place. What it does:
 #   1. Checks this is a Proxmox VE node with python3 3.11 or later, and installs Debian's python3-yaml if it's missing
-#      (pvebakery's only dependency).
+#      (pvebakery's only dependency), and sqv (which Proxmox VE 9 has: it checks the parents' signed checksum files).
 #   2. Copies the release to /usr/local/lib/pvebakery/<version>, then writes the systemd units from it (`pvebakery
 #      units`, named for the site config's naming.unit_prefix) into /etc/systemd/system; if they can't be written,
 #      it stops there with nothing switched. Then it points /usr/local/lib/pvebakery/current at the release and
@@ -83,6 +83,11 @@ if [[ -z $root ]]; then
   if ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null; then
     echo "install.sh: installing python3-yaml"
     apt-get install -y -q python3-yaml
+  fi
+  # sqv checks the Ubuntu and AlmaLinux parents' signed checksum files; Proxmox VE 9 has it (apt and pveam use it)
+  if [[ ! -x /usr/bin/sqv ]]; then
+    echo "install.sh: installing sqv"
+    apt-get install -y -q sqv
   fi
 fi
 

@@ -7,8 +7,12 @@ a parent's (so only those are pruned or deleted).
 Parents are built in, never site config: a new parent is a new entry here, and a new name for recipes' `parent:`.
 Standard library only (config imports it).
 """
+import os
 import re
 from dataclasses import dataclass
+
+# The signing keys of the parents' checksum files (Parent.keyring), shipped beside this module, binary (dearmored)
+KEYS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys")
 
 # The checksum algorithms a parent's upstream may publish, each with its digest's length in hex digits.
 CHECKSUMS = {"sha512": 128, "sha256": 64}
@@ -112,6 +116,12 @@ class Parent:
     file_re   a cached build's file name, its version the first group: what's pruned and what may be deleted
     checksum  the algorithm the upstream publishes, the download is checked with and each build checks the cached
               file with (CHECKSUMS); a pve-template parent's is sha512, the only digest pveam's index records
+    signature a cloud-index parent's detached OpenPGP signature of its checksum file, the file name beside `sums`
+              (ASCII-armored or binary); "" for a parent whose upstream signs none (Debian's): its checksum file is
+              then trusted on HTTPS alone. upstream.resolve_parent checks it with sqv before taking a digest from it
+    signer    the fingerprint (40 hex digits) of the primary key that signs it, pinned from the distribution's own
+              documentation; `keyring` must hold that one key and sqv must name it as the signer
+    keyring   the binary keyring (KEYS, a file name in lib/pvebakery/keys/) holding the signer's public key alone
     """
     name: str
     kind: str
@@ -129,12 +139,16 @@ class Parent:
     remote: str = ""
     file: str = ""
     sums: str = ""
+    signature: str = ""
+    signer: str = ""
+    keyring: str = ""
     package: str = ""
 
 
 BUILTIN = {p.name: p for p in (
     Parent(name="debian-13-genericcloud", kind="vm", family="deb", distro="debian", source="cloud-index",
            # Debian's dated build folders (never daily/ or latest/: a dated build is the one its SHA512SUMS covers)
+           # Debian signs no SHA512SUMS for its cloud images (none beside it, checked 2026-12-16): HTTPS alone
            index="https://cloud.debian.org/images/cloud/trixie/", build_re=r"\d{8}-\d{4}",
            file="debian-13-genericcloud-amd64-{build}.qcow2", sums="SHA512SUMS", checksum="sha512",
            file_re=re.compile(r"debian-13-genericcloud-amd64-(\d{8}-\d{4})\.qcow2"), security="debian-security",
@@ -151,6 +165,10 @@ BUILTIN = {p.name: p for p in (
            index="https://cloud-images.ubuntu.com/releases/noble/", folder="release-{build}",
            build_re=r"\d{8}(?:\.\d+)?", remote="ubuntu-24.04-server-cloudimg-amd64.img",
            file="ubuntu-24.04-server-cloudimg-amd64-{build}.qcow2", sums="SHA256SUMS", checksum="sha256",
+           # Canonical's cloud image key ("UEC Image Automatic Signing Key"), its fingerprint from Ubuntu's "Verify an
+           # image checksum" (ubuntu.com/docs/public-images, checked 2026-12-16)
+           signature="SHA256SUMS.gpg", signer="D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81",
+           keyring="ubuntu-cloud-images.gpg",
            file_re=re.compile(r"ubuntu-24\.04-server-cloudimg-amd64-(\d{8}(?:\.\d+)?)\.qcow2"),
            security="ubuntu-security", scanner="ubuntu-oval", snapd=True),
     # Proxmox's Ubuntu 24.04 template, from the same signed index as Debian's (versions 24.04-<build>, checked
@@ -166,6 +184,9 @@ BUILTIN = {p.name: p for p in (
            index="https://repo.almalinux.org/almalinux/10/cloud/x86_64/images/", folder="",
            build_re=r"10\.\d+-\d{8}\.\d+", file="AlmaLinux-10-GenericCloud-{build}.x86_64.qcow2", sums="CHECKSUM",
            checksum="sha256",
+           # CHECKSUM.asc: a detached, ASCII-armored signature (not a clearsigned CHECKSUM), by the AlmaLinux 10 key,
+           # its fingerprint from almalinux.org/security (checked 2026-12-16)
+           signature="CHECKSUM.asc", signer="EE6DB7B98F5BF5EDD9DA0DE5DEE5C11CC2A1E572", keyring="almalinux-10.gpg",
            file_re=re.compile(r"AlmaLinux-10-GenericCloud-(10\.\d+-\d{8}\.\d+)\.x86_64\.qcow2"),
            security="almalinux-security", scanner="almalinux-oval"),
     # Proxmox's AlmaLinux 10 template (the linuxcontainers.org build it publishes as almalinux-10-default, an xz

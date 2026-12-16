@@ -233,7 +233,8 @@ def build(tree, name, state, now, commit=""):
         try:
             resolved[s] = upstream.resolve(s)
         except Exception as e:
-            raise instance.BuildFailed("setup", s, f"source unreachable: {type(e).__name__}: {e}") from None
+            raise instance.BuildFailed("setup", s,
+                                       f"source unreachable or unverified: {type(e).__name__}: {e}") from None
     parent = resolved[recipe["parent"]]
     versions = {s: v["version"] for s, v in resolved.items()}
     # The security fixes waiting now are an input too: a failure records them, so a newer fix retries (plan()); a

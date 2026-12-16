@@ -1,5 +1,6 @@
 """An OpenPGP public key, checked against the fingerprint it's pinned to, with no gpg: install.sh --with-op runs it on
-1Password's apt signing key before apt or dpkg trusts it.
+1Password's apt signing key before apt or dpkg trusts it, and upstream.verify_signed checks a parent's keyring with
+fingerprint() before sqv uses it.
 
     python3 -I pgpkey.py KEY.asc FINGERPRINT OUT     KEY.asc (ASCII-armored, as published) holds one primary public key,
                                                      a v4 key whose fingerprint is FINGERPRINT (40 hex digits); OUT
@@ -133,7 +134,7 @@ def check(path, want, out):
     os.replace(tmp, out)
 
 
-def main(argv):
+def _main(argv):   # not main: the tests' pk namespace (tests/bakery.py) would take it for cli.main
     if len(argv) != 4:
         print("usage: pgpkey.py KEY.asc FINGERPRINT OUT", file=sys.stderr)
         return 1
@@ -146,4 +147,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(_main(sys.argv))

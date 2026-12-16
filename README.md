@@ -68,7 +68,7 @@ If you know EC2 Image Builder, you know pvebakery. The terms map one to one wher
 |---|---|---|
 | Component (AWSTOE document) | `components/<name>/<x.y.z>.yml` | Steps in AWSTOE format: phases `build`, `validate`, `test`; actions `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions`, `Reboot`; `{{ param }}` placeholders. An optional sibling directory holds files to upload, as S3 would |
 | Image recipe | `recipes/<name>/<x.y.z>.yml` | `kind: vm` or `lxc`, a parent image, ordered components with parameters, root disk size |
-| Base image | Parent | A Debian 13, Ubuntu 24.04 or AlmaLinux 10 cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums |
+| Base image | Parent | A Debian 13, Ubuntu 24.04 or AlmaLinux 10 cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
 | Infrastructure configuration | `infrastructure/<name>.yml` | Where and how a build runs: the build node, cores and memory, a VMID range, the network |
 | Distribution configuration | `distribution/<name>.yml` | How many versions to keep. Every image goes to every online node: nodes are the regions |
 | Image pipeline | `pipelines/<name>.yml` | A recipe version, its infrastructure and distribution, and when the daily run starts it |
@@ -114,7 +114,9 @@ tree: [docs/tree.md](docs/tree.md).
 - **One runner:** the site config names the node that builds, distributes and refreshes (`runner.node`), or a command
   that says which one it is (`runner.check`). With neither, nothing runs.
 - Python 3.11 or later and `python3-yaml` on the nodes: Proxmox VE 9 comes with Python 3.13, and `install.sh`
-  installs `python3-yaml` from Debian if it's missing.
+  installs `python3-yaml` from Debian if it's missing. `sqv` (`/usr/bin/sqv`), which checks the Ubuntu and AlmaLinux
+  cloud images' signed checksum files, comes with Proxmox VE 9 (apt and `pveam` use it), and `install.sh` installs
+  it from Debian if it's missing.
 
 ## Why it runs as root
 
