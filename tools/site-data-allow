@@ -5,5 +5,7 @@
 # merged. Never add anything that names a site (an address, a host, a MAC): that's what the scan is there to stop.
 # The one exception is a false match in a committed binary's bytes (random bytes that read as an address or a MAC,
 # which --history finds for good): add that exact text, anchored and with its dots escaped (^192\.0\.2\.7$), so it
-# lets nothing else through.
+# lets no other value through. It still lets that value through everywhere: an entry is matched against the finding's
+# text whatever the file or commit, so it hides that address or MAC in the whole tree and history, later commits and
+# --denylist matches included. The reviewer confirms it isn't one of the site's own before merging it.
 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0
