@@ -460,7 +460,8 @@ class Sources(unittest.TestCase):
     def test_the_rpm_package_list_and_owned_check_under_bash(self):
         """RPM_PACKAGE_LIST with a fake rpm: "name EVR" lines, sorted; rpm failing fails the step. OWNED_CHECK_RPM
         with a fake rpm -qa: a package owning the directory, or anything under it, is exit 5 with "<pkg>: <path>"
-        (a path that only starts with the same letters isn't); rpm failing is 4, no rpm 3; unowned, it's made 0755."""
+        (a path that only starts with the same letters isn't); rpm failing is 4, no rpm 3; unowned, it's made 0755, or
+        set 0755 from 2755."""
         with tempfile.TemporaryDirectory() as d:
             bindir = os.path.join(d, "fakebin")
             os.makedirs(bindir)
@@ -490,6 +491,9 @@ class Sources(unittest.TestCase):
             files = f"bash: /usr/bin/bash\nfilesystem: /etc\nother: {cfg}-not\n"
             self.assertEqual(owned(files), (0, ""))
             self.assertEqual(os.stat(cfg).st_mode & 0o7777, 0o755)
+            os.chmod(cfg, 0o2755)   # GNU chmod keeps a directory's setgid bit for 0755: what 00755 is for
+            self.assertEqual(owned(files), (0, ""))
+            self.assertEqual(os.stat(cfg).st_mode & 0o7777, 0o755, "a component's g+s cleared")
             os.rmdir(cfg)
             self.assertEqual(owned(files + f"tools: {cfg}/secrets/k\n"), (5, f"tools: {cfg}/secrets/k\n"))
             self.assertEqual(owned(files + f"tools: {cfg}\n"), (5, f"tools: {cfg}\n"))
