@@ -7,8 +7,9 @@
 #   2. Runs install.sh again, from the release kept in /opt/labgate: on a new data volume it makes the gateway user's
 #      home, secrets file and state directory; on one that has them it changes nothing. The packages are in the image,
 #      so it needs no network.
-#   3. Gives the gateway user everything in its home on the data volume: its UID is whatever install.sh's useradd
-#      picked in this image, which a volume from an older image may not match.
+#   3. Gives the gateway user everything in its home on the data volume. The component fixes its UID and GID at 640,
+#      so this changes nothing on a volume this example's images made; it's for a volume an image with another UID
+#      made (one built before the UID was fixed, or by another component).
 #   4. Installs the Slack webhooks, if the launch template names their secrets (labgate-slack-webhook, and
 #      labgate-slack-webhook-routine), into /etc/labgate.
 set -eu
