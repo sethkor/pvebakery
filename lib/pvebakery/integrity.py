@@ -437,7 +437,9 @@ def meta_records(data):
 # through); anything else, the exec wrapper's own failures included: can't tell. A deb parent (Debian, Ubuntu)
 # always has dpkg, so a missing one fails closed too (an rpm parent's is OWNED_CHECK_RPM). Unowned, the directory is
 # then made, or set, 0755 and root's, whatever a component left, so the image holds it with a known mode and the
-# baseline records it (BASELINE_SKIP skips only what's in it): exit 6 when it's there but isn't a directory (a symlink included), 7 when that fails.
+# baseline records it (BASELINE_SKIP skips only what's in it): exit 6 when it's there but isn't a directory (a symlink
+# included), 7 when that fails. 00755, not 0755: GNU chmod keeps a directory's setuid and setgid bits unless the mode
+# has a fifth digit.
 OWNED_CHECK = """set -u
 command -v dpkg >/dev/null || { echo "no dpkg in the image" >&2; exit 3; }
 dir=@DIR@
@@ -449,7 +451,7 @@ for p in "$dir" "$dir/secrets" "$dir/*"; do
   if [ $rc -eq 0 ] && [ -n "$out" ]; then printf '%s\n' "$out"; exit 5; fi
 done
 if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then exit 6; fi
-mkdir -p "$dir" && chown 0:0 "$dir" && chmod 0755 "$dir" || exit 7
+mkdir -p "$dir" && chown 0:0 "$dir" && chmod 00755 "$dir" || exit 7
 exit 0
 """
 
@@ -804,7 +806,7 @@ owned=$(printf '%s\\n' "$files" | D="$dir" awk '{
   if (i > 0 && (f == ENVIRON["D"] || index(f, ENVIRON["D"] "/") == 1)) print }' | head -n 3)
 if [ -n "$owned" ]; then printf '%s\\n' "$owned"; exit 5; fi
 if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then exit 6; fi
-mkdir -p "$dir" && chown 0:0 "$dir" && chmod 0755 "$dir" || exit 7
+mkdir -p "$dir" && chown 0:0 "$dir" && chmod 00755 "$dir" || exit 7
 exit 0
 """
 

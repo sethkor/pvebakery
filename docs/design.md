@@ -262,12 +262,15 @@ the instance's `/run` (0600, removed afterwards), read in chunks of `AGENT_OUTPU
 and checked against the file's size and sha256 (`instance.Instance.exec_large`): Proxmox VE 9 times out a single
 `exec-status` answer of a few MB (measured 2026-12-11, Proxmox VE 9), and an Ubuntu 24.04 image's baseline is about
 5.7 MB, about 15 reads. A read whose agent call fails is tried twice more (the reads are idempotent), and all the reads
-together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. Any
-command's stdout the agent itself cut (its `out-truncated`) is refused wherever pvebakery parses it: the package
-list and a refresh's read of a guest's file fail their step, the CVE scan is recorded as unknown, and the
-`apt-cache madison` check counts the image's missing fixes as tried. A command whose exit code is all that's read (a
-component's phase, a health or handover check) behaves as before (`instance.Instance.exec`'s `cut`). A
-container's comes back the same way, through `pct exec`'s pipe, in one read.
+together get about 30 minutes. A read short, cut or changed fails the build, never recording half a baseline. The
+readers whose result a short read would quietly change refuse a command's stdout the agent itself cut (its
+`out-truncated`): the package list, a refresh's read-back of a guest's file and the warm pool's key reads fail their
+step, the CVE scan is recorded as unknown, and the `apt-cache madison` check counts the image's missing fixes as
+tried. The other reads of a command's stdout don't check it, as each fails safe on short output or reads too little
+to be cut: the file sync's comparison, the warm pool's file, state and clock reads, the config directory's check and
+the data volume's marker. A command whose exit code is all that's read (a component's phase, a health or handover
+check) behaves as before (`instance.Instance.exec`'s `cut`). A container's comes back the same way, through
+`pct exec`'s pipe, in one read.
 
 **`baselineSkip`** lists the files a recipe's guests write after the build, from its launch or its own services, so an
 audit doesn't report them as drift: `baselineSkip: [/etc/pvebakery/app/state/*]`. A pattern must be under

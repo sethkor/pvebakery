@@ -477,7 +477,7 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **v0.3.1** (fixes): nothing to change in the site config or the tree.
+- **v0.3.1** (fixes): nothing to change in the site config or the tree (except a copy of `examples/labgate`).
   - **New images make `guest.config_dir` 0755 and root's, and their integrity baseline records it,** so an audit
     reports a later change to its mode or owner. A component that set another mode or owner on it now gets 0755
     root's; a symlink or file at that path fails the build. Images built before this keep skipping the entry.

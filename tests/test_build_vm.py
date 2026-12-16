@@ -404,8 +404,8 @@ class Build(Helpers, bakery.BuildBase):
 
     def test_the_config_dir_is_made_0755_and_roots_for_the_baseline(self):
         """OWNED_CHECK under bash with a fake dpkg (chown left out: CI isn't root): unowned, guest.config_dir is made
-        0755 whatever the umask, or set 0755 when a component left it 0700; one that's a symlink or a file is refused
-        (exit 6) and left as it is; owned (exit 5), nothing is made. The build fails on 6 and 7, naming why."""
+        0755 whatever the umask, or set 0755 when a component left it 0700 or g+s; one that's a symlink or a file is
+        refused (exit 6) and left as it is; owned (exit 5), nothing is made. The build fails on 6 and 7, naming why."""
         bindir = os.path.join(self.d, "fakebin")
         os.makedirs(bindir)
         dpkg = os.path.join(bindir, "dpkg")
@@ -426,6 +426,12 @@ class Build(Helpers, bakery.BuildBase):
         os.mkdir(tight, 0o700)
         self.assertEqual(run(tight), 0)
         self.assertEqual(os.stat(tight).st_mode & 0o7777, 0o755, "a component's 0700 set to 0755")
+        sgid = os.path.join(self.d, "etc-sgid")
+        os.mkdir(sgid)
+        os.chmod(sgid, 0o2775)
+        self.assertEqual(run(sgid), 0)
+        self.assertEqual(os.stat(sgid).st_mode & 0o7777, 0o755, "a component's g+s cleared too (GNU chmod keeps it "
+                         "on a directory for a four-digit mode)")
         link, file = os.path.join(self.d, "etc-link"), os.path.join(self.d, "etc-file")
         os.symlink(tight, link)
         open(file, "w").close()
