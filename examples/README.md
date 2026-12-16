@@ -7,18 +7,21 @@ you can point `tree:` at it to try it, or copy its files into your own tree. On 
 
 | Example | Kind | OS | Refresh strategy | Shows |
 |---|---|---|---|---|
-| [hello](hello/) | VM (`kind: vm`) | Debian 13<br>Ubuntu 24.04 (off) | `two-slots`, then `same-identity` | The whole flow: a component, a recipe, a pipeline, a launch template; one component on two parents |
-| [hello-ct](hello-ct/) | Container (`kind: lxc`) | Debian 13<br>Ubuntu 24.04 (off) | `same-identity` | The same for a container, plus a secret written into the guest |
+| [hello](hello/) | VM (`kind: vm`) | Debian 13<br>Ubuntu 24.04 (off)<br>AlmaLinux 10 (off) | `two-slots`, then `same-identity` | The whole flow: a component, a recipe, a pipeline, a launch template; one component on three parents |
+| [hello-ct](hello-ct/) | Container (`kind: lxc`) | Debian 13<br>Ubuntu 24.04 (off)<br>AlmaLinux 10 (off) | `same-identity` | The same for a container, plus a secret written into the guest |
 | [github-actions-runner](github-actions-runner/) | VM (`kind: vm`) | Debian 13 | `template` and `same-identity` | A real workload: a resolved dependency, an ephemeral runner, a persistent one |
 | [labgate](labgate/) | Container (`kind: lxc`) | Debian 13 | `same-identity` | A real workload in a container: a pinned release checked before it's unpacked, keys supplied at launch and checked by the launch command, a data volume for what the guest writes |
+| [claude-remote](claude-remote/) | VM (`kind: vm`) | Debian 13 | `two-slots` with a data volume | A real workload that mustn't be cut off: Claude Code's Remote Control server, a version resolved from an apt channel, refreshed only when its `idleCheck` says idle, its login handed from slot to slot on a data volume, no sshd |
 
 The OS is the recipe's `parent:`, one per recipe. "(off)" means that recipe's pipeline has `enabled: false`, so it isn't
-built until you set `enabled: true`. pvebakery's parents are Debian 13 and Ubuntu 24.04, amd64 only (a
-cloud image for a VM, the Proxmox VE standard template for a container). To build an example on the other OS, copy its
-recipe, change `parent:` and add a pipeline for it, as `hello-ubuntu` does; components name no OS, but an example
-listed only as Debian 13 hasn't been built on Ubuntu, so check its steps there. A recipe's name needn't say its OS:
-the `-ubuntu` suffix in `hello-ubuntu` and `hello-ct-ubuntu` only tells each example's two recipes apart, and
-`hello` and `hello-ct` are the Debian 13 ones.
+built until you set `enabled: true`. pvebakery's parents are Debian 13, Ubuntu 24.04 and AlmaLinux 10, amd64 only
+(a cloud image for a VM, the Proxmox VE standard template for a container). To build an example on another OS, copy
+its recipe, change `parent:` and add a pipeline for it, as `hello-ubuntu` and `hello-almalinux` do; components name no
+OS, but an example listed only as Debian 13 hasn't been built on the others, so check its steps there. A step that
+installs packages is the usual difference: Debian and Ubuntu have `apt-get`, AlmaLinux has `dnf` (as `hello-ct`'s
+component 1.1.0 shows). A recipe's name needn't say its OS: the `-ubuntu` and `-almalinux` suffixes only tell each
+example's recipes apart, and `hello` and `hello-ct` are the Debian 13 ones. The AlmaLinux recipes haven't been built
+on a real cluster yet.
 
 [secret-sources](secret-sources/) isn't a tree: it holds the reference secret-source wrappers, for 1Password and AWS
 ([docs/secret-sources.md](../docs/secret-sources.md)).

@@ -107,7 +107,7 @@ sources:
     repo: actions/runner
     asset: actions-runner-linux-x64-{version}.tar.gz
     notes_sha: linux-x64
-  # claude-code-stable:             # Claude Code's stable apt channel; the component installs it with apt and the
-  #   type: apt                     # repository's own signing key
-  #   index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
-  #   package: claude-code
+  claude-code-stable:               # Claude Code's stable apt channel, for examples/claude-remote; the component
+    type: apt                       # installs it with apt and the repository's own signing key
+    index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
+    package: claude-code

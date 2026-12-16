@@ -97,8 +97,9 @@ def main(argv=None):
     it.add_argument("--example", metavar="NAME", help="copy this example's tree (examples/NAME) to the config's tree "
                                                       "path, which must be missing or empty")
     it.add_argument("--as-shipped", action="store_true", help="with --example: every file of it (default: hello and "
-                                                              "hello-ct without their Ubuntu recipe and pipeline, and "
-                                                              "hello without its fixed-address hello-same)")
+                                                              "hello-ct without their Ubuntu and AlmaLinux recipes "
+                                                              "and pipelines, and hello without its fixed-address "
+                                                              "hello-same)")
     it.add_argument("--ignore-legacy", action="store_true",
                     help=f"write the new config even though {config.CONFIG_OLD} is there (it's then never read)")
     it.add_argument("--no-storage", action="store_true", help="run check only, not storage and cache")
