@@ -82,19 +82,23 @@ APT_PROGRESS = re.compile(r"(Get|Hit|Ign):\d+ |Fetched \d|Reading package lists|
                           r"|Preparing to unpack|Unpacking |Setting up |Processing triggers for |Progress: \[")
 
 
+PROGRESS_KEEP = 2   # step_output: an all-progress stdout's last lines kept beside stderr
+
+
 def step_output(out, err, n=8):
     """A failed step's output as its ❌ and the recorded failure show it, <n> lines at most: stdout's last lines,
     apt's and dpkg's progress left out, then `--- stderr ---` and stderr's last lines. Both, because apt runs dpkg on
     a pseudo-terminal: dpkg's and a maintainer script's errors go to stdout, and stderr has only apt's `E: Sub-process
     /usr/bin/dpkg returned an error code (1)` and the step's own line. Each stream gets at least half the room when
     the other has more than its half. Only one stream with anything in it: its tail, without the marker. Nothing but
-    progress on stdout and nothing on stderr (a step that timed out mid-install): stdout's tail unfiltered, whose
-    last `Setting up …` names the package that hung."""
+    progress on stdout (a step that timed out mid-install): its last lines unfiltered all the same, whose last
+    `Setting up …` names the package that hung; with nothing on stderr its tail, else its last PROGRESS_KEEP lines
+    before stderr's (debconf's `delaying package configuration` or an apt `W:` there doesn't hide it)."""
     raw = [ln for ln in (out or "").strip().splitlines() if ln.strip()]
     o = [ln for ln in raw if not APT_PROGRESS.match(ln.lstrip())]
     e = (err or "").strip().splitlines()
-    if not e and not o:
-        return "\n".join(raw[-n:])
+    if not o:
+        o = raw[-PROGRESS_KEEP:] if e else raw
     if not e or not o:
         return "\n".join((e or o)[-n:])
     room = n - 1   # the marker's line

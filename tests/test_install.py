@@ -495,6 +495,26 @@ class Install(unittest.TestCase):
         lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
         self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.0.0", "1.1.0", "1.2.0"])
 
+    def test_every_way_python_takes_a_value_or_is_named(self):
+        """A short-option group ending in W or X (`-IW ignore`), --check-hash-based-pycs MODE, and an interpreter
+        named plain `python`: each job's release stays (one release each, so a misread one would be pruned)."""
+        entry = "/usr/local/lib/pvebakery/{}/bin/pvebakery"
+        self.processes(pid4242=["/usr/bin/python3", "-IW", "ignore", entry.format("1.0.0"), "run", "x"],
+                       pid4243=["/usr/bin/python3", "-IX", "dev", entry.format("1.1.0"), "run", "x"],
+                       pid4244=["/usr/bin/python3", "--check-hash-based-pycs", "never", entry.format("1.2.0"), "x"],
+                       pid4245=["/usr/bin/python", "-I", entry.format("1.3.0"), "refresh"])
+        for v in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"):
+            p = self.install(v)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()),
+                         ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0"])
+        self.assertNotIn("removed", p.stdout)
+        shutil.rmtree(os.path.join(self.d, "proc"))   # the jobs ended: the same releases go
+        self.processes(pid4246=["/usr/bin/python", "-IW", "ignore", "/usr/local/sbin/pvebakery"])
+        p = self.install("1.6.0")
+        self.assertIn("pvebakery 1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 not removed", p.stdout, "-IW's value skipped there too")
+
     def test_a_bad_version_installs_nothing(self):
         r = release(self.d, "1.0.0")
         with open(os.path.join(r, "VERSION"), "w", encoding="utf-8") as f:
