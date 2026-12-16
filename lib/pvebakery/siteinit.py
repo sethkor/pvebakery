@@ -68,9 +68,9 @@ def init_node_notes(files, node):
 
 
 def init_legacy_state_dir():
-    """The state.dir this node's older per-node config names, as written (not $PVEBAKERY_*): read as plain YAML, since
-    an older release's file may have keys today's loader refuses; its default when it names none; None if it can't
-    be read at all (init then checks the default only, and says so)."""
+    """The state.dir this node's older per-node config names, as written (not $PVEBAKERY_*), or its default when it
+    names none; None, with a note, if it can't be read (init then checks the default only). The CLI has loaded the
+    file already by then (it's a config_defaults() path), so one today's loader refuses never gets this far."""
     try:
         with open(config.CONFIG_OLD, encoding="utf-8") as f:
             doc = yaml.safe_load(f)

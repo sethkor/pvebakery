@@ -167,19 +167,8 @@ class Init(unittest.TestCase):
         rc, out = self.init("--example", "hello", "--no-storage", "--ignore-legacy")
         self.assertEqual(rc, 1, out)
         self.assertIn(f"{state} is there: pvebakery has run on this cluster already", out)
-        self.assertFalse(os.path.exists(self.conf))
-
-    def test_a_legacy_config_todays_loader_refuses_still_counts(self):
-        state = os.path.join(self.d, "old-state")
-        os.makedirs(state)
-        self.put(self.old, f"state:\n  dir: {state}\nretired_key: 1\n")
-        rc, out = self.init("--no-storage", "--ignore-legacy")
-        self.assertEqual(rc, 1, out)
         self.assertIn(f"this node's {self.old}, whose state.dir it is", out)
-        self.put(self.old, "[not, a, mapping]\n")
-        rc, out = self.init("--no-storage", "--ignore-legacy")
-        self.assertEqual(rc, 0, out)
-        self.assertIn("can't be read: init checks only the default state.dir", out)
+        self.assertFalse(os.path.exists(self.conf))
 
     def test_a_node_name_yaml_reads_as_something_else(self):
         for node in ("null", "yes", "123"):
