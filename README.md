@@ -66,7 +66,7 @@ If you know EC2 Image Builder, you know pvebakery. The terms map one to one wher
 |---|---|---|
 | Component (AWSTOE document) | `components/<name>/<x.y.z>.yml` | Steps in AWSTOE format: phases `build`, `validate`, `test`; actions `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions`, `Reboot`; `{{ param }}` placeholders. An optional sibling directory holds files to upload, as S3 would |
 | Image recipe | `recipes/<name>/<x.y.z>.yml` | `kind: vm` or `lxc`, a parent image, ordered components with parameters, root disk size |
-| Base image | Parent | A Debian cloud image (VMs) or the Proxmox VE Debian template (containers), downloaded and verified against its published checksums |
+| Base image | Parent | A Debian 13 or Ubuntu 24.04 cloud image (VMs) or Proxmox VE standard template (containers), downloaded and verified against its published checksums |
 | Infrastructure configuration | `infrastructure/<name>.yml` | Where and how a build runs: the build node, cores and memory, a VMID range, the network |
 | Distribution configuration | `distribution/<name>.yml` | How many versions to keep. Every image goes to every online node: nodes are the regions |
 | Image pipeline | `pipelines/<name>.yml` | A recipe version, its infrastructure and distribution, and when the daily run starts it |
@@ -370,9 +370,9 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Tested with
 
-Proxmox VE 9 on ZFS, with the Debian 13 and Ubuntu 24.04 parents the requirements name. The test suite runs every
-command against a stand-in for Proxmox VE (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an
-issue saying whether it worked helps others.
+Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13 and Ubuntu 24.04 parents the requirements name; last checked on a
+real cluster TODO(maintainer: the date). The test suite runs every command against a stand-in for Proxmox VE
+(`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
 
 ## AI assistance
 
