@@ -581,6 +581,27 @@ elif me == "pvesh":
             if k in opts:
                 c[k[2:]] = int(opts[k]) if k == "--cores" else opts[k]
         save()
+    elif a[0] == "create" and path.endswith("/move_disk"):   # --disk D --target-vmid T --target-disk D2: reassign
+        # As Proxmox's reassign: the same node, the disk not in use (here: both VMs stopped, stricter than Proxmox),
+        # the target slot free; the volume renamed to the target's next disk and its config line moved, in one go.
+        # move_fail: refuse it; move_lose: move it from the source and attach it nowhere (a broken reassign).
+        v = path.split("/")[4]
+        opts = dict(zip(a[2::2], a[3::2]))
+        t, disk, tdisk = opts["--target-vmid"], opts["--disk"], opts["--target-disk"]
+        src, dst = vms[v], vms.get(t)
+        if (st.get("move_fail") or dst is None or src["status"] != "stopped" or dst["status"] != "stopped"
+                or src.get("moved_to", src.get("node")) != dst.get("moved_to", dst.get("node"))
+                or disk not in src["cfg"] or tdisk in dst["cfg"]):
+            st.setdefault("moves_refused", []).append(f"{v} {disk} -> {t} {tdisk}")
+            save()
+            print(f"can't reassign {disk} of VM {v} to VM {t}", file=sys.stderr)
+            sys.exit(255)
+        line = src["cfg"].pop(disk)
+        if not st.get("move_lose"):
+            dst["cfg"][tdisk] = f"{DISK}:vm-{t}-disk-{dst['disks']}," + line.split(",", 1)[1]
+            dst["disks"] += 1
+        st.setdefault("moves", []).append(f"{v} {disk} -> {t} {tdisk}")
+        save()
     elif a[0] == "create" and path.endswith("/status/start"):
         vms[path.split("/")[4]]["status"] = "running"
         to = st.get("move_on_start", {}).pop(path.split("/")[4], None)   # HA's failback, as it starts
