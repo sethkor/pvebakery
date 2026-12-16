@@ -410,6 +410,47 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("1.0.0", os.listdir(lib), "the units ran it until 1.2.0's were written")
 
+    def processes(self, **cmdlines):
+        """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline."""
+        proc = os.path.join(self.d, "proc")
+        for pid, argv in cmdlines.items():
+            os.makedirs(os.path.join(proc, pid[3:]))
+            with open(os.path.join(proc, pid[3:], "cmdline"), "wb") as f:
+                f.write(b"".join(a.encode() + b"\0" for a in argv))
+        os.makedirs(os.path.join(proc, "self"), exist_ok=True)   # not a pid: never read
+        self.env["PVEBAKERY_PROC"] = proc
+
+    def test_the_release_a_running_job_started_from_is_never_pruned(self):
+        """A long job from 1.0.0's units, still running while 1.1.0 and then 1.2.0 are installed, keeps 1.0.0."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.processes(pid4242=["/usr/bin/python3", "-I", "/usr/local/lib/pvebakery/1.0.0/bin/pvebakery", "run", "x"],
+                       pid4243=["sleep", "60"], pid4244=[])
+        p = self.install("1.2.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.0.0", "1.1.0", "1.2.0"])
+        self.assertNotIn("removed", p.stdout)
+        shutil.rmtree(os.path.join(self.d, "proc"))   # the job ended
+        self.processes(pid4243=["sleep", "60"])
+        p = self.install("1.3.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.2.0", "1.3.0"])
+        self.assertIn("pvebakery 1.0.0 removed", p.stdout)
+
+    def test_a_job_whose_release_isnt_known_stops_the_prune(self):
+        """A job run through /usr/local/sbin/pvebakery (or current) may run from any release: none is removed."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.processes(pid4242=["/usr/bin/python3", "-I", "/usr/local/sbin/pvebakery", "refresh"])
+        p = self.install("1.2.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lib = os.path.join(self.root, "usr", "local", "lib", "pvebakery")
+        self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.0.0", "1.1.0", "1.2.0"])
+        self.assertIn("pvebakery 1.0.0 not removed: pvebakery runs through current or /usr/local/sbin/pvebakery "
+                      "(pid 4242), so which release it runs from isn't known; an install once none does removes them",
+                      p.stdout)
+
     def test_a_bad_version_installs_nothing(self):
         r = release(self.d, "1.0.0")
         with open(os.path.join(r, "VERSION"), "w", encoding="utf-8") as f:
