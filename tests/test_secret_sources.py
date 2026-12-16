@@ -360,6 +360,10 @@ class Runner(unittest.TestCase):
                 ("r: 5\n", ":1: its value isn't a string", {}),
                 ("r: ''\n", ":1: an empty value", {}),
                 (f"- {VALUE}\n", "isn't a mapping", {}),
+                ("r: a\x02b\n", ": not YAML: a character YAML doesn't allow", {}),
+                ("r: !!int x\n", ": not YAML: a tagged value it can't read", {}),
+                ("!!float y: v\nr: x\n", ": not YAML: a tagged value it can't read", {}),
+                ("r: " + "[" * 2000 + "]" * 2000 + "\n", ": not YAML: nested too deeply", {}),
                 ("", "isn't UTF-8", {"raw": b"r: \xff\n"})):
             with self.subTest(why=why):
                 self.setUp()

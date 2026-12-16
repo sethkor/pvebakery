@@ -297,6 +297,8 @@ def read(path, where):
         raise config.Invalid(f"{where}: not UTF-8 text") from None
     except (ValueError, KeyError, AttributeError, TypeError) as e:   # an explicit tag on a value it can't be (!!int x)
         raise config.Invalid(f"{where}: not YAML: a tagged value it can't read ({type(e).__name__}: {e})") from None
+    except RecursionError:   # PyYAML composes recursively: a few hundred nested [ or { (fuzz_tree_check)
+        raise config.Invalid(f"{where}: not YAML: nested too deeply") from None
     want(isinstance(doc, dict), where, "expected a mapping")
     return doc
 

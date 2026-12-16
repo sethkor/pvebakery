@@ -1,0 +1,14 @@
+pipelines/hello-ubuntu.yml
+# The hello recipe on Ubuntu, otherwise as pipelines/hello.yml; Ubuntu's security fixes make it due. Disabled: set
+# enabled: true to build it too (no launch template uses it: launch one by copying launch-templates/hello.yml with
+# recipe: hello-ubuntu and other VMIDs). Its recipe's parent, the Ubuntu cloud image, is cached on every node all the
+# same, as every recipe's is: delete recipes/hello-ubuntu/ and this file if you don't want it.
+name: hello-ubuntu
+description: The VM example on Ubuntu
+recipe: hello-ubuntu/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: false

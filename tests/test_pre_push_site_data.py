@@ -7,6 +7,7 @@ git would give them; nothing is pushed anywhere.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,7 +45,10 @@ class PrePushSiteData(unittest.TestCase):
                 pub = f.read()
             with open(os.path.join(self.d, ".github", "allowed_signers"), "w", encoding="utf-8") as f:
                 f.write(f'release namespaces="git" {pub}')
-            self.git("add", ".github")
+            # main allows its release key, as CONTRIBUTING's key procedure says, so a branch push's tree scan passes
+            with open(os.path.join(self.d, "tools", "site-data-allow"), "w", encoding="utf-8") as f:
+                f.write(re.escape(pub.split()[1]) + "\n")
+            self.git("add", ".github", "tools")
         self.git("commit", "-q", "-m", "one")
         self.main = self.head()
         self.git("update-ref", "refs/remotes/origin/main", self.main)
@@ -278,6 +282,14 @@ class PrePushSiteData(unittest.TestCase):
         self.assertNotIn("fatal", out)
         self.assertNotIn("ambiguous", out)
         self.assertRefused([("refs/heads/side", self.side)], "isn't this checkout's HEAD")
+
+    def test_a_denylisted_word_in_a_binary_file_refuses(self):
+        """A file git takes for binary (it holds NULs) is scanned too, its NULs stripped, as --history does."""
+        with open(os.path.join(self.d, "data.bin"), "wb") as f:
+            f.write(b"\0\1\2 " + WORD.encode() + b" \0\3\n")
+        self.git("add", "data.bin")
+        self.git("commit", "-q", "-m", "a binary")
+        self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
 
     def test_a_deletion_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", ZERO))
