@@ -462,7 +462,8 @@ class BuildMore(Helpers, bakery.BuildBase):
     def build_steps(self):
         """The build instance's scripts in order, each named by the step it is (upgrade, kernel, old-kernels, other)."""
         names = {pk.UPGRADE: "upgrade", pk.KERNEL_BOOTS_DNF: "kernel", pk.OLD_KERNELS_DNF: "old-kernels"}
-        return [names.get(sc, "other") for sc in self.scripts("build")]
+        return [next((n for script, n in names.items() if script in sc), "other")   # exec wraps each in a heredoc
+                for sc in self.scripts("build")]
 
     def test_only_the_rpm_family_has_kernel_steps(self):
         self.assertEqual((pk.FAMILIES["rpm"].kernel_boots, pk.FAMILIES["rpm"].old_kernels),
@@ -580,7 +581,7 @@ class BuildMore(Helpers, bakery.BuildBase):
 
     def test_a_failed_removal_of_the_old_kernels_fails_the_build(self):
         self.kernel_family()
-        self.node(codes={"dnf -y remove $pkgs": 1})
+        self.node(codes={"remove $pkgs": 1})
         rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
         self.assertIn("failed at build (old kernels)", self.posts[-1][1])
