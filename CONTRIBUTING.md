@@ -37,6 +37,32 @@ When they do open:
   workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also
   analyses the Python; its findings go to the Security tab, and it isn't a required check.
 
+## Fuzzing
+
+Two [Atheris](https://github.com/google/atheris) harnesses in `tests/fuzz/` fuzz the parsers that take outside input
+most directly: `fuzz_tree_check.py`, the tree check (`schema.check_all`, one document of `examples/hello` at a time),
+and `fuzz_file_source.py`, a `file` secret source's file (`secretsrc._file_value`). Each treats the parser's own
+refusal (`config.Invalid`, `secretsrc._Failed`) as fine; any other exception, or one input taking over 10 s, is a
+finding. Their seed corpora are `tests/fuzz/corpus/<harness>/`: add an input there when it reaches something new (a
+tree check seed's first line names the document it replaces). `.github/workflows/fuzz.yml` runs each for 60 s every
+week and on Run workflow; it isn't a pull request check, and `tests/run.sh` never collects the harnesses.
+
+To run one locally (Linux x86_64 and CPython 3.12 to 3.14, which atheris has wheels for; a Debian 13 container will
+do), in a venv:
+
+```sh
+python3 -m pip install --require-hashes -r tests/fuzz/requirements.txt
+mkdir -p /tmp/corpus   # new inputs the run finds go here (kept between runs)
+python3 tests/fuzz/fuzz_file_source.py -max_total_time=60 -timeout=10 /tmp/corpus tests/fuzz/corpus/file_source
+python3 tests/fuzz/fuzz_file_source.py CRASH_FILE   # one input again, such as a finding's crash-… file
+```
+
+A finding fails the weekly job; its log has the traceback and the input, as Base64 (the job's last step prints it:
+`base64 -d` it into CRASH_FILE). Fix the parser so it refuses that input with its own error, add the input to the
+seed corpus, and add a test for it to the normal suite. A finding that might be security-relevant (a hang a tree
+or a secret file can cause, say) goes through private vulnerability reporting ([SECURITY.md](SECURITY.md)), never an
+issue, and a maintainer deletes its run's logs (public in this repository) once it's reported.
+
 ## Before you push (maintainers)
 
 `tools/pre-push-site-data.sh` is a pre-push hook that scans the tree and the commits being pushed against your own

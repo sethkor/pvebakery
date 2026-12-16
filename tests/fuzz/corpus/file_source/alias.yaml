@@ -1,0 +1,2 @@
+a: &x one
+app/db-password: *x
