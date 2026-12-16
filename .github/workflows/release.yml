@@ -1,8 +1,8 @@
 # A release, only by the repository owner and only from main: Actions → Release → Run workflow on main, with the
 # version (vX.Y.Z) of a signed tag the owner has already pushed on main's head (CONTRIBUTING.md, "Releasing"). Never on
-# a tag push: a release made from a tag carries refs/tags/… in its provenance, which the pinned check in README.md
-# ("Install") refuses, so a genuine release always comes from main's copy of this file (Run workflow on another branch
-# runs that branch's copy, and its provenance fails that check).
+# a tag push: a release made from a tag carries refs/tags/… in its provenance, which the pinned check in
+# docs/install.md ("Checking a release's provenance") refuses, so a genuine release always comes from main's copy of
+# this file (Run workflow on another branch runs that branch's copy, and its provenance fails that check).
 #
 # The tag must be vX.Y.Z, match VERSION, be signed by a key in .github/allowed_signers and point at the commit this run
 # is for (tools/verify-release-tag.sh, then main's head). The checks (ci.yml) run again on that commit; then the

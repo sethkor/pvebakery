@@ -5,12 +5,13 @@ you can point `tree:` at it to try it, or copy its files into your own tree.
 
 | Example | Kind | OS | Refresh strategy | Shows |
 |---|---|---|---|---|
-| [hello](hello/) | VM (`kind: vm`) | Debian 13, Ubuntu 24.04 (its pipeline disabled) | `two-slots`, then `same-identity` | The whole flow: a component, a recipe, a pipeline, a launch template; one component on two parents |
-| [hello-ct](hello-ct/) | Container (`kind: lxc`) | Debian 13, Ubuntu 24.04 (its pipeline disabled) | `same-identity` | The same for a container, plus a secret written into the guest |
+| [hello](hello/) | VM (`kind: vm`) | Debian 13<br>Ubuntu 24.04 (off) | `two-slots`, then `same-identity` | The whole flow: a component, a recipe, a pipeline, a launch template; one component on two parents |
+| [hello-ct](hello-ct/) | Container (`kind: lxc`) | Debian 13<br>Ubuntu 24.04 (off) | `same-identity` | The same for a container, plus a secret written into the guest |
 | [github-actions-runner](github-actions-runner/) | VM (`kind: vm`) | Debian 13 | `template` and `same-identity` | A real workload: a resolved dependency, an ephemeral runner, a persistent one |
 | [labgate](labgate/) | Container (`kind: lxc`) | Debian 13 | `same-identity` | A real workload in a container: a pinned release checked before it's unpacked, keys supplied at launch and checked by the launch command, a data volume for what the guest writes |
 
-The OS is the recipe's `parent:`, one per recipe. pvebakery's parents are Debian 13 and Ubuntu 24.04, amd64 only (a
+The OS is the recipe's `parent:`, one per recipe. "(off)" means that recipe's pipeline has `enabled: false`, so it isn't
+built until you set `enabled: true`. pvebakery's parents are Debian 13 and Ubuntu 24.04, amd64 only (a
 cloud image for a VM, the Proxmox VE standard template for a container). To build an example on the other OS, copy its
 recipe, change `parent:` and add a pipeline for it, as `hello-ubuntu` does; components name no OS, but an example
 listed only as Debian 13 hasn't been built on Ubuntu, so check its steps there. A recipe's name needn't say its OS:
