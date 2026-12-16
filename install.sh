@@ -339,16 +339,24 @@ fi
 
 if [[ $conf == "$pve_conf" ]]; then where="once for every node, in the cluster filesystem"
 else where="the same file on every node"; fi
+# pvebakery init refuses when a site config is there, so it's named only when there's none: then $conf is the
+# /etc/pve one, as a $PVEBAKERY_CONFIG that isn't there already stopped `units` above
+if [[ -n $have_conf ]]; then
+  conf_next="the site config: $conf, $where, is there already: pvebakery check validates it"
+else
+  conf_next="the site config: $conf, $where. pvebakery init, as root on the node to be the runner,
+    writes it from $dest/examples/pvebakery.yaml (docs/config.md); with --example hello it also
+    copies a tree to try and runs check, storage and cache (README.md, \"Try it\")"
+fi
 cat <<EOF
 
 Next, once per cluster unless it says otherwise (README.md, "Install"; docs/install.md; docs/config.md):
-  - the site config: $conf, $where ($dest/examples/pvebakery.yaml is a full one;
-    docs/config.md, "Where it lives")
+  - $conf_next
   - the tree, on every node, where the config's tree says (default /etc/pvebakery/tree): pvebakery check validates it
   - a secret source (docs/secret-sources.md), if guests take secrets: its provider's CLI on every node that can be
     the runner (install.sh --with-op for 1Password's op), its credential once with pvebakery secret-source
     set-credential SOURCE, then pvebakery secret-source check --ref SOURCE=REF
-  - on the runner: pvebakery storage (the datasets and the Proxmox storage, on every node)
+  - on the runner, unless init ran it: pvebakery storage (the datasets and the Proxmox storage, on every node)
 EOF
 
 # The cluster's other nodes, from the release just installed (it carries its install.sh for them)
