@@ -163,6 +163,28 @@ class Trees(unittest.TestCase):
             present |= {os.path.relpath(p, root) for p in glob.glob(os.path.join(root, "launch-hooks", "*.sh"))}
             self.assertEqual(listed, present, f"examples/{name}/README.md's file table")
 
+    def test_readmes_name_each_examples_kind_and_os(self):
+        """examples/README.md's Kind column names its recipes' `kind:`, and its OS column and each example's own "OS:"
+        line name exactly the OSes its recipes' parents are, so a reader picking an example isn't misled."""
+        os_names = {"debian-13": "Debian 13", "ubuntu-24.04": "Ubuntu 24.04"}
+        with open(os.path.join(EXAMPLES, "README.md"), encoding="utf-8") as f:
+            index = f.read()
+        for name in EXAMPLE_TREES:
+            recipes = [doc for versions in load(os.path.join(EXAMPLES, name))["recipes"].values()
+                       for doc in versions.values()]
+            parents = {doc["parent"] for doc in recipes}
+            want = {v for prefix, v in os_names.items() if any(p.startswith(prefix) for p in parents)}
+            row = re.search(rf"^\| \[{re.escape(name)}\]\({re.escape(name)}/\) \| ([^|]+) \| ([^|]+) \|", index,
+                            re.MULTILINE)
+            self.assertIsNotNone(row, f"examples/README.md has no row for {name}")
+            kinds = set(re.findall(r"`kind: (\w+)`", row.group(1)))
+            self.assertEqual(kinds, {doc["kind"] for doc in recipes}, f"examples/README.md's Kind for {name}")
+            with open(os.path.join(EXAMPLES, name, "README.md"), encoding="utf-8") as f:
+                line = re.search(r"^OS: (.+)$", f.read(), re.MULTILINE)
+            self.assertIsNotNone(line, f"examples/{name}/README.md has no OS: line")
+            for where, text in (("examples/README.md", row.group(2)), (f"examples/{name}/README.md", line.group(1))):
+                self.assertEqual({v for v in os_names.values() if v in text}, want, f"{where}'s OS for {name}")
+
 
 class Labgate(unittest.TestCase):
     def test_gateway_user_has_a_fixed_uid_before_install(self):

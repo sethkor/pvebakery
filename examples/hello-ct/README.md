@@ -4,10 +4,12 @@ The `hello` example as an unprivileged container: the same page and unit, the co
 `pct exec` instead of the guest agent, and an image exported as a root filesystem archive (`.tar.zst`). A complete
 tree of its own.
 
+OS: Debian 13 (the Proxmox VE standard template), and Ubuntu 24.04 (the standard template) with its pipeline disabled.
+
 | File | What |
 |---|---|
 | `components/hello-ct/1.0.0.yml` | The page and unit, as in `hello` (with `python3-minimal` installed first: Debian's container template has no Python), plus a test that the pipeline's test secret arrived root-only, mode 0600 |
-| `recipes/hello-ct/1.0.0.yml` | `kind: lxc`, parent the Proxmox VE Debian 13 standard template |
+| `recipes/hello-ct/1.0.0.yml` | The Debian 13 recipe (its name doesn't say so; only the Ubuntu one needs telling apart): `kind: lxc`, parent the Proxmox VE Debian 13 standard template |
 | `recipes/hello-ct-ubuntu/1.0.0.yml` | The same on Ubuntu 24.04 LTS: parent the Proxmox VE Ubuntu 24.04 standard template (it has python3 already, and no snapd to purge) |
 | `infrastructure/default.yml` | As in `hello` |
 | `distribution/every-node.yml` | As in `hello` |
