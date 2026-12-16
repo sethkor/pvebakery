@@ -35,8 +35,9 @@ phases:
             - c=/tmp/pvebakery-components/claude-remote
             - install -m 0644 -o root -g root "$c/claude-remote.service" /etc/systemd/system/claude-remote.service
             - for s in launch check idle; do install -m 0755 -o root -g root "$c/claude-remote-$s.sh" "/usr/local/sbin/claude-remote-$s"; done
-            # The server's debug log is on the data volume, beside the login: kept to 4 weekly copies
-            - printf '%s\n' '/data/log/remote-control.log {' weekly rotate 4 compress missingok notifempty copytruncate '}' > /etc/logrotate.d/claude-remote
+            # The server's debug log is on the data volume, beside the login: kept to 4 weekly copies. su: the
+            # directory is rc's (0750), and logrotate, run as root, refuses to rotate in it without one
+            - printf '%s\n' '/data/log/remote-control.log {' 'su rc rc' weekly rotate 4 compress missingok notifempty copytruncate '}' > /etc/logrotate.d/claude-remote
             - systemctl enable claude-remote.service
   - name: validate
     steps:
@@ -48,6 +49,7 @@ phases:
             - test "$(id -u rc):$(id -g rc)" = 650:650
             - systemctl is-enabled -q claude-remote.service
             - for s in launch check idle; do test -x "/usr/local/sbin/claude-remote-$s"; done
+            - grep -qx 'su rc rc' /etc/logrotate.d/claude-remote
             - test ! -e /usr/sbin/sshd
   - name: test
     steps:
