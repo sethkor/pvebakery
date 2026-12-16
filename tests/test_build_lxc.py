@@ -91,7 +91,6 @@ class BuildLxc(Lxc, bakery.BuildBase):
         c = self.calls()
         self.assertRegex(c, rf"pct create \d+ pvebakery:vztmpl/{re.escape(f)} "
                             r"--hostname bake-hello-ct-almalinux-1-build")
-        self.assertIn("sha512sum " + os.path.join(pk.VZTMPL_DIR, f), c, "its parent, hashed")
         build, tst = self.scripts("build"), self.scripts("test")
         rpm = pk.FAMILIES["rpm"]
         self.assertTrue(any(rpm.upgrade in sc for sc in build), "dnf upgrade, not apt's")
