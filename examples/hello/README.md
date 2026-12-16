@@ -3,6 +3,8 @@
 The smallest useful pipeline for a VM. This directory is a complete tree:
 point `tree:` at it, or copy its files into your own.
 
+OS: Debian 13 (the cloud image), and Ubuntu 24.04 (the cloud image) with its pipeline disabled.
+
 | File | What |
 |---|---|
 | `components/hello/1.0.0.yml` | Writes a page and a small web server unit (`python3 -m http.server`, as a dynamic user) in `build`, checks the unit in `validate`, and fetches the page in `test` |
