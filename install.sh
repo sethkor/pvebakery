@@ -144,12 +144,13 @@ for c in "${cmdlines[@]}"; do
   argv=()
   { mapfile -t -d '' argv < "$c"; } 2>/dev/null || continue
   prog=${argv[0]-}
-  if [[ ${prog##*/} == python3* ]]; then   # its script: the first argument that isn't an option
+  if [[ ${prog##*/} == python || ${prog##*/} == python3* ]]; then   # its script: the first non-option argument
     prog='' i=1
     while (( i < ${#argv[@]} )); do
       case ${argv[i]} in
         -c|-m|-) break ;;                       # no script file
-        -W|-X) i=$((i + 2)) ;;                  # an option with a separate value
+        # an option with a separate value: -W/-X, alone or ending a group of short ones (-IW ignore)
+        -[!-]*[WX]|-[WX]|--check-hash-based-pycs) i=$((i + 2)) ;;
         -*) i=$((i + 1)) ;;
         *) prog=${argv[i]}; break ;;
       esac
