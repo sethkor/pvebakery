@@ -1,5 +1,14 @@
 """pvebakery: an image pipeline for Proxmox VE, on EC2 Image Builder's model.
 
+    pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]
+                                                 root, on the node to be the runner, once after install.sh: the site
+                                                 config from examples/pvebakery.yaml with this node as runner.node,
+                                                 never over one that's there (nor beside the older per-node one
+                                                 unless --ignore-legacy); --example: that example's tree, node1 set
+                                                 to this node in its launch templates, into an empty tree path
+                                                 (--as-shipped: every file of it); then check, storage and cache
+                                                 (--no-storage: check only); --dry-run: says what it would write and
+                                                 run
     pvebakery check [--root DIR]                 validate every file of the tree and their references
     pvebakery sources [--root DIR]               resolve every dependency source now (network), as JSON
     pvebakery run --dry-run [PIPELINE ...]       what each pipeline would build and why; builds nothing
@@ -59,7 +68,8 @@ import signal
 import sys
 
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, nodeinstall, parents,
-                       pipeline, pve, schedule, schema, secretprints, secretsrc, sourcesetup, storage, times, units)
+                       pipeline, pve, schedule, schema, secretprints, secretsrc, siteinit, sourcesetup, storage, times,
+                       units)
 
 
 def version():
@@ -81,6 +91,16 @@ def main(argv=None):
                                      "the first that's there, else every default)")
     ap.add_argument("--root", default=config.TREE, help="the tree (default: the site config's tree)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    it = sub.add_parser("init", help="a first setup: the site config, this node the runner, and an example tree")
+    it.add_argument("--example", metavar="NAME", help="copy this example's tree (examples/NAME) to the config's tree "
+                                                      "path, which must be missing or empty")
+    it.add_argument("--as-shipped", action="store_true", help="with --example: every file of it (default: hello and "
+                                                              "hello-ct without their Ubuntu recipe and pipeline, and "
+                                                              "hello without its fixed-address hello-same)")
+    it.add_argument("--ignore-legacy", action="store_true",
+                    help=f"write the new config even though {config.CONFIG_OLD} is there (it's then never read)")
+    it.add_argument("--no-storage", action="store_true", help="run check only, not storage and cache")
+    it.add_argument("--dry-run", action="store_true", help="say what it would write and run; write and run nothing")
     sub.add_parser("check")
     sub.add_parser("sources")
     r = sub.add_parser("run")
@@ -134,6 +154,15 @@ def main(argv=None):
         print(f"{config.LOG_PREFIX}: --config must be the first argument (read at start: {config.CONFIG_FILE or 'none'})",
               file=sys.stderr)
         return 2
+    if a.cmd == "init":   # before the tree, which it may write; it takes the tree's path from the config it writes
+        if a.root != config.TREE:
+            print(f"{config.LOG_PREFIX}: init takes no --root: the tree goes where the config it writes says",
+                  file=sys.stderr)
+            return 2
+        if a.as_shipped and a.example is None:
+            print(f"{config.LOG_PREFIX}: init: --as-shipped goes with --example", file=sys.stderr)
+            return 2
+        return siteinit.init_site(a.example, a.as_shipped, a.ignore_legacy, a.no_storage, a.dry_run)
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
     if a.cmd == "install-nodes":   # no tree either: install.sh runs it, before there may be one
