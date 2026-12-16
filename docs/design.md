@@ -69,23 +69,32 @@ Run it in your tree's CI; the commands that build or refresh run it first and st
 
 A source is somewhere a version is resolved from:
 
-- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS, and Ubuntu
+- **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS, Ubuntu
   24.04 LTS's (`ubuntu-24.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over HTTPS, cached as
   a `.qcow2` named for its build (Ubuntu names the same qcow2 `.img` in every build's folder, and Proxmox's import
-  storage takes its format from the extension); for containers, Proxmox VE's `debian-13-standard` and
-  `ubuntu-24.04-standard` templates, from the node's own template index, which `pveam update` fetches and checks
+  storage takes its format from the extension), and AlmaLinux 10's GenericCloud image
+  (`almalinux-10-genericcloud`), from `repo.almalinux.org`'s flat listing (every build's file side by side, its `-latest`
+  alias and `ext4` variant never taken) with the one `CHECKSUM` (sha256) over HTTPS; for containers, Proxmox VE's
+  `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
+  tarball) templates, from the node's own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
   file names and checksum algorithm, its security index, its CVE scanner, whether its images ship snapd). A later
   parent is added there as a new name for a recipe's `parent`, with no site config to change. Each parent also names
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
-  no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is the
-  only family today; the snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts outside
-  it. Each build's check of the cached parent uses its upstream's algorithm (sha512 or sha256);
+  no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
+  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh`, `rpm -qa` for the package list and
+  the ownership check, rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included),
+  dnf-automatic's and dnf-makecache's timers masked, and a seal that sets SELinux labels back (`restorecon`, below). The
+  snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an
+  rpm image. Each build's check of the cached parent uses its upstream's algorithm (sha512 or sha256);
 - **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a
   package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents, Ubuntu's
-  (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents. Each
+  (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents, and AlmaLinux's
+  (`almalinux-security`) for both AlmaLinux parents: BaseOS's and AppStream's `updateinfo`, the advisories dnf itself
+  reads, each found through its repository's `repomd.xml` and checked against the sha256 it gives, its security
+  advisories' packages read as one index. Each
   pipeline is matched only against its own parent's index. The daily run reads the indexes its enabled pipelines'
   parents use, and records and alerts on each under its own name, as it does sources; one no enabled pipeline uses
   isn't read;
@@ -132,7 +141,8 @@ the runner), in a VMID range of its own, and every build and test instance carri
 only thing pvebakery ever destroys without a launch template naming it.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
-agent, and sshd's password login off, which stays in the image). Then `apt full-upgrade`, each component's `build` and
+agent, and sshd's password login off, which stays in the image). Then `apt full-upgrade` (`dnf upgrade` on an rpm
+parent), each component's `build` and
 `validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
 integrity baseline (below), and an export of the zvol to qcow2.
 
@@ -152,7 +162,19 @@ would remove any other package fails the build instead of removing it.
 **Container:** `pct create` from the cached template, the same phases through `pct exec`, a seal, the baseline, and an
 export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
 from the container's config at every start, the network file its distribution's (`/etc/network/interfaces` on
-Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu; `integrity.BASELINE_SKIP_LXC_NET`).
+Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's `eth0.nmconnection` and
+`/etc/sysconfig/network`'s hostname on AlmaLinux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux VM's baseline
+skips what its cloud-init and NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`,
+`/etc/resolv.conf`; `integrity.BASELINE_SKIP_VM_DISTRO`).
+
+**SELinux** (an AlmaLinux VM; Proxmox containers run none): the build instance's user data empties the guest agent's
+RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
+`virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
+system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). Files a
+step writes can carry the label of the directory they were made in rather than the policy's, so the seal runs
+`restorecon -R` over every tree a build writes in, once, instead of a full relabel (`/.autorelabel`) at every guest's
+first boot.
 The build container is restarted once after `apt full-upgrade`: Proxmox edits some files at every container start
 (the console tty in `container-getty@.service`), and a package the upgrade installed may have just replaced one, so
 the image would hold the package's copy and every guest Proxmox's. Then, before the components, ssl-cert is purged
@@ -196,7 +218,7 @@ would hide every CA's hash link there too, so it's skipped by its target instead
 `/etc/ssl/certs`, named like a hash link (`????????.*`), whose target is exactly `ssl-cert-snakeoil.pem` or
 `/etc/ssl/certs/ssl-cert-snakeoil.pem` (`integrity.BASELINE_SKIP_LINKS_SNAKEOIL`). OpenSSL trusts a certificate there
 only through its hash link, so this is what lets root in a guest swap a CA of its own in for the snakeoil certificate
-unseen ([threat model](threat-model.md)); an image whose ssl-cert is purged skips none of it. The rules are in the
+unseen ([threat model](threat-model.md#a3-controls-a-running-guest)); an image whose ssl-cert is purged skips none of it. The rules are in the
 manifest's `baseline.skipLinks` and in the baseline's `# skip-link:` header line, space-separated like `# skip:`, each
 `<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`, and
 never a path any part of which is named like code) and whose target, the link's text as `find -printf %l` prints it,
@@ -212,7 +234,10 @@ is deleted and the build backs off, so the next run downloads it again.
 phase (with `keepAutoUpdates: true`, after stopping and masking apt's timers in it and waiting for a run already
 started, so nothing installs updates under the tests; `integrity.TEST_HOLD_APT`), the health checks of the launch
 templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent's
-own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both Ubuntu parents,
+own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both AlmaLinux
+parents, the same `oscap` evaluation as Ubuntu's below with AlmaLinux's ALSA OVAL
+(`security.almalinux.org`, one definition per advisory, every fix free, its CVEs' impact read as Ubuntu's priorities:
+Important as high); for both Ubuntu parents,
 OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
 that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
 `security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
