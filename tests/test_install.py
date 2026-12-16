@@ -223,9 +223,9 @@ class Install(unittest.TestCase):
         self.assertTrue(self.read(self.sbin("pvebakery-op-check")).endswith(b"# changed here\n"))
         self.assertIn(f"{self.sbin('pvebakery-op-check')} isn't one pvebakery wrote", p.stdout)
 
-    def stub_op_install(self):
-        """Stubs of curl (the fixture key, armored, in place of 1Password's, and a debsig policy), dpkg, apt-get and
-        op, first on PATH; every curl and apt-get call logged (self.op_calls)."""
+    def stub_op_install(self, apt_rc=0):
+        """Stubs of curl (the fixture key, armored, in place of 1Password's, and a debsig policy), dpkg, apt-get
+        (exiting <apt_rc>) and op, first on PATH; every curl and apt-get call logged (self.op_calls)."""
         bin_ = os.path.join(self.d, "bin")
         os.makedirs(bin_, exist_ok=True)
         self.op_log = os.path.join(self.d, "op.log")
@@ -240,7 +240,7 @@ class Install(unittest.TestCase):
                     f'case $url in */keys/1password.asc) cp {asc} "$out" ;; */debsig/1password.pol) cp {pol} "$out" ;;'
                     ' *) exit 22 ;; esac\n',
             "dpkg": "echo amd64\n",
-            "apt-get": f'echo "apt-get $*" >> {self.op_log}\n',
+            "apt-get": f'echo "apt-get $*" >> {self.op_log}\nexit {apt_rc}\n',
             "op": "echo 2.42.0\n"}
         for name, body in stubs.items():
             with open(os.path.join(bin_, name), "w", encoding="utf-8") as f:
@@ -284,6 +284,28 @@ class Install(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, "etc", "apt")), "no repository")
         self.assertFalse(any(c.startswith("apt-get") for c in self.op_calls()))
         self.assertEqual(os.readlink(os.path.join(self.root, "usr", "local", "lib", "pvebakery", "current")), "1.2.3")
+
+    def test_with_op_when_apt_fails(self):
+        """apt-get update failing (say, apt rejecting the key): the files this run added are removed again and named;
+        one an earlier --with-op left is kept, and named too."""
+        self.stub_op_install(apt_rc=100)
+        self.env["PVEBAKERY_OP_KEY_FPR"] = KEY_FPR
+        listf = os.path.join(self.root, "etc", "apt", "sources.list.d", "1password.list")
+        os.makedirs(os.path.dirname(listf))
+        with open(listf, "w", encoding="utf-8") as f:
+            f.write("deb an earlier one\n")
+        p = self.install("1.2.3", "--with-op")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        keyring = os.path.join(self.root, "usr", "share", "keyrings", "1password-archive-keyring.gpg")
+        debsig = os.path.join(self.root, "usr", "share", "debsig", "keyrings", "AC2D62742012EA22", "debsig.gpg")
+        pol = os.path.join(self.root, "etc", "debsig", "policies", "AC2D62742012EA22", "1password.pol")
+        for f in (keyring, debsig, pol):
+            self.assertFalse(os.path.exists(f), f)
+        self.assertIn(f"removed the files it added: {keyring} {debsig} {pol}\n", p.stderr)
+        self.assertIn(f"left the ones that were there before it: {listf}\n", p.stderr)
+        self.assertTrue(os.path.isfile(listf))
+        self.assertIn("op not installed (above); pvebakery 1.2.3 is installed all the same", p.stderr)
+        self.assertFalse(any(c.startswith("apt-get install") for c in self.op_calls()))
 
     def test_the_site_config_it_names(self):
         """With no $PVEBAKERY_CONFIG it looks where pvebakery does (under DESTDIR here): /etc/pve's, then the old
