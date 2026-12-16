@@ -34,7 +34,8 @@ When they do open:
   (`node1`, `node2`), as `examples/README.md` lists.
   `--history` also scans committed binaries' bytes, so a short pattern (an IPv4 or IPv6 address, a MAC) could one
   day match random bytes in one; that finding stays in history for good, and the fix is a narrow
-  `tools/site-data-allow` entry, merged to `main`, for that exact match.
+  `tools/site-data-allow` entry, merged to `main`, for that exact match (anchored, its dots escaped, as the
+  file's header shows).
 - **CI must pass:** shellcheck, Python compile and lint (Python 3.11 and 3.13), the tests (`tests/run.sh`) in Debian
   12 and 13 containers, AWS's own validator on every component (`awstoe`), the site-data scan, and zizmor on the
   workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also
