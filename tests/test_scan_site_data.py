@@ -189,8 +189,8 @@ class ScanSiteData(unittest.TestCase):
                 self.assertIn("history ", r.stdout)
 
     def test_history_binary_doesnt_hide_the_rest(self):
-        """A real binary file in a commit shows as "Binary files differ", never raw bytes, and the other patches are
-        still scanned."""
+        """A real binary file in a commit (its bytes scanned too, under --text) doesn't stop the other patches being
+        scanned."""
         with tempfile.TemporaryDirectory() as d:
             env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
