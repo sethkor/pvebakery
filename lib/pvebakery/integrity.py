@@ -266,11 +266,17 @@ def security_fixes(manifest, index, tried=None, family="deb"):
     newest = {}
     for line in manifest.get("packages") or []:
         p, _, have = line.partition(" ")
+        if p not in newest or not newest[p]:
+            newest[p] = have
+            continue
         try:
-            if p not in newest or (have and newest[p] and cmp(have, newest[p]) > 0):
+            if have and cmp(have, newest[p]) > 0:
                 newest[p] = have
-        except ValueError:   # one that doesn't parse: the first listed stays, and is skipped below if it's that one
-            pass
+        except ValueError:   # one of the two doesn't parse: keep the one that does (skipped below if neither does)
+            try:
+                cmp(newest[p], newest[p])
+            except ValueError:
+                newest[p] = have
     out = []
     for p, have in newest.items():
         fixed = (index or {}).get(p)
@@ -428,8 +434,8 @@ def meta_records(data):
 # on anything under it (dpkg's pattern `*` matches `/`). dpkg -S exits 0 when found (stdout: "<pkg>[, …]: <path>" or
 # "diversion by <pkg> …" lines; warnings on stderr), 1 when not, 2 on an error (an unreadable database). The script's
 # exit 0: no package; 5: owned (stdout: the owner lines); 3: no dpkg here; 4: dpkg failed (its stderr passes
-# through); anything else, the exec wrapper's own failures included: can't tell. Every parent is of the deb family
-# (Debian, Ubuntu), so a missing dpkg fails closed too. Unowned, the directory is then made, or set, 0755 and root's,
+# through); anything else, the exec wrapper's own failures included: can't tell. A deb parent (Debian, Ubuntu)
+# always has dpkg, so a missing one fails closed too (an rpm parent's is OWNED_CHECK_RPM). Unowned, the directory is then made, or set, 0755 and root's,
 # whatever a component left, so the image holds it with a known mode and the baseline records it (BASELINE_SKIP skips
 # only what's in it): exit 6 when it's there but isn't a directory (a symlink included), 7 when that fails.
 OWNED_CHECK = """set -u
@@ -768,7 +774,7 @@ def dnf_seen(b, pkgs, index, log):
         log.line(f"build: {', '.join(sorted(odd))}: not an rpm package name; not asked of dnf, counted as tried")
     if not names:
         return {p: {v} for p, v in odd.items()}
-    code, out, err = b.exec("set -e\ndnf -q repoquery --qf '%{name} %{evr}\\n' " + " ".join(names) + "\n", 300)
+    code, out, err = b.exec("set -e\ndnf -q repoquery --qf '%{name} %{evr}' " + " ".join(names) + "\n", 300)
     if code != 0 or instance.stdout_cut(b):
         why = common.tail(err or out, 2) if code != 0 else "its output cut by the guest agent"
         log.line(f"build: dnf repoquery failed ({why}); the fixes the image lacks count as tried")

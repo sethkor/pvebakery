@@ -22,32 +22,34 @@ from pvebakery import common, config, pve
 # logs in. The cloud image's default user (debian, ubuntu, almalinux) still exists (cloud-init makes it, locked, with
 # no credentials); launch templates add whatever access a guest gets. The build instance becomes the image, so what
 # cloud-init sets here stays in it: `ssh_pwauth: false` leaves sshd's PasswordAuthentication no in every VM image.
-# One file for every parent (a node's builds share it), so what only an EL parent needs is a no-op elsewhere: its
-# agent package ships an allow-list in /etc/sysconfig/qemu-ga without guest-exec, which pvebakery drives everything
-# through, so the list is emptied (all of the agent's commands, as Debian's and Ubuntu's agents have them); and with
-# SELinux enforcing, what the agent runs stays in the agent's own domain (virt_qemu_ga_t), confined to far less than a
-# build's steps do, so that one domain is made permissive (a policy module, CIL's typepermissive; the rest of the
-# system stays enforcing), only where semodule is there. Both stay in the image: a launch and a refresh drive the
-# guest through the same agent. The agent is restarted, not only started, so a running one reads the emptied list.
-USER_DATA = """#cloud-config
+# One file for every parent (a node's builds share it), so what only an EL parent needs is a no-op elsewhere
+# (EL_AGENT): its agent package ships an allow-list (FILTER_RPC_ARGS in /etc/sysconfig/qemu-ga) without guest-exec,
+# which pvebakery drives everything through, so the list is emptied (all of the agent's commands, as Debian's and
+# Ubuntu's agents have them); and with SELinux enforcing, what the agent runs stays in the agent's own domain
+# (virt_qemu_ga_t), confined to far less than a build's steps do, so that one domain is made permissive (a policy
+# module, CIL's typepermissive; the rest of the system stays enforcing), where semodule is there. Both stay in the
+# image: a launch and a refresh drive the guest through the same agent. Only while the list isn't empty yet (once, in
+# a build instance: never in a test instance or a guest, never on Debian or Ubuntu), and then the agent is restarted
+# to read it: at boot (bootcmd, before the package installs, for an image that ships the agent) and again before the
+# agent is started (runcmd, for one the packages just installed). An agent restarted while it refuses guest-exec has
+# nothing running to lose, and a refused exec is tried again (Instance.agent).
+EL_AGENT = (
+    "if grep -q '^FILTER_RPC_ARGS=.' /etc/sysconfig/qemu-ga 2>/dev/null; then"
+    " sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
+    " if command -v semodule >/dev/null; then"
+    " printf '(typepermissive virt_qemu_ga_t)\\\\n' > /run/pvebakery_qemu_ga.cil"
+    " && semodule -i /run/pvebakery_qemu_ga.cil; fi;"
+    " systemctl restart qemu-guest-agent; fi")
+USER_DATA = f"""#cloud-config
 # pvebakery's build and test instances: the guest agent only (pvebakery writes this file before each VM build)
 package_update: true
 packages:
   - qemu-guest-agent
-write_files:
-  - path: /run/pvebakery_qemu_ga.cil
-    permissions: '0600'
-    content: |
-      (typepermissive virt_qemu_ga_t)
+bootcmd:
+  - [sh, -c, "{EL_AGENT}"]
 runcmd:
-  - - sh
-    - -c
-    - >-
-      if [ -f /etc/sysconfig/qemu-ga ]; then
-      sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga; fi
-  - [sh, -c, "if command -v semodule >/dev/null; then semodule -i /run/pvebakery_qemu_ga.cil; fi"]
-  - [systemctl, enable, qemu-guest-agent]
-  - [systemctl, restart, qemu-guest-agent]
+  - [sh, -c, "{EL_AGENT}"]
+  - [systemctl, enable, --now, qemu-guest-agent]
 disable_root: true
 ssh_pwauth: false
 """

@@ -388,6 +388,10 @@ class Sources(unittest.TestCase):
         index["kernel"] = "6.12.0-264.27.1.el10_3"
         self.assertIn(("kernel", "6.12.0-211.47.1.el10_2", "6.12.0-264.27.1.el10_3"),
                       pk.security_fixes({"packages": pkgs[::-1]}, index, family="rpm"), "in any order")
+        err = io.StringIO()
+        with mock.patch.object(sys, "stderr", err):   # a line that doesn't parse never hides a valid one after it
+            self.assertEqual(pk.security_fixes({"packages": ["bash x", "bash 5.2.26-6.el10"]}, index, family="rpm"),
+                             [("bash", "5.2.26-6.el10", "5.2.26-6.el10_1")])
 
     def test_dnf_seen_asks_dnf_for_the_lacking_fixes_only(self):
         """dnf_seen: one `dnf repoquery` naming the packages whose fix the image lacks (never a name rpm couldn't
@@ -402,7 +406,7 @@ class Sources(unittest.TestCase):
         with mock.patch.object(pk, "stdout_cut", lambda inst: False):
             seen = pk.dnf_seen(b, pkgs, index, log)
             self.assertEqual(b.exec.call_args[0][0],
-                             "set -e\ndnf -q repoquery --qf '%{name} %{evr}\\n' bash openssl-libs\n")
+                             "set -e\ndnf -q repoquery --qf '%{name} %{evr}' bash openssl-libs\n")
             self.assertEqual(seen, {"-x": {"2-1"}, "bash": {"5.2.26-6.el10", "5.2.26-6.el10_1"},
                                     "openssl-libs": {"1:3.5.1-4.el10"}})
             self.assertTrue(any("dnf here doesn't offer openssl-libs 1:3.5.1-4.el10_1 yet" in x for x in lines), lines)
@@ -411,6 +415,47 @@ class Sources(unittest.TestCase):
             b.exec.return_value = (1, "", "Error: Failed to download metadata")
             self.assertIsNone(pk.dnf_seen(b, pkgs, index, log))
             self.assertIsNone(pk.dnf_seen(b, pkgs, None, log), "no index: nothing asked")
+
+    def test_the_user_data_restarts_the_agent_only_to_lift_an_el_allow_list(self):
+        """EL_AGENT (bootcmd and runcmd), under bash with a fake systemctl: with no /etc/sysconfig/qemu-ga (Debian,
+        Ubuntu) or an empty FILTER_RPC_ARGS (a test instance, a guest), nothing is touched and the agent isn't
+        restarted, so no exec running through it is cut; with EL's allow-list, the list is emptied and the agent
+        restarted once. The agent is then started with enable --now, as before."""
+        self.assertIn(f'bootcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n', pk.USER_DATA)
+        self.assertIn(f'runcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n  - [systemctl, enable, --now, qemu-guest-agent]\n',
+                      pk.USER_DATA)
+        self.assertNotIn("restart", pk.USER_DATA.replace(pk.EL_AGENT, ""), "no other restart")
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, "fakebin")
+            os.makedirs(bindir)
+            log, conf = os.path.join(d, "systemctl.log"), os.path.join(d, "qemu-ga")
+            with open(os.path.join(bindir, "systemctl"), "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\necho "$*" >> "$FAKE_LOG"\n')
+            os.chmod(os.path.join(bindir, "systemctl"), 0o755)
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log)
+            script = pk.EL_AGENT.replace("/etc/sysconfig/qemu-ga", conf).replace("semodule", "no-such-semodule")
+
+            def run(text):
+                if os.path.exists(log):
+                    os.remove(log)
+                if text is not None:
+                    with open(conf, "w", encoding="utf-8") as f:
+                        f.write(text)
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                ran = text_after = ""
+                if os.path.exists(log):
+                    with open(log, encoding="utf-8") as f:
+                        ran = f.read()
+                if not os.path.exists(conf):
+                    return ran, None
+                with open(conf, encoding="utf-8") as f:
+                    text_after = f.read()
+                return ran, text_after
+            self.assertEqual(run(None), ("", None), "Debian, Ubuntu: nothing")
+            self.assertEqual(run('# x\nFILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info"\n'),
+                             ("restart qemu-guest-agent\n", "# x\nFILTER_RPC_ARGS=\n"), "EL's list lifted, once")
+            self.assertEqual(run("# x\nFILTER_RPC_ARGS=\n"), ("", "# x\nFILTER_RPC_ARGS=\n"), "already lifted: nothing")
 
     def test_the_rpm_package_list_and_owned_check_under_bash(self):
         """RPM_PACKAGE_LIST with a fake rpm: "name EVR" lines, sorted; rpm failing fails the step. OWNED_CHECK_RPM

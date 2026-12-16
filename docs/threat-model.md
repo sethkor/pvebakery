@@ -56,7 +56,7 @@ flowchart LR
     CS["cluster filesystem<br/>state, secrets"]
   end
   subgraph upstream["untrusted: upstream and network"]
-    DEB["Debian and Ubuntu cloud images<br/>SHA512SUMS, SHA256SUMS (HTTPS)"]
+    DEB["Debian, Ubuntu and AlmaLinux cloud images<br/>SHA512SUMS, SHA256SUMS, CHECKSUM (HTTPS)"]
     PVE["Proxmox templates<br/>signed index (pveam)"]
     SRC["apt indexes,<br/>GitHub releases"]
   end
