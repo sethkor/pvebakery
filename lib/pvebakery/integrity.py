@@ -1176,6 +1176,7 @@ def parse(path):
 
 oval, results, codename, max_age = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 alma = (sys.argv[5] if len(sys.argv) > 5 else "ubuntu") == "almalinux"
+# AlmaLinux's definition ids carry no release: its file is the release's only by its URL (the image's own major).
 prefix = "oval:org.almalinux.alsa:def:" if alma else f"oval:com.ubuntu.{codename}:def:"
 IMPACT = {"low": "low", "moderate": "medium", "important": "high", "critical": "critical"}
 stamp, notices, free_notices = None, {}, 0

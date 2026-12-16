@@ -109,8 +109,9 @@ Can serve different bytes. **Mitigation:**
   a notice evaluated as error or unknown or missing from oscap's results is recorded as unknown, and so is one where
   no notice says "No subscription required", as when Canonical rewords it
   (`integrity.OVAL_EXTRACT`). `oscap` comes from Ubuntu's archive through the instance's apt. The AlmaLinux scan's
-  ALSA OVAL comes from `security.almalinux.org` on the same terms (HTTPS only, the same checks), `oscap` from
-  AppStream through dnf.
+  ALSA OVAL comes from `security.almalinux.org` on the same terms (HTTPS only, the same age and evaluation
+  checks; its definition ids carry no release, so the release check rests on the URL, built from the image's own major
+  version), `oscap` from AppStream through dnf.
 
 **Not covered:** pvebakery verifies no signature itself; Canonical's and AlmaLinux's OVAL are only as good as HTTPS
 to their hosts; a GitHub release asset is only as good as GitHub's record of
