@@ -13,7 +13,9 @@ you can point `tree:` at it to try it, or copy its files into your own tree.
 The OS is the recipe's `parent:`, one per recipe. pvebakery's parents are Debian 13 and Ubuntu 24.04, amd64 only (a
 cloud image for a VM, the Proxmox VE standard template for a container). To build an example on the other OS, copy its
 recipe, change `parent:` and add a pipeline for it, as `hello-ubuntu` does; components name no OS, but an example
-listed only as Debian 13 hasn't been built on Ubuntu, so check its steps there.
+listed only as Debian 13 hasn't been built on Ubuntu, so check its steps there. A recipe's name needn't say its OS:
+the `-ubuntu` suffix in `hello-ubuntu` and `hello-ct-ubuntu` only tells each example's two recipes apart, and
+`hello` and `hello-ct` are the Debian 13 ones.
 
 [secret-sources](secret-sources/) isn't a tree: it holds the reference secret-source wrappers, for 1Password and AWS
 ([docs/secret-sources.md](../docs/secret-sources.md)).
