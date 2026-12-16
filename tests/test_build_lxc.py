@@ -546,7 +546,7 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(rc, 0, out)
         head, records, manifest = self.baseline_of_hello_ct()
         self.assertIn(b"/etc/ssl/certs/fe176d71.0", [p for _, p, _ in records])
-        self.assertIn(b"# skip-link: ", head)
+        self.assertIn(b"\n# skip-link:\n", head, "empty: no trailing space")
         self.assertEqual(manifest["skipLinks"], [])
         self.assertEqual(pk.baseline_skip_links(True, ["ssl-cert 1.1.2"]), (), "a VM's: no Proxmox create")
 
@@ -635,6 +635,39 @@ class BuildLxc(Lxc, bakery.BuildBase):
                            sim="Purg ssl-cert [1.1.3]\\nPurg postfix [3.10.4-1]\\n")
         self.assertIn("ssl-cert kept", r.stdout)
         self.assertEqual(os.listdir(dropins), ["pvebakery-early.conf"], "ssl-cert kept: its drop-in stays")
+
+    def test_the_ssl_cert_purge_takes_the_snakeoil_hash_links_with_it(self):
+        """purge_ssl_cert()'s find against a fake root holding real symlinks: a hash link in /etc/ssl/certs whose
+        target ends in ssl-cert-snakeoil.pem (relative or absolute) goes, with the pair; a CA's link, a CA file and a
+        snakeoil link one level down stay."""
+        root = os.path.join(self.d, "purge-links")
+        bindir = os.path.join(root, "fakebin")
+        for d in ("etc/ssl/certs/sub", "etc/ssl/private", "fakebin"):
+            os.makedirs(os.path.join(root, d))
+        for f in ("etc/ssl/certs/ssl-cert-snakeoil.pem", "etc/ssl/private/ssl-cert-snakeoil.key",
+                  "etc/ssl/certs/ca.pem"):
+            open(os.path.join(root, f), "w").close()
+        for name, target in (("etc/ssl/certs/39640961.0", "ssl-cert-snakeoil.pem"),
+                             ("etc/ssl/certs/39640961.1", "/etc/ssl/certs/ssl-cert-snakeoil.pem"),
+                             ("etc/ssl/certs/0123abcd.0", "ca.pem"),
+                             ("etc/ssl/certs/sub/39640961.0", "ssl-cert-snakeoil.pem")):
+            os.symlink(target, os.path.join(root, name))
+        for name, body in (("dpkg-query", "printf '%s' 'install ok installed'\n"),
+                           ("apt-get", 'case "$*" in *" -s "*|-s*) printf \'Purg ssl-cert [1.1.3]\\n\';; esac\n')):
+            with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n" + body)
+            os.chmod(os.path.join(bindir, name), 0o755)
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+        script = pk.purge_ssl_cert().replace(" /etc/", f" {root}/etc/")   # -lname's pattern stays as it is
+        self.assertIn("-lname '*ssl-cert-snakeoil.pem' -delete", script)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ssl-cert purged", r.stdout)
+        for f in ("etc/ssl/certs/39640961.0", "etc/ssl/certs/39640961.1", "etc/ssl/certs/ssl-cert-snakeoil.pem",
+                  "etc/ssl/private/ssl-cert-snakeoil.key"):
+            self.assertFalse(os.path.lexists(os.path.join(root, f)), f)
+        for f in ("etc/ssl/certs/0123abcd.0", "etc/ssl/certs/ca.pem", "etc/ssl/certs/sub/39640961.0"):
+            self.assertTrue(os.path.lexists(os.path.join(root, f)), f)
 
     def strip_snakeoil(self, status="install ok installed", enabled="enabled"):
         """STRIP_SNAKEOIL under bash against a fake root (its /etc paths moved under it) holding the snakeoil pair,

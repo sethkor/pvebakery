@@ -50,6 +50,22 @@ class Workflows(unittest.TestCase):
             with self.subTest(path):
                 self.assertIn(f"':(exclude){path}'", archive[0])
 
+    def test_a_release_is_run_by_hand_by_its_actor_after_the_checks(self):
+        # Only Run workflow starts a release (a tag push would carry refs/tags/… in its provenance, which the pinned
+        # check refuses), the owner check reads who pressed it (triggering_actor, not the actor of an earlier run it
+        # re-runs), and the checks (ci.yml) run again on the commit before anything is built
+        path = os.path.join(os.path.dirname(HERE), ".github", "workflows", "release.yml")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        doc = yaml.safe_load(text)
+        on = doc.get("on", doc.get(True))   # PyYAML reads the key `on` as true
+        self.assertIsInstance(on, dict)
+        self.assertIn("workflow_dispatch", on)
+        self.assertNotIn("push", on)
+        self.assertIn("${{ github.triggering_actor }}", text)
+        self.assertIn(doc["jobs"]["checks"].get("uses"), ("$/.github/workflows/ci.yml", "./.github/workflows/ci.yml"))
+        self.assertIn("checks", doc["jobs"]["build"].get("needs", []), "nothing is built before the checks pass")
+
 
 if __name__ == "__main__":
     unittest.main()

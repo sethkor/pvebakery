@@ -196,7 +196,8 @@ manifest's `baseline.skipLinks` and in the baseline's `# skip-link:` header line
 `<pattern>-><target>`: an audit must skip a symlink whose path matches the pattern (`*` and `?` never match `/`, and
 never a path any part of which is named like code) and whose target, the link's text as `find -printf %l` prints it,
 unresolved, is exactly `<target>`, and nothing that isn't a symlink. A baseline without the line (one recorded before
-it existed) has no link skips. Every other link, file and directory there stays audited.
+it existed), or whose line ends at its colon (`# skip-link:`, no space), has no link skips. Every other link, file and
+directory there stays audited.
 
 **The parent is hashed at every build** against its index's checksum (the algorithm the parent's descriptor names),
 whoever put the file in the storage. A mismatch

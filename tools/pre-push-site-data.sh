@@ -10,7 +10,8 @@
 # commit's; its signature is dropped only when git verifies it, and a tag whose signature doesn't verify is refused.
 # Refuses on any finding; deletions pass. The scanner it runs is the one on the local `main` branch, not the
 # checkout's, so a branch that weakens tools/ doesn't weaken its own check (before main has the scanner, the
-# checkout's is used).
+# checkout's is used). The allowlist and the allowed SSH signers come from the local `main` too, so a push that needs
+# an entry or a key merged since you last updated it is refused until you update your local `main`.
 #
 # Install, once per clone (hooks aren't versioned, so a new clone or machine needs it again):
 #
@@ -91,7 +92,7 @@ while read -r _lref lsha rref _rsha; do
       # main's allowed_signers, a PGP key not in your keyring, text after or between END lines, or a made-up block in
       # an unsigned tag's message) and scanned in full. The BEGIN line is found before NULs are stripped (as for the
       # log), so a NUL can't make a line look like one to the scan
-      if ! { rm -rf "$tmp/tag" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
+      if ! { rm -rf "$tmp/tag" "$tmp/verify" && mkdir "$tmp/tag"; }; then rc=1; continue; fi
       { printf 'tag %s\n' "${rref#refs/tags/}"
         if [ "$(git cat-file -t "$lsha")" = tag ]; then
           n=$(git cat-file tag "$lsha" |
@@ -100,9 +101,14 @@ while read -r _lref lsha rref _rsha; do
           if [ -n "$n" ] && { ! git cat-file tag "$lsha" | tr -d '\000' | awk -v n="$n" '
                 { l = $0 } NR > n && /^-----END / { e++; at = NR }
                 END { exit !(e == 1 && at == NR && l ~ /^-----END [A-Z ]+-----$/) }' ||
-              ! git -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag "$lsha" >/dev/null 2>&1; }; then
-            echo "pre-push: $rref: its signature doesn't verify (an SSH key in main's .github/allowed_signers, a" \
-              "PGP key in your keyring) or doesn't end the tag; refused, and scanned whole" >&2
+              ! git -c gpg.ssh.allowedSignersFile="$tmp/signers" verify-tag "$lsha" >/dev/null 2>"$tmp/verify"; }; then
+            echo "pre-push: $rref: its signature doesn't verify (an SSH key in your local main's" \
+              ".github/allowed_signers: update main if yours was just added; a PGP key in your keyring) or doesn't" \
+              "end the tag; refused, and scanned whole" >&2
+            # git's own reason (gpg missing, a key not allowed, an expired one), when verify-tag ran
+            if [ -s "$tmp/verify" ]; then
+              echo "pre-push: git verify-tag said:" >&2; sed 's/^/  /' "$tmp/verify" >&2
+            fi
             rc=1; n=
           fi
           git cat-file tag "$lsha" | tr -d '\000' |

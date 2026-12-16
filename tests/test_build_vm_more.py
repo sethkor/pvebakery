@@ -2,6 +2,7 @@
 building on the infrastructure's preferred node, step scripts and timeouts, distribution's limits, a tree that fails
 its checks, resolved sources (the runner's release and a pinned one), a pipeline with component files and a test
 secret, the daily run and weekly summary, baselines, and the security-fix trigger. test_build_vm.py has the rest."""
+import base64
 import copy
 import dataclasses
 import datetime
@@ -980,6 +981,52 @@ class BuildMore(Helpers, bakery.BuildBase):
         st = self.node()
         self.assertNotIn("reads_large", st)
         self.assertEqual(st["large_files"], {}, "removed all the same")
+
+    def large_guest(self, payload, clock, tick=0, on_remove=None):
+        """An Instance whose exec answers exec_large's script with <payload>'s size and sha256, each read with its
+        bytes (base64, one byte per read), and the removal by raising <on_remove> if given; each exec moves <clock>
+        (a one-item list) on by <tick> seconds. Returns it and the list of each exec's (script, timeout)."""
+        calls = []
+
+        def exec(inst, script, timeout, step="exec"):
+            calls.append((script, timeout))
+            clock[0] += tick
+            if script.startswith("umask 077\n"):
+                return 0, f"{len(payload)} {hashlib.sha256(payload).hexdigest()}\n", ""
+            m = re.fullmatch(r"tail -c \+([0-9]+) '[^']+' \| head -c ([0-9]+) \| base64 -w0\n", script)
+            if m:
+                start = int(m.group(1)) - 1
+                return 0, base64.b64encode(payload[start:start + int(m.group(2))]).decode(), ""
+            if script.startswith("rm -f '/run/") and on_remove is not None:
+                raise on_remove
+            return 0, "", ""
+        cls = type("G", (pk.Instance,), {"exec": exec, "read_chunk": lambda inst: 1})
+        return cls("node", 9001, "g", mock.Mock()), calls
+
+    def test_each_read_gets_no_more_than_whats_left_of_the_deadline(self):
+        """A read's timeout is READ_TIMEOUT or what's left of READ_DEADLINE, whichever is less: three reads, each
+        taking 25 s of a 60 s deadline, get 60, 35 and 10 s; the removal gets READ_TIMEOUT."""
+        self.patch("READ_DEADLINE", 60)
+        self.assertGreater(pk.READ_TIMEOUT, 60)
+        clock = [1000.0]
+        g, calls = self.large_guest(b"abc", clock, tick=25)
+        with mock.patch("time.monotonic", lambda: clock[0]):
+            self.assertEqual(g.exec_large("true", 60, "build"), (0, "abc", ""))
+        reads = [t for s, t in calls if s.startswith("tail -c +")]
+        self.assertEqual(reads, [60, 35, 10])
+        self.assertTrue(calls[-1][0].startswith("rm -f '/run/"), calls[-1])
+        self.assertEqual(calls[-1][1], pk.READ_TIMEOUT)
+
+    def test_a_stop_while_the_output_file_is_removed_goes_on_up(self):
+        """The removal's own failure (an agent error, a timeout) is let go: the file is in the instance's tmpfs. A
+        BuildFailed there is systemd stopping the run, which is passed on, not swallowed."""
+        g, calls = self.large_guest(b"abc", [0.0], on_remove=subprocess.CalledProcessError(1, ["qm"]))
+        self.assertEqual(g.exec_large("true", 60, "build"), (0, "abc", ""), "a failed removal is let go")
+        g, calls = self.large_guest(b"abc", [0.0], on_remove=pk.BuildFailed("stopped", "build", "SIGTERM"))
+        with self.assertRaises(pk.BuildFailed) as cm:
+            g.exec_large("true", 60, "build")
+        self.assertEqual(cm.exception.stage, "stopped")
+        self.assertTrue(calls[-1][0].startswith("rm -f '/run/"), "raised by the removal, after the reads")
 
     def test_a_baseline_script_that_fails_reads_nothing_and_leaves_nothing(self):
         self.node(fail=["build|sha256sum | gzip -9 | base64"])   # "<kind>|<substring>": the script has "|"s too
