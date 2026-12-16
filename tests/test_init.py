@@ -8,6 +8,7 @@ The CLI runs as a program with the site config's paths ($PVEBAKERY_CONFIG_DEFAUL
 --no-storage left out, in process, with the commands init starts recorded instead of run."""
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -152,6 +153,58 @@ class Init(unittest.TestCase):
         self.assertIn(f"node1 set to {NODE} in launch-templates/hello.yml", out)
         self.assertEqual(sorted(os.listdir(self.d)), [], "nothing written")
 
+    def test_refuses_where_etc_pve_isnt_there(self):
+        self.env["PVEBAKERY_CONFIG_DEFAULT"] = os.path.join(self.env["PVEBAKERY_CONFIG_MOUNT"], "pvebakery", "x.yaml")
+        rc, out = self.init("--example", "hello")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("init runs on a Proxmox VE node", out)
+        self.assertEqual(sorted(os.listdir(self.d)), [], "nothing written, /etc/pve's stand-in included")
+
+    def test_refuses_the_legacy_configs_own_state_dir(self):
+        state = os.path.join(self.d, "old-state")
+        os.makedirs(state)
+        self.put(self.old, self.read(EXAMPLE).replace("/etc/pve/priv/pvebakery/lib", state))
+        rc, out = self.init("--example", "hello", "--no-storage", "--ignore-legacy")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"{state} is there: pvebakery has run on this cluster already", out)
+        self.assertFalse(os.path.exists(self.conf))
+
+    def test_a_legacy_config_todays_loader_refuses_still_counts(self):
+        state = os.path.join(self.d, "old-state")
+        os.makedirs(state)
+        self.put(self.old, f"state:\n  dir: {state}\nretired_key: 1\n")
+        rc, out = self.init("--no-storage", "--ignore-legacy")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"this node's {self.old}, whose state.dir it is", out)
+        self.put(self.old, "[not, a, mapping]\n")
+        rc, out = self.init("--no-storage", "--ignore-legacy")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("can't be read: init checks only the default state.dir", out)
+
+    def test_a_node_name_yaml_reads_as_something_else(self):
+        for node in ("null", "yes", "123"):
+            with self.subTest(node=node):
+                self.setUp()
+                self.env["PVEBAKERY_NODE"] = node
+                rc, out = self.init("--example", "hello", "--no-storage")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(pk.load_config(self.conf)["runner.node"], node)
+                self.assertIn(f'\nnode: "{node}"\n', self.read(self.tree, "launch-templates", "hello.yml"))
+                self.assertIn("ok: ", out)
+
+    def test_a_stand_in_node_left_is_a_note(self):
+        rc, out = self.init("--example", "github-actions-runner", "--dry-run")
+        self.assertEqual(rc, 0, out)   # this node is node2: the example's node1 row is set to it, beside its node2 row
+        self.assertIn("note: launch-templates/runner-ephemeral.yml names node2 more than once now", out)
+        self.env["PVEBAKERY_NODE"] = "other-host"
+        rc, out = self.init("--example", "github-actions-runner", "--dry-run")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("note: launch-templates/runner-ephemeral.yml still names node2, the example's stand-in", out)
+        self.assertEqual(pk.init_node_notes([("launch-templates/x.yml", b"# node: node7\nnode: other-host\n", 0)], "other-host"),
+                         [], "a comment isn't a row")
+        rc, out = self.init("--example", "hello", "--dry-run")
+        self.assertNotIn("note:", out)
+
     def test_without_an_example(self):
         rc, out = self.init("--no-storage")
         self.assertEqual(rc, 0, out)
@@ -196,6 +249,11 @@ class Steps(unittest.TestCase):
         for argv in calls:
             self.assertEqual(argv[2:5], [pk.INIT_BIN, "--config", self.conf])
         self.assertIn("next: pvebakery run PIPELINE to build one now (hello)", out)
+
+    def test_next_lists_only_the_enabled_pipelines(self):
+        os.makedirs(os.path.dirname(self.tree))
+        shutil.copytree(os.path.join(bakery.REPO, "examples", "hello"), self.tree)
+        self.assertEqual(pk.init_enabled_pipelines(self.tree), ["hello"], "hello-ubuntu is disabled")
 
     def test_stops_at_a_failure(self):
         rc, steps, _, out = self.init({"storage": 2})
