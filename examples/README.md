@@ -8,6 +8,7 @@ you can point `tree:` at it to try it, or copy its files into your own tree.
 | [hello](hello/) | VM | `two-slots`, then `same-identity` | The whole flow: a component, a recipe, a pipeline, a launch template; the same recipe on Ubuntu 24.04 too (its pipeline disabled) |
 | [hello-ct](hello-ct/) | Container | `same-identity` | The same for a container, plus a secret written into the guest; and its recipe on Ubuntu, disabled |
 | [github-actions-runner](github-actions-runner/) | VM | `template` and `same-identity` | A real workload: a resolved dependency, an ephemeral runner, a persistent one |
+| [labgate](labgate/) | Container | `same-identity` | A real workload in a container: a pinned release checked before it's unpacked, keys supplied at launch and checked by the launch command, a data volume for what the guest writes |
 
 [secret-sources](secret-sources/) isn't a tree: it holds the reference secret-source wrappers, for 1Password and AWS
 ([docs/secret-sources.md](../docs/secret-sources.md)).

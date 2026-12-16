@@ -19,7 +19,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 EXAMPLES = os.path.join(REPO, "examples")
-EXAMPLE_TREES = ("hello", "hello-ct", "github-actions-runner")
+EXAMPLE_TREES = ("hello", "hello-ct", "github-actions-runner", "labgate")
 FIXTURE_TREE = os.path.join(HERE, "fixtures", "tree")
 TREES = {**{f"examples/{n}": os.path.join(EXAMPLES, n) for n in EXAMPLE_TREES}, "tests/fixtures/tree": FIXTURE_TREE}
 KINDS = ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates")
