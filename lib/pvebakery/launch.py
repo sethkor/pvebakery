@@ -212,6 +212,8 @@ def refresh(tree, name, now, log, force=False, rotate=False):
     cur = state.get(name) or {}
     if cur.get("swap"):   # a same-identity swap that was cut off (SIGKILL, node reboot): put back first
         return (recovery.resume_ct if containers.is_lxc(tree, lt) else recovery.resume_swap)(lt, name, cur, state, log)
+    if cur.get("handover"):   # a two-slots data volume handover that was cut off: the volume back first
+        return twoslots.resume_handover(lt, name, cur, state, log)
     image = target_image(tree, lt)
     if not image:
         return None
@@ -329,25 +331,43 @@ def refresh(tree, name, now, log, force=False, rotate=False):
                 log.line(f"{sg.name}: on {sg.node}, not the template's {lt['node']} (HA moved it); handled there")
             present.append(v)
         # The active slot is the one running (the state file only breaks a tie): never take a running slot as idle.
+        # With a data volume, the slot holding it is the active one, running or not (a handover that failed half-way
+        # and couldn't put it back): it's never taken as idle, so never destroyed.
         running = [v for v in present if slots[v].status() == "running"]
-        active = cur.get("active") if cur.get("active") in running else (running[0] if running else None)
-        if len(running) == 2:
-            slots[b if active == a else a].retire()
+        src = twoslots.data_holder(slots, present) if lt.get("dataVolume") else None
+        active = src or (cur.get("active") if cur.get("active") in running else (running[0] if running else None))
+        for v in running:
+            if v != active:
+                slots[v].retire()
         idle = b if active == a else a
         if idle in present:
             old = slots[idle]
             cfg = old.config()
+            if twoslots.data_disk(cfg):   # data_holder found none there: never destroy a data volume
+                raise instance.BuildFailed("refresh", "data volume", f"VM {idle} has a data volume; not destroying it")
             if cfg.get("scsi0"):   # a leftover whose import failed has none: nothing to export, destroyed as before
                 m = guest.NOTE_IMAGE.search(str(cfg.get("description", "")))   # host-side: the image it was made from
                 export_journal(old, cfg["scsi0"].split(",", 1)[0], m.group(1) if m else None, "its destroy", log)
             old.destroy()   # the slot's previous rollback copy, on whichever node it was
-        g = guest.Guest(lt, idle, log)   # made on the template's node
+        g = guest.Guest(lt, idle, log)   # made on the template's node, or beside the data volume it's to take over
         g.values = values
+        if src is not None and slots[src].node != g.node:
+            if image not in pve.cached_files(slots[src].node, "import"):
+                raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on "
+                                           f"{slots[src].node}, where VM {src} and its data volume are now, yet")
+            log.line(f"{name}: the new slot is made on {slots[src].node}, beside VM {src}'s data volume")
+            g.node = slots[src].node
         try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) is removed
             g.create_from(image, disk)
+            if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's
+                pve.api_task(g.node, "set", g.api("/config"), "--scsi1",
+                             f"{instance.DISK_STORAGE}:{lt['dataVolume']['sizeGiB']},discard=on")
             g.start()
-            g.prepare()
-            g.activate()
+            # With a volume to take over, only what the image and the launch make true without it (handover_data
+            # does the rest), and not active (HA, replication) until it has the volume.
+            g.prepare(data=src is None)
+            if src is None:
+                g.activate()
             # Last, once nothing else can fail: its keys back into SECRETS_DIR. A failure before this leaves the old
             # slot's key, and the old slot, in place.
             log.read_back.extend(g.read_back())
@@ -364,6 +384,14 @@ def refresh(tree, name, now, log, force=False, rotate=False):
         # the old slot stopped only once the new one has used it. A handover that
         # fails puts the old key back and keeps the old slot active (BuildFailed, held).
         handed = twoslots.handover(lt, g, name, image, active, log) if active and lt.get("readBack") else None
+        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log)
+                 if src is not None else None)
+        if moved is not None:
+            try:   # in HA and replicated now it has the volume (replication sends it in full once)
+                g.activate()
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+                    OSError) as e:
+                log.line(f"{name}: VM {idle} not in HA/replication yet ({type(e).__name__}); the next run tries")
         # The new slot is active from here (its key may already be read back): record it first, so a retire that
         # fails can't leave the state naming the old slot, and say exactly what happened.
         state[name] = {"active": idle, "image": image, "at": times.stamp(now),
@@ -385,7 +413,9 @@ def refresh(tree, name, now, log, force=False, rotate=False):
             except Exception as e:
                 raise instance.BuildFailed("refresh", "retire", retire_failed(idle, image, active, e)) from None
         summary = (f"{name} refreshed: VM {idle} runs {image}"
-                   + (f"; VM {active} ({cur.get('image')}) stopped for rollback" if active else "") + ", no downtime"
+                   + (f"; VM {active} ({cur.get('image')}) stopped for rollback" if active else "")
+                   + (f"; data volume handed over from VM {src}, {moved} s down" if moved is not None
+                      else ", no downtime")
                    + (f"; handover: VM {idle}'s check passed {handed}, VM {active} stopped {twoslots.clock_hms()}"
                       if handed else "")
                    + (f"; {configdrift.drift_text(drift)} applied" if drift else ""))
@@ -812,9 +842,10 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False):
     fails = 0
     waiting = []
     # A swap that was cut off is put back whatever the window or `enabled` say: the guest may be down or on an
-    # untested disk until then (resume_swap; a container's resume_ct).
+    # untested disk until then (resume_swap; a container's resume_ct; a two-slots data volume's resume_handover).
     try:
-        cut_off = {n for n, g in common.load_json(guest.guests_path()).items() if isinstance(g, dict) and g.get("swap")}
+        cut_off = {n for n, g in common.load_json(guest.guests_path()).items()
+                   if isinstance(g, dict) and (g.get("swap") or g.get("handover"))}
     except (OSError, ValueError) as e:   # each guest's refresh() reads it again: its own ❌
         log.line(f"guests.json unreadable ({type(e).__name__}); no cut-off swap found")
         cut_off = set()

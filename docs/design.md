@@ -397,7 +397,7 @@ Four strategies:
 
 | Strategy | Kinds | How | Use for |
 |---|---|---|---|
-| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`) | Guests whose clients follow a name, not a MAC |
+| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`). A `dataVolume` is handed over: the old slot stops, the volume moves to the new one, which starts with it (about a minute down) | Guests whose clients follow a name, not a MAC |
 | `same-identity` | VM, container | Swap the root disk (VM) or root filesystem (container) in place, keeping VMID, MAC, HA, replication and data volume. If the new root fails its health check, the old one is put back | Gateways and anything addressed by its identity |
 | `warm-pool` | VM | N disposable workers, each snapshotted `clean` after launch, handed out and rolled back by a dispatcher you run; refreshed one at a time so the pool never empties | Short-lived, untrusted jobs |
 | `template` | VM | A template VM on each node the launch template lists in `templates` (two VMIDs used in turn), for linked clones made by something else (a CI runner manager, say) | Ephemeral runners |
@@ -420,7 +420,9 @@ How a refresh fails:
   hook, handover or image check is held: not retried until a newer target image arrives, the launch template or its
   hook script changes, or you run `pvebakery refresh <name>`.
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
-  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running.
+  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running, and
+  one cut off while handing its data volume over has a marker too: the next run puts the volume back on the old slot
+  first ([tree.md](tree.md#a-two-slots-data-volume)).
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret.
 

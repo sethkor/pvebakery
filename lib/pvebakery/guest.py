@@ -19,9 +19,10 @@ from pvebakery import common, config, configdrift, instance, launch, pipeline, p
 # A launch template is everything about a guest that isn't in its image. A refresh puts the newest image of its
 # recipe (or the template's `pin`) into the guest, through the cluster API on the guest's node:
 #   two-slots      two VMIDs used in turn: the idle slot is made from the image, health-checked, then the old one
-#                  is shut down and kept stopped for rollback. No downtime. No data volume (nothing to carry). With a
-#                  key read back (`readBack`), the old one is shut down only after the hooks.after_readback command
-#                  has run and the new slot's handoverCheck passes.
+#                  is shut down and kept stopped for rollback. No downtime. With a key read back (`readBack`), the
+#                  old one is shut down only after the hooks.after_readback command has run and the new slot's
+#                  handoverCheck passes. With a `dataVolume`, the new slot passes its baked check without it, then
+#                  the volume is moved over from the stopped old slot (twoslots.handover_data): about a minute down.
 #   same-identity  one VMID, MAC, address and data volume for good: shut down, the root disk swapped for one from
 #                  the image (the old one stays attached as unused for rollback), started, health-checked; a failed
 #                  check swaps the old disk back. About a minute's downtime.
@@ -427,9 +428,10 @@ class Guest(instance.Instance):
             raise instance.BuildFailed("refresh", "data volume", common.tail(err or out))
         self.log.line(f"{self.name}: data volume mounted at {mp} (created {out.strip()})")
 
-    def healthy(self):
+    def healthy(self, command=None):
+        """<command> (default: the template's whole health check) passes within HEALTH_TRIES tries."""
         for _ in range(HEALTH_TRIES):
-            code, _, _ = self.exec(pipeline.health_command(self.lt), 60, "health check")
+            code, _, _ = self.exec(command or pipeline.health_command(self.lt), 60, "health check")
             if code == 0:
                 return True
             time.sleep(HEALTH_WAIT)
@@ -468,11 +470,18 @@ class Guest(instance.Instance):
             self.log.line(f"{self.name}: {dest} put back to the old slot's key")
         return back
 
-    def prepare(self):
+    def prepare(self, data=True):
         """After a start from a new image: secrets and files in, data volume mounted, the launch command, the GitHub
-        runner registered, health check, and GitHub seeing the runner online."""
+        runner registered, health check, and GitHub seeing the runner online. <data> False: a two-slots slot that is
+        to take over a data volume it doesn't have yet: secrets and files only, then healthCheck.baked alone (what
+        the image makes true without the volume); twoslots.handover_data does the rest once it has it."""
         self.push_secrets()
         self.push_files()
+        if not data:
+            if not self.healthy(self.lt["healthCheck"]["baked"]):
+                raise instance.BuildFailed("refresh", "health check", f"{self.name}: `{self.lt['healthCheck']['baked']}` "
+                                           f"didn't pass in {HEALTH_TRIES} tries (before its data volume)")
+            return
         if self.lt.get("dataVolume"):
             self.mount_data()
         self.launch_command()

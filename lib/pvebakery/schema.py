@@ -731,8 +731,14 @@ def _check_all(root, found):
             want(gw is None or ipv4(gw), w, "gateway: a.b.c.d")
             want(gw is None or doc["network"]["address"] != "dhcp", w,
                  "gateway: only with a static address (DHCP gives one)")
-            want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume")), w,
-                 "dataVolume: same-identity only (two slots run side by side; there's nothing to carry)")
+            # Two slots hand the volume over (twoslots.handover_data): the new slot is checked with healthCheck.baked
+            # alone before it has the volume, and a key read back has its own handover, which the two would race.
+            want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume")
+                      and not (doc.get("healthCheck") or {}).get("baked")), w,
+                 "dataVolume: a two-slots template's needs healthCheck.baked (the new slot is checked with it alone "
+                 "before the volume moves over)")
+            want(not (doc["refresh"] == "two-slots" and doc.get("dataVolume") and doc.get("readBack")), w,
+                 "dataVolume: not with readBack (each has its own handover)")
             pin, ext = doc.get("pin"), distribution.LXC_EXT if lxc else ".qcow2"
             want(pin is None
                  or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,

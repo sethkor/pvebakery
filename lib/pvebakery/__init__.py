@@ -30,7 +30,7 @@ and PyYAML only. The modules, lowest first:
     configdrift   a guest's config against its launch template's
     containers    a same-identity container's refresh and an LXC template's first launch
     recovery      a same-identity swap that failed or was cut short
-    twoslots      a two-slots swap's handover
+    twoslots      a two-slots swap's handovers: a key read back, a data volume
     pool          a warm pool's refresh
     launch        launch templates' refreshes
     schedule      the timers' runs: daily and the weekly summary
