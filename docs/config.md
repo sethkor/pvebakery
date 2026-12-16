@@ -495,6 +495,12 @@ entry below says what to change; read it before you deploy that release.
     changes, not whether a tree passes.
   - **A baseline with no link rules has `# skip-link:` with nothing after the colon,** no trailing space: an audit
     tool of your own that compares that line exactly should accept both.
+  - **`check` and a `file` secret source refuse malformed YAML as "not YAML",** naming the file: a control
+    character, nesting a few hundred levels deep, or a tag on a value it can't be (`!!int x`) used to end `check` with
+    a traceback or a resolve with an unexplained error.
+  - **`examples/labgate` makes its gateway user with UID and GID 640** before labgate's `install.sh`, so every image
+    owns the data volume the same way. A tree copied from the example before this: copy the component's new `User`
+    step too ([its README](../examples/labgate/README.md)).
 - **v0.3.0** (installing on a cluster): nothing to change in the site config or the tree.
   - **The site config's default path is now `/etc/pve/pvebakery/pvebakery.yaml`,** one file for every node;
     `/etc/pvebakery/pvebakery.yaml` is still read when that isn't there. To move it:
