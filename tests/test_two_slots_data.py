@@ -1,6 +1,8 @@
 """A two-slots template's data volume on the stub cluster: a blank one at the first launch, handed from the old slot to
 the new one at each refresh, put back when the new slot fails with it or the move fails, never started on either slot
-when it can't be found, a handover cut off and put back by the next run, and a volume on both slots refused. Run:
+when it can't be found, a handover cut off and put back by the next run (the old slot still running: not launched
+again), a volume on both slots refused, a slot holding a volume as unusedN never destroyed, and the volume's slot moved
+by HA to another node (the new slot made beside it; the image missing there costs no rollback slot). Run:
 tests/run.sh tests/test_two_slots_data.py
 
 hello's slots are VMs 9001/9002 on node2 (RefreshBase); this node is node1."""
@@ -8,7 +10,7 @@ import io
 from contextlib import redirect_stdout
 
 import bakery
-from bakery import pk
+from bakery import OTHER, pk
 
 MOUNT = "mountpoint -q /srv/data"
 IMG1, IMG2, IMG3 = (f"img-hello-1.0.0-{n}.qcow2" for n in (1, 2, 3))
@@ -145,6 +147,81 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertNotRegex(self.calls()[before:], r"delete /nodes/\S+/qemu/900[12] ", "neither destroyed")
         self.assertTrue(self.data(9001) and self.data(9002))
         self.assertEqual(self.vm(9002)["status"], "running")
+
+    def test_a_slot_with_the_volume_left_unused_is_never_destroyed(self):
+        # https://github.com/sethkor/pvebakery/issues/106: a reassign cut off can leave the volume as unusedN, which
+        # `--destroy-unreferenced-disks` would take with the slot
+        self.run_it()
+        self.run_it()   # 9002 has the volume; 9001 is the rollback slot
+        st = self.node()
+        st["vms"]["9001"]["cfg"]["unused0"] = "local-zfs:vm-9001-disk-9"
+        self.node(st)
+        before = len(self.calls())
+        self.run_it()
+        self.assertIn("VM 9001 holds local-zfs:vm-9001-disk-9 besides its root disk", self.alerts()[-1])
+        self.assertNotRegex(self.calls()[before:], r"delete /nodes/\S+/qemu/9001 ", "not destroyed")
+        self.assertEqual(self.vm(9001)["cfg"]["unused0"], "local-zfs:vm-9001-disk-9")
+        self.assertEqual((self.vm(9002)["status"], self.guests()["hello"]["active"]), ("running", 9002))
+
+    def test_a_resume_with_the_old_slot_still_running_doesnt_launch_it_again(self):
+        # https://github.com/sethkor/pvebakery/issues/106: killed right after the marker was written, the old slot
+        # still runs with the volume mounted and its launch command done
+        self.tree["launch-templates"]["hello"]["launchCommand"] = "touch /run/hello-launched"
+        self.run_it()
+        self.run_it()   # 9002 has the volume and runs; 9001 stopped
+        st = self.guests()
+        st["hello"] = dict(st["hello"], handover={"from": 9002, "to": 9001, "image": IMG3, "at": "2026-10-16T01:00Z"})
+        pk.write_json(pk.guests_path(), st)
+        before = len(self.node().get("scripts", []))
+        self.tree["launch-templates"]["hello"]["enabled"] = False
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 1, out.getvalue())
+        self.assertIn("hello-9002: still running with its data volume; its launch command not run again", out.getvalue())
+        scripts = [sc for n, sc in self.node()["scripts"][before:] if n == "hello-9002"]
+        self.assertFalse([sc for sc in scripts if "touch /run/hello-launched" in sc], "the launch command not again")
+        self.assertTrue([sc for sc in scripts if MOUNT in sc], "the whole health check still runs")
+        self.assertEqual((self.vm(9002)["status"], self.vm(9001)["status"]), ("running", "stopped"))
+        self.assertEqual(self.node().get("moves"), ["9001 scsi1 -> 9002 scsi1"], "the volume never moved")
+        self.assertNotIn("handover", self.guests()["hello"])
+
+    def moved_holder(self):
+        """Two runs, then 9002, which holds the volume, moved by HA to node3 (its replication jobs following)."""
+        self.node(nodes={bakery.LOCAL: "online", OTHER: "online", "node3": "online"})
+        self.run_it()
+        self.run_it()
+        st = self.node()
+        st["vms"]["9002"]["moved_to"] = "node3"
+        for j in st.get("repl", []):   # as Proxmox on a migration: the job to the new node now points back
+            if j["id"].startswith("9002-") and j["target"] == "node3":
+                j["target"] = OTHER
+        self.node(st)
+        return len(self.calls())
+
+    def test_the_volumes_slot_moved_by_ha_gets_the_new_slot_beside_it(self):
+        before = self.moved_holder()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        c = self.calls()[before:]
+        self.assertIn(f"pvesh delete /nodes/{OTHER}/qemu/9001", c, "the rollback slot destroyed where it was")
+        self.assertIn("create /nodes/node3/qemu --vmid 9001", c, "made beside the volume")
+        self.assertIn("hello: the new slot is made on node3, beside VM 9002's data volume", out)
+        self.assertEqual((self.vm(9001)["status"], self.vm(9001)["node"]), ("running", "node3"))
+        self.assertIn("local-zfs:vm-9001-", self.data(9001))
+        self.assertIsNone(self.data(9002))
+
+    def test_the_image_missing_beside_the_moved_volume_costs_no_rollback_slot(self):
+        # https://github.com/sethkor/pvebakery/issues/106: checked before the idle slot's destroy, not after
+        before = self.moved_holder()
+        self.node(avail={"node3": 0})   # image 3 can't be cached on node3
+        self.run_it()
+        c = self.calls()[before:]
+        self.assertNotRegex(c, r"delete /nodes/\S+/qemu/9001 ", "the rollback slot kept")
+        self.assertNotRegex(c, r"create /nodes/\S+/qemu --vmid 9001", "nothing made")
+        self.assertTrue(any(f"{IMG3} isn't in pvebakery:import on node3, where VM 9002 and its data volume are now"
+                            in p[1] for p in self.posts), self.posts)
+        self.assertEqual((self.vm(9001)["status"], self.vm(9001)["image"]), ("stopped", IMG1))
+        self.assertEqual((self.vm(9002)["status"], self.guests()["hello"]["active"]), ("running", 9002))
 
 
 class TwoSlotsDataSchema(bakery.TreeCase):
