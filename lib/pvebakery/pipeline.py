@@ -570,7 +570,7 @@ def build(tree, name, state, now, commit=""):
             "durations": durations, "logs": log.dir, "cves": cves,
             "baseline": {"file": image + ".files.gz", "files": nfiles, "sha256": hashlib.sha256(baseline).hexdigest(),
                          "paths": list(integrity.BASELINE_PATHS), "skip": list(skip),
-                         "format": integrity.BASELINE_FORMAT,
+                         "format": integrity.baseline_format(skip_shm),
                          "metaSkip": list(integrity.BASELINE_META_SKIP), "skipLinks": list(skip_links),
                          "skipShm": list(skip_shm)},
         }

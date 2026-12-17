@@ -433,6 +433,8 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertNotIn(f"{rpmdb}-shm", m["baseline"]["skip"], "not a path skip")
         with open(os.path.join(pk.LIB, "baselines", m["baseline"]["file"]), "rb") as fh:
             head, _, meta = gzip.decompress(fh.read()).partition(b"\n# meta\n")
+        self.assertTrue(head.startswith(b"# pvebakery baseline v4\n"), head[:40])
+        self.assertEqual(m["baseline"]["format"], 4, "a skip-shm rule: v4")
         self.assertIn(f"\n# skip-link:\n# skip-shm: {rpmdb}-shm\n".encode(), head)
         self.assertNotIn(b"eeee", head, "no sum for the -shm")
         self.assertIn(f"cccc  {rpmdb}\ndddd  {rpmdb}-wal\n".encode(), head)
@@ -1103,18 +1105,18 @@ class BuildMore(Helpers, bakery.BuildBase):
             self.assertEqual(data, b.read())
         self.assertEqual(hashlib.sha256(data).hexdigest(), m["baseline"]["sha256"])
 
-    def test_the_baseline_v4_holds_metadata_and_its_skips(self):
+    def test_the_baseline_v3_holds_metadata_and_its_skips(self):
         self.assertEqual(self.run_it()[0], 0)
         with open(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"), "rb") as f:
             data = gzip.decompress(f.read())
         head, _, meta = data.partition(b"\n# meta\n")
-        self.assertTrue(head.startswith(b"# pvebakery baseline v4\n# paths: /usr /etc /boot /opt\n# skip: "), head)
+        self.assertTrue(head.startswith(b"# pvebakery baseline v3\n# paths: /usr /etc /boot /opt\n# skip: "), head)
         with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
             m = json.load(f)["baseline"]
-        self.assertEqual(m["format"], 4, "the manifest says the header's format")
+        self.assertEqual(m["format"], 3, "the manifest says the header's format: v3, with no skip-shm rules")
         self.assertEqual(m["skipShm"], [], "a Debian VM's: no SQLite shared-memory rule")
         self.assertIn(b"\n# meta-skip: /boot/efi\n", head)
-        self.assertIn(b"\n# skip-link:\n# skip-shm:\n", head, "its own line after skip-link, empty, no space")
+        self.assertNotIn(b"# skip-shm:", head, "v4's line only with rules: a v3 baseline is as before")
         self.assertIn(b"aaaa  /usr/bin/bash", head)
         records = pk.meta_records(meta)
         self.assertIn(("l 777 0 0", b"/etc/x.service", b"/var/x"), records, "a symlink and its target")

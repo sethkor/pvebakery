@@ -226,8 +226,7 @@ disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first bo
 `crashkernel=` stays on the kernel command line, its memory still reserved; nor is rpm's
 `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm`, SQLite's index of the database's WAL, which the first `rpm` in a guest
 makes: being under `/usr/lib`, which the code rule never skips, it has a narrower rule of its own instead, below), an
-Alpine
-VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's
+Alpine VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's
 `/etc/udev/rules.d/70-persistent-net.rules`, one rule pinning `eth0` to the guest's own MAC;
 `integrity.BASELINE_SKIP_VM_DISTRO`). That udev file is skipped by path, not checked by content, so an audit doesn't
 see a rule added to it. An Alpine VM's `/etc/inittab` isn't skipped, though an audit reports it changed in every
@@ -373,29 +372,31 @@ can't tell code from data otherwise, and whatever it matches goes unaudited, so 
 in the image, and the hook pushes data only. For the same reason `check` refuses a launch template's secret, or a
 `files` path below `config_dir`, named like code: the built-in skips wouldn't cover it, and every audit would report
 it. The baseline and the image's manifest record the skips it was taken with, so an audit skips exactly those, and a
-changed list takes effect from the next build. That code rule is why a baseline's first line said `v3`, and the
+changed list takes effect from the next build. That code rule is why a baseline's first line says `v3`, and the
 manifest's `baseline.format` 3: an audit applies each baseline's own version's rules: a v3 baseline's with the code
 rule, a v2 one's without it (its `<config_dir>/*` did skip an entry named `lib`), and it refuses a version it doesn't
 know rather than skip by other rules.
 
-**SQLite shared-memory files** (format v4): an AlmaLinux or Rocky Linux VM's rpm database is SQLite in WAL mode, and
-the first `rpm` a guest runs makes `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm` beside it, the WAL's index and lock
-state, which SQLite rewrites as it uses the database
-([issue 168](https://github.com/sethkor/pvebakery/issues/168)). A path skip can't reach it (the code rule above), and
-loosening the code rule would hide code, so such a file has a rule of its own, narrower than a skip
-(`integrity.BASELINE_SKIP_SHM_VM_DISTRO`): its exact path, no wildcards, an absolute path ending `-shm`
-(`integrity.SHM_RULE`), recorded in the baseline's `# skip-shm:` header line (after `# skip-link:`, space-separated,
-nothing after the colon when there are none) and the manifest's `baseline.skipShm`. The baseline leaves that path out
-of both lists. An audit passes the guest's entry at exactly that path, unreported, only while it's a regular file
-whose mode, owner and group are exactly those the baseline recorded for its database (the path less `-shm`, itself a
-regular file there), and that mode has no execute, setuid, setgid or sticky bit (SQLite gives the `-shm` its
-database's mode, and, as root, its owner and group); its content isn't compared (`integrity.match_skip_shm`).
-Anything else there, a symlink, a directory, an executable or another mode or owner, is reported, and so is a file of
-that name anywhere else, the database itself and its `-wal`. No container or other distribution has one: Debian's and
-Ubuntu's dpkg database is under `/var`, outside the baseline, and Alpine's apk database isn't SQLite. That rule is why
-a baseline's first line now says `v4`, and the manifest's `baseline.format` 4: v3's layout and rules, and that line.
-An audit that knows only v3 refuses a v4 baseline, as above, rather than report the `-shm` by v3's rules or misread the
-new line; it needs updating to accept v4 and apply the rule.
+**SQLite shared-memory files** (format v4): an AlmaLinux or Rocky Linux VM's rpm database is SQLite in WAL mode, and the
+first `rpm` a guest runs makes `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm` beside it, the WAL's index and lock state, which
+SQLite rewrites as it uses the database (measured on Rocky Linux 10, 2026-12-17; AlmaLinux 10 has the same rpm and
+database, its first boot still to verify; [issue 168](https://github.com/sethkor/pvebakery/issues/168)). A path skip
+can't reach it (the code rule above), and loosening the code rule would hide code, so such a file has a rule of its own,
+narrower than a skip (`integrity.BASELINE_SKIP_SHM_VM_DISTRO`): its exact path, no wildcards, an absolute path ending
+`-shm` (`integrity.SHM_RULE`), recorded in the baseline's `# skip-shm:` header line (after `# skip-link:`,
+space-separated; only a v4 baseline has the line, always with at least one rule) and the manifest's `baseline.skipShm`.
+An audit ignores a rule that isn't such a path. The baseline leaves that path out of both lists. An audit passes the
+guest's entry at exactly that path, unreported, only while it's a regular file whose mode, owner and group are exactly
+those the baseline recorded for its database (the path less `-shm`, itself a regular file there), and that mode has no
+execute, setuid, setgid or sticky bit (SQLite gives the `-shm` its database's mode, and, as root, its owner and group);
+its content isn't compared (`integrity.match_skip_shm`). Anything else there, a symlink, a directory, an executable or
+another mode or owner, is reported, and so is a file of that name anywhere else, the database itself and its `-wal`.
+Containers have no rule: not measured, so an AlmaLinux or Rocky Linux container whose first `rpm` makes the file still
+reports it. Nor do other distributions: Debian's and Ubuntu's dpkg database is under `/var`, outside the baseline, and
+Alpine's apk database isn't SQLite. A baseline with skip-shm rules is format v4 (its first line says `v4`, the
+manifest's `baseline.format` 4): v3's layout and rules, and that line. An audit that knows only v3 refuses it, as above,
+rather than report the `-shm` by v3's rules or misread the new line; it needs updating to accept v4 and apply the rule.
+Every other baseline stays v3, exactly as before.
 
 **Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips)
 go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's

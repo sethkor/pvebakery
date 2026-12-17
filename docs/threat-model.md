@@ -319,12 +319,14 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   trade. `/etc/inittab` isn't skipped: Alpine rewrites its serial getty line at every boot, so an audit reports it in
   every guest, and any other change to it is tampering an auditor can see. An AlmaLinux or Rocky Linux VM's baseline
   also leaves out rpm's SQLite shared-memory file, `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm` (its exact path only, a
-  `# skip-shm:` rule, format v4): an audit doesn't compare its content, so root in a guest could keep arbitrary bytes
-  there unseen, or hand SQLite a crafted index the next time rpm opens its database. It's passed only while it's a
-  regular file with exactly its database's recorded mode, owner and group and no execute, setuid, setgid or sticky
-  bit, so it can't be made a program, a symlink to one, or anything other than data; a file of that name elsewhere,
-  the database and its WAL stay audited. That is root already, and the same trade as the udev rule: without it, every
-  such guest reported the file, noise that hid nothing an auditor could act on.
+  `# skip-shm:` rule, format v4; measured on Rocky Linux, AlmaLinux's still to verify): an audit doesn't compare its
+  content, so root in a guest could keep arbitrary bytes there unseen, or hand SQLite a crafted index the next time rpm
+  opens its database. It's passed only while it's a regular file with exactly its database's recorded mode, owner and
+  group and no execute, setuid, setgid or sticky bit, so its mode can't make it executable and it can't be a symlink;
+  like any file under `/var` or `/root`, its bytes could still be run through an interpreter or the loader, which needs
+  a caller outside the baseline. A file of that name elsewhere, the database and its WAL stay audited. That is root
+  already, and the same trade as the udev rule: without it, every such guest reported the file, noise that hid nothing
+  an auditor could act on.
   `config_dir` must be `/etc/<name>`, not one of the system's own directories (`config.NEVER_SKIP`), and a build fails
   if a package in the image owns it or anything under it (`dpkg -S`; it fails closed if it can't tell). A directory
   no package owns but that root's own hooks or services read is still the site's responsibility: files planted there

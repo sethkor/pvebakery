@@ -1418,7 +1418,8 @@ class Sources(unittest.TestCase):
         rules, shm = pk.BASELINE_SKIP_SHM_VM_DISTRO["rocky"], self.RPMDB + "-shm"
         self.assertTrue(pk.match_skip_shm(shm, "f 644 0 0", rules, self.RECORDED))
         for head, why in (("l 777 0 0", "a symlink"), ("d 755 0 0", "a directory"), ("f 755 0 0", "executable"),
-                          ("f 744 0 0", "executable by its owner"), ("f 4644 0 0", "setuid"),
+                          ("f 744 0 0", "executable by its owner (and so not its database's mode)"),
+                          ("f 4644 0 0", "setuid"),
                           ("f 2644 0 0", "setgid"), ("f 1644 0 0", "sticky"), ("f 600 0 0", "another mode"),
                           ("f 666 0 0", "another mode, wider"), ("f 644 1000 0", "another owner"),
                           ("f 644 0 1000", "another group"), ("p 644 0 0", "a fifo"), ("c 644 0 0", "a device")):
@@ -1438,6 +1439,16 @@ class Sources(unittest.TestCase):
                                            self.RECORDED), "an executable database's -shm")
         self.assertFalse(pk.match_skip_shm("/usr/lib/libfoo.so", "f 755 0 0", ("/usr/lib/libfoo.so",),
                                            {"/usr/lib/libfoo.so"[:-4]: "f 755 0 0"}), "not a -shm path")
+
+    def test_a_baseline_refuses_a_shm_rule_that_isnt_an_exact_shm_path(self):
+        """record_baseline fails the build, before any baseline, for a skip-shm rule with a wildcard or not ending
+        -shm (the rules are built in: a bad one is a bug, never something to record)."""
+        class Inst:
+            def exec_large(self, *a):
+                raise AssertionError("never read")
+        for bad in (("/usr/lib/*-shm",), ("/usr/bin/x",), ("/usr/lib/sysimage/rpm/rpmdb.sqlite-shm", "lib/x-shm")):
+            with self.assertRaises(pk.BuildFailed, msg=bad):
+                pk.record_baseline(Inst(), None, skip_shm=bad)
 
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")

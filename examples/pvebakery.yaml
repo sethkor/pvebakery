@@ -44,7 +44,7 @@ naming:
   seal_dropin: zz-pvebakery-seal.conf # the build container's runtime journald drop-in (zz-*.conf: sorts last)
   data_label: pvebakery-data        # a VM's data volume's ext4 label (at most 16 characters)
   created_marker: .pvebakery-created # at a data volume's root: when it was made
-  baseline_header: pvebakery        # a baseline's first line: "# pvebakery baseline v4"
+  baseline_header: pvebakery        # a baseline's first line: "# pvebakery baseline v3" (or v4)
   unit_prefix: pvebakery            # units: pvebakery@<pipeline>.service, pvebakery-refresh.service, pvebakery-handover-…
                                     # and ssl-cert.service.d/pvebakery-early.conf (the drop-in an image may get)
   instance_prefix: bake             # build and test instances: bake-<pipeline>-<n>-build / -test

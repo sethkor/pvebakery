@@ -188,7 +188,8 @@ CONFIG = {
     # host_key_dropin: the sshd drop-in in /etc/ssh/sshd_config.d naming a container's host key. seal_dropin: the
     # build container's runtime journald drop-in (/run/systemd/journald.conf.d). data_label: a VM's data volume's ext4
     # label (at most 16 characters: ext4's limit), in its fstab. created_marker: the file at a data volume's root
-    # holding when it was made. baseline_header: a baseline's first line is "# <baseline_header> baseline v4".
+    # holding when it was made. baseline_header: a baseline's first line is "# <baseline_header> baseline v3" (v4
+    # with skip-shm rules).
     # unit_prefix: the systemd units the daily run starts (<unit_prefix>@<pipeline>.service,
     # <unit_prefix>-refresh.service) and the transient ones a refresh starts (<unit_prefix>-handover-…,
     # <unit_prefix>-reapply-…), and the ssl-cert.service drop-in a container image may get (<unit_prefix>-early.conf,
