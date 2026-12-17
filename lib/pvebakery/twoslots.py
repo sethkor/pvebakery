@@ -406,7 +406,7 @@ def keep_handover(lt, name, cur, state, old, new, h, note, log):
         if e.stage == "stopped":
             raise
         ok, why = False, f"{e.step}: {e.detail}"
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, RuntimeError, ValueError) as e:
+    except Exception as e:   # anything else (a malformed agent reply, say): not kept, so the put-back still runs
         ok, why = False, type(e).__name__
     else:
         why = f"`{pipeline.health_command(lt)}` didn't pass in {guest.HEALTH_TRIES} tries"

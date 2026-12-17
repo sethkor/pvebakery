@@ -419,7 +419,8 @@ ours or isn't running isn't swapped for it.
 up-to-date guest's secrets once its up-to-date pass is done (`secretprints.rotation_check`), at most once every 20
 hours (`secrets_checked` in its row), and never in a build's refreshes. The template's `secretRotation` decides:
 `auto` (two-slots' default, cattle) swaps it onto the same image through the same path as a refresh by name, `notify`
-(same-identity's default, pets) posts a ⚠️ a day, `manual` never reads a source. A row with no record or another
+(same-identity's default, pets, and a two-slots template's with a `dataVolume`, whose swap stops it a minute or two)
+posts a ⚠️ a day, `manual` never reads a source. A row with no record or another
 key's gets a baseline, with one notice for the run, so an upgrade or a lost key is never a mass swap. A rotation swap
 is onto the image the guest runs, so `held()` can't hold it: one that fails its checks records the digest of the
 fingerprints it tried in the guest's `holds.json` entry (`rotation`, with no `template`, so `held()` never takes it
@@ -488,8 +489,9 @@ How a refresh fails:
   goes ahead. Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next
   window tries again. A two-slots guest with a `dataVolume` is asked again just before its handover stops the old
   slot; busy then, the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot
-  is kept stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json` (two runs under 12 hours apart
-  are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a ⚠️ a day says so, and
+  is kept stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json`
+  (two runs under 12 hours apart are one window: the daily timer runs twice a night); from `maxSkips` windows on
+  (default 7) a ⚠️ a day says so, and
   it's still never forced, because cutting off whatever the guest was doing is the operator's call:
   `pvebakery refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and
   counts nothing. The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a

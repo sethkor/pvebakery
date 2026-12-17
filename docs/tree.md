@@ -366,8 +366,9 @@ twice), the marker stays and the ❌ says to look by hand. A run cut off mid-han
 run, whatever the window or `enabled` say, settles it first. If the new slot holds the volume and runs, and the
 marker doesn't say it already failed, it's checked there in full (the volume mounted, the launch command unless the
 marker says it ran since a run last started the slot, the whole health check): passing, it's kept and recorded as
-the active slot, the handover done (a ✅). Otherwise the volume goes back the same way, and the refresh after that tries again. A put-back that systemd stops is given the units' stop limit
-(`TimeoutStopSec`, sized for the longest put-back) to finish, with SIGTERM ignored; a SIGKILL anyway (a node reboot)
+the active slot, the handover done (a ✅). Otherwise the volume goes back the same way, and the refresh after that tries
+again. A put-back that systemd stops is given the units' stop limit (`TimeoutStopSec`, sized for the longest put-back)
+to finish, with SIGTERM ignored; a SIGKILL anyway (a node reboot)
 inside the move itself can leave the volume renamed but in neither config. Then (root): `pvesm list <storage>` shows
 it as `vm-<vmid>-disk-N` of one slot; `qm rescan --vmid <vmid>` adds it to that slot as `unusedN`, and `qm set <vmid>
 --scsi1 <volume>` attaches it, on the slot it should run on (the old one, unless you've checked the new one); then
