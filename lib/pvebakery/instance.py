@@ -790,10 +790,11 @@ apk --wait 600 add bash
 # its indexes read now (`apk update`), another apk's lock waited for (--wait, apk-tools 3.0.12's global option, as in
 # Alpine 3.24 and 3.25, checked 2026-12-17). apk is non-interactive by default and keeps a configuration file the site
 # changed, writing the package's beside it as .apk-new, as apt's --force-confold and dnf's .rpmnew do. GNU findutils is
-# added: the integrity baseline's find uses -printf, which BusyBox's find doesn't have (BusyBox 1.37.0, as Alpine 3.24
-# builds it, checked 2026-12-17); it stays in the image, as bash does. apk keeps one version of each package, so an
-# upgraded kernel replaces the parent's (KERNEL_BOOTS_APK). OpenRC restarts no service when its package is upgraded, so
-# the guest agent this step runs under goes on as it was (the image boots the new one).
+# added: the integrity baseline's find uses -printf, which BusyBox's find doesn't have (BusyBox 1.37.0 in Alpine 3.24,
+# 1.38.0 in 3.25, checked 2026-12-17); it stays in the image, as bash does. Its /usr/bin/find replaces BusyBox's
+# link there, so root's `find` is GNU's (first real Alpine 3.25 build, 2026-12-17). apk keeps one version of each
+# package, so an upgraded kernel replaces the parent's (KERNEL_BOOTS_APK). OpenRC restarts no service when its package
+# is upgraded, so the guest agent this step runs under goes on as it was (the image boots the new one).
 UPGRADE_APK = """set -eu
 cloud-init status --wait >/dev/null 2>&1 || true
 apk --wait 600 update
