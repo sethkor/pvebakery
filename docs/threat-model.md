@@ -103,7 +103,8 @@ Can serve different bytes. **Mitigation:**
   cloud images' key (`F26ADFADBAE702EF7AF637459DA7EF23BFFCDF22`, pinned from alpinelinux.org/cloud), beside a
   `<image>.sha512` that's a bare digest. So before any node downloads a new build, the runner fetches the image
   itself into its own lib directory and checks that it hashes to that digest and that `sqv` verifies the signature
-  over it by the pinned key (`upstream.verify_signed_image`, from `parents.cache_parent`, once per build in a run);
+  over it by the pinned key (`upstream.verify_signed_image`, from `parents.cache_parent`, once per build in a run,
+  a refusal standing for the rest of the run);
   only then does a node's `download-url` fetch it, checked against the same digest, so the bytes a node accepts are
   the bytes the key signed. A missing or bad signature, or an image that isn't its `.sha512`'s, fails that node's
   download (`upstream.Unverified`) and nothing is downloaded; unlike a bad checksum file's signature it isn't seen

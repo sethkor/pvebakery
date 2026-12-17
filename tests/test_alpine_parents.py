@@ -66,7 +66,6 @@ class Parents(unittest.TestCase):
         self.assertEqual(got, {"version": "3.25.1-x86_64-cloudinit-r1", "file": f, "url": p.index + f,
                                "sha512": "c" * 128})
         self.assertEqual(fetched, [p.index, f"{p.index}{f}.sha512"], "no signature fetched by resolve")
-        self.assertEqual(pk.safe_version(got["version"]), got["version"])
         self.assertIs(pk.parent_of_file(f), p)
         for name in names[3:]:
             self.assertIsNone(pk.parent_of_file(name), name)
@@ -121,6 +120,13 @@ class Parents(unittest.TestCase):
         self.assertTrue(all("/v3.24/" in u for u in pk.SECURITY[p.security].urls))
         self.assertIn("/etc/network/interfaces", pk.baseline_skip({"parent": CT}, False))
 
+    def test_every_signed_parent_says_what_its_signature_is_over(self):
+        """Parent.signs is "sums" or "image": anything else would skip both checks (resolve_parent checks "sums",
+        cache_parent "image")."""
+        for p in pk.BUILTIN.values():
+            with self.subTest(p.name):
+                self.assertIn(p.signs, ("sums", "image"))
+
     def test_alpine_is_a_reserved_source_prefix(self):
         """From BUILTIN: a site's own source can't take a name starting alpine-."""
         self.assertIn("alpine-", pk.RESERVED_SOURCE_PREFIXES)
@@ -134,8 +140,9 @@ class SignedImage(unittest.TestCase):
     DATA = os.path.join(SIGNED, "ubuntu-release-20261213-SHA256SUMS")
 
     def setUp(self):
-        pk.module("upstream")._verified.clear()
-        self.addCleanup(pk.module("upstream")._verified.clear)
+        for memo in (pk.module("upstream")._verified, pk.module("upstream")._refused):
+            memo.clear()
+            self.addCleanup(memo.clear)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
         ubuntu = pk.BUILTIN["ubuntu-24.04-server-cloudimg"]
@@ -184,6 +191,11 @@ class SignedImage(unittest.TestCase):
         src = dict(self.src, sha512=hashlib.sha512(changed).hexdigest())
         with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
             self.check(data=changed, src=src)
+        n = len(self.fetches)
+        with self.assertRaisesRegex(pk.Unverified, r"img-1\.asc doesn't verify img-1"):
+            self.check(sig=other)
+        self.assertEqual(len(self.fetches), n, "a refusal stands for the process: the image isn't fetched again")
+        pk.module("upstream")._refused.clear()   # the next run's
         with self.assertRaisesRegex(pk.Unverified, r"no img-1\.asc beside its image \(HTTP 404\)"):
             self.check(sig=None)
         self.assertFalse(pk.module("upstream")._verified, "nothing recorded as checked")

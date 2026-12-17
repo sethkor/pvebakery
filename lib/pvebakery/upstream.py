@@ -95,6 +95,7 @@ def verify_signed(p, data, sig):
 IMAGE_MAX = 8 << 30   # bytes verify_signed_image fetches of an image at most (Alpine's 3.25 qcow2: 172 MB)
 CHUNK = 1 << 20
 _verified = set()   # (parent, url, digest) verify_signed_image has passed in this process: each once, for every node
+_refused = {}   # (parent, url, digest) -> why it was refused in this process: not fetched again for each node
 
 
 def verify_signed_image(p, src, timeout, workdir):
@@ -104,10 +105,23 @@ def verify_signed_image(p, src, timeout, workdir):
     (src[p.checksum], which the node's download is then checked against) and that its signature, beside it, verifies
     over it by the pinned key. So the bytes a node accepts are the bytes the key signed. Raises Unverified (a 404 for
     the signature, a digest or signature that doesn't match); a network error or timeout raises as it is (an
-    outage, retried at the next apply). Each build is checked once per process."""
+    outage, retried at the next apply). Each build is checked once per process, and a refusal stands for the rest
+    of it (the next run checks again)."""
     key = (p.name, src["url"], src[p.checksum])
     if key in _verified:
         return
+    if key in _refused:
+        raise Unverified(_refused[key])
+    try:
+        _verify_signed_image(p, src, timeout, workdir)
+    except Unverified as e:
+        _refused[key] = str(e)
+        raise
+    _verified.add(key)
+
+
+def _verify_signed_image(p, src, timeout, workdir):
+    """verify_signed_image's check, uncached."""
     keyring = pinned_keyring(p)
     sig_url = src["url"].rsplit("/", 1)[0] + "/" + p.signature.format(build=src["version"])
     try:
@@ -123,7 +137,7 @@ def verify_signed_image(p, src, timeout, workdir):
             f.write(sig)
         h, size = hashlib.new(p.checksum), 0
         with open_stream(src["url"]) as r, open(paths["image"], "wb") as f:
-            while chunk := r.read(CHUNK):
+            while chunk := r.read1(CHUNK):   # what has arrived: the deadline is checked at every receive
                 size += len(chunk)
                 if size > IMAGE_MAX:
                     raise Unverified(f"parent {p.name}: {src['file']} is over {IMAGE_MAX} bytes; not checked")
@@ -136,7 +150,6 @@ def verify_signed_image(p, src, timeout, workdir):
                              f"not its checksum file's {src[p.checksum][:12]}...")
         sqv_check(p, keyring, paths["sig"], paths["image"],
                   f"{p.signature.format(build=src['version'])} doesn't verify {src['file']}")
-    _verified.add(key)
 
 
 def vkey(v):
@@ -325,7 +338,7 @@ def resolve_parent(p):
 def safe_version(v):
     """A version from a remote index goes into step scripts as a parameter: only Debian version characters, and a
     digit first (Debian policy 5.6.12), so it can't read as an option. Every built-in parent's build fits (AlmaLinux's
-    cloud 10.3-20261207.0 and template 20250930 too, and Alpine's 3.25.1-x86_64-cloudinit-r0)."""
+    cloud 10.3-20261207.0 and template 20250930 too)."""
     if not isinstance(v, str) or not re.fullmatch(r"[0-9][A-Za-z0-9.+~:-]{0,63}", v):
         raise ValueError(f"version {v!r} has characters a Debian version doesn't")
     return v

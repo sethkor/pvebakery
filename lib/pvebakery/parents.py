@@ -44,7 +44,7 @@ def cache_parent(parent, src, node, timeout, freed=None):
             try:   # fetched into LIB (the dataset's, there on the runner), not the node's import storage
                 upstream.verify_signed_image(p, src, timeout, config.LIB)
             except (OSError, http.client.HTTPException) as e:   # unreachable or slow: an outage, not tampering
-                raise RuntimeError(f"{src['file']} couldn't be fetched to check its signature "
+                raise RuntimeError(f"{src['file']} couldn't be fetched or stored to check its signature "
                                    f"({type(e).__name__}: {e})") from None
             timeout -= time.monotonic() - started
             if timeout < 60:
