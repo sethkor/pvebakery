@@ -97,7 +97,8 @@ A source is somewhere a version is resolved from:
   last,
   [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
   `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
-  PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below), and, in a VM, one
+  PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
+  container, pins the units the build enabled in a preset (next paragraph's first boot), and, in a VM, one
   kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it and the
   parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
@@ -185,10 +186,17 @@ left (`integrity.no_updates`), unless the recipe sets `keepAutoUpdates: true` ([
 apt's timers (`apt-daily`, `apt-daily-upgrade`, `apt-listchanges`) are
 each disabled and masked on its own, so a unit the parent lacks doesn't keep the others on and a guest's first boot,
 which applies systemd's presets, can't enable them again (Proxmox's Debian 13 and Ubuntu 24.04 container templates both
-did); apt-daily's two services are masked. On an Ubuntu parent, the timers and services that fetch by themselves are
-masked the same way (`motd-news`, `update-notifier`'s download and motd timers, Ubuntu Pro's `ua-timer` and the ESM
-cache and apt news its apt hook starts, fwupd's metadata refresh); the login message's new-release check is off
-(`Prompt=never`), and snapd (in the cloud image; Proxmox's container template has none) is purged unless the recipe sets
+did); apt-daily's two services are masked. A created container's first boot applies the presets in full (`pct create`
+deletes `/etc/machine-id`), and EL's templates end theirs with `disable *` (Rocky Linux 10's
+`99-default-disable.preset`), which disabled every unit a component had enabled: the rpm family's container seal writes
+each unit then enabled, and each template's enabled instances, as `enable` lines in
+`/etc/systemd/system-preset/50-<naming.unit_prefix>-enabled.preset`, which sorts before the distribution's files, so
+first boot keeps them (a same-identity refresh's extracted image carries the file too). A VM's first boot tries the same
+and fails while `/etc` is still read-only ("Failed to populate /etc with preset unit settings", Rocky Linux 10's
+cloud image, 2026-12-17), so no VM seal writes one. On an Ubuntu parent, the timers and services that fetch by
+themselves are masked the same way (`motd-news`, `update-notifier`'s download and motd timers, Ubuntu Pro's `ua-timer`
+and the ESM cache and apt news its apt hook starts, fwupd's metadata refresh); the login message's new-release check is
+off (`Prompt=never`), and snapd (in the cloud image; Proxmox's container template has none) is purged unless the recipe sets
 `keepSnapd: true` ([tree.md](tree.md#recipes)): it refreshes its snaps by itself, which no rebuild records. A purge that
 would remove any other package fails the build instead of removing it.
 

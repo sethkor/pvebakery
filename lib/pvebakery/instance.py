@@ -723,13 +723,33 @@ sync
 # So every unit enabled now gets an `enable` line in a preset of ours (@PRESET@, under /etc, sorting before the
 # distribution's 90- and 99- files in /usr/lib), and first boot leaves them as the build did. Only `enable` lines: what
 # the build disabled stays as the distribution's presets say, and what it must keep off is masked (NO_UPDATES).
-SEAL_PRESET = f"50-{config.UNIT_PREFIX}-enabled.preset"
-SEAL_LXC_DNF = """set -eu
+# The step itself (bash, under the seal's set -eu): first one line per template whose instances are enabled (their
+# wants and requires links under /etc/systemd/system; `list-unit-files` shows such a template as indirect, and `disable
+# *` would remove those links too), `enable <template> <instance> ...` (preset syntax since systemd 243), then the
+# units list-unit-files calls enabled. A template with a DefaultInstance is listed both ways: its instance line comes
+# first, and the first matching line wins.
+PRESET_ENABLED = r"""set -o pipefail
 p=/etc/systemd/system-preset/@PRESET@
 mkdir -p /etc/systemd/system-preset
-systemctl list-unit-files --state=enabled --no-legend --no-pager | awk '{print "enable " $1}' > "$p.new"
+{
+  find /etc/systemd/system -mindepth 2 -maxdepth 2 -type l \( -path '*.wants/*' -o -path '*.requires/*' \) \
+    -name '*@?*.*' -printf '%f\n' | sort -u |
+    awk '{ i = index($0, "@"); d = match($0, /\.[^.]*$/); k = substr($0, 1, i) substr($0, d)
+           a[k] = a[k] " " substr($0, i + 1, d - i - 1); if (!(k in o)) { o[k] = ++n; ks[n] = k } }
+         END { for (j = 1; j <= n; j++) print "enable " ks[j] a[ks[j]] }'
+  systemctl list-unit-files --state=enabled --no-legend --no-pager | awk '{print "enable " $1}'
+} > "$p.new"
 mv "$p.new" "$p"
-mkdir -p /run/systemd/journald.conf.d
+"""
+
+
+def seal_preset():
+    """The preset file PRESET_ENABLED writes, named for naming.unit_prefix (read at each call)."""
+    return f"50-{config.UNIT_PREFIX}-enabled.preset"
+
+
+SEAL_LXC_DNF = """set -eu
+""" + PRESET_ENABLED + """mkdir -p /run/systemd/journald.conf.d
 printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
 systemctl restart systemd-journald
 systemctl stop systemd-update-utmp.service 2>/dev/null || true

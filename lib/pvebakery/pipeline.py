@@ -504,7 +504,7 @@ def build(tree, name, state, now, commit=""):
             if code != 0:
                 raise instance.BuildFailed("build", "snakeoil", common.tail(err or out))
         code, out, err = b.exec(fam.seal if vm else fam.seal_lxc.replace("@SEAL_DROPIN@", config.SEAL_DROPIN)
-                                 .replace("@PRESET@", instance.SEAL_PRESET), 600)
+                                 .replace("@PRESET@", instance.seal_preset()), 600)
         log.step("build-seal", out, err)
         if code != 0:
             raise instance.BuildFailed("build", "seal", common.tail(err or out))
