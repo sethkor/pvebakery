@@ -560,13 +560,13 @@ journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync
 """
-# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock;
-# wait for both rather than fail on a lock, since a failed build isn't retried with the same inputs. Debian's agent
-# package restarts the agent on an upgrade (debhelper's default; Ubuntu's is built from the same packaging), which
-# would stop this step with it, as EL's does (UPGRADE_DNF). It isn't held back here: cloud-init's package stage has just installed the newest agent
-# (package_update, then packages, whose apt-get install upgrades one the parent had), so this upgrade finds a newer
-# one only when a release lands in the minutes between. The build then fails at this step and alerts, as a failed
-# build does (docs/design.md, "A failed build"); the image is never made from it.
+# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock; wait
+# for both rather than fail on a lock, since a failed build isn't retried with the same inputs. Debian's agent package
+# restarts the agent on an upgrade (debhelper's default; Ubuntu's is built from the same packaging), which would stop
+# this step with it, as EL's does (UPGRADE_DNF). It isn't held back here: cloud-init's package stage has just installed
+# the newest agent (package_update, then packages, whose apt-get install upgrades one the parent had), so this upgrade
+# finds a newer one only when a release lands in the minutes between. The build then fails at this step and alerts, as a
+# failed build does (docs/design.md, "A failed build"); the image is never made from it.
 UPGRADE = """set -eu
 export DEBIAN_FRONTEND=noninteractive
 cloud-init status --wait >/dev/null || true
