@@ -483,6 +483,24 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.7.0**: nothing to change in the site config or the tree, unless something outside pvebakery reads its integrity
+  baselines (below). The upgrade's `install.sh` rewrites the units.
+  - **Baseline format v4, for AlmaLinux and Rocky Linux VM images only.** Their rpm database is SQLite in WAL mode,
+    and its `rpmdb.sqlite-shm` changes on first boot. A new baseline names that one file on a `# skip-shm:` line. An
+    audit passes it only as a regular file with its database's mode, owner and group, without comparing its content
+    ([design](design.md)). Every other baseline stays v3, unchanged. An audit that reads only v1 to v3 refuses a v4
+    baseline rather than misreading it: teach your own audit v4 before you build an EL image with this release. An
+    image built before it keeps its v3 baseline until it's rebuilt.
+  - **Fewer first-boot reports.** An Alpine VM's `/etc/udev/rules.d/70-persistent-net.rules`, and on AlmaLinux and
+    Rocky Linux cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf`, are now skipped. The
+    EL seal writes `/etc/locale.conf` (`LANG=en_US.UTF-8`) when it's missing, so the file is in the baseline and
+    stays audited. It also masks `kdump.service` in every AlmaLinux and Rocky Linux VM image, kdump installed by a
+    component included, so first boot doesn't build a kdump initramfs under `/boot`; a component that writes its own
+    `/etc/systemd/system/kdump.service` fails the seal, since that unit can't be masked. There's no flag to keep kdump, and
+    `crashkernel=` stays on the kernel command line, so its reserved memory isn't given back.
+  - **The `pve-nested` example is now 1.0.1.** Its postfix no longer carries the build instance's name: `main.cf`
+    names no `myhostname`, so postfix uses the running guest's hostname, and `/etc/mailname` says `localhost`. A
+    tree copied from it keeps the old behaviour until you take the change.
 - **v0.6.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `pve-nested`
   example (below). The upgrade's `install.sh` rewrites the units.
   - **A new launch-template key, `onDemand`** (boolean, default `false`), for a same-identity VM that should stay off
