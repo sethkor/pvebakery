@@ -490,7 +490,7 @@ How a refresh fails:
   offline, the image not cached there), before any of a strategy's own (a same-identity VM's image check on the
   node it's on, say), which can then still refuse a refresh counted as busy. Exit 0: the refresh
   goes ahead. Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next
-  window tries again. A two-slots guest with a `dataVolume` is asked again just before its handover stops the old
+  window tries again. A two-slots guest with a `dataVolume` is asked again shortly before its handover stops the old
   slot; busy then, the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot
   is kept stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json`
   (two runs under 12 hours apart are one window: the daily timer runs twice a night); from `maxSkips` windows on
