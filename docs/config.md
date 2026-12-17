@@ -344,12 +344,13 @@ Paths inside guests. Each is absolute, at least two levels deep (a baseline skip
 subdirectory (`<config_dir>/secrets`: not a setting of its own), so neither can be a hook directory nested in a
 package's own. The integrity baseline skips both (one level each), so `<name>` may not be a directory in `/etc` the
 baseline must never skip, where root's code, logins, schedules, trust and package sources live: `acpi`, `alternatives`,
-`apparmor`, `apparmor.d`, `apt`, `audit`, `bash_completion.d`, `binfmt.d`, `ca-certificates`, `cloud`, `console-setup`,
-`containers`, `credstore`, `credstore.encrypted`, `cron.*`, `dbus-1`, `default`, `depmod.d`, `dhcp`, `docker`, `dpkg`,
-`environment.d`, `grub.d`, `gss`, `init.d`, `initramfs`, `initramfs-tools`, `iptables`, `kernel`, `ld.so.conf.d`,
-`letsencrypt`, `libvirt`, `logrotate.d`, `modprobe.d`, `modules-load.d`, `needrestart`, `netplan`, `network`,
-`networkd-dispatcher`, `NetworkManager`, `nftables.d`, `pam.d`, `perl`, `pkcs11`, `polkit-1`, `ppp`, `profile.d`,
-`python*`, `qemu`, `rc*.d`, `resolvconf`, `rsyslog.d`, `runit`, `security`, `selinux`, `skel`, `ssh`, `ssl`,
+`apk`, `apparmor`, `apparmor.d`, `apt`, `audit`, `bash_completion.d`, `binfmt.d`, `ca-certificates`, `cloud`, `conf.d`,
+`console-setup`, `containers`, `credstore`, `credstore.encrypted`, `cron.*`, `crontabs`, `dbus-1`, `default`,
+`depmod.d`, `dhcp`, `docker`, `dpkg`, `environment.d`, `grub.d`, `gss`, `init.d`, `initramfs`, `initramfs-tools`,
+`iptables`, `kernel`, `ld.so.conf.d`, `letsencrypt`, `libvirt`, `local.d`, `logrotate.d`, `modprobe.d`,
+`modules-load.d`, `needrestart`, `netplan`, `network`, `networkd-dispatcher`, `NetworkManager`, `nftables.d`, `pam.d`,
+`periodic`, `perl`, `pkcs11`, `polkit-1`, `ppp`, `profile.d`, `python*`, `qemu`, `rc*.d`, `resolvconf`, `rsyslog.d`,
+`runit`, `runlevels`, `security`, `selinux`, `skel`, `ssh`, `ssl`,
 `sudoers.d`, `supervisor`, `sv`, `sysctl.d`, `systemd`, `sysusers.d`, `tmpfiles.d`, `udev`, `ufw`, `update-motd.d`,
 `X11`, `zsh` and `xdg`. A file planted in one of those is what the audit is there to see. The list is a best-effort
 guard, not a proof: any directory whose files root runs or trusts (a package's own config directory, say) would be just

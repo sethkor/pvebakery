@@ -188,6 +188,25 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(sum(sc == pk.TEST_HOLD_APT for sc in tst), 1)
         self.assertFalse(any(pk.TEST_HOLD_APT in sc for sc in build))
 
+    def test_an_apk_family_container_puts_bash_in_through_sh_first(self):
+        """The apk family's container build (Debian's template given apk's profile: the stub runs it otherwise
+        unchanged, https://github.com/sethkor/pvebakery/issues/151): its bootstrap through /bin/sh first, before the
+        readiness check (bash's), then apk's upgrade, and apk's container seal; the test container, made from the
+        image, which has bash, runs none; with keepAutoUpdates its hold is apk's."""
+        bakery.patch(self, "family_of", lambda parent: pk.FAMILIES["apk"], module="integrity")
+        self.tree["recipes"]["hello-ct"]["1.0.0"]["keepAutoUpdates"] = True
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        build, tst = self.scripts("build"), self.scripts("test")
+        self.assertEqual(build[:3], [pk.APK_BOOTSTRAP, pk.CT_READY, pk.UPGRADE_APK])
+        self.assertIn(pk.SEAL_LXC_APK, build)
+        self.assertIn(pk.APK_PACKAGE_LIST, build)
+        self.assertFalse(any(pk.SEAL_LXC in sc for sc in build), "not apt's seal")
+        self.assertNotIn(pk.APK_BOOTSTRAP, tst)
+        self.assertEqual(tst[:2], [pk.CT_READY, pk.TEST_HOLD_APK])
+        self.assertEqual(self.calls().count('/bin/sh -c f=$(mktemp) && cat > "$f" && sh "$f"'), 1,
+                         "one script through sh: the bootstrap")
+
     def test_builds_tests_and_publishes_a_container_image(self):
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)

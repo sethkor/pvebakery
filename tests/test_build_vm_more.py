@@ -553,6 +553,36 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("kernel", self.build_steps(), "a deb build runs neither")
 
+    def test_an_apk_family_vm_puts_bash_in_through_sh_first(self):
+        """The apk family's VM build (the deb parent given apk's profile: the stub runs it otherwise unchanged,
+        https://github.com/sethkor/pvebakery/issues/151): its bootstrap through sh once the agent is up, then apk's
+        upgrade and kernel check, no old-kernels step (apk keeps one kernel), apk's package list, owned check and VM
+        seal; the test instance runs no bootstrap."""
+        patch(self, "family_of", lambda parent: pk.FAMILIES["apk"], module="integrity")
+        cls = pk.module("instance").Instance
+        orig, shells = cls.exec, []
+
+        def spy(inst, script, *a, **kw):
+            shells.append((script, kw.get("shell", "bash")))
+            return orig(inst, script, *a, **kw)
+        p = mock.patch.object(cls, "exec", spy)
+        p.start()
+        self.addCleanup(p.stop)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        apk = pk.FAMILIES["apk"]
+        self.assertEqual([s for s, sh in shells if sh != "bash"], [apk.bootstrap], "only the bootstrap, through sh")
+        build, tst = self.scripts("build"), self.scripts("test")
+        self.assertIn(apk.bootstrap, build[0], "the bootstrap first")
+        self.assertIn(apk.upgrade, build[1])
+        self.assertIn(apk.kernel_boots, build[2])
+        self.assertNotIn("qm reboot", self.calls(), "the stub's kernel's modules are there")
+        self.assertFalse(any(pk.OLD_KERNELS_DNF in sc for sc in build))
+        for x in (apk.package_list, apk.owned_check.split("@DIR@")[0], apk.seal):
+            self.assertTrue(any(x in sc for sc in build), x[:60])
+        self.assertFalse(any(pk.SEAL in sc for sc in build), "not apt's seal")
+        self.assertFalse(any(apk.bootstrap in sc for sc in tst))
+
     def test_a_new_kernel_is_booted_and_the_old_ones_removed_before_the_components(self):
         self.kernel_family()
         self.node(codes={"|| exit 10": 10})   # the bootloader's default isn't the running kernel
