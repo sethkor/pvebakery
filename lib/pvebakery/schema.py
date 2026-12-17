@@ -692,7 +692,8 @@ def _check_all(root, found):
                           "enabled"), ("description", "dataVolume", "secrets", "pin", "ha", "replicate",
                                        "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
-                                       "handoverCheck", "hostname", "swapMiB", "secretRotation", "idleCheck"))
+                                       "handoverCheck", "hostname", "swapMiB", "secretRotation", "idleCheck",
+                                       "onDemand"))
             # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
             early_launch_template(doc, w)
             check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
@@ -716,6 +717,14 @@ def _check_all(root, found):
                  "refresh: two-slots or same-identity (warm-pool and template have their own checks)")
             want(not (lxc and doc["refresh"] == "two-slots"), w,
                  "refresh: same-identity for a container (a two-slots container is made once and never refreshed)")
+            # On demand: off between uses, started only by a refresh asked for by name (launch.refresh), so never at
+            # boot and never by HA (whose requested state `started` would start it again).
+            od = doc.get("onDemand", False)
+            want(isinstance(od, bool), w, "onDemand: true or false")
+            want(not od or (not lxc and doc["refresh"] == "same-identity"), w,
+                 "onDemand: same-identity VMs only (a refresh by name swaps one onto a fresh root disk)")
+            want(not (od and doc.get("ha")), w,
+                 "onDemand: not with ha (HA's requested state `started` would start the guest whenever it's stopped)")
             n = 2 if doc["refresh"] == "two-slots" else 1
             want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n
                  and all(is_int(v, 100, 999999999) for v in doc["vmids"]),

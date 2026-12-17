@@ -2,6 +2,10 @@
 # pve-nested-9081. A single node of its own, not a member of your cluster, which nothing depends on. A refresh swaps
 # its root disk: everything done in the guest is lost, by design. No data volume, HA or replication.
 #
+# On demand: off between tests. `pvebakery refresh pve-nested` makes it, or swaps it onto a fresh root disk (a new
+# image's if there is one) and starts it; shut it down when you're done. The scheduled run and new images leave it
+# alone, and it isn't started at boot.
+#
 # Its own address is DHCP's on vmbr0 (your network); the fixed MAC is the DHCP client id, so the address stays the
 # same across refreshes (or add a DHCP reservation for it). Nested guests go on its internal bridge, also called
 # vmbr0 inside the guest, with DHCP and NAT from the image. 2 cores and 4 GiB leave room for one or two small nested
@@ -27,6 +31,7 @@ network:
   address: dhcp
   mac: 00:00:5E:00:53:81
 secrets: [pve-nested-root-keys]
+onDemand: true
 healthCheck:
   # From the image: Proxmox VE up, with this guest's own node only
   baked: >-

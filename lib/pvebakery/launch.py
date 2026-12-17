@@ -221,7 +221,12 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
     work); returns a one-line summary, or None if up to date or its idleCheck says the guest is busy
     (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running
-    before still runs, or is put back) or another error."""
+    before still runs, or is put back) or another error.
+
+    An `onDemand` guest (a same-identity VM kept off between uses) is made, swapped and started only by a refresh asked
+    for by name (<force>), which always swaps it onto a fresh root disk, even on the image it runs, and starts it. A
+    scheduled run or a build leaves it alone, stopped or running, new image or not: a running one is in use, and the
+    next refresh by name takes the new image anyway. The up-to-date pass is skipped with it, so nothing here starts it."""
     lt = tree["launch-templates"][name]
     if lt["refresh"] == "warm-pool":
         return pool.refresh_pool(tree, name, now, log)
@@ -233,12 +238,23 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         return (recovery.resume_ct if containers.is_lxc(tree, lt) else recovery.resume_swap)(lt, name, cur, state, log)
     if cur.get("handover"):   # a two-slots data volume handover that was cut off: the volume back first
         return twoslots.resume_handover(lt, name, cur, state, log)
+    on_demand = bool(lt.get("onDemand"))
+    if on_demand and not force:
+        log.line(f"{name}: on demand: left alone by the scheduled run and builds (not made, swapped or started); "
+                 f"`{config.hint('refresh', name=name)}` gives it a fresh guest")
+        return None
     image = target_image(tree, lt)
     if not image:
         return None
     lxc = containers.is_lxc(tree, lt)
-    forced = (configdrift.forced_drift(lt, name, cur, lxc, log)
-              if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
+    # On demand (so asked for by name) and on its target image: swapped onto a fresh root disk of it, stopped or
+    # running, drift or not; the swap applies the template's fields and reads the secrets as any swap does.
+    fresh = on_demand and cur.get("image") == image
+    if fresh:
+        forced = ([], [])
+    else:
+        forced = (configdrift.forced_drift(lt, name, cur, lxc, log)
+                  if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
     drift, secrets = forced or ([], [])
     rotating = False   # a scheduled rotation: a swap onto the same image for secret drift alone
     if cur.get("image") == image and not forced:
@@ -544,7 +560,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             had = sorted(recovery.unused_disks(g.config()))   # the older root disks: dropped after a swap that passes
             # The template's cores, memory, network and name, set with the new disk (one call, so never one
             # without the other); what they were goes into the marker for a put-back.
-            new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(forced), bool(secrets))
+            new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(forced) and not fresh, bool(secrets))
             if new_fields is None:   # forced, and the drift has gone since: nothing to do
                 return None
             fields, before, drifted = new_fields
@@ -625,7 +641,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         KeyError, OSError) as e:
                     log.line(f"{name}: {what} not done: {type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 1)}")
                     late.append(f"{what} not done ({type(e).__name__})")
-            summary = (f"{name} refreshed: VM {vmid} runs {image} (was {cur.get('image')}), {downtime} s down"
+            summary = (f"{name} refreshed: VM {vmid} runs {image} "
+                       + (f"on a fresh root disk (on demand), {downtime} s down" if fresh
+                          else f"(was {cur.get('image')}), {downtime} s down")
                        + (f"; {configdrift.drift_text(drifted)} applied" if fields else "")
                        + (f"; {configdrift.UNREAD_FIELDS}" if forced and drifted is None else "")
                        + (f"; {'; '.join(late)}: the next run tries again" if late else ""))
@@ -1009,8 +1027,9 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
             raise
         digest = (getattr(log, "rotations", None) or {}).pop(name, None)
         rotation = digest is not None   # a rotation swap is onto the same image: never an image's hold
+        # Never an onDemand guest's: only a refresh by name swaps it, and that ignores holds
         hold = (lt["refresh"] in HOLD_KINDS and e.step in HOLD_STEPS and not same and not rotation
-                and set_hold(tree, name, lt, e.step, now, log))
+                and not lt.get("onDemand") and set_hold(tree, name, lt, e.step, now, log))
         stuck = (rotation and e.step in HOLD_STEPS
                  and secretprints.set_rotation_hold(name, digest, target_image(tree, lt), e.step, now, log))
         common.slack(f":x: guest {name} not refreshed ({e.step}): {e.detail}" + (" (a secret rotation)" if rotation

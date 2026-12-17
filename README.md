@@ -345,7 +345,7 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 - [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
 - [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container),
   labgate-gateway (container, its keys from a secret source through a launch hook), claude-remote (VM, two slots
-  with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node)
+  with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node, on demand)
 
 ## Support
 
