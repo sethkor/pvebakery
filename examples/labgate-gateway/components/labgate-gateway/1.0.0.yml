@@ -4,7 +4,7 @@
 # labgate.yaml (beside this file). No keys of any kind are in the image. At each launch and refresh the launch hook runs
 # labgate-launch (beside this file), which checks the callers' authorized_keys (the launch template's file) and makes
 # the gateway user's config directory on the data volume, then imports the device keys pvebakery delivered with
-# `labgate-api --import-keys` (any labgate release after 0.2.2: the test phase fails on one without it).
+# `labgate-api --import-keys` (labgate 0.3.0 or later: the test phase fails on an older one).
 name: labgate-gateway
 description: labgate's API gateway from a resolved release, no keys, its device keys imported at launch
 schemaVersion: 1.0
@@ -111,7 +111,7 @@ phases:
         action: ExecuteBash
         inputs:
           commands:
-            # The release has --import-keys (any after 0.2.2), as the launch hook runs it: as root with the
+            # The release has --import-keys (0.3.0 or later), as the launch hook runs it: as root with the
             # gateway user's HOME. An empty directory delivers nothing, so it changes nothing and exits 0
             - install -d -m 0700 -o root -g root /tmp/no-keys
             - env HOME=/var/lib/labgate /usr/local/bin/labgate-api --import-keys /tmp/no-keys > /tmp/import.out

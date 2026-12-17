@@ -9,9 +9,8 @@ A complete tree of its own.
 OS: Debian 13 (the Proxmox VE standard template); not built on Ubuntu.
 
 The [labgate](../labgate/) example is the same gateway with its device keys set by hand; this one adds the key
-delivery. It needs `labgate-api --import-keys`, which 0.2.2 and older don't have: the recipe follows labgate's
-releases, and the build's test phase fails on one without it. No release has it yet (December 2026), so the pipeline
-ships with `enabled: false`: set it to `true` once labgate has a release after 0.2.2.
+delivery. It needs `labgate-api --import-keys`, in labgate 0.3.0 and later: the recipe follows labgate's releases, and
+the build's test phase fails on one without it.
 
 | File | What |
 |---|---|
@@ -19,7 +18,7 @@ ships with `enabled: false`: set it to `true` once labgate has a release after 0
 | `recipes/labgate-gateway/1.0.0.yml` | `kind: lxc`, parent the Proxmox VE Debian 13 standard template, labgate's latest release and its sha256 from the `labgate` source, a 2 GiB root disk |
 | `infrastructure/default.yml` | As in `hello`. Its build instances need HTTPS to `github.com` and `release-assets.githubusercontent.com` (the release tarball), and the runner node to `api.github.com` (to find the latest release) |
 | `distribution/every-node.yml` | As in `hello` |
-| `pipelines/labgate-gateway.yml` | Rebuilt when labgate has a new release, when a new parent or a Debian security fix appears, and at least every 30 days. Off until labgate has a release with `--import-keys` |
+| `pipelines/labgate-gateway.yml` | Rebuilt when labgate has a new release, when a new parent or a Debian security fix appears, and at least every 30 days |
 | `launch-templates/labgate-gateway.yml` | A `same-identity` container, CT 9062, 1 core, 256 MiB, no swap; the callers' keys as a file; the device keys as `secrets`, from files by default, with 1Password as the commented alternative; `secretRotation: auto` in a 03:00-04:00 `refreshWindow`; the gateway user's config directory on a data volume; its SSH host key kept; the launch hook. Disabled until you've put your keys in |
 | `launch-hooks/labgate-gateway.sh` | Runs `labgate-launch` in the container, then imports the delivered device keys with `labgate-api --import-keys` |
 
