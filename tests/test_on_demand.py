@@ -98,7 +98,8 @@ class OnDemand(bakery.RefreshBase):
         self.assertIn(LEFT, self.scheduled())
         c = self.calls()[before:]
         self.assertNotIn(f"qemu/{SAME}/status/start", c, "never started")
-        self.assertNotIn(f"qemu/{SAME}/config", c, "nor touched: no up-to-date pass")
+        # Read only (a build reads every guest's image note): nothing written, no up-to-date pass
+        self.assertNotRegex(c, rf"pvesh (set|create|delete) \S*qemu/{SAME}/", "nor changed")
         self.assertEqual((self.vm(SAME)["status"], self.vm(SAME)["image"]), ("stopped", IMG1))
         self.by_name()   # the next use takes the new image
         self.assertEqual((self.vm(SAME)["status"], self.vm(SAME)["image"]), ("running", IMG2))
