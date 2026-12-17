@@ -38,6 +38,7 @@ and PyYAML only. The modules, lowest first:
     launch        launch templates' refreshes
     schedule      the timers' runs: daily and the weekly summary
     dryrun        what each pipeline would build and why
+    purge         purge: pvebakery's storage, datasets and state removed, once it's no longer wanted
     cli           the commands
 """
 # The entry's sys.argv when it runs as a program, set before any other module is imported: config reads --config from
