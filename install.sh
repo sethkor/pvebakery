@@ -113,14 +113,22 @@ units=$root/etc/systemd/system
 if [[ -n $rollback ]]; then
   cur=$(readlink "$lib/current" 2>/dev/null) || die "no $lib/current: no release installed to roll back"
   [[ $cur =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lib/current points at '$cur', not a release: check it"
-  if [[ -z $to ]]; then   # the newest release kept that's older than current
+  older() { [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | head -n 1) == "$1" ]]; }   # $1 before $2
+  # 0.3.0 is the oldest it goes back to: earlier releases' install.sh has no --this-node, and they don't read
+  # /etc/pve/pvebakery/pvebakery.yaml (docs/install.md, "Rolling back", has the steps by hand for them)
+  floor=0.3.0
+  if [[ -z $to ]]; then   # the newest release kept that's older than current, and not older than the floor
     while read -r v; do
       [[ $v != "$cur" ]] || break
-      to=$v
+      older "$v" "$floor" || to=$v
     done < <({ echo "$cur"; find "$lib" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+\.[0-9]+\.[0-9]+' \
       -printf '%f\n'; } | sort -uV)
-    [[ -n $to ]] || die "no release older than $cur in $lib: nothing to roll back to"
-  elif [[ $to != "$cur" && $(printf '%s\n' "$to" "$cur" | sort -V | head -n 1) != "$to" ]]; then
+    [[ -n $to ]] || die "no release older than $cur, and $floor or later, in $lib: nothing to roll back to" \
+      "(before $floor: docs/install.md, \"Rolling back\", by hand)"
+  elif older "$to" "$floor"; then
+    die "$to is older than $floor, the oldest --rollback goes back to: docs/install.md, \"Rolling back\", has the" \
+      "steps by hand"
+  elif older "$cur" "$to"; then
     die "$to is newer than this node's $cur: to move to it, run its install.sh"
   fi
   [[ -f $lib/$to/install.sh && -f $lib/$to/VERSION ]] ||
@@ -144,7 +152,8 @@ if [[ -n $rollback ]]; then
   else
     echo "install.sh: rolling back from pvebakery $cur to $to, with $to's own install.sh"
     bash "$lib/$to/install.sh" --this-node ||
-      die "the rollback to $to failed (above); pvebakery $cur is still in $lib"
+      die "the rollback to $to failed (above); pvebakery $cur is still in $lib. Once it's fixed, finish it with" \
+        "$here/install.sh --rollback $to (current/install.sh may be $to's already)"
   fi
   # This release's code, from its own directory ($here, resolved before current moved): an older one's install-nodes
   # has no --rollback

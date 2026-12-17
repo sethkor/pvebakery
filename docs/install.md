@@ -200,8 +200,9 @@ release or an older one is left alone. A node that was offline: once it's back, 
 listing names it). `current/install.sh` and `pvebakery` are the older release's now, and before 0.5.0 they have no
 `--rollback`. On this node, which runs the older release already, it only offers it to the others.
 
-It goes back to 0.3.0 or later: earlier releases' `install.sh` has no `--this-node`. For those, on every node, point
-the links back, rewrite the units from the release and reload systemd, by hand:
+It goes back to 0.3.0 or later: earlier releases' `install.sh` has no `--this-node`, so it skips them, and refuses
+one named. For those, on every node, point the links back, rewrite the units from the release and reload systemd,
+by hand:
 
 ```sh
 old=X.Y.Z   # the release to go back to, still in /usr/local/lib/pvebakery

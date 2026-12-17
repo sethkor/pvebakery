@@ -261,9 +261,11 @@ class InstallNodes(unittest.TestCase):
             self.assertRegex(out, rf"node2\s+{what}")
         self.assertEqual(sent, [], "nothing sent")
 
-    def test_rollback_to_a_release_not_kept_or_with_op_is_refused(self):
+    def test_rollback_to_a_release_not_kept_or_too_old_or_with_op_is_refused(self):
+        self.on("0.2.9")
         self.on("1.2.0", full=True)
         for args, why in ((("--rollback", "1.0.0"), "pvebakery 1.0.0 isn't in"),
+                          (("--rollback", "0.2.9"), "pvebakery 0.2.9 is older than 0.3.0"),
                           (("--rollback", "1.2.0", "--with-op"), "--with-op doesn't go with --rollback")):
             rc, out = self.main("--all-nodes", *args)
             self.assertEqual(rc, 1, out)

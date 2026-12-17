@@ -22,6 +22,8 @@ from pvebakery import config, pve
 
 # Where install.sh puts releases (tests: under DESTDIR)
 INSTALL_LIB = config.env("INSTALL_LIB", "/usr/local/lib/pvebakery")
+# The oldest release --rollback goes back to: earlier ones' install.sh has no --this-node (install.sh's floor too)
+ROLLBACK_FLOOR = (0, 3, 0)
 RELEASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # this copy: bin/, lib/ …
 FILES = ("bin", "lib", "install.sh", "VERSION", "LICENSE", "NOTICE", "README.md", "docs", "examples")
 
@@ -125,6 +127,10 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=(), rol
         if vkey(rollback) is None or release(where) != rollback:
             print(f"{config.LOG_PREFIX}: pvebakery {rollback} isn't in {INSTALL_LIB}: nothing to roll back to",
                   file=sys.stderr)
+            return 1
+        if vkey(rollback) < ROLLBACK_FLOOR:   # install.sh refuses it too
+            print(f"{config.LOG_PREFIX}: pvebakery {rollback} is older than 0.3.0, the oldest --rollback goes back "
+                  "to: docs/install.md, \"Rolling back\", has the steps by hand", file=sys.stderr)
             return 1
     version = release(where)
     if vkey(version) is None:

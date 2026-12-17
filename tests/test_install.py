@@ -615,6 +615,19 @@ class Install(unittest.TestCase):
         self.assertEqual(os.readlink(self.lib("current")), "1.1.0")
         self.assertTrue(self.unit_runs("1.1.0"))
 
+    def test_rollback_never_goes_back_before_0_3_0(self):
+        """Earlier releases' install.sh has no --this-node: by default it's skipped, and named it's refused."""
+        for v in ("0.2.9", "1.0.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        self.assertEqual(self.releases(), ["0.2.9", "1.0.0"])
+        for args, why in ((("--rollback",), "no release older than 1.0.0, and 0.3.0 or later"),
+                          (("--rollback", "0.2.9"), "0.2.9 is older than 0.3.0")):
+            p = self.install("1.0.0", *args)
+            self.assertEqual(p.returncode, 1, args)
+            self.assertIn(why, p.stderr)
+        self.assertEqual(os.readlink(self.lib("current")), "1.0.0")
+        self.assertTrue(self.unit_runs("1.0.0"))
+
     def test_rollbacks_options(self):
         for args in (("1.0.0",), ("--rollback", "1.0"), ("--rollback", "1.0.0", "1.0.0")):
             p = self.install("1.2.3", *args)
