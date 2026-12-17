@@ -424,9 +424,30 @@ class Config(ConfigBase):
             pk.prune_journals("node2", log)
         self.assertEqual(("node2", ["/x/audit", "--prune"]), nr.call_args[0][:2])
         log = types.SimpleNamespace(read_back=["web"], line=mock.Mock())
-        with mock.patch.object(pk, "AFTER_READBACK", ("/x/apply it", "--now")), mock.patch.object(pk, "run") as run:
-            pk.reapply(log)
-        self.assertIn("do '/x/apply it' --now; rc=$?;", run.call_args[0][0][-1])
+        for conf in ("/etc/x/site.yaml", None):
+            with mock.patch.object(pk, "AFTER_READBACK", ("/x/apply it", "--now")), \
+                    mock.patch.object(pk, "CONFIG_FILE", conf), mock.patch.object(pk, "run") as run:
+                pk.reapply(log)
+            shell = run.call_args[0][0][-1]
+            self.assertIn("do '/x/apply it' --now; rc=$?;", shell)
+            # Still busy after the last try: an alert through `pvebakery notify`, then exit 75 as before
+            gave_up, tail = shell.split("; done; ")[1].rsplit("; ", 1)
+            self.assertEqual("exit 75", tail)
+            argv = shlex.split(gave_up)
+            self.assertEqual(["/usr/bin/python3", "-I", pk.module("units").entry()], argv[:3])
+            self.assertEqual(["--config", conf] if conf else [], argv[3:-3], "the site config this run read")
+            self.assertEqual(["notify", "--alert"], argv[-3:-1])
+            self.assertRegex(argv[-1], r"^:x: web changed but the re-apply gave up: .*busy \(exit 75\)")
+
+    def test_notify(self):
+        with mock.patch.object(pk, "slack", return_value=True) as sl:
+            self.assertEqual(0, pk.main(["notify", "--alert", "gave up"]))
+            sl.assert_called_once_with("gave up", alert=True)
+            sl.reset_mock()
+            self.assertEqual(0, pk.main(["notify", "fine"]))
+            sl.assert_called_once_with("fine", alert=False)
+            sl.return_value = False
+            self.assertEqual(1, pk.main(["notify", "not sent"]), "exit 1 when it didn't go")
 
     def test_timezone(self):   # needs the system's tzdata (CI installs it; tests/run.sh says so)
         now = datetime.datetime(2026, 10, 16, 17, 30, tzinfo=datetime.timezone.utc)   # 03:30 here (+10:00)

@@ -61,6 +61,9 @@
                                                  root: each guest's secrets and whether it has the current value
                                                  (current, changed, removed or unknown), never a value; --recorded
                                                  reads no source
+    pvebakery notify [--alert] TEXT              post TEXT as the jobs post theirs (notify.backend; --alert: as an
+                                                 alert); exit 0 if it went, else 1. A refresh's re-apply unit runs it
+                                                 when the after-readback hook stays busy
     pvebakery --config FILE <command> ...        the site config (default: $PVEBAKERY_CONFIG, else
                                                  /etc/pve/pvebakery/pvebakery.yaml, else the older
                                                  /etc/pvebakery/pvebakery.yaml, the first that's there, else every
@@ -177,6 +180,9 @@ def main(argv=None):
         "status", help="each guest's secrets and whether it has the current value, never a value")
     sest.add_argument("guest", nargs="?", help="one launch template (default: every one with secrets)")
     sest.add_argument("--recorded", action="store_true", help="only what guests.json records: no source is read")
+    nt = sub.add_parser("notify", help="post TEXT through notify.backend, as the jobs do")
+    nt.add_argument("--alert", action="store_true", help="as an alert (slack: the alerts webhook)")
+    nt.add_argument("text")
     a = ap.parse_args(argv)
     if a.config is not None and a.config != config.CONFIG_FILE:   # given after another argument, or to main() (tests)
         print(f"{config.LOG_PREFIX}: --config must be the first argument (read at start: {config.CONFIG_FILE or 'none'})",
@@ -201,6 +207,8 @@ def main(argv=None):
                 return 2
             return nodeinstall.uninstall_nodes(all_nodes=a.all_nodes, only=a.nodes)
         return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op, only=a.nodes, rollback=a.rollback)
+    if a.cmd == "notify":   # no tree either: the site config's notify settings only
+        return 0 if common.slack(a.text, alert=a.alert) else 1
     if a.cmd == "purge":   # no tree either: it may be gone already
         return purge.purge_cluster(do_storage=a.storage, do_state=a.purge_state, yes=a.yes)
     if a.cmd == "secret-source" and a.secret_cmd == "set-credential":
