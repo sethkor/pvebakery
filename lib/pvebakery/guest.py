@@ -204,8 +204,9 @@ class Guest(instance.Instance):
 
     def activate(self):
         """The guest is the template's now: started at boot, replicated and in HA exactly as the template asks
-        (what it no longer asks for is removed: HA before replication, as HA needs the replicas)."""
-        self.onboot(True)
+        (what it no longer asks for is removed: HA before replication, as HA needs the replicas). An `onDemand`
+        guest is never started at boot: it runs only when a refresh by name starts it, until it's stopped."""
+        self.onboot(not self.lt.get("onDemand"))
         if self.lt.get("replicate"):
             self.replicate(True)
         if self.lt.get("ha"):

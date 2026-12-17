@@ -3,7 +3,7 @@
 A throwaway Proxmox VE node in a VM: Proxmox VE (no-subscription) installed on Debian 13's cloud image the way
 Proxmox's wiki describes ("Install Proxmox VE on Debian 13 Trixie"), with the changes a cloud image and a fresh node
 per guest need. Use it to try an installer, a Proxmox VE feature or an upgrade on a fresh node, away from your real
-cluster; a refresh puts a clean one back. It's a single node of its own, not a member of your cluster. Nested guests
+cluster; a refresh puts a clean one back, and it's off between uses (on demand). It's a single node of its own, not a member of your cluster. Nested guests
 go on an internal bridge in it, with DHCP, DNS and NAT out through the VM's own address. A complete tree of its own.
 
 OS: Debian 13 (the genericcloud image); not built on Ubuntu or AlmaLinux.
@@ -14,8 +14,8 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu or AlmaLinux.
 | `recipes/pve-nested/1.0.0.yml` | `kind: vm`, parent `debian-13-genericcloud`, the Proxmox keyring's SHA-256 from the wiki, a 16 GiB root disk |
 | `infrastructure/pve-nested.yml` | As `default.yml` in the other examples, with 4 GiB for the build and test instances, which run Proxmox VE. Its build instances need `deb.debian.org`, `security.debian.org`, `enterprise.proxmox.com` (the keyring) and `download.proxmox.com` (the repository) |
 | `distribution/every-node.yml` | As in `hello` |
-| `pipelines/pve-nested.yml` | Built when added, when its recipe changes and at least every 30 days, not on every Debian security fix: each new image refreshes the test node, wiping it |
-| `launch-templates/pve-nested.yml` | A `same-identity` VM, 9081, 2 cores, 4 GiB, a 32 GiB root disk; DHCP; root by your SSH key from a secret. Disabled until you've written the key |
+| `pipelines/pve-nested.yml` | Built when added, when its recipe changes and at least every 30 days, not on every Debian security fix. A new image doesn't touch the test node: its next refresh by name takes it |
+| `launch-templates/pve-nested.yml` | A `same-identity` VM, 9081, 2 cores, 4 GiB, a 32 GiB root disk; DHCP; root by your SSH key from a secret; `onDemand` (off between uses). Disabled until you've written the key |
 
 Beside the component, in `components/pve-nested/1.0.0/`, the files it installs, each with a comment saying why.
 
@@ -95,9 +95,12 @@ A nested guest sees every connection through the test node as coming from the te
 Nested containers and VMs go on `--bridge vmbr0` with DHCP (addresses `.100` to `.199`) and their disks on the
 `nested` storage. root has no password, so the web UI (`https://<address>:8006`) needs `passwd` first.
 
-**A refresh wipes it**: everything done in the guest is lost, by design. `pvebakery refresh pve-nested` gives you a
-clean node now; a new image (at most every 30 days, or when you change the recipe) does it in the daily run. While
-you use it, the integrity audit reports what you install (anything under `/usr`, `/etc`, `/boot` or `/opt`) and a
+**It's on demand, and a refresh wipes it**: `pvebakery refresh pve-nested` makes it, or swaps it onto a fresh root
+disk and starts it, whether it was stopped or running, so every test starts on a clean node (a new image's, once
+there is one: at most every 30 days, or when you change the recipe). Everything done in the guest is lost, by design
+(it has no data volume).
+Shut it down when you're done (`qm shutdown 9081` on its node, or the web UI): it stays off, since the daily run and
+new images never start, swap or make it, and it isn't started at boot. While you use it, the integrity audit reports what you install (anything under `/usr`, `/etc`, `/boot` or `/opt`) and a
 root password as drift: expected on a test node.
 
 For a test you'll repeat (an installer on every release, say), the automated route is a pipeline of its own: a

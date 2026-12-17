@@ -315,6 +315,7 @@ two-slots template may have.
 | `idleCheck.command` | with `idleCheck` | A shell command run as root in the running guest (each running slot of a two-slots guest) just before a refresh would stop or swap it: exit 0 means idle and the refresh goes ahead. Anything else, a timeout or an agent error included, means busy: the guest is left alone and the next window (or run, without `refreshWindow`) asks again. It runs under the guest's own `timeout` (coreutils, where the guest has it), which kills one still running after 100 s, so a hung check isn't left behind in the guest; pvebakery stops waiting at 120 s whatever happens. A first launch, or a guest that isn't running, isn't asked. `pvebakery refresh --force <name>` skips it; a refresh by name without `--force` still asks |
 | `idleCheck.maxSkips` | no | An integer from 1 to 365 (default 7): after this many windows with the guest busy since its refresh became due (runs under 12 hours apart count once; the count ends when it is refreshed or found up to date), a ⚠️ a day says the refresh is waiting. It is never forced |
 | `secretRotation` | no | `auto`, `notify` or `manual`: what the scheduled run does when one of the guest's secrets changed: a `secrets.dir` file as much as a source's value. `auto` swaps it onto the same image (inside `refreshWindow`), `notify` posts a ⚠️ once a day, `manual` never checks. Default: `auto` for `two-slots`, `notify` for `same-identity` and for `two-slots` with a `dataVolume` (its handover stops the guest for a minute or two) ([config.md](config.md#secret-rotation)) |
+| `onDemand` | no | Same-identity VMs only, not with `ha`. `true` or `false` (default). A guest kept off between uses, such as a test node: `pvebakery refresh <name>` (with or without `--force`) makes it, or swaps it onto a fresh root disk from its target image even when it already runs that image, stopped or running, and starts it and checks it as any swap does. The scheduled run and a build's refresh never make, swap, start or check it, whatever image it runs and whether it runs (except a swap cut off part-way, which the next run puts back and starts, as for any guest), and it is never started at boot (`onboot` off) nor held. Stopping it is the site's: shut it down when done ([below](#on-demand-guests)) |
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
 Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
@@ -323,6 +324,27 @@ including a new value in the file or the manager: a refresh by name compares eac
 when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)).
 The scheduled run checks secrets too, once a day, as `secretRotation` says. `ha`, `replicate` and `files` are brought in line
 on every run.
+
+### On demand guests
+
+A same-identity VM with `onDemand: true` runs only between a refresh by name and its shutdown: a test node that
+should be off between tests and fresh at the start of each. [pve-nested.yml](../examples/pve-nested/launch-templates/pve-nested.yml)
+is one.
+
+- **`pvebakery refresh <name>`** makes it (the first time), or swaps it onto a fresh root disk from its target image
+  (a new image's, if one has arrived since) and starts it, whether it was stopped or running and whether or not its
+  template drifted: everything done on its root disk since is gone (a `dataVolume`, if it has one, stays). The swap is a same-identity swap like any other: the template's
+  fields and secrets applied, the old disk kept for rollback, put back (and started) if the new one fails its health
+  check. Its `idleCheck`, if any, is asked only when it's running, as for any guest; `--force` skips it.
+- **The scheduled run and a build's refresh leave it alone**, with a log line: not made, swapped, started or brought in
+  line (no up-to-date pass, no secret rotation), even when a new image has arrived. A running one is in use, so it
+  isn't swapped under whoever uses it; the next refresh by name takes the new image. A swap cut off part-way (a node
+  reboot) is still put back by the next run, as for any guest.
+- **Never started at boot**: `onboot` is off (an existing guest's goes off at its next refresh by name), and it can't
+  be in HA, whose requested state `started` would start it again. A failed swap is never held: only a refresh by name
+  swaps it, and that ignores holds.
+- **Stopping it is yours**: `qm shutdown <vmid>` on its node, or whatever your site uses. pvebakery has no stop
+  command.
 
 ### A two-slots data volume
 
@@ -549,7 +571,8 @@ one, [examples/labgate-gateway](../examples/labgate-gateway/), whose hook import
 - Strategy and kind rules: `dataVolume` with two-slots needs `healthCheck.baked` and no `readBack`; `mac` not with
   two-slots, `macs` two-slots only; two-slots needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
   `swapMiB` and `hostKey` containers only; `hostname` and `launchHook` same-identity containers only; `replaces` and
-  `githubRunner` same-identity VMs only; `haRule` same-identity or two-slots, with `ha`; `ha` needs `replicate`.
+  `githubRunner` same-identity VMs only; `onDemand` same-identity VMs only, not with `ha`; `haRule` same-identity or
+  two-slots, with `ha`; `ha` needs `replicate`.
 - No file in the tree names the `local` storage or `/var/lib/vz`.
 - Removed keys (`logDir`, `network.egress`, `nodes`, `storage`, `schedule.expression`, a recipe's `dataVolume`) are
   refused by name.

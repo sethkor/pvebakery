@@ -176,7 +176,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery cache` | the runner, as root | Every recipe's newest parent on every online node |
 | `pvebakery run PIPELINE` | the runner, as root | Build and test one image now (the daily run starts this as a unit) |
 | `pvebakery distribute` | the runner, as root | Every published image on every online node; old builds pruned (never one pinned or still run), the runner's into a recycle bin for `recycleDays` (default 7); every parent build `cache` recorded (`parents.json`) of a parent no recipe names deleted |
-| `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, a hold on it released, and a changed or removed secret applied. A guest whose [`idleCheck`](docs/tree.md#two-slots-and-same-identity) says it's busy isn't refreshed, named or not; `--force` with names skips that check. Exit 0, 1 if a refresh failed, or 3 if none failed but a guest named was busy and left as it was (stderr names it). With no names (the scheduled run), each guest's secrets are also checked as its [`secretRotation`](docs/config.md#secret-rotation) says, and `auto` can swap a guest onto the same image |
+| `pvebakery refresh [GUEST ...]` | the runner, as root | Guests onto their target image; a guest named is refreshed outside its window, a hold on it released, and a changed or removed secret applied. A guest whose [`idleCheck`](docs/tree.md#two-slots-and-same-identity) says it's busy isn't refreshed, named or not; `--force` with names skips that check. Exit 0, 1 if a refresh failed, or 3 if none failed but a guest named was busy and left as it was (stderr names it). With no names (the scheduled run), each guest's secrets are also checked as its [`secretRotation`](docs/config.md#secret-rotation) says, and `auto` can swap a guest onto the same image. An [`onDemand`](docs/tree.md#on-demand-guests) guest is left alone by the run with no names; named, it's always swapped onto a fresh root disk and started |
 | `pvebakery daily` / `summary` | every node (timers) | The daily run and the weekly summary; on any node but the runner they exit quietly. The summary names each node on another pvebakery release than the runner's ([release skew](docs/design.md#release-skew)) |
 | `pvebakery sources` | a node | Resolve every dependency source now, as JSON |
 | `pvebakery secret-source test SOURCE REF` | each node that can be the runner, as root | Read one ref from a secret source as a refresh would, and say how it went, never the value ([config.md](docs/config.md#secrets)) |
@@ -345,7 +345,7 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 - [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
 - [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container),
   labgate-gateway (container, its keys from a secret source through a launch hook), claude-remote (VM, two slots
-  with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node)
+  with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node, on demand)
 
 ## Support
 
