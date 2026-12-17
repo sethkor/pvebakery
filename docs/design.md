@@ -89,15 +89,15 @@ A source is somewhere a version is resolved from:
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
-  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh`, `rpm -qa` for the package list and
-  the ownership check, rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included),
-  dnf-automatic's and dnf-makecache's timers and PackageKit's offline update masked, a seal that sets SELinux labels
-  back (`restorecon`, below), and, in a VM, one kernel: when the upgrade installs a newer kernel beside the parent's,
-  the build instance restarts into it and the parent's kernel packages are removed, so the image doesn't carry a
-  kernel it never boots and the CVE scan doesn't count that kernel's fixed CVEs (build log `build-kernel`,
-  `build-old-kernels`). The snapd purge and a container's ssl-cert and snakeoil steps are still deb-only scripts
-  outside it, each a no-op on an rpm image. Each build's check of the cached parent uses its upstream's algorithm
-  (sha512 or sha256);
+  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh` (the guest agent last,
+  [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
+  `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
+  PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below), and, in a VM, one
+  kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it and the
+  parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
+  count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). The snapd purge and a container's
+  ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an rpm image. Each build's check
+  of the cached parent uses its upstream's algorithm (sha512 or sha256);
 - **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a
   package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents, Ubuntu's
   (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents, and AlmaLinux's
@@ -151,8 +151,11 @@ the runner), in a VMID range of its own, and every build and test instance carri
 only thing pvebakery ever destroys without a launch template naming it.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
-agent, and sshd's password login off, which stays in the image). Then `apt full-upgrade` (`dnf upgrade` on an rpm
-parent), each component's `build` and
+agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
+finished (its package stage can upgrade the agent, and EL's agent package restarts the agent then, stopping whatever
+it runs), `apt full-upgrade` (`dnf upgrade` on an rpm parent, which upgrades the agent last, on its own and without
+its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with, and the
+image boots the new one), each component's `build` and
 `validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
 integrity baseline (below), and an export of the zvol to qcow2.
 

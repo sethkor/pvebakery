@@ -39,6 +39,11 @@ from pvebakery import common, config, pve
 # queued (--no-block), not waited for: bootcmd runs early in boot, where waiting for a unit ordered after it could
 # hang the boot. An agent restarted while it refuses guest-exec has nothing running to lose: a ping can answer before
 # the restart, so Instance.wait_agent waits until guest-exec runs a command, and the first step's exec never meets it.
+# A later restart would lose a step: EL's agent package restarts the agent when it's upgraded (qemu-kvm.spec's
+# %systemd_postun_with_restart; on EL 10's systemd, at the end of the rpm transaction), which stops everything the
+# agent was running with it (its unit's processes) and forgets their PIDs. cloud-init's package stage (package_update,
+# packages) can upgrade it, so wait_agent also waits for cloud-init to finish (CLOUD_INIT_DONE); and the build's own
+# upgrade holds that restart (UPGRADE_DNF).
 EL_AGENT = (
     "if grep -q '^FILTER_RPC_ARGS=.' /etc/sysconfig/qemu-ga 2>/dev/null; then"
     " if command -v semodule >/dev/null && ! { printf '(typepermissive virt_qemu_ga_t)\\\\n'"
@@ -64,8 +69,17 @@ SNIPPET = config.STORAGE + ":snippets/" + config.CFG["naming.snippet"]
 SNIPPET_FILE = config.STORE + "/snippets/" + config.CFG["naming.snippet"]   # SNIPPET's path on a node
 TAG = config.CFG["naming.tags.build"]    # every build and test instance carries it; nothing else is ever destroyed
 DISK_STORAGE = config.CFG["storage.disk"]   # the instances' disks and cloud-init drives, on their node
-AGENT_WAIT = 900                  # seconds for a new instance's guest agent (first boot installs it)
-AGENT_PROBE_WAIT = 30             # seconds for wait_agent's `true` through guest-exec to exit
+AGENT_WAIT = 900                  # seconds for a new instance's guest agent and cloud-init (first boot installs it)
+AGENT_PROBE_WAIT = 30             # seconds for each of wait_agent's probes through guest-exec to exit
+# wait_agent's second probe, once guest-exec runs a command: cloud-init has finished, so nothing in its first boot
+# (an upgrade of the agent's package: EL_AGENT's comment) restarts the agent under a build step. Bounded below
+# AGENT_PROBE_WAIT, so a first boot still running is a probe that fails and is tried again, not one exec left hanging;
+# any answer but timeout's 124 (done, or done with errors, as the first step's own wait takes it) is finished. With no
+# cloud-init there's nothing to wait for. Run by sh, its script on stdin (input-data, as exec's).
+CLOUD_INIT_DONE = """command -v cloud-init >/dev/null || exit 0
+timeout 20 cloud-init status --wait >/dev/null 2>&1
+[ $? -ne 124 ]
+"""
 EXEC_POLL = 2
 # A guest agent refuses every command but a few ("Command guest-exec has been disabled") while the guest's filesystems
 # are frozen: Proxmox's replication and backups freeze them for their snapshot, a second or so, every
@@ -242,33 +256,42 @@ class Instance:
         self.wait_agent()
 
     def wait_agent(self):
-        """Until the guest agent runs a command, not only answers a ping: an EL build instance's agent answers a
-        ping while it still refuses guest-exec, and cloud-init then restarts it to lift that (EL_AGENT), so the first
-        real exec would race the restart. Each try is a ping, then `true` through guest-exec, which must exit 0
-        within AGENT_PROBE_WAIT; any failure (refused, the agent gone mid-restart, its PID lost) is tried again 5 s
-        later, for about AGENT_WAIT in all: the deadline is checked only between tries, and one try (a ping and the
-        exec start, 30 s each, then AGENT_PROBE_WAIT of status polls) can run about 90 s or more past it. Once
-        guest-exec works the allow-list is empty, so EL_AGENT restarts it no more."""
+        """Until the guest agent runs a command, not only answers a ping, and cloud-init has finished: an EL build
+        instance's agent answers a ping while it still refuses guest-exec, and cloud-init then restarts it to lift
+        that (EL_AGENT), so the first real exec would race the restart; and cloud-init's package stage can upgrade the
+        agent, whose package restarts it then. Each try is a ping, then `true` through guest-exec, then
+        CLOUD_INIT_DONE, each of which must exit 0 within AGENT_PROBE_WAIT; any failure (refused, the agent gone
+        mid-restart, its PID lost, cloud-init still running) is tried again 5 s later, for about AGENT_WAIT in all:
+        the deadline is checked only between tries, and one try (a ping, then two probes of an exec start, 30 s each,
+        and AGENT_PROBE_WAIT of status polls) can run about 210 s past it. Once guest-exec works the
+        allow-list is empty, so EL_AGENT restarts it no more; once cloud-init has finished, nothing of its first boot
+        does either."""
         end = time.monotonic() + AGENT_WAIT
         while True:
+            why = "guest agent not running commands"   # this try's: the deadline names the last try's
             try:
                 self.run([pve.QM, "agent", str(self.vmid), "ping"], timeout=30)
                 if self.agent_runs():
-                    break
+                    if self.agent_runs(CLOUD_INIT_DONE):
+                        break
+                    why = "cloud-init still running"
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
                 pass   # ValueError (bad JSON), KeyError and TypeError (no pid): an agent going away mid-answer
             if time.monotonic() > end:
-                raise BuildFailed("boot", self.name, f"guest agent not running commands after {AGENT_WAIT} s (on "
-                                  "AlmaLinux, a failed load of its SELinux module leaves guest-exec refused: the "
-                                  "instance's console, `qm terminal`, shows pvebakery's message)")
+                raise BuildFailed("boot", self.name, f"{why} after {AGENT_WAIT} s" + (
+                    "" if why.startswith("cloud-init") else
+                    " (on AlmaLinux, a failed load of its SELinux module leaves guest-exec refused: the instance's "
+                    "console, `qm terminal`, shows pvebakery's message)"))
             time.sleep(5)
         self.log.line(f"{self.name}: guest agent up")
 
-    def agent_runs(self):
-        """`true` through guest-exec exits 0 within AGENT_PROBE_WAIT (wait_agent's probe). One try each: no
-        AGENT_FROZEN_WAIT retry here, wait_agent tries again. Raises as pvesh does."""
+    def agent_runs(self, script=None):
+        """`true` through guest-exec, or <script> run by sh (its input-data), exits 0 within AGENT_PROBE_WAIT
+        (wait_agent's probes). One try each: no AGENT_FROZEN_WAIT retry here, wait_agent tries again. Raises as pvesh
+        does."""
         api = f"/nodes/{self.node}/qemu/{self.vmid}/agent"
-        pid = pve.pvesh_json("create", f"{api}/exec", "--command", "true", timeout=30)["pid"]
+        argv = ("--command", "true") if script is None else ("--command", "sh", "--input-data", script)
+        pid = pve.pvesh_json("create", f"{api}/exec", *argv, timeout=30)["pid"]
         end = time.monotonic() + AGENT_PROBE_WAIT
         while True:
             st = pve.pvesh_json("get", f"{api}/exec-status", "--pid", str(pid), timeout=30)
@@ -549,9 +572,26 @@ apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-up
 # first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the repositories' metadata now,
 # not a cache the parent image was made with. A changed config file a package ships is written beside the site's as
 # .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a container: its wait is skipped.
+# The guest agent this step runs under is upgraded last, on its own, without its scriptlets: upgraded with them, its
+# package would restart the agent at the end of the transaction (EL_AGENT's comment), stopping this step with it.
+# On an upgrade those scriptlets do nothing else (qemu-kvm.spec: %systemd_post and %systemd_preun act only on a first
+# install and a removal, %systemd_postun_with_restart only marks the unit for that restart), and the agent has no
+# versioned dependency to hold the rest back. noscripts covers its whole transaction, so one that also installs a
+# package new to the image (whose own scriptlets would be skipped too) fails the step, naming it. The build instance
+# goes on with the agent it started with; the image boots the new one (the test instance, and every guest). No agent
+# installed (a container): nothing to upgrade.
 UPGRADE_DNF = """set -eu
 cloud-init status --wait >/dev/null 2>&1 || true
-dnf -y upgrade --refresh
+dnf -y upgrade --refresh -x qemu-guest-agent
+if rpm -q qemu-guest-agent >/dev/null 2>&1; then
+  before=$(rpm -qa --qf '%{NAME}\\n' | sort -u)
+  dnf -y --setopt=tsflags=noscripts upgrade qemu-guest-agent
+  new=$(comm -13 <(printf '%s\\n' "$before") <(rpm -qa --qf '%{NAME}\\n' | sort -u))
+  if [ -n "$new" ]; then
+    echo "the agent's upgrade also installed ${new//$'\\n'/ }, without its scriptlets" >&2
+    exit 1
+  fi
+fi
 """
 # The rpm family's kernels, in a VM (a container has none). The kernel is an installonly package: the upgrade installs
 # a newer one beside the parent's and keeps the parent's (dnf keeps up to installonly_limit kernels, and never removes
