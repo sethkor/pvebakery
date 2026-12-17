@@ -706,14 +706,27 @@ if command -v restorecon >/dev/null && [ "$selinux" != Disabled ]; then
   done
 fi
 """
+# kdump off in an rpm-family VM image: EL's cloud images ship kdump.service enabled, and at a guest's first boot it
+# builds its crash kernel's initramfs, /boot/initramfs-<kernel>kdump.img, a new file under /boot that the baseline
+# doesn't have (Rocky Linux 10, first real build, 2026-12-17). Skipping it would blind an audit to a file that boots,
+# so the unit is disabled and masked instead, as NO_UPDATES_DNF does dnf's timers: masked, so nothing enables it again
+# (a masked unit is never preset), and a parent without kdump gets the mask too (systemctl masks a unit that isn't
+# there), so a component installing kdump later leaves it off. A unit file of the site's own in /etc can't be masked,
+# which fails the seal, as NO_UPDATES_DNF's mask does. The kernel command line's crashkernel= stays, so the memory it
+# reserves isn't given back (https://github.com/sethkor/pvebakery/issues/168).
+MASK_KDUMP = """systemctl disable --now kdump.service 2>/dev/null || true
+systemctl mask kdump.service
+rm -f /etc/systemd/system/*.wants/kdump.service
+"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
-# makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, the labels set back.
+# makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
+# (MASK_KDUMP), the labels set back.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
+""" + MASK_KDUMP + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync

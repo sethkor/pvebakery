@@ -448,6 +448,21 @@ class Sources(unittest.TestCase):
             self.assertIn(f"mask {s}", ran)
         self.assertEqual(left, [])
 
+    def test_rpm_vm_seal_masks_kdump(self):
+        """SEAL_DNF masks kdump.service (MASK_KDUMP), so a guest's first boot doesn't write kdump's initramfs under
+        /boot (https://github.com/sethkor/pvebakery/issues/168): disabled and masked, its wants link gone, and a
+        parent without kdump (disable fails) still masks it without failing the seal. A container's seal leaves it."""
+        self.assertIn(pk.MASK_KDUMP, pk.SEAL_DNF)
+        self.assertLess(pk.SEAL_DNF.index(pk.MASK_KDUMP), pk.SEAL_DNF.index(pk.RESTORECON), "the link gets its label")
+        self.assertNotIn("kdump", pk.SEAL_LXC_DNF)
+        self.assertNotIn("kdump", pk.SEAL)
+        for missing in ((), ("kdump.service",)):
+            with self.subTest(missing=missing):
+                ran, left = self.run_timers("set -eu\n" + pk.MASK_KDUMP, ("kdump.service",), missing)
+                self.assertIn("mask kdump.service", ran)
+                self.assertEqual("disable kdump.service" in ran, not missing)
+                self.assertEqual(left, [])
+
     def test_hold_dnf_stops_the_timers_and_waits_for_a_run(self):
         """TEST_HOLD_DNF, as TEST_HOLD_APT: dnf's timers stopped and masked first, a dnf-makecache run waited for."""
         timers = pk.DNF_TIMERS.split()
@@ -1330,6 +1345,24 @@ class Sources(unittest.TestCase):
         vm = pk.baseline_skip({"parent": "rocky-10-genericcloud"}, True)
         self.assertEqual(vm, pk.BASELINE_SKIP + pk.BASELINE_SKIP_VM_DISTRO["rocky"])
         self.assertTrue(pk.match_skip("/etc/NetworkManager/system-connections/cloud-init-eth0.nmconnection", vm))
+
+    def test_el10_vm_first_boot_files_are_skipped(self):
+        """What EL10's cloud-init writes at a VM guest's first boot (https://github.com/sethkor/pvebakery/issues/168):
+        its NetworkManager drop-in (any 30-cloud-init-*.conf, one level only) and /etc/locale.conf, skipped for Rocky
+        Linux and AlmaLinux alike. Not kdump's initramfs (the seal masks kdump instead), not rpm's sqlite-shm (under
+        a directory named like code, which no skip reaches), and nothing for a container."""
+        for parent in ("rocky-10-genericcloud", "almalinux-10-genericcloud"):
+            with self.subTest(parent):
+                vm = pk.baseline_skip({"parent": parent}, True)
+                for path in ("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", "/etc/locale.conf"):
+                    self.assertTrue(pk.match_skip(path, vm), path)
+                for path in ("/etc/NetworkManager/conf.d/30-cloud-init-x/y.conf",
+                             "/etc/NetworkManager/conf.d/90-site.conf", "/etc/NetworkManager/NetworkManager.conf",
+                             "/boot/initramfs-6.12.0-55.el10.x86_64kdump.img",
+                             "/usr/lib/sysimage/rpm/rpmdb.sqlite-shm", "/usr/lib/sysimage/rpm/rpmdb.sqlite"):
+                    self.assertFalse(pk.match_skip(path, vm), path)
+        ct = pk.baseline_skip({"parent": "rocky-10-standard"}, False)
+        self.assertFalse(pk.match_skip("/etc/locale.conf", ct), "a container's first boot doesn't write it")
 
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")
