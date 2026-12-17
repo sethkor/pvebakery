@@ -75,6 +75,99 @@ if the owner could execute the file, else 0644. The seal empties `/tmp`, so they
 installs them. Rules: plain files and directories only (no symbolic or hard links); the version must have its `.yml`;
 the archive must be at most 1 MiB as base64.
 
+### Two things a component should get right
+
+Neither shows up in a build: the image builds, tests and launches, and the problem appears later, on the running guest.
+
+**A VM's clock.** A VM keeps time from its host at boot (kvm-clock), but drifts after that unless something corrects
+it. The cloud images' own time client (systemd-timesyncd or chrony) does that over NTP, which is UDP port 123 to a
+server on the internet. Where your firewall lets that out, there's nothing to do. Where it doesn't (a locked-down
+VLAN, an egress allowlist of web ports only), the client keeps timing out without any error you'd notice, and the
+guest's clock slowly drifts. TLS, tokens and logs depend on that clock. The fix needs no network: let the guest take
+its time from the Proxmox host over the KVM PTP clock (the `ptp_kvm` module gives the guest `/dev/ptp0`), with chrony
+reading that and nothing else. The host must keep good time itself (Proxmox VE runs chrony by default). A component
+for a Debian VM (not in the examples, which assume NTP is allowed out; on another OS, its validate and test phases
+show whether it works):
+
+```yaml
+name: time-from-host
+description: The clock from the Proxmox host (ptp_kvm and chrony); no NTP on the network
+schemaVersion: 1.0
+phases:
+  - name: build
+    steps:
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            # chrony replaces systemd-timesyncd (the package removes it)
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends chrony
+      - name: Config
+        action: CreateFile
+        inputs:
+          - path: /etc/modules-load.d/ptp_kvm.conf
+            content: |
+              ptp_kvm
+            permissions: "0644"
+            overwrite: true
+          # The whole file: no pool, server, peer or sourcedir line, so chrony sends nothing on the network, and
+          # cmdport 0 opens no port (chronyc still works locally)
+          - path: /etc/chrony/chrony.conf
+            content: |
+              refclock PHC /dev/ptp0 poll 2
+              makestep 1 3
+              driftfile /var/lib/chrony/chrony.drift
+              cmdport 0
+              logdir /var/log/chrony
+            permissions: "0644"
+            overwrite: true
+      - name: Enable
+        action: ExecuteBash
+        inputs:
+          commands:
+            - systemctl enable chrony.service
+  - name: validate
+    steps:
+      - name: Checked
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(systemctl is-enabled chrony.service)" = enabled
+            - test ! -e /usr/lib/systemd/systemd-timesyncd
+            - test -z "$(grep -E '^[[:space:]]*(pool|server|peer|sourcedir)[[:space:]]' /etc/chrony/chrony.conf)"
+            - test -s /etc/modules-load.d/ptp_kvm.conf
+            - test -n "$(find /lib/modules -name 'ptp_kvm.ko*')"
+  - name: test
+    steps:
+      - name: Synced
+        action: ExecuteBash
+        timeoutSeconds: 180
+        inputs:
+          commands:
+            # On a node, the module gives /dev/ptp0 and chrony selects it (#* PHC0) within two minutes
+            - test "$(cat /sys/class/ptp/ptp0/clock_name)" = "KVM virtual PTP"
+            - test "$(systemctl is-active chrony.service)" = active
+            - for i in $(seq 30); do chronyc -n sources > /tmp/sources; grep -q '^#\* PHC0' /tmp/sources && break; sleep 4; done
+            - cat /tmp/sources
+            - grep -q '^#\* PHC0' /tmp/sources
+```
+
+Put it in a recipe's `components` like any other. The validate phase makes a build fail if a later component brings
+timesyncd or a network source back. A container needs none of this: it shares the host's kernel, so it has the
+host's clock.
+
+**A container's network at boot.** A unit with `Wants=` and `After=network-online.target` waits until the guest has an
+address, not until names resolve. In a container that target is reached almost at once, often before DNS answers, so a
+oneshot that fetches something at boot (a secret, a config, a package) can fail its first try. With a long
+`RestartSec` (minutes), the guest then runs without what it fetched for that long after any boot where the first try
+fails, and a guest with nothing to fall back on is broken until the retry. Either wait for the name in the script
+first, for a minute or two (`for i in $(seq 60); do getent hosts example.com >/dev/null && break; sleep 2; done`, with
+your own host name), or retry quickly (`Restart=on-failure` with `RestartSec=5s`; `RestartSteps=` and
+`RestartMaxDelaySec=` slow the retries down later, systemd 254 and later). A VM can hit the same thing, less often. A
+service that only listens (like `hello`'s) needs neither: `After=network.target` is enough for it.
+
 ## Recipes
 
 `recipes/<name>/<x.y.z>.yml`. A recipe is a parent image and an ordered list of component versions. See

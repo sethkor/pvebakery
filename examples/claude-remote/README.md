@@ -24,8 +24,10 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 template's file `/etc/pvebakery/claude-remote.env`: one name for every slot, so your devices list one environment
 across rebuilds. The unit starts only once `/data` is mounted and someone has logged in; until then it's skipped, not
 failed. It connects outwards only (HTTPS to Anthropic), so it needs no inbound rule; the sessions it runs need
-whatever outbound access your work does (GitHub for clones, say). Don't set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`
-or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
+whatever outbound access your work does (GitHub for clones, say). Its clock is kept right by Debian's own time
+client over NTP (UDP port 123 out): if your firewall blocks that, add a component that takes the time from the host
+instead ([docs/tree.md](../../docs/tree.md#two-things-a-component-should-get-right)). Don't set
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
 
 Everything `rc` writes is on the data volume: `~/.claude` (the login, transcripts, child logs) and `~/.claude.json`
 (workspace trust, account details), the clones under `work/`, and the server's debug log under `/data/log` (rotated
