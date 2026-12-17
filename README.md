@@ -270,6 +270,24 @@ nested Proxmox VE test node. Each passes `pvebakery check` with [examples/pvebak
 and its README says what it shows.
 The timers are on already: from here the daily run builds `hello` when it's due.
 
+**6. Tear it down.** When you're done, this removes what the walkthrough made: the guest's two VMs and their disks,
+then pvebakery's storage, with its datasets and the images in them, and its state (`purge`:
+[Removing the storage and the state](docs/install.md#removing-the-storage-and-the-state)), then the site config and
+the tree. `purge` reads the site config, so it goes first; it refuses while a build or a refresh runs, and `--yes`
+skips its questions.
+
+```sh
+qm stop 9002
+qm destroy 9001 --purge
+qm destroy 9002 --purge
+pvebakery purge --storage --state --yes
+rm /etc/pve/pvebakery/pvebakery.yaml
+rm -r /etc/pvebakery/tree
+```
+
+With no site config, the timers do nothing again. To remove pvebakery itself, its timers and every release on each
+node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall` ([Uninstalling](docs/install.md#uninstalling)).
+
 ## Install
 
 On **one node**, as root, from a pinned release: the version and the tarball's sha256 from the
