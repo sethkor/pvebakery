@@ -274,7 +274,8 @@ The timers are on already: from here the daily run builds `hello` when it's due.
 then pvebakery's storage, with its datasets and the images in them, and its state (`purge`:
 [Removing the storage and the state](docs/install.md#removing-the-storage-and-the-state)), then the site config and
 the tree. `purge` reads the site config, so it goes first; it refuses while a build or a refresh runs, and `--yes`
-skips its questions.
+skips its questions. `qm stop` stops the running slot, 9002 here; if a later daily build has moved `hello` back
+to 9001, stop that one instead.
 
 ```sh
 qm stop 9002
