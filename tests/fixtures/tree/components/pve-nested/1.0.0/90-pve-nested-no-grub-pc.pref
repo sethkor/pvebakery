@@ -1,0 +1,9 @@
+# pve-nested: none of the grub platform packages a Proxmox kernel recommends (grub-pc | grub-efi-amd64 |
+# grub-efi-ia32 | grub-efi-arm64). Debian's genericcloud image boots with grub-cloud-amd64, which installs and updates
+# both the BIOS and the EFI loader. grub-pc beside it asks, in its postinst, which disks to install to; with nobody to
+# answer (a build is noninteractive) it exits 1 and the kernel's install fails. Every alternative is pinned out, not
+# only the first, or apt would take the next one. The pin stays in the guest, so its own apt-get full-upgrade to a
+# newer Proxmox kernel can't pull one in either.
+Package: grub-pc grub-efi-amd64 grub-efi-ia32 grub-efi-arm64
+Pin: version *
+Pin-Priority: -1

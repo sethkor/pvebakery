@@ -1,0 +1,14 @@
+# pve-nested: an internal bridge for nested guests, NATed out of this VM's own address (Proxmox's "Masquerading
+# (NAT) with iptables" setup), so only this VM's own MAC is seen on your network. dnsmasq
+# (/etc/dnsmasq.d/pve-nested-vmbr0.conf) hands out .100 to .199 on it, with this host as gateway and DNS, so a guest
+# on `--bridge vmbr0` with DHCP gets an address and the internet. The subnet is a documentation range as a
+# placeholder: change it here, in pve-nested-vmbr0.conf and in the component's checks to a private /24 your network
+# doesn't use.
+auto vmbr0
+iface vmbr0 inet static
+	address 198.51.100.1/24
+	bridge-ports none
+	bridge-stp off
+	bridge-fd 0
+	post-up iptables -t nat -C POSTROUTING -s 198.51.100.0/24 ! -d 198.51.100.0/24 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 198.51.100.0/24 ! -d 198.51.100.0/24 -j MASQUERADE
+	post-down iptables -t nat -D POSTROUTING -s 198.51.100.0/24 ! -d 198.51.100.0/24 -j MASQUERADE

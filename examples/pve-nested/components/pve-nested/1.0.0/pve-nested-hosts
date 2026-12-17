@@ -1,0 +1,31 @@
+#!/bin/sh
+# pve-nested-hosts: maps this VM's hostname to its DHCP address in /etc/hosts, as Proxmox VE needs (pve-cluster
+# refuses a node name that resolves to loopback: "Unable to resolve node name ... to a non-loopback IP address").
+# The Proxmox wiki puts the hostname on the node's fixed address; here the address is DHCP's, so
+# pve-nested-hosts.service runs this at every boot, after cloud-init has set the hostname and before pve-cluster
+# starts: a launch, a refresh, a reboot and a new lease all get the right line. IPv4 only.
+set -eu
+host=$(hostname -s)
+addr=
+i=0
+while [ "$i" -lt 60 ]; do
+  # The source address of the default route: the DHCP lease's (192.0.2.1 is a documentation address: only asked
+  # about, never sent anything)
+  addr=$(ip -4 -o route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  [ -n "$addr" ] && break
+  i=$((i + 1))
+  sleep 1
+done
+if [ -z "$addr" ]; then
+  echo "pve-nested-hosts: no IPv4 address after 60 s" >&2
+  exit 1
+fi
+tmp=$(mktemp /etc/hosts.XXXXXX)
+{
+  printf '127.0.0.1\tlocalhost\n'
+  printf '%s\t%s\n' "$addr" "$host"
+  printf '\n::1\tlocalhost ip6-localhost ip6-loopback\nff02::1\tip6-allnodes\nff02::2\tip6-allrouters\n'
+} > "$tmp"
+chmod 0644 "$tmp"
+mv "$tmp" /etc/hosts
+echo "pve-nested-hosts: $host is $addr"

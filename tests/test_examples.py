@@ -166,7 +166,8 @@ class Trees(unittest.TestCase):
     def test_example_trees_are_found(self):
         """EXAMPLE_TREES is read from examples/ (https://github.com/sethkor/pvebakery/issues/114): an empty or short
         list would skip the checks below rather than fail them."""
-        self.assertLessEqual({"hello", "hello-ct", "github-actions-runner", "labgate", "claude-remote"},
+        self.assertLessEqual({"hello", "hello-ct", "github-actions-runner", "labgate", "claude-remote",
+                              "pve-nested"},
                              set(EXAMPLE_TREES))
 
     def test_os_names_cover_every_parent(self):

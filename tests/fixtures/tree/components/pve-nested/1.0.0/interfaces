@@ -1,0 +1,7 @@
+# pve-nested: ifupdown2's whole config (Proxmox VE's network tool), written whole by the component: loopback and,
+# from interfaces.d, vmbr0. The uplink NIC is left out on purpose: it is systemd-networkd's, so an ifreload (the
+# web UI's network Apply, pve-sdn-commit) never touches the VM's own address.
+auto lo
+iface lo inet loopback
+
+source /etc/network/interfaces.d/*

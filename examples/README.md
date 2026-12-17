@@ -12,6 +12,7 @@ you can point `tree:` at it to try it, or copy its files into your own tree. On 
 | [github-actions-runner](github-actions-runner/) | VM (`kind: vm`) | Debian 13 | `template` and `same-identity` | A real workload: a resolved dependency, an ephemeral runner, a persistent one |
 | [labgate](labgate/) | Container (`kind: lxc`) | Debian 13 | `same-identity` | A real workload in a container: a pinned release checked before it's unpacked, keys supplied at launch and checked by the launch command, a data volume for what the guest writes |
 | [claude-remote](claude-remote/) | VM (`kind: vm`) | Debian 13 | `two-slots` with a data volume | A real workload that mustn't be cut off: Claude Code's Remote Control server, a version resolved from an apt channel, refreshed only when its `idleCheck` says idle, its login handed from slot to slot on a data volume, no sshd |
+| [pve-nested](pve-nested/) | VM (`kind: vm`) | Debian 13 | `same-identity` | A throwaway nested Proxmox VE test node: Proxmox VE installed on the cloud image with a reboot into its kernel, a fresh node identity per guest, an internal NAT bridge for nested guests, root by your SSH key from a secret |
 
 The OS is the recipe's `parent:`, one per recipe. "(off)" means that recipe's pipeline has `enabled: false`, so it isn't
 built until you set `enabled: true`. pvebakery's parents are Debian 13, Ubuntu 24.04, Ubuntu 26.04, AlmaLinux 10 and
