@@ -463,7 +463,8 @@ class Sources(ConfigBase):
                 ("sources:\n  debian-13-standard:\n    type: apt\n", "is a parent image, built in", 2),
                 ("sources:\n  debian-security:\n    type: apt\n", "is a built-in security index's name", 2),
                 ("sources:\n  debian-backports:\n    type: apt\n",
-                 "sources.debian-backports: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
+                 "sources.debian-backports: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- "
+                 "are kept",
                  2),
                 ("sources:\n  ubuntu-security:\n    type: apt\n", "is a built-in security index's name", 2),
                 ("sources:\n  ubuntu-24-04:\n    type: apt\n",
