@@ -517,6 +517,31 @@ class ScheduledRotation(SecretsBase):
         self.assertEqual(self.guests()["hello"]["active"], 9001, "a day on: rotated again")
         self.assert_nothing_leaks(out)
 
+    def test_a_busy_guest_waits_for_its_rotation_counted_as_a_rotation(self):
+        probe = "/usr/local/bin/idle-probe"
+        self.enable("hello")
+        self.secret("hello")
+        self.tree["launch-templates"]["hello"]["idleCheck"] = {"command": probe}
+        self.run_it()
+        self.secret("hello", NEW)
+        self.node(fail=[probe])
+        out = self.scheduled()
+        self.assertIn("hello: up to date, but secret test-token changed: swapping onto the same image to apply them "
+                      "(secretRotation auto)", out)
+        self.assertIn("hello: not refreshed now: VM 9001 isn't idle (exit 1: boom); window 1 of 7", out)
+        self.assertIsNone(self.vm(9002), "no new slot while the active one is busy")
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        self.assertEqual(self.node()["files"]["/etc/pvebakery/secrets/test-token"], VALUE, "not applied")
+        row = pk.load_json(pk.idle_path())["hello"]
+        self.assertEqual((row["skips"], row.get("rotation")), (1, True), "kept while the rotation is pending")
+        self.node(fail=[])
+        out += self.scheduled(self.day(1))
+        self.assertIn("hello: idleCheck passed in VM 9001", out)
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG1), out)
+        self.assertEqual(self.node()["files"]["/etc/pvebakery/secrets/test-token"], NEW)
+        self.assertNotIn("hello", pk.load_json(pk.idle_path()), "rotated: its count ends")
+        self.assert_nothing_leaks(out)
+
     def test_a_failed_auto_rotation_isnt_retried_with_the_same_values_but_is_with_new_ones(self):
         self.enable("hello")
         self.secret("hello")

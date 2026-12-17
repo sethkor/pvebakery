@@ -591,6 +591,32 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertEqual((self.ct()["status"], self.ct()["cfg"]["rootfs"]), ("running", rootfs))
         self.assertNotIn("swap", self.guests()["hello-ct"])
 
+    def test_a_busy_container_is_asked_through_pct_exec_and_keeps_running(self):
+        probe = "/usr/local/bin/idle-probe"
+        self.tree["launch-templates"]["hello-ct"]["idleCheck"] = {"command": probe}
+        self.run_it()
+        self.node(fail=[probe])
+        before = len(self.calls().splitlines())
+        rc, out = self.run_it()   # build 2: its refresh finds the container busy
+        self.assertEqual(rc, 0, out)
+        self.assertIn("hello-ct: not refreshed now: CT 9011 isn't idle (exit 1: boom)", out)
+        calls = "\n".join(self.calls().splitlines()[before:])
+        self.assertIn("root@node2 pct exec 9011 --", calls)
+        self.assertNotIn("/lxc/9011/status/shutdown", calls, "never stopped")
+        probes = [sc for n, sc in self.node()["scripts"] if n == "hello-ct-9011" and probe in sc]
+        self.assertEqual(len(probes), 1)
+        self.assertIn(f"exec timeout -k 5 100 bash -c {probe}\n", probes[0], "under the guest's timeout there too")
+        self.assertEqual((self.ct()["status"], self.ct()["cfg"]["rootfs"]),
+                         ("running", "local-zfs:subvol-9011-disk-0,size=4G"))
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+        self.assertEqual(pk.load_json(pk.idle_path())["hello-ct"]["skips"], 1)
+        self.node(fail=[])
+        fails, out = self.refresh(force=True)   # by name: asked again, idle now
+        self.assertEqual(fails, 0, out)
+        self.assertIn("hello-ct: idleCheck passed in CT 9011", out)
+        self.assert_swapped(2, 0, "img-hello-ct-1.0.0-2")
+        self.assertNotIn("hello-ct", pk.load_json(pk.idle_path()))
+
     def test_a_failed_health_check_puts_the_old_root_filesystem_back_by_itself(self):
         self.run_it()
         self.node(fail=["9011|ssh-keygen -yf"])   # planted: the new root filesystem's check fails
