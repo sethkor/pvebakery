@@ -1,0 +1,16 @@
+# pve-nested: /etc/hosts maps the hostname to the DHCP address before pve-cluster starts (Proxmox VE refuses a node
+# name that resolves to a loopback address). After cloud-init, which sets the hostname and writes its own 127.0.1.1
+# line (Proxmox's generated cloud-init user data says manage_etc_hosts).
+[Unit]
+Description=Map the hostname to this VM's address in /etc/hosts for Proxmox VE
+Wants=network-online.target
+After=network-online.target cloud-init.service cloud-init-network.service
+Before=pve-cluster.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/pve-nested-hosts
+
+[Install]
+WantedBy=multi-user.target pve-cluster.service

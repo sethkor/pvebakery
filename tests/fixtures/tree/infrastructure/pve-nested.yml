@@ -1,0 +1,18 @@
+# Infrastructure configuration for the pve-nested image: as default.yml in the other examples, with 4 GiB for the
+# build and test instances, which install and then run Proxmox VE (pve-cluster, pvedaemon, pveproxy, pvestatd and the
+# rest; 2 GiB is tight beside apt). Build instances are destroyed afterwards.
+name: pve-nested
+description: Build and test instances on the runner node, 2 cores and 4 GiB, untagged on vmbr0
+node: runner
+cores: 2
+memoryMiB: 4096
+# Builds run one at a time, so infrastructures can share a range. No launch template may use a VMID in it.
+vmidRange: [9900, 9999]
+network:
+  bridge: vmbr0
+  vlan: null
+  # What the build instances reach (HTTPS and HTTP), for your firewall:
+  # - deb.debian.org, security.debian.org   # Debian's packages
+  # - enterprise.proxmox.com                 # the archive keyring (its SHA-256 checked)
+  # - download.proxmox.com                   # the pve-no-subscription repository
+terminateOnFailure: true

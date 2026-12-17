@@ -1,0 +1,38 @@
+# Launch template, same identity: one throwaway nested Proxmox VE test node, VM 9081, named and with the hostname
+# pve-nested-9081. A single node of its own, not a member of your cluster, which nothing depends on. A refresh swaps
+# its root disk: everything done in the guest is lost, by design. No data volume, HA or replication.
+#
+# Its own address is DHCP's on vmbr0 (your network); the fixed MAC is the DHCP client id, so the address stays the
+# same across refreshes (or add a DHCP reservation for it). Nested guests go on its internal bridge, also called
+# vmbr0 inside the guest, with DHCP and NAT from the image. 2 cores and 4 GiB leave room for one or two small nested
+# guests; nested VMs need the node's KVM nesting on (the component's header).
+#
+# Getting in: root by SSH key only, from the secret pve-nested-root-keys (one public key per line, as in an
+# authorized_keys file), which pvebakery writes into the guest at every launch and refresh and the image's sshd reads
+# beside root's own authorized_keys. Disabled until you've written it (the README says how). root has no password, so
+# the web UI (port 8006) needs `passwd` first.
+name: pve-nested
+description: Throwaway nested Proxmox VE test node, same identity, root by your SSH key
+recipe: pve-nested
+refresh: same-identity
+guestName: pve-nested
+vmids: [9081]
+node: node1
+cores: 2
+memoryMiB: 4096
+rootDiskGiB: 32   # the recipe's 16 grown: room for the nested guests' disks and templates
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:81
+secrets: [pve-nested-root-keys]
+healthCheck:
+  # From the image: Proxmox VE up, with this guest's own node only
+  baked: >-
+    systemctl is-active -q pve-cluster.service && systemctl is-active -q pvedaemon.service
+    && systemctl is-active -q pveproxy.service && systemctl is-active -q dnsmasq.service
+    && test "$(ls /etc/pve/nodes)" = "$(hostname -s)" && pvesh get /version --output-format json >/dev/null
+  # From the launch: your keys are in
+  command: test -s /etc/pvebakery/secrets/pve-nested-root-keys
+enabled: false
