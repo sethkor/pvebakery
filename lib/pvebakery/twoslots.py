@@ -148,9 +148,9 @@ def reapply(log, names=None):
 # whole health check there, or else puts it back on the slot it came from (resume_handover). The marker also records
 # which slot a run last started with the volume (`started`) and which ran its launch command with it (`launched`), so
 # a resume runs that command only when a run started the slot and it hasn't run since (start_with_data). It can't see
-# a boot outside pvebakery (HA restarting a slot after a node reboot): then, as for any guest HA restarts, the whole health
-# check is what catches a slot whose launch command didn't run. A handover whose new slot failed is marked `failed`,
-# so a resume never keeps that slot.
+# a boot outside pvebakery (HA restarting a slot after a node reboot): then, as for any guest HA restarts, the whole
+# health check is what catches a slot whose launch command didn't run. A handover whose new slot failed is marked
+# `failed`, so a resume never keeps that slot.
 
 # Every config key that holds a disk: Proxmox's four buses, the EFI and TPM state disks, and a detached volume.
 DISK_KEY = re.compile(r"(?:ide|sata|scsi|virtio)\d+|efidisk0|tpmstate0|unused\d+")
@@ -392,9 +392,9 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
 def keep_handover(lt, name, cur, state, old, new, h, note, log):
     """A cut-off handover that may have finished: <new> holds the data volume and runs. Kept as the active slot, the
     handover done, if its whole health check passes there (the volume mounted, its launch command first if the marker
-    says a run started it and the command hasn't run since); then <old> is retired (it no longer holds the volume), <new> made active and
-    the row the run would have written recorded. Returns the ✅'s summary, or None (the check failed or couldn't run:
-    the caller puts the volume back). Raises BuildFailed (step `resume`) when the row can't be written: nothing is
+    says a run started it and the command hasn't run since); then <old> is retired (it no longer holds the volume),
+    <new> made active and the row the run would have written recorded. Returns the ✅'s summary, or None (the check
+    failed or couldn't run: the caller puts the volume back). Raises BuildFailed (step `resume`) when the row can't be written: nothing is
     moved then, and the marker stays for the next run to check again."""
     try:
         new.mount_data()
