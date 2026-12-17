@@ -100,9 +100,21 @@ A source is somewhere a version is resolved from:
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below), and, in a VM, one
   kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it and the
   parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
-  count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). The snapd purge and a container's
-  ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an rpm image. Each build's check
-  of the cached parent uses its upstream's algorithm (sha512 or sha256);
+  count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
+  BusyBox) is Alpine's (its parents: https://github.com/sethkor/pvebakery/issues/151): Alpine has no bash, which every
+  step runs under, so its profile's bootstrap, run by `/bin/sh` in the build instance before anything else (build log
+  `build-bootstrap`; it waits for a default route first), installs it; then `apk upgrade`, which also
+  adds GNU findutils (the integrity baseline's `find -printf`, which BusyBox's `find` lacks), so both stay in the
+  image; apk's installed database (`/lib/apk/db/installed`) for the package list and the ownership check
+  (`apk info --who-owns` can't search under a directory and can't tell "not owned" from an error); apk's own version
+  order (apk-tools' `version.c`: `_alpha` to `_rc` before the release, `_p` after it, a letter, the `-r` revision);
+  `apk-cron` (a daily `apk upgrade`) removed where it's installed; seals with no systemd (BusyBox's syslog files, no
+  journal; no machine-id under OpenRC); and, in a VM, a restart when the upgrade replaced the running kernel (apk keeps
+  one version of a package, so there's no old kernel to remove). Alpine's security index is its secdb, by origin (the
+  aport), each origin's fix given to the binary packages the same release's `APKINDEX` names with it. The cloud-init
+  user data starts the agent through systemd or, with no `systemctl`, OpenRC. The snapd purge and a container's
+  ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an rpm or apk image. Each build's
+  check of the cached parent uses its upstream's algorithm (sha512 or sha256);
 - **security index** (built in, one per parent's distribution release): the security archive's package index, so a
   fix to a package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents,
   Ubuntu's (`main` and `universe`, read as one index: `noble-security` for both Ubuntu 24.04 parents, and
@@ -162,7 +174,8 @@ agent, and sshd's password login off, which stays in the image). Once the agent 
 finished (its package stage can upgrade the agent, and EL's agent package restarts the agent then, stopping whatever
 it runs), `apt full-upgrade` (`dnf upgrade` on an rpm parent, which upgrades the agent last, on its own and without
 its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with until the
-kernel restart after the step, when there is one, and the image boots the new one), each component's `build` and
+kernel restart after the step, when there is one, and the image boots the new one; on an apk parent, its bootstrap
+first, then `apk upgrade`), each component's `build` and
 `validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
 integrity baseline (below), and an export of the zvol to qcow2.
 
