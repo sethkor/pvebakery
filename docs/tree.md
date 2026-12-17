@@ -244,7 +244,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (a minute or two, not measured, with a `dataVolume`, which moves to the new slot); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime, except with a `dataVolume` (which moves to the new slot): down for the old slot's shutdown and the new one's boot and health check, plus a few seconds for the move; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -349,12 +349,15 @@ plain two-slots can't. A refresh:
    `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
    each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
 
-The guest is down from step 4 to step 6: typically a minute or two (the old slot's shutdown, the move, the new slot's
-boot and health check; not measured). The bounds are the shutdown (up to 5 minutes), the move, and the boot and health
-check's tries; a failure then adds a put-back, another boot and check. The new slot boots twice without the volume
-mounted: for the baked check, and after the move (its fstab line is written then, by the mount after boot), so
-`RequiresMountsFor=` alone doesn't hold a service back. A service that uses the volume starts from the launch command,
-which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
+The guest is down from step 4 to step 6: the old slot's shutdown, the new slot's (it booted for its baked check), the
+move and the new slot's boot and health check. The reassign itself took 1.2 seconds by hand (measured below); in a
+refresh the move step can take up to about 5 seconds more, as pvebakery checks a task Proxmox hands back every 5
+seconds (`TASK_POLL`). So the guest's two shutdowns and its boot set the downtime. The bounds are the shutdown (up to
+5 minutes), the move, and the boot and health check's tries; a failure then adds a put-back, another boot and check.
+The new slot boots twice without the volume mounted: for the baked check, and after the move (its fstab line is
+written then, by the mount after boot), so `RequiresMountsFor=` alone doesn't hold a service back. A service that uses
+the volume starts from the launch command, which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount
+point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
@@ -398,12 +401,28 @@ leaves the volume on its slot: the next refresh refuses to destroy that slot onc
 volume is moved or deleted by hand.
 
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
-its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, a move that fails, a
-volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
+its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, a move that fails,
+a volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
 slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
-the first launch with a blank volume, and both slots holding a volume. What isn't, and rests on Proxmox's own
-behaviour: `move_disk` with `target-vmid` on a real node (the stub moves the config line and renames the volume),
-and the real timings.
+the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
+`target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
+throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated
+every minute to two other nodes; the new one with a root disk, replicated to one of them. In the refresh's order, but
+for the new VM's job:
+
+- Removing the old VM's two jobs while it ran took about 35 seconds to finish (`pvesr delete`, then the jobs gone
+  from `/cluster/replication`); each removal deleted the job's replicated volumes, both disks, on its target node
+  (`delete stale volume` in `/var/log/pve/replicate/<job>`) and its replication snapshots on the source.
+- `qm stop` on both, `qm disk move <old> scsi1 --target-vmid <new> --target-disk scsi1` and `qm start <new>` took
+  4.5 seconds in all; the move itself 1.2 seconds (a reassign: the volume renamed to the new VMID's, `scsi1` gone
+  from the old VM's config, no `unusedN` left behind). The marker read back intact from the renamed volume.
+- The new VM's job, made before the move (a refresh makes it after, at activation), picked the moved volume up at
+  its next run: sent in full, then incrementally, with no error and no change to the job. A job made after the move
+  sends every volume in full at its first run, as for any new job, so the refresh's order is the simpler case.
+  Removing that job deleted both its volumes on the target.
+
+A refresh adds the two slots' shutdowns, the new slot's boot and health check, and up to 5 seconds' polling of the
+move. Not checked on a real node: a reassign that fails half-way.
 
 ### warm-pool
 
