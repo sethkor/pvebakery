@@ -7,9 +7,10 @@
 # alone, and it isn't started at boot.
 #
 # Its own address is DHCP's on vmbr0 (your network); the fixed MAC is the DHCP client id, so the address stays the
-# same across refreshes (or add a DHCP reservation for it). Nested guests go on its internal bridge, also called
-# vmbr0 inside the guest, with DHCP and NAT from the image. 2 cores and 4 GiB leave room for one or two small nested
-# guests; nested VMs need the node's KVM nesting on (the component's header).
+# same across refreshes (or add a DHCP reservation for it). DHCP only: the image turns cloud-init's network config off
+# and its uplink is systemd-networkd's DHCP, so a static `address:` here would be silently ignored. Nested guests go
+# on its internal bridge, also called vmbr0 inside the guest, with DHCP and NAT from the image. 2 cores and 4 GiB
+# leave room for one or two small nested guests; nested VMs need the node's KVM nesting on (the component's header).
 #
 # Getting in: root by SSH key only, from the secret pve-nested-root-keys (one public key per line, as in an
 # authorized_keys file), which pvebakery writes into the guest at every launch and refresh and the image's sshd reads
@@ -28,7 +29,7 @@ rootDiskGiB: 32   # the recipe's 16 grown: room for the nested guests' disks and
 network:
   bridge: vmbr0
   vlan: null
-  address: dhcp
+  address: dhcp   # the only kind this image takes (above)
   mac: 00:00:5E:00:53:81
 secrets: [pve-nested-root-keys]
 onDemand: true
@@ -38,6 +39,7 @@ healthCheck:
     systemctl is-active -q pve-cluster.service && systemctl is-active -q pvedaemon.service
     && systemctl is-active -q pveproxy.service && systemctl is-active -q dnsmasq.service
     && test "$(ls /etc/pve/nodes)" = "$(hostname -s)" && pvesh get /version --output-format json >/dev/null
-  # From the launch: your keys are in
+  # From the launch: your keys are in (<guest.config_dir>/secrets: a site that sets guest.config_dir changes it here
+  # and in the component's 90-pve-nested-root-keys.conf)
   command: test -s /etc/pvebakery/secrets/pve-nested-root-keys
 enabled: false

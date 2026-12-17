@@ -9,13 +9,13 @@
 # boot. What you install in the guest while testing is drift, which the integrity audit reports: expected on a test
 # node.
 name: pve-nested
-version: 1.0.0
+version: 1.0.1
 description: Debian 13 VM with Proxmox VE (no-subscription), a throwaway nested test node
 kind: vm
 parent: debian-13-genericcloud
 components:
   - name: pve-nested
-    version: 1.0.0
+    version: 1.0.1
     parameters:
       keyringSha256: 136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45
 rootDiskGiB: 16
