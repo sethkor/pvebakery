@@ -1,9 +1,9 @@
 # pve-nested: an internal bridge for nested guests, NATed out of this VM's own address (Proxmox's "Masquerading
 # (NAT) with iptables" setup), so only this VM's own MAC is seen on your network. dnsmasq
 # (/etc/dnsmasq.d/pve-nested-vmbr0.conf) hands out .100 to .199 on it, with this host as gateway and DNS, so a guest
-# on `--bridge vmbr0` with DHCP gets an address and the internet. The subnet is a documentation range as a
-# placeholder: change it here, in pve-nested-vmbr0.conf and in the component's checks to a private /24 your network
-# doesn't use.
+# whose NIC is on vmbr0 with DHCP gets an address and the internet (`--net0 virtio,bridge=vmbr0` for qm,
+# `--net0 name=eth0,bridge=vmbr0,ip=dhcp` for pct). The subnet is a documentation range as a placeholder: change it
+# here, in pve-nested-vmbr0.conf and in the component's checks to a private /24 your network doesn't use.
 auto vmbr0
 iface vmbr0 inet static
 	address 198.51.100.1/24

@@ -1,9 +1,10 @@
 # Image pipeline for pve-nested: built when first added, when its recipe changes and at least every 30 days, not on
-# every Debian security fix. Each new image means a refresh, which gives the test node a fresh root disk (everything
-# done in it is lost), and a test node is more use left alone than patched. `pvebakery run pve-nested` builds it now.
+# every Debian security fix. A new image doesn't touch the test node (its launch template is onDemand): its next
+# refresh by name, `pvebakery refresh pve-nested`, takes it. A test node is more use left alone than patched.
+# `pvebakery run pve-nested` builds it now.
 name: pve-nested
 description: Proxmox VE on Debian 13, a throwaway nested test node's image
-recipe: pve-nested/1.0.0
+recipe: pve-nested/1.0.1
 infrastructure: pve-nested
 distribution: every-node
 schedule:
