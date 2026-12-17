@@ -211,7 +211,7 @@ R:ld-musl-x86_64.so.1
 
 class Scripts(unittest.TestCase):
     def run_bash(self, script, env, shell="bash"):
-        r = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        r = subprocess.run([shutil.which(shell), "-c", script], capture_output=True, text=True, timeout=30, env=env)
         return r.returncode, r.stdout, r.stderr
 
     def test_the_package_list_and_owned_check_read_apks_database(self):

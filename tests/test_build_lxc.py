@@ -622,7 +622,7 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertIn("Permission denied", self.posts[-1][1])
 
     def test_a_container_that_doesnt_get_its_network_fails_boot(self):
-        self.node(fail=["build|ip -4 route show default"])
+        self.node(fail=["build|ip -4 route show | grep -q '^default '"])
         self.assert_failed_cleanly(self.run_it()[0], "boot")
 
     def test_a_step_that_runs_out_of_time_aborts(self):
