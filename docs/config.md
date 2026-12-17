@@ -484,34 +484,42 @@ change it. One run of `check` names every key a release no longer accepts, in ev
 entry below says what to change; read it before you deploy that release.
 
 - **v0.5.0** (Ubuntu 26.04, Rocky Linux 10 and Alpine parents; `--rollback`, `--uninstall`, `purge`): rename a site
-  source whose name starts with `rocky-` or `alpine-` (below); otherwise nothing to change in the site config or the
-  tree.
+  source whose name starts with `rocky-` or `alpine-`, and change a `guest.config_dir` that's now a system directory
+  (below); otherwise nothing to change in the site config or the tree.
   - **`check` refuses a site source named `rocky-…` or `alpine-…`**: reserved for the new built-in parents and
     security indexes, as `debian-`, `ubuntu-` and `almalinux-` are.
+  - **`check` refuses a `guest.config_dir` of `/etc/apk`, `/etc/conf.d`, `/etc/crontabs`, `/etc/local.d`,
+    `/etc/periodic` or `/etc/runlevels`** (or one under them): Alpine's system directories, now among those the
+    baseline never skips.
   - **New parents:** Ubuntu 26.04 (`ubuntu-26.04-server-cloudimg`, `ubuntu-26.04-standard`), Rocky Linux 10
     (`rocky-10-genericcloud`, `rocky-10-standard`) and Alpine (`alpine-3.25-cloudinit`, `alpine-3.24-standard`, the new
     `apk` family), each with its security index and CVE scanner, and a disabled `hello` example pair for each. Rocky's
     checksum file is checked by its pinned key; Alpine signs the image itself, so the runner checks the image's
     signature before any node downloads it. `sqv`'s timeout grows from 60 s to 300 s for every signature check.
   - **`install.sh --rollback [X.Y.Z]` and `pvebakery install-nodes --rollback X.Y.Z`** go back to a release an install
-    kept on the node (the only way `install-nodes` downgrades), replacing the manual per-node steps
+    kept on the node, 0.3.0 or later (the only way `install-nodes` downgrades), replacing the manual per-node steps
     ([Rolling back](install.md#rolling-back)).
   - **`install.sh --uninstall` and `pvebakery install-nodes --uninstall`** remove pvebakery's own files on every node
     (or `--this-node`), leaving data, guests and images; refused while a pvebakery job runs. A node whose release has
     no `--uninstall` is named and left as it is ([Uninstalling](install.md#uninstalling)).
+  - **`install.sh` keeps the release of a running job started with an attached `-W` or `-X` value**
+    (`-Xpycache_prefix=…`, `-WX`), where it used to misread the command line and could prune it.
   - **`pvebakery purge [--storage] [--state] [--yes]`** removes pvebakery's Proxmox storage and each node's dataset,
     images included (`--storage`), and its state and credentials under `/etc/pve/priv/pvebakery` (`--state`), asking
-    before each. It never destroys a dataset holding datasets pvebakery didn't make, or a zfspool storage's pool.
+    before each ([Removing the storage and the state](install.md#removing-the-storage-and-the-state)). It never
+    destroys a dataset holding datasets pvebakery didn't make, or a zfspool storage's pool.
   - **VM steps run under `umask 022`**, as a container's do. A file a `launchCommand`, `healthCheck`,
     `handoverCheck`, `idleCheck` or data-volume mount creates without its own `chmod` is now 0644 on a guest whose
-    agent runs with `UMask=0077` (Rocky Linux 10), where it was 0600. Secrets keep their own modes.
+    agent runs with `UMask=0077` (Rocky Linux 10; likely AlmaLinux 10 too, the same package, not checked), where it
+    was 0600. Secrets keep their own modes.
   - **EL containers keep the units the build enabled**: the seal writes a systemd preset, so the first boot's preset
     run (Rocky's `disable *`) no longer turns them off.
   - **The baseline lists only the paths the image has** (Alpine's container template has no `/boot`), and fails when
     none exist.
   - **`init`** (without `--as-shipped`) also leaves out the disabled Ubuntu 26.04, Rocky and Alpine examples.
   - **New examples:** `pve-nested` (a throwaway nested Proxmox VE node) and `labgate-gateway` (a same-identity
-    container with a data volume and device keys from a secret source; needs labgate 0.3.0 or later).
+    container with a data volume and device keys from a secret source; needs labgate 0.3.0 or later,
+    and a `sources.labgate` entry as in [examples/pvebakery.yaml](../examples/pvebakery.yaml)).
 - **v0.4.2** (fixes): nothing to change in the site config or the tree, unless a `two-slots` template with a
   `dataVolume` should keep rotating its secrets by itself: set `secretRotation: auto` on it
   ([Secret rotation](#secret-rotation)). The upgrade's `install.sh` rewrites the units.
