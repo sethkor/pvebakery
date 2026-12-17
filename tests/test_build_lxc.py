@@ -204,13 +204,14 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertTrue(any("rc-update add hello default" in sc for sc in build), "and its OpenRC service")
         self.assertTrue(any(pk.no_updates("alpine-3.24-standard", {}) in sc for sc in build))
         self.assertIn(pk.SEAL_LXC_APK, build)
-        self.assertEqual(sum(pk.APK_SCAN in sc for sc in tst), 1, "scanned in the test container")
+        self.assertEqual(sum(pk.APK_SCAN in sc for sc in tst), 1,
+                         f"scanned in the test container; ran there: {[sc[:80] for sc in tst]}; output: {out[-3000:]}")
         self.assertFalse(any("oscap" in sc or "debsecan" in sc or "updateinfo" in sc for sc in tst + build))
         with open(os.path.join(self.d, "lib", "images", "hello-ct-alpine", "1.0.0-1.json"), encoding="utf-8") as fh:
             m = json.load(fh)
         self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
                          ("lxc", "alpine-3.24-standard", "20261105"))
-        self.assertEqual(m["cves"], {"fixable": 11, "high": None, "remote": None,
+        self.assertEqual(m["cves"], {"fixable": 16, "high": None, "remote": None,
                                      "scanner": "apk installed database, Alpine secdb"})
         self.assertIn("/etc/network/interfaces", m["baseline"]["skip"])
         self.assertEqual(self.state()["hello-ct-alpine"]["sources"]["alpine-3.24-standard"], "20261105")

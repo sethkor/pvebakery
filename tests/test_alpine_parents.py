@@ -154,8 +154,8 @@ class SignedImage(unittest.TestCase):
                     "sha512": hashlib.sha512(self.data).hexdigest()}
         self.fetches = []
 
-    def check(self, data=None, sig=None, src=None):
-        pages = {"https://images.example/d/img-1.asc": self.sig if sig is None else sig}
+    def check(self, data=None, sig=..., src=None):   # sig None: a 404
+        pages = {"https://images.example/d/img-1.asc": self.sig if sig is ... else sig}
 
         def raw(u):
             self.fetches.append(u)
@@ -264,10 +264,11 @@ class Scan(unittest.TestCase):
 
     def test_the_templates_packages_against_its_secdb(self):
         """alpine-3.24-default_20261105's packages against 3.24's secdb (trimmed): busybox 1.37.0-r31 and its
-        subpackages lack r32, r33 and r34 (3 CVEs); libcrypto3 and libssl3, openssl's, at 3.5.9-r0 lack 3.5.9-r1 (5)
-        and -r2 (2); zlib 1.3.2-r1 lacks 1.4-r0 (1); musl is at its newest fix; apk-tools is past 2.12's; bridge and
-        the rest have only "0" (no fix). 11 distinct CVEs, severity unknown."""
-        self.assertEqual(self.parse(), {"fixable": 11, "high": None, "remote": None})
+        subpackages lack r32, r33 and r34 (3 CVEs); libcrypto3 and libssl3, openssl's, at 3.5.9-r0 lack 3.5.9-r1 (5),
+        -r2 (2) and 3.5.10-r0 (5: 10 after 9 in apk's order, not a string's); zlib 1.3.2-r1 lacks 1.4-r0 (1); musl
+        is at its newest fix; apk-tools is past 2.12's; bridge and the rest have only "0" (no fix). 16 distinct CVEs,
+        severity unknown."""
+        self.assertEqual(self.parse(), {"fixable": 16, "high": None, "remote": None})
 
     def test_ids_are_tokenised_and_a_zero_is_no_fix(self):
         """Compound ids count each CVE in them once; GHSA, XSA, ALPINE- and "CVE pending" ids count nothing; a
@@ -333,9 +334,9 @@ class Scan(unittest.TestCase):
         self.assertIn("v3.24/main.json unreadable", got["error"])
         with mock.patch.object(pk, "secdb_fetch", lambda u: secdb_pages()[u]):
             got = pk.cve_scan(Inst(), CT, Log())
-        self.assertEqual(got, {"fixable": 11, "high": None, "remote": None,
+        self.assertEqual(got, {"fixable": 16, "high": None, "remote": None,
                                "scanner": "apk installed database, Alpine secdb"})
-        self.assertIn("test-cve-scan: 11 with a fix (severity unknown)", Log.lines)
+        self.assertIn("test-cve-scan: 16 with a fix (severity unknown)", Log.lines)
         self.assertEqual(pk.cve_text(got), "11 CVEs with a fix (severity unknown)")
 
     def test_the_scan_script_reads_apks_installed_database(self):

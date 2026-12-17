@@ -475,8 +475,11 @@ class Sources(ConfigBase):
                 ("sources:\n  almalinux-epel:\n    type: apt\n",
                  "sources.almalinux-epel: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
                  2),
-                ("sources:\n  alpine-3.24-security:\n    type: apt\n", "is a built-in security index's name", 2),
-                ("sources:\n  alpine-3.25-cloudinit:\n    type: apt\n", "is a parent image, built in", 2),
+                # Alpine's built-in names hold dots, which a site's source name can't: refused for that first
+                ("sources:\n  alpine-3.24-security:\n    type: apt\n",
+                 "sources.alpine-3.24-security: a source's name is lower-case letters, digits and -", 2),
+                ("sources:\n  alpine-3.25-cloudinit:\n    type: apt\n",
+                 "sources.alpine-3.25-cloudinit: a source's name is lower-case letters, digits and -", 2),
                 ("sources:\n  alpine-edge:\n    type: apt\n",
                  "sources.alpine-edge: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
                  2),
