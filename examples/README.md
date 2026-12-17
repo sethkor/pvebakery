@@ -19,8 +19,8 @@ Rocky Linux 10 and Alpine (3.25 for a VM, 3.24 for a container), amd64 only (a c
 template for a container). To build an example on another OS, copy its recipe, change `parent:` and add a pipeline
 for it, as `hello-ubuntu`, `hello-ubuntu26`, `hello-almalinux`, `hello-rocky` and `hello-alpine` do; components name
 no OS, but an example listed only as Debian 13 hasn't been built on the others, so check its steps there. A step that
-installs packages is the usual difference: Debian and Ubuntu have `apt-get`, AlmaLinux and Rocky Linux have `dnf`,
-Alpine has `apk` (as `hello-ct`'s components 1.1.0 and 1.2.0 show); and Alpine runs OpenRC, not systemd, so a
+installs packages is the usual difference: Debian and Ubuntu have `apt-get`, AlmaLinux and Rocky Linux have `dnf`
+(`hello-ct`'s component 1.1.0), Alpine has `apk` (its 1.2.0); and Alpine runs OpenRC, not systemd, so a
 service needs an init script there (as `hello`'s component 1.1.0 and `hello-ct`'s 1.2.0 show). A recipe's name
 needn't say its OS: the `-ubuntu` (24.04), `-ubuntu26`, `-almalinux`, `-rocky` and `-alpine` suffixes only tell each
 example's recipes apart, and `hello` and `hello-ct` are the Debian 13 ones. The Ubuntu 26.04, Rocky Linux and Alpine
