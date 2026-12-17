@@ -5,6 +5,7 @@ a node on this release or a newer one is left alone; without --all and without a
 node that fails is named and the exit is 1."""
 import io
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -214,6 +215,62 @@ class InstallNodes(unittest.TestCase):
             self.assertEqual(rc, 1, out)
             self.assertIn(f"not another node of this cluster: {name}", out)
             self.assertIsNone(self.installed(), "nothing installed")
+
+    # --rollback X.Y.Z (install.sh --rollback): that release, from INSTALL_LIB, to the nodes on a newer one
+
+    def on(self, have, full=False):
+        """This machine's "node" on <have> (None: none), with <have>'s VERSION only, or with full: all of it."""
+        if os.path.lexists(os.path.join(self.lib, "current")):
+            os.remove(os.path.join(self.lib, "current"))
+        if have is None:
+            return
+        if full:
+            shutil.copytree(release(self.d, have), os.path.join(self.lib, have))
+        else:
+            os.makedirs(os.path.join(self.lib, have), exist_ok=True)
+            with open(os.path.join(self.lib, have, "VERSION"), "w", encoding="utf-8") as f:
+                f.write(have + "\n")
+        os.symlink(have, os.path.join(self.lib, "current"))
+
+    def test_rollback_rolls_back_the_nodes_on_a_newer_release(self):
+        self.on("1.2.0", full=True)
+        self.on("1.2.3")
+        rc, out = self.main("--rollback", "1.2.0")
+        self.assertEqual((rc, self.installed()), (0, "1.2.3"), out)
+        self.assertIn("not rolled back on node2: to roll them back, run "
+                      f"{os.path.join(pk.RELEASE, 'install.sh')} --rollback 1.2.0 --all-nodes", out)
+        rc, out = self.main("--all-nodes", "--rollback", "1.2.0")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"node2\s+1\.2\.3\s+roll back")
+        self.assertRegex(out, r"node3\s+offline\s+skipped: once it's back, run ")
+        self.assertIn(f"run {os.path.join(pk.RELEASE, 'install.sh')} --rollback 1.2.0 again", out)
+        self.assertIn("== node2: rolling back to pvebakery 1.2.0", out)
+        self.assertIn("rolled back to pvebakery 1.2.0 on node2", out)
+        self.assertEqual(self.installed(), "1.2.0", "1.2.0's own install.sh ran there")
+
+    def test_rollback_leaves_the_nodes_on_it_or_older_or_none_alone(self):
+        self.on("1.2.0", full=True)
+        sent = []
+        bakery.patch(self, "remote_install", lambda node, version, data, with_op=False:
+                     sent.append(node) or (True, ""))
+        for have, what in ((None, r"not installed\s+left alone"), ("1.1.0", r"1\.1\.0\s+left alone: older"),
+                           ("1.2.0", r"1\.2\.0\s+up to date")):
+            self.on(have)
+            rc, out = self.main("--all-nodes", "--rollback", "1.2.0")
+            self.assertEqual(rc, 0, out)
+            self.assertRegex(out, rf"node2\s+{what}")
+        self.assertEqual(sent, [], "nothing sent")
+
+    def test_rollback_to_a_release_not_kept_or_too_old_or_with_op_is_refused(self):
+        self.on("0.2.9")
+        self.on("1.2.0", full=True)
+        for args, why in ((("--rollback", "1.0.0"), "pvebakery 1.0.0 isn't in"),
+                          (("--rollback", "0.2.9"), "pvebakery 0.2.9 is older than 0.3.0"),
+                          (("--rollback", "1.2.0", "--with-op"), "--with-op doesn't go with --rollback")):
+            rc, out = self.main("--all-nodes", *args)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(why, out)
+            self.assertNotIn("node2", out, "refused before any node is probed")
 
 
 if __name__ == "__main__":
