@@ -38,9 +38,14 @@ There's no sshd. The guest is reached through its agent (`qm guest exec`, the Pr
 Two slots with a data volume ([docs/tree.md](../../docs/tree.md#a-two-slots-data-volume)): the new image boots in the
 free slot from its root disk alone and must pass `healthCheck.baked` (`claude --version`). Then the old slot shuts
 down, the volume moves over, and the new slot starts the server and passes `claude-remote-check` (the volume mounted,
-Anthropic's API reachable, and the server running and not restarting once you've logged in). Expect about a minute
-plus the new slot's boot without the server; a
-session that was cut off can be resumed from your device, since its transcript is on the volume.
+and the server running and not restarting once you've logged in). Expect about a minute plus the new slot's boot
+without the server; a session that was cut off can be resumed from your device, since its transcript is on the volume.
+
+The check doesn't hold the new slot to what's outside it: when Anthropic's API doesn't answer, or `claude auth status`
+says nobody is logged in (the login ended), it passes without checking the server and says why on stderr. The old slot
+would fail the same way, so failing would cost a put-back at every run until the cause cleared. A login that ended
+needs you either way ([Log in once](#log-in-once)); `systemctl status claude-remote.service` shows whether the server
+runs.
 
 That happens only when `claude-remote-idle` (the `idleCheck`) exits 0, asked before the new slot is made and again once
 it's up, before the old slot stops (up to a few minutes before): no session processes under the server, and
