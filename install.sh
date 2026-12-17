@@ -152,8 +152,10 @@ for c in "${cmdlines[@]}"; do
         -c|-m|-) break ;;                       # no script file
         --check-hash-based-pycs) i=$((i + 2)) ;;  # a long option with a separate value
         --*) i=$((i + 1)) ;;
-        # A group of short options (-I, -IW ignore, -Xdev): Python takes its first W or X as an option with a value,
-        # the rest of the group, or the next argument when nothing follows it (-Xa=X and -IXdev take one argument)
+        # A group of short options (-I, -IW ignore, -Xdev): Python takes its first W or X as an option with a value:
+        # the rest of the group, or the next argument when nothing follows it (-Xa=X and -IXdev take one argument).
+        # A c or m inside a group (-Ic) isn't parsed: the misread names a script that isn't one, which only keeps
+        # releases (or, through /usr/local/sbin, holds the prune), never removes one
         -*) g=${argv[i]#-} g=${g%%[WX]*}
           if [[ $g != "${argv[i]#-}" && ${argv[i]} == "-$g"[WX] ]]; then i=$((i + 2)); else i=$((i + 1)); fi ;;
         *) prog=${argv[i]}; break ;;
