@@ -38,7 +38,8 @@ PARENTS = {n: p.kind for n, p in parentdefs.BUILTIN.items()}   # built-in parent
 # The OS each built-in parent's name starts with, as the examples' READMEs name it; test_os_names_cover_every_parent
 # keeps it in step with parentdefs.BUILTIN
 OS_NAMES = {"debian-13": "Debian 13", "ubuntu-24.04": "Ubuntu 24.04", "ubuntu-26.04": "Ubuntu 26.04",
-            "almalinux-10": "AlmaLinux 10", "rocky-10": "Rocky Linux 10"}
+            "almalinux-10": "AlmaLinux 10", "rocky-10": "Rocky Linux 10", "alpine-3.25": "Alpine 3.25",
+            "alpine-3.24": "Alpine 3.24"}
 
 
 def load(root):

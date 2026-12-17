@@ -63,6 +63,17 @@ SECURITY = {s.name: s for s in (
     SecurityIndex(name="rocky-security", family="rpm", title="Rocky Linux's security advisories",
                   urls=tuple(f"https://dl.rockylinux.org/pub/rocky/10/{r}/x86_64/os/repodata/repomd.xml"
                              for r in ("BaseOS", "AppStream"))),
+    # Alpine's secdb, one per release (as Ubuntu's are), main and community: the cloud image's cloud-init and the
+    # guest agent a VM build installs come from community. Each file lists its origins' fixed versions with their
+    # CVEs, no severity and no signature (HTTPS only); main 298 origins with a fix in 3.25, community 516 (checked
+    # 2026-12-17), so each url gives well over `minimum` binary packages (integrity.apk_index)
+    SecurityIndex(name="alpine-3.25-security", family="apk", title="Alpine 3.25's secdb",
+                  urls=tuple(f"https://secdb.alpinelinux.org/v3.25/{r}.json" for r in ("main", "community"))),
+    # 3.24's community repository reached end of support on 2026-11-01 (main is supported to 2028-06-01;
+    # https://alpinelinux.org/releases.json, checked 2026-12-17): its secdb file is still published and still read,
+    # but gets no fixes after that date
+    SecurityIndex(name="alpine-3.24-security", family="apk", title="Alpine 3.24's secdb",
+                  urls=tuple(f"https://secdb.alpinelinux.org/v3.24/{r}.json" for r in ("main", "community"))),
 )}
 
 
@@ -99,6 +110,10 @@ SCANNERS = {s.name: s for s in (
     # 2026-12-17), so its scan asks the test instance's own dnf which security advisories it lacks, with their CVEs
     # (integrity.UPDATEINFO_SCAN): the same updateinfo the security index reads
     CveScanner(name="rocky-updateinfo", family="rpm", title="dnf updateinfo (Rocky Linux security advisories)"),
+    # Alpine publishes no OVAL and its apk has no CVE query: the test instance lists its installed packages (apk's
+    # database, each with its origin and release), and pvebakery matches them against that release's secdb, main and
+    # community, in apk's version order (integrity.APK_SCAN). secdb has no severity, so high and remote are unknown
+    CveScanner(name="alpine-secdb", family="apk", title="Alpine's secdb against apk's installed database"),
 )}
 
 
@@ -129,15 +144,20 @@ class Parent:
                 substituted), so each build has its own name, with the extension Proxmox reads its format from.
                 `folder` "" is a flat listing: every build's image directly in the index, found by its own file name
                 (`remote` or `file`, {build} the build), beside one checksum file for them all (AlmaLinux's, Rocky
-                Linux's);
+                Linux's), or one per image (`sums` with {build}: Alpine's <image>.sha512, a bare digest);
               pve-template: the node's own Proxmox VE template index (pveam's, signature-checked), the newest amd64
                 build of `package`, with the sha512 the index records
     file_re   a cached build's file name, its version the first group: what's pruned and what may be deleted
     checksum  the algorithm the upstream publishes, the download is checked with and each build checks the cached
               file with (CHECKSUMS); a pve-template parent's is sha512, the only digest pveam's index records
-    signature a cloud-index parent's detached OpenPGP signature of its checksum file, the file name beside `sums`
-              (ASCII-armored or binary); "" for a parent whose upstream signs none (Debian's): its checksum file is
-              then trusted on HTTPS alone. upstream.resolve_parent checks it with sqv before taking a digest from it
+    signature a cloud-index parent's detached OpenPGP signature (ASCII-armored or binary), the file name beside
+              `sums` ({build} substituted); "" for a parent whose upstream signs none (Debian's): its checksum file is
+              then trusted on HTTPS alone
+    signs     what `signature` is over: "sums", the checksum file (upstream.resolve_parent checks it with sqv before
+              taking a digest from it), or "image", the image itself (Alpine's): its checksum file is then read over
+              HTTPS, and before any node downloads the image, parents.cache_parent has
+              upstream.verify_signed_image fetch it and check that it hashes to that digest and that the signature
+              over it verifies
     signer    the fingerprint (40 hex digits) of the primary key that signs it, pinned from the distribution's own
               documentation; `keyring` must hold that one key and sqv must name it as the signer
     keyring   the binary keyring (KEYS, a file name in lib/pvebakery/keys/) holding the signer's public key alone
@@ -159,6 +179,7 @@ class Parent:
     file: str = ""
     sums: str = ""
     signature: str = ""
+    signs: str = "sums"
     signer: str = ""
     keyring: str = ""
     package: str = ""
@@ -254,6 +275,32 @@ BUILTIN = {p.name: p for p in (
            package="rockylinux-10-default",
            checksum="sha512", file_re=re.compile(r"rockylinux-10-default_(\d{8})_amd64\.tar\.xz"),
            security="rocky-security", scanner="rocky-updateinfo"),
+    # Alpine 3.25's cloud-init image (Alpine's generic build for NoCloud: cloud-init from community, default user
+    # alpine, no qemu-guest-agent, which the build's user data installs), a flat listing of every 3.25 build. Its
+    # build is the image's own name between alpine- and .qcow2, the release and the image's revision, which isn't
+    # always r0 (alpine-3.25.1-x86_64-cloudinit-r0.qcow2 the newest, checked 2026-12-17). Limine boots it under BIOS
+    # and UEFI alike; the -metal- and -tiny- variants never match. Beside each image, <image>.sha512 (a bare digest, no
+    # file name) and <image>.asc, a detached signature over the image itself, not over a checksum file, by the cloud
+    # images' key F26ADFADBAE702EF7AF637459DA7EF23BFFCDF22, its fingerprint from https://alpinelinux.org/cloud/ (the
+    # key: https://alpinelinux.org/keys/tomalok.asc; sqv names it for alpine-3.25.1-x86_64-cloudinit-r0.qcow2,
+    # checked 2026-12-17), not the release ISOs' key. 3.25, not 3.24: 3.24's community, where cloud-init and the
+    # agent come from, reached end of support on 2026-11-01 (https://alpinelinux.org/releases.json, checked
+    # 2026-12-17)
+    Parent(name="alpine-3.25-cloudinit", kind="vm", family="apk", distro="alpine", source="cloud-index",
+           index="https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/cloud/", folder="",
+           build_re=r"3\.25\.\d+-x86_64-cloudinit-r\d+", file="alpine-{build}.qcow2",
+           sums="alpine-{build}.qcow2.sha512", checksum="sha512", signature="alpine-{build}.qcow2.asc",
+           signs="image", signer="F26ADFADBAE702EF7AF637459DA7EF23BFFCDF22", keyring="alpine-cloud-images.gpg",
+           file_re=re.compile(r"alpine-(3\.25\.\d+-x86_64-cloudinit-r\d+)\.qcow2"),
+           security="alpine-3.25-security", scanner="alpine-secdb"),
+    # Proxmox's Alpine 3.24 template (the linuxcontainers.org build it publishes as alpine-3.24-default, an xz tarball;
+    # version a date, 20261105 checked 2026-12-17, holding Alpine 3.24.4), from the same signed index as Debian's. No
+    # cloud-init, bash or python3 in it (its file list, checked 2026-12-17). Still 3.24: the index has no
+    # alpine-3.25-default yet (checked 2026-12-17)
+    Parent(name="alpine-3.24-standard", kind="lxc", family="apk", distro="alpine", source="pve-template",
+           package="alpine-3.24-default",
+           checksum="sha512", file_re=re.compile(r"alpine-3\.24-default_(\d{8})_amd64\.tar\.xz"),
+           security="alpine-3.24-security", scanner="alpine-secdb"),
 )}
 
 

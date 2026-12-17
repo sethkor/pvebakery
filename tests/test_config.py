@@ -463,14 +463,22 @@ class Sources(ConfigBase):
                 ("sources:\n  debian-13-standard:\n    type: apt\n", "is a parent image, built in", 2),
                 ("sources:\n  debian-security:\n    type: apt\n", "is a built-in security index's name", 2),
                 ("sources:\n  debian-backports:\n    type: apt\n",
-                 "sources.debian-backports: names starting with debian-, ubuntu-, almalinux- or rocky- are kept", 2),
+                 "sources.debian-backports: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
+                 2),
                 ("sources:\n  ubuntu-security:\n    type: apt\n", "is a built-in security index's name", 2),
                 ("sources:\n  ubuntu-24-04:\n    type: apt\n",
-                 "sources.ubuntu-24-04: names starting with debian-, ubuntu-, almalinux- or rocky- are kept", 2),
+                 "sources.ubuntu-24-04: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
+                 2),
                 ("sources:\n  almalinux-security:\n    type: apt\n", "is a built-in security index's name", 2),
                 ("sources:\n  almalinux-10-standard:\n    type: apt\n", "is a parent image, built in", 2),
                 ("sources:\n  almalinux-epel:\n    type: apt\n",
-                 "sources.almalinux-epel: names starting with debian-, ubuntu-, almalinux- or rocky- are kept", 2),
+                 "sources.almalinux-epel: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
+                 2),
+                ("sources:\n  alpine-3.24-security:\n    type: apt\n", "is a built-in security index's name", 2),
+                ("sources:\n  alpine-3.25-cloudinit:\n    type: apt\n", "is a parent image, built in", 2),
+                ("sources:\n  alpine-edge:\n    type: apt\n",
+                 "sources.alpine-edge: names starting with debian-, ubuntu-, almalinux-, rocky- or alpine- are kept",
+                 2),
                 ("sources:\n  tool-security:\n    type: apt\n",
                  "sources.tool-security: names ending in -security are kept", 2),
                 (self.APT + "  fedora-security:\n    type: apt\n",
@@ -504,7 +512,7 @@ class Sources(ConfigBase):
         (https://github.com/sethkor/pvebakery/issues/114)."""
         want = tuple(dict.fromkeys(f"{p.distro}-" for p in pk.module("parentdefs").BUILTIN.values()))
         self.assertEqual(pk.RESERVED_SOURCE_PREFIXES, want, "each parent's distribution once, in BUILTIN's order")
-        self.assertEqual(want, ("debian-", "ubuntu-", "almalinux-", "rocky-"), "today's parents")
+        self.assertEqual(want, ("debian-", "ubuntu-", "almalinux-", "rocky-", "alpine-"), "today's parents")
         self.assertTrue(all(n.startswith(pk.RESERVED_SOURCE_PREFIXES) for n in pk.PARENTS), "every parent's name")
         with open(os.path.join(bakery.REPO, "docs", "config.md"), encoding="utf-8") as f:
             line = re.search(r"not starting with a built-in distro prefix \(([^)]*)\)", f.read())

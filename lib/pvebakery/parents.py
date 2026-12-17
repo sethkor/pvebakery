@@ -4,6 +4,7 @@ every online node (cache()).
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import http.client
 import json
 import os
 import subprocess
@@ -33,8 +34,22 @@ def cache_parent(parent, src, node, timeout, freed=None):
     if content == "import":
         # Proxmox checks the checksum and deletes a mismatch. The checksum is from the build's checksum file over
         # HTTPS, which upstream.resolve_parent has checked against its signature by the pinned key where the
-        # distribution signs it (Ubuntu's, AlmaLinux's); Debian signs none, so its rests on HTTPS alone.
-        algo = parentdefs.BUILTIN[parent].checksum
+        # distribution signs it (Ubuntu's, AlmaLinux's, Rocky Linux's); Debian signs none, so its rests on HTTPS
+        # alone. Where the signature is over the image itself (Alpine's), the image is fetched here first and checked
+        # against both (upstream.verify_signed_image), so the digest Proxmox checks is one of bytes the key signed.
+        p = parentdefs.BUILTIN[parent]
+        algo = p.checksum
+        if p.signature and p.signs == "image":
+            started = time.monotonic()
+            try:   # fetched into LIB (the dataset's, there on the runner), not the node's import storage
+                upstream.verify_signed_image(p, src, timeout, config.LIB)
+            except (OSError, http.client.HTTPException) as e:   # unreachable or slow: an outage, not tampering
+                raise RuntimeError(f"{src['file']} couldn't be fetched to check its signature "
+                                   f"({type(e).__name__}: {e})") from None
+            timeout -= time.monotonic() - started
+            if timeout < 60:
+                raise RuntimeError(f"{src['file']}: its signature check left under 60 s for the download; the next "
+                                   "apply tries again")
         pve.run_task(node, ("create", f"/nodes/{node}/storage/{config.STORAGE}/download-url", "--content", "import",
                         "--filename", src["file"], "--url", src["url"], "--checksum", src[algo],
                         "--checksum-algorithm", algo), timeout)
