@@ -483,6 +483,42 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.5.0**: nothing to change in the site config or the tree, unless a guest's commands rely on the guest agent's
+  umask (below). The upgrade's `install.sh` rewrites the units. From this release on, the release you upgrade from
+  can be put back with `install.sh --rollback`, and pvebakery can be removed with `install.sh --uninstall` and
+  `pvebakery purge` ([install.md](install.md#rolling-back)).
+  - **`install.sh --rollback [X.Y.Z]`** goes back to an older release still in `/usr/local/lib/pvebakery`: the
+    release before by default, on this node, then, after asking, on every node on a newer one (`--all-nodes`: without
+    asking; `--this-node`: this node only). It uses the site config the units name, and replaces the commands typed
+    by hand on every node, which stay only for going back to 0.2.0 or earlier. `pvebakery install-nodes --rollback
+    X.Y.Z` does the other nodes.
+  - **`install.sh --uninstall`** removes pvebakery's own files from this node and, after asking (`--all-nodes`:
+    without), from the cluster's other nodes: the units and timers it wrote, `/usr/local/sbin/pvebakery` and the
+    secret-source wrappers, and every release in `/usr/local/lib/pvebakery`. It keeps the site config, the tree, the
+    state and secrets, the datasets and storage, the images and the guests, and refuses while a job runs
+    ([Uninstalling](install.md#uninstalling)).
+  - **`pvebakery purge [--storage] [--state] [--yes]`** removes what pvebakery made beside its software:
+    `--storage`, the `pvebakery` Proxmox storage, then each online node's dataset with the images in it; `--state`,
+    `/etc/pve/priv/pvebakery`, the secret sources' credentials included. It does the storage first and asks before
+    each part (`--yes`: without). It refuses while an image job runs, while any guest's config names the storage,
+    and for a dataset that isn't pvebakery's alone. It never touches guests, their disks, the site config, the tree
+    or the software ([Removing the storage and the state](install.md#removing-the-storage-and-the-state)).
+  - **README's "Try it" ends with a teardown**: stop and destroy its two VMs, `pvebakery purge --storage --state
+    --yes`, then remove the site config and the tree. CI runs it with the rest of the walkthrough.
+  - **New built-in parents**, each with disabled example recipes and pipelines that `init` leaves out by default:
+    Ubuntu 26.04 LTS (`ubuntu-26.04-server-cloudimg`, `ubuntu-26.04-standard`, with its own security index
+    `ubuntu-resolute-security`), Rocky Linux 10 (`rocky-10-genericcloud`, `rocky-10-standard`) and Alpine
+    (`alpine-3.25-cloudinit`, `alpine-3.24-standard`) on a new `apk` package family (apk-tools, OpenRC, BusyBox),
+    with OpenRC-aware seals and baselines.
+  - **VM scripts run under `umask 022`**, whatever the guest agent's. That covers a launched VM's `launchCommand`,
+    `healthCheck`, `handoverCheck`, `idleCheck` and the data-volume mount too: on an EL guest, a file they create
+    without a `chmod` is now 0644 where it was 0600. Secrets still get their own mask. Add a `chmod` (or a `umask`)
+    to any such command whose files must stay private.
+  - **EL containers keep the units their build enabled**: the rpm family's container seal pins them in a systemd
+    preset of its own, so the first boot's presets don't turn them off.
+  - **The baseline walks only the paths the image has** (Alpine's container template has no `/boot`).
+  - **`install.sh` keeps the release of a running job started with a `-X` or `-W` option whose attached value ends in
+    X or W** (`python3 -Xpycache_prefix=/x/X …`, `-WX`). Before, it could remove that release while the job ran.
 - **v0.4.2** (fixes): nothing to change in the site config or the tree, unless a `two-slots` template with a
   `dataVolume` should keep rotating its secrets by itself: set `secretRotation: auto` on it
   ([Secret rotation](#secret-rotation)). The upgrade's `install.sh` rewrites the units.
