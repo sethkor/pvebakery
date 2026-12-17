@@ -217,7 +217,15 @@ from the container's config at every start, the network file its distribution's 
 Debian and Alpine, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's
 `eth0.nmconnection` and `/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux;
 `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or Rocky Linux VM's baseline skips what its cloud-init and
-NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`), an Alpine
+NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`,
+cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf`, by its exact name; `/etc/locale.conf`
+isn't skipped, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their VM seal writes cloud-init's
+default, `LANG=en_US.UTF-8`, which a default first boot rewrites byte for byte, `instance.LOCALE_DNF`, so only a guest
+whose user data sets another locale reports it; kdump's initramfs under `/boot` isn't skipped either: their VM seal
+disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first boot doesn't write it, and
+`crashkernel=` stays on the kernel command line, its memory still reserved; rpm's `rpmdb.sqlite-shm` isn't either,
+being under `/usr/lib`, which the code rule never skips, so an audit still reports it: [issue
+168](https://github.com/sethkor/pvebakery/issues/168) stays open for it), an Alpine
 VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's
 `/etc/udev/rules.d/70-persistent-net.rules`, one rule pinning `eth0` to the guest's own MAC;
 `integrity.BASELINE_SKIP_VM_DISTRO`). That udev file is skipped by path, not checked by content, so an audit doesn't

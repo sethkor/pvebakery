@@ -706,14 +706,45 @@ if command -v restorecon >/dev/null && [ "$selinux" != Disabled ]; then
   done
 fi
 """
+# kdump off in an rpm-family VM image: EL's cloud images ship kdump.service enabled, and at a guest's first boot it
+# builds its crash kernel's initramfs, /boot/initramfs-<kernel>kdump.img, a new file under /boot that the baseline
+# doesn't have (Rocky Linux 10, first real build, 2026-12-17). Skipping it would blind an audit to a file that boots,
+# so the unit is disabled and masked instead, as NO_UPDATES_DNF does dnf's timers: masked, so nothing enables it again
+# (a masked unit is never preset), and a parent without kdump gets the mask too (systemctl masks a unit that isn't
+# there), so kdump installed in a guest later stays off. It runs after the components, so a recipe can't keep kdump
+# (no flag for it yet). A unit file of a component's own at /etc/systemd/system/kdump.service can't be masked, which
+# fails the seal, as NO_UPDATES_DNF's mask does. The kernel command line's crashkernel= stays, so the memory it
+# reserves isn't given back (https://github.com/sethkor/pvebakery/issues/168).
+MASK_KDUMP = """systemctl disable --now kdump.service 2>/dev/null || true
+systemctl mask kdump.service
+rm -f /etc/systemd/system/*.wants/kdump.service
+echo "kdump.service masked: the image runs no crash kernel (crashkernel= still reserves its memory)"
+"""
+# /etc/locale.conf in an rpm-family VM image, written by the seal where nothing in the image made one, so that it's in
+# the baseline and stays audited: EL's /etc/profile.d/lang.sh evaluates it in every login shell, root's included, so a
+# skip would leave a file that can run commands unaudited. At a guest's first boot cloud-init's locale module (the
+# rhel distro's apply_locale) reads LANG back from the file as the default, then rewrites it through its sysconfig
+# writer: an existing file gets no header, and `LANG=en_US.UTF-8` comes back byte for byte, mode 0644, root's (checked
+# against cloud-init's main, rhel.py, rhel_util.py and parsers/sys_conf.py, 2026-12-17). The baseline compares
+# content, type, mode and owner, not the time, so a default first boot leaves it as the baseline has it. Without
+# this, first boot writes it new (Rocky Linux 10, first real build, 2026-12-17). A guest whose user data sets
+# another locale gets that file reported as changed, which is what it is. A file a component wrote is kept as it is
+# (cloud-init may rewrite its quoting, which shows as drift: write it as `LANG=<locale>`, unquoted).
+LOCALE_DNF = """if [ ! -e /etc/locale.conf ] && [ ! -L /etc/locale.conf ]; then
+  printf 'LANG=en_US.UTF-8\\n' > /etc/locale.conf
+  chown 0:0 /etc/locale.conf
+  chmod 0644 /etc/locale.conf
+fi
+"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
-# makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, the labels set back.
+# makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
+# (MASK_KDUMP), cloud-init's default /etc/locale.conf written (LOCALE_DNF), the labels set back.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
+""" + MASK_KDUMP + LOCALE_DNF + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync
