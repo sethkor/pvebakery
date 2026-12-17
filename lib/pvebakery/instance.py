@@ -340,8 +340,11 @@ class Instance:
 
         The agent hands input-data to bash on stdin, so a command in the script that reads stdin would eat the rest
         of it. The script goes into a file first (a heredoc with a random delimiter) and runs from there with stdin
-        from /dev/null. Proxmox's agent code refuses input-data that isn't ASCII, so a script that isn't is refused
-        here, with where, before anything runs (containers' pct exec takes any bytes on stdin).
+        from /dev/null, under umask 022 as a container's pct exec and a root login are: Rocky Linux 10's agent runs
+        with UMask=0077 (AlmaLinux 10's, the same RHEL package, not checked), so a component's `mkdir -p` made every
+        missing parent 0700 there. A launched guest's commands (Guest is an Instance) get the same umask. Proxmox's
+        agent code refuses input-data that isn't ASCII, so a script that isn't is refused here, with where, before
+        anything runs (containers' pct exec takes any bytes on stdin).
 
         Output the agent cut (its exec-status out-truncated or err-truncated) comes back as it is, the exit code
         unchanged, with self.cut naming the streams cut ("stdout", "stderr"; () when none), so a step that only reads
@@ -351,7 +354,7 @@ class Instance:
         delim = "BAKE_EOF_" + os.urandom(8).hex()
         while delim in script:
             delim = "BAKE_EOF_" + os.urandom(8).hex()
-        wrapped = (f"f=$(mktemp)\ncat > \"$f\" <<'{delim}'\n{script}\n{delim}\n"
+        wrapped = (f"umask 022\nf=$(mktemp)\ncat > \"$f\" <<'{delim}'\n{script}\n{delim}\n"
                    'bash "$f" </dev/null\nrc=$?\nrm -f "$f"\nexit $rc\n')
         if len(wrapped.encode()) > config.AGENT_INPUT_MAX:   # Proxmox would refuse it; say why, before anything runs
             raise BuildFailed(step.split("-", 1)[0], step, f"{len(wrapped.encode())} bytes of input-data, over "
