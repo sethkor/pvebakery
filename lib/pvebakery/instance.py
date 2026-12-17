@@ -716,8 +716,19 @@ fstrim -a || true
 sync
 """
 # A container's seal, as SEAL_LXC with dnf's cache in place of apt's (and the same labels step, a no-op where
-# SELinux is off, as it is in a Proxmox container).
+# SELinux is off, as it is in a Proxmox container). And one step more: a created container's first start is a first
+# boot (pct create deletes /etc/machine-id), where systemd applies the presets in full, and EL's
+# 99-default-disable.preset (`disable *`) then disabled every unit a component had enabled (hello-ct-rocky's
+# hello.service on Rocky Linux 10, first real build, 2026-12-17; an empty machine-id, the seal's own, applies none).
+# So every unit enabled now gets an `enable` line in a preset of ours (@PRESET@, under /etc, sorting before the
+# distribution's 90- and 99- files in /usr/lib), and first boot leaves them as the build did. Only `enable` lines: what
+# the build disabled stays as the distribution's presets say, and what it must keep off is masked (NO_UPDATES).
+SEAL_PRESET = f"50-{config.UNIT_PREFIX}-enabled.preset"
 SEAL_LXC_DNF = """set -eu
+p=/etc/systemd/system-preset/@PRESET@
+mkdir -p /etc/systemd/system-preset
+systemctl list-unit-files --state=enabled --no-legend --no-pager | awk '{print "enable " $1}' > "$p.new"
+mv "$p.new" "$p"
 mkdir -p /run/systemd/journald.conf.d
 printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
 systemctl restart systemd-journald

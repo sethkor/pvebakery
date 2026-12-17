@@ -162,6 +162,14 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertTrue(any(pk.FAMILIES["rpm"].upgrade in sc for sc in build), "dnf upgrade, not apt's")
         self.assertTrue(any("dnf install -y -q python3" in sc for sc in build), "component 1.1.0's dnf branch")
         self.assertTrue(any(pk.no_updates("rocky-10-standard", {}) in sc for sc in build))
+        # The units the build enabled are pinned in a preset of ours, or the created container's first boot (a full
+        # preset-all: pct create deletes the machine-id) disables them under EL's `disable *`
+        seal = [sc for sc in build if "/etc/machine-id" in sc]
+        self.assertEqual(len(seal), 1, "one container seal")
+        self.assertEqual(pk.SEAL_PRESET, f"50-{pk.UNIT_PREFIX}-enabled.preset")
+        self.assertIn(f"p=/etc/systemd/system-preset/{pk.SEAL_PRESET}\n", seal[0])
+        self.assertNotIn("@PRESET@", seal[0])
+        self.assertIn("systemctl list-unit-files --state=enabled", seal[0])
         self.assertEqual(sum(pk.UPDATEINFO_SCAN in sc for sc in tst), 1, "scanned in the test container")
         self.assertFalse(any("oscap" in sc or "debsecan" in sc for sc in tst + build))
         with open(os.path.join(self.d, "lib", "images", "hello-ct-rocky", "1.0.0-1.json"), encoding="utf-8") as fh:
