@@ -14,7 +14,10 @@ ds=${!#}
 case $1 in
   list)
     [[ ! -e $STUBPVE/nopool ]] || exit 1
-    [[ $ds == "$pool" ]] || grep -qxF -- "$ds" "$STUBPVE/datasets" ;;
+    [[ $ds == "$pool" ]] || grep -qxF -- "$ds" "$STUBPVE/datasets"
+    if [[ " $* " == *" -r "* ]]; then   # purge: the dataset and everything below it, one name a line
+      awk -v d="$ds" '$0 == d || index($0, d "/") == 1' "$STUBPVE/datasets"
+    fi ;;
   create)
     echo "$ds" >>"$STUBPVE/datasets"
     mkdir -p "$base${ds#"$dataset"}" ;;

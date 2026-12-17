@@ -5,9 +5,10 @@ longer wanted (`install.sh --uninstall` removes the software itself). As root, o
 with everything in it (`zfs destroy -r`): the images and cached parents in store, lib's manifests and baselines, log's
 build logs. Refused while any guest's config, on any node, names `<STORAGE>:` anywhere (a disk, a cicustom snippet,
 a snapshot's or a pending change's), or while an image job runs (another node's run.json, or this node's run.lock).
-A node's dataset is destroyed only when it carries `pvebakery storage`'s marker (lib/.initialized) and is mounted
-where the site config says; anything else there is named and left. An offline or unreachable node is named, with
-what to run once it's back.
+A node's dataset is destroyed only when it carries `pvebakery storage`'s marker (lib/.initialized), is mounted
+where the site config says and holds no dataset but store, lib and log; anything else there is named and left.
+Refused when a zfspool storage's pool (storage.disk's, say) is the dataset or inside it. An offline or unreachable
+node is named, with what to run once it's back.
 
 --state: the cluster's pvebakery state in /etc/pve/priv (state.dir, state.records, secrets.dir and the secret
 sources' credentials), once for the cluster; refused while an image job runs.
@@ -38,6 +39,11 @@ if [[ $(zfs get -H -o value mounted "$D") != yes || $(zfs get -H -o value mountp
   echo "other: it isn't mounted at $B"; exit 0
 fi
 if [[ ! -e $B/lib/%(ready)s ]]; then echo "other: $B/lib has no %(ready)s (not set up by pvebakery storage)"; exit 0; fi
+if ! names=$(zfs list -H -r -o name -t filesystem,volume "$D"); then
+  echo "other: its datasets can't be listed"; exit 0
+fi
+extra=$(printf '%%s\n' "$names" | grep -vxF -e "$D" -e "$D/store" -e "$D/lib" -e "$D/log" || true)
+if [[ -n $extra ]]; then echo "other: it holds datasets pvebakery storage doesn't make:" $extra; exit 0; fi
 echo "ours $(find "$B/store/import" "$B/store/template/cache" -maxdepth 1 -type f 2>/dev/null | wc -l)"
 """
 # The same checks again, right before the destroy: "gone" when there's nothing left to destroy.
@@ -47,6 +53,11 @@ if ! zfs list -H -o name "$D" >/dev/null 2>&1; then echo gone; exit 0; fi
 if [[ $(zfs get -H -o value mounted "$D") != yes || $(zfs get -H -o value mountpoint "$D") != "$B" ||
       ! -e $B/lib/%(ready)s ]]; then
   echo "$D is no longer mounted at $B with $B/lib/%(ready)s; left" >&2
+  exit 1
+fi
+names=$(zfs list -H -r -o name -t filesystem,volume "$D")   # set -e: a failed listing destroys nothing
+if printf '%%s\n' "$names" | grep -qvxF -e "$D" -e "$D/store" -e "$D/lib" -e "$D/log"; then
+  echo "$D now holds datasets pvebakery storage doesn't make; left" >&2
   exit 1
 fi
 zfs destroy -r "$D"
@@ -127,9 +138,16 @@ def purge_storage(yes):
         return 1
     try:
         online, offline = pve.online_nodes()
-        entry = next((s for s in pve.pvesh_json("get", "/storage") if s.get("storage") == config.STORAGE), None)
+        storages = pve.pvesh_json("get", "/storage")
+        entry = next((s for s in storages if s.get("storage") == config.STORAGE), None)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
         say(f"--storage: can't read the cluster's nodes or storages ({type(e).__name__}: {e})")
+        return 1
+    disks = [s.get("storage") for s in storages if s.get("type") == "zfspool"
+             and (s.get("pool") == config.DATASET or str(s.get("pool", "")).startswith(config.DATASET + "/"))]
+    if disks:
+        say(f"--storage refused: {config.DATASET} holds the pool of storage(s) {', '.join(map(str, disks))}: guest "
+            "disks, never pvebakery's; nothing removed")
         return 1
     if entry and (entry.get("type"), entry.get("path")) != ("dir", config.STORE):
         say(f"--storage refused: the {config.STORAGE} storage isn't the dir storage at {config.STORE} (type "

@@ -287,8 +287,10 @@ this order:
 1. **`--storage`**: the `pvebakery` Proxmox storage (`pvesh delete /storage/pvebakery`, for the whole cluster), then
    `zfs destroy -r` of the dataset (`rpool/pvebakery` by default) on each online node. The images, the cached parents,
    the manifests and baselines and the build logs go with it (if you install pvebakery again, `pvebakery storage` and
-   `run` make them again). A node's dataset is destroyed only when it's mounted where the site config says and
-   carries the marker `pvebakery storage` leaves (`lib/.initialized`); any other is named and left. An offline or
+   `run` make them again). A node's dataset is destroyed only when it's mounted where the site config says,
+   carries the marker `pvebakery storage` leaves (`lib/.initialized`) and holds no dataset but its `store`, `lib`
+   and `log`; any other is named and left. It's refused when a `zfspool` storage's pool (the one behind
+   `storage.disk`, say) is the dataset or inside it, so guests' disks never go with it. An offline or
    unreachable node is named, with what to run once it's back: `pvebakery purge --storage` again, or `zfs destroy -r
    rpool/pvebakery` on that node.
 2. **`--state`**: `/etc/pve/priv/pvebakery`, once for the cluster: the state, the records, the secrets guests were

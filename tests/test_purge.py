@@ -179,6 +179,26 @@ class Purge(unittest.TestCase):
         self.assertIn("node2 not reached: once it's back", out)
         self.assertIn("node1: rpool/pvebakery destroyed", out)
 
+    def test_a_dataset_holding_other_datasets_or_a_disk_pool_is_never_destroyed(self):
+        # storage.dataset set to an existing dataset: pvebakery storage takes it over, but what else is in it stays.
+        st = self.stub.read()
+        st["storages"].append({"storage": "local-zfs", "type": "zfspool", "pool": "rpool/pvebakery/data"})
+        self.stub.write(st)
+        rc, out = self.main("--storage", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("--storage refused: rpool/pvebakery holds the pool of storage(s) local-zfs", out)
+        self.untouched(out)
+        st["storages"] = [e for e in st["storages"] if e["storage"] != "local-zfs"]
+        self.stub.write(st)
+        with open(os.path.join(self.d, "datasets"), "a", encoding="utf-8") as f:
+            f.write("rpool/pvebakery/vm-9001-disk-0\n")
+        rc, out = self.main("--storage", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("node1: rpool/pvebakery left alone: it holds datasets pvebakery storage doesn't make: "
+                      "rpool/pvebakery/vm-9001-disk-0", out)
+        self.assertNotIn("zfs destroy", self.stub.calls())
+        self.assertTrue(os.path.isdir(os.path.join(self.base, "store")))
+
     def test_asks_each_part_first_and_never_without_a_terminal(self):
         self.image("import", "img-hello-1.0.0-1.qcow2")
         rc, out = self.main("--storage", "--state")
