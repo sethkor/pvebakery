@@ -1,0 +1,13 @@
+# The hello recipe on Ubuntu 26.04 LTS: the same component, the Ubuntu 26.04 cloud image as parent. The seal purges
+# snapd from it (keepSnapd: true would keep it).
+name: hello-ubuntu26
+version: 1.0.0
+description: Ubuntu 26.04 VM serving the hello page
+kind: vm
+parent: ubuntu-26.04-server-cloudimg
+components:
+  - name: hello
+    version: 1.0.0
+    parameters:
+      greeting: hello from pvebakery on Ubuntu 26.04
+rootDiskGiB: 4
