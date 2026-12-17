@@ -1,0 +1,12 @@
+# Image pipeline for labgate-gateway: rebuilt when labgate has a new release, when Proxmox VE's Debian 13 template or
+# a Debian security fix appears, and at least every 30 days. Off (enabled: false) until labgate has a release after
+# 0.2.2, the first that can have `labgate-api --import-keys`: until then every build fails its test phase.
+name: labgate-gateway
+description: labgate's API gateway in a container, its device keys from a secret source
+recipe: labgate-gateway/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: false

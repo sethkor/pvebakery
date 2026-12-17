@@ -39,6 +39,10 @@
   "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "version": "2.330.0"
  },
+ "labgate": {
+  "sha256": "1212121212121212121212121212121212121212121212121212121212121212",
+  "version": "0.3.0"
+ },
  "rocky-10-genericcloud": {
   "file": "Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2",
   "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
