@@ -166,9 +166,8 @@ class Trees(unittest.TestCase):
     def test_example_trees_are_found(self):
         """EXAMPLE_TREES is read from examples/ (https://github.com/sethkor/pvebakery/issues/114): an empty or short
         list would skip the checks below rather than fail them."""
-        self.assertLessEqual({"hello", "hello-ct", "github-actions-runner", "labgate", "claude-remote",
-                              "pve-nested"},
-                             set(EXAMPLE_TREES))
+        self.assertLessEqual({"hello", "hello-ct", "github-actions-runner", "labgate", "labgate-gateway",
+                              "claude-remote", "pve-nested"}, set(EXAMPLE_TREES))
 
     def test_os_names_cover_every_parent(self):
         """Every built-in parent's name starts with exactly one OS_NAMES prefix, so a new parent's OS is named in the
@@ -211,18 +210,39 @@ class Trees(unittest.TestCase):
 
 class Labgate(unittest.TestCase):
     def test_gateway_user_has_a_fixed_uid_before_install(self):
-        """The labgate component makes its gateway user with a fixed UID and GID before labgate's install.sh runs, and
-        checks it: the data volume's files are owned by number, so an old image swapped back must agree (issue 86)."""
-        with open(os.path.join(EXAMPLES, "labgate", "components", "labgate", "1.0.0.yml"), encoding="utf-8") as f:
-            doc = yaml.safe_load(f)
-        phases = {p["name"]: p["steps"] for p in doc["phases"]}
-        build = [s["name"] for s in phases["build"]]
-        self.assertLess(build.index("User"), build.index("Install"))
-        user = " ".join(phases["build"][build.index("User")]["inputs"]["commands"])
-        self.assertIn("groupadd --system --gid 640 labgate", user)
-        self.assertIn("useradd --system --uid 640 --gid labgate", user)
-        validate = [c for s in phases["validate"] for c in s["inputs"]["commands"]]
-        self.assertIn('test "$(id -u labgate):$(id -g labgate)" = 640:640', validate)
+        """Both labgate components make their gateway user with a fixed UID and GID before labgate's install.sh runs,
+        and check it: the data volume's files are owned by number, so an old image swapped back must agree
+        (issue 86)."""
+        for example, component in (("labgate", "labgate"), ("labgate-gateway", "labgate-gateway")):
+            with open(os.path.join(EXAMPLES, example, "components", component, "1.0.0.yml"), encoding="utf-8") as f:
+                doc = yaml.safe_load(f)
+            phases = {p["name"]: p["steps"] for p in doc["phases"]}
+            build = [s["name"] for s in phases["build"]]
+            self.assertLess(build.index("User"), build.index("Install"), example)
+            user = " ".join(phases["build"][build.index("User")]["inputs"]["commands"])
+            self.assertIn("groupadd --system --gid 640 labgate", user, example)
+            self.assertIn("useradd --system --uid 640 --gid labgate", user, example)
+            validate = [c for s in phases["validate"] for c in s["inputs"]["commands"]]
+            self.assertIn('test "$(id -u labgate):$(id -g labgate)" = 640:640', validate, example)
+
+    def test_gateway_hook_imports_only_device_keys_as_the_gateway_user(self):
+        """labgate-gateway's launch hook imports the guest's secrets directory as root with the gateway user's HOME,
+        skips an empty one, and fails on a failed import; so its template's secrets are device keys alone (upper-case
+        key names: the import refuses every file if one isn't a key), and the callers' keys come as a file."""
+        root = os.path.join(EXAMPLES, "labgate-gateway")
+        with open(os.path.join(root, "launch-hooks", "labgate-gateway.sh"), encoding="utf-8") as f:
+            hook = f.read()
+        self.assertIn("env HOME=/var/lib/labgate /usr/local/bin/labgate-api --import-keys \"$SECRETS\"", hook)
+        self.assertIn('test -d "$1" && test -n "$(ls -A "$1")"', hook)
+        self.assertIn("exit 1", hook)
+        with open(os.path.join(root, "launch-templates", "labgate-gateway.yml"), encoding="utf-8") as f:
+            lt = yaml.safe_load(f)
+        self.assertEqual(lt["launchHook"], "labgate-gateway")
+        self.assertTrue(lt["secrets"])
+        for s in lt["secrets"]:
+            self.assertRegex(s["as"], r"^[A-Z][A-Z0-9_]*$")
+        self.assertEqual([x["path"] for x in lt["files"]], ["/etc/pvebakery/labgate-callers"])
+        self.assertEqual(lt["dataVolume"]["mountPoint"], "/var/lib/labgate/.config/labgate")
 
 
 class PvebakeryCheck(unittest.TestCase):

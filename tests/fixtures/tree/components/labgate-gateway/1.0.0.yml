@@ -1,0 +1,120 @@
+# labgate (github.com/sethkor/labgate), a small API gateway behind restricted SSH, in a container whose device keys
+# come from a secret source. The build downloads the release the recipe resolved (its version and the tarball's
+# sha256), checks it before unpacking, keeps it in /opt/labgate and runs its own install.sh, with this version's
+# labgate.yaml (beside this file). No keys of any kind are in the image. At each launch and refresh the launch hook runs
+# labgate-launch (beside this file), which checks the callers' authorized_keys (the launch template's file) and makes
+# the gateway user's config directory on the data volume, then imports the device keys pvebakery delivered with
+# `labgate-api --import-keys` (any labgate release after 0.2.2: the test phase fails on one without it).
+name: labgate-gateway
+description: labgate's API gateway from a resolved release, no keys, its device keys imported at launch
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The labgate release, without the v (0.3.0, say)
+  - sha256:
+      type: string
+      description: The sha256 of labgate-v<version>.tar.gz, as GitHub records it for the release asset
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            # curl for the download; install.sh installs the rest (python3, python3-yaml, openssh-server, jq, tzdata)
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get update -q
+            - apt-get install -y -q --no-install-recommends ca-certificates curl
+      - name: Release
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - tarball=/tmp/labgate.tar.gz
+            - curl -fsSL --proto '=https' -o "$tarball" "https://github.com/sethkor/labgate/releases/download/v{{ version }}/labgate-v{{ version }}.tar.gz"
+            - echo '{{ sha256 }}  '"$tarball" | sha256sum -c -
+            - rm -rf /opt/labgate
+            - install -d -m 0755 -o root -g root /opt/labgate
+            - tar -xzf "$tarball" -C /opt/labgate --strip-components=1 --no-same-owner
+            - chmod -R go-w /opt/labgate
+            - rm -f "$tarball"
+            - test "$(cat /opt/labgate/VERSION)" = '{{ version }}'
+      - name: User
+        action: ExecuteBash
+        inputs:
+          commands:
+            # The gateway user, made before install.sh, which then finds it and keeps it, with a fixed UID and GID: the
+            # data volume's files are owned by number, so every image must agree (the labgate example's README, "The
+            # gateway user's UID")
+            - groupadd --system --gid 640 labgate
+            - >-
+              useradd --system --uid 640 --gid labgate --home-dir /var/lib/labgate --no-create-home --shell /bin/sh
+              --comment 'labgate gateway' labgate
+      - name: Install
+        action: ExecuteBash
+        timeoutSeconds: 600
+        inputs:
+          commands:
+            # No --keys: nobody can log in to the image. --no-auto-updates: pvebakery rebuilds it instead.
+            - /opt/labgate/install.sh --no-auto-updates --config /tmp/pvebakery-components/labgate-gateway/labgate.yaml
+      - name: Launch
+        action: ExecuteBash
+        inputs:
+          commands:
+            # sshd reads the gateway user's keys through this link, dangling until the first launch. Its target is in
+            # guest.config_dir (pvebakery.yaml; /etc/pvebakery by default), which the integrity baseline skips
+            - install -d -m 0755 -o root -g root /etc/ssh/authorized_keys
+            - ln -sfn /etc/pvebakery/labgate-authorized-keys /etc/ssh/authorized_keys/labgate
+            - install -m 0755 -o root -g root /tmp/pvebakery-components/labgate-gateway/labgate-launch /usr/local/sbin/labgate-launch
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(cat /etc/labgate/VERSION)" = '{{ version }}'
+            - test "$(readlink -f /usr/local/bin/labgate-api)" = /etc/labgate/labgate-api
+            - cmp /tmp/pvebakery-components/labgate-gateway/labgate.yaml /etc/labgate/labgate.yaml
+            - test "$(stat -c '%U:%G %a' /etc/labgate/labgate.yaml)" = "root:root 644"
+            - test "$(stat -c '%U:%G %a' /var/lib/labgate)" = "labgate:labgate 700"
+            - test "$(id -u labgate):$(id -g labgate)" = 640:640
+            - test "$(readlink /etc/ssh/authorized_keys/labgate)" = /etc/pvebakery/labgate-authorized-keys
+            - test -x /usr/local/sbin/labgate-launch
+            - /usr/sbin/sshd -t
+            # No keys in the image: no authorized_keys, no device key, no record of delivered keys
+            - test ! -e /etc/pvebakery/labgate-authorized-keys
+            - test -f /var/lib/labgate/.config/labgate/secrets.env
+            - if grep -qvE '^(#|$)' /var/lib/labgate/.config/labgate/secrets.env; then exit 1; fi   # install.sh's comment only
+            - test ! -e /etc/labgate/source-keys
+  - name: test
+    steps:
+      - name: Gateway
+        action: ExecuteBash
+        timeoutSeconds: 120
+        inputs:
+          commands:
+            # A fresh container from the image: sshd lets only the gateway user in, by key, and nothing updates itself
+            - /usr/sbin/sshd -T > /tmp/sshd-T
+            - grep -qx 'allowusers labgate' /tmp/sshd-T
+            - grep -qx 'passwordauthentication no' /tmp/sshd-T
+            - grep -qx 'permitrootlogin no' /tmp/sshd-T
+            - rm -f /tmp/sshd-T
+            - if dpkg-query -W -f '${db:Status-Status}' unattended-upgrades 2>/dev/null | grep -qx installed; then exit 1; fi
+            # A call as a caller's key makes it, through the forced command: help needs no device and sends nothing
+            - >-
+              runuser -u labgate -- env HOME=/var/lib/labgate SSH_ORIGINAL_COMMAND='help --json'
+              /usr/local/bin/labgate-ssh agent > /tmp/help.json
+            - jq -e '.role == "agent" and .gateway.labgate == "{{ version }}"' /tmp/help.json >/dev/null
+            - rm -f /tmp/help.json
+      - name: Import
+        action: ExecuteBash
+        inputs:
+          commands:
+            # The release has --import-keys (any after 0.2.2), as the launch hook runs it: as root with the
+            # gateway user's HOME. An empty directory delivers nothing, so it changes nothing and exits 0
+            - install -d -m 0700 -o root -g root /tmp/no-keys
+            - env HOME=/var/lib/labgate /usr/local/bin/labgate-api --import-keys /tmp/no-keys > /tmp/import.out
+            - grep -q 'nothing delivered' /tmp/import.out
+            - rm -rf /tmp/no-keys /tmp/import.out
+            - test ! -e /etc/labgate/source-keys
