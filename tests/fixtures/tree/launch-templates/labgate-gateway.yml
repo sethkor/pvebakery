@@ -1,0 +1,66 @@
+# Launch template, same identity, for labgate in an unprivileged container whose device keys come from a secret
+# source: CT 9062, 1 core, 256 MiB, no swap, which keeps the tmpfs secrets off the node's swap. A refresh swaps its root
+# filesystem and keeps its VMID, MAC, host name, SSH host key (callers pin it) and data volume: the gateway user's
+# config directory, with its secrets file (secrets.env); labgate's state directory (~/.local/state/labgate) is on the
+# root filesystem, so a refresh starts it afresh. Disabled until you've put your callers' keys in `files` and
+# your device keys in the secrets directory or your secret source (the README says how).
+#
+# At every launch and refresh pvebakery reads each of `secrets` before it changes anything (a source that's down fails
+# the refresh and leaves the running gateway as it is) and writes it into the new root filesystem, one file per key in
+# /etc/pvebakery/secrets. After the start, the launch hook (launch-hooks/labgate-gateway.sh) checks the callers' keys
+# and imports the device keys into secrets.env with `labgate-api --import-keys`, which tests each changed key against
+# its device first: a refused key or a failed test fails the refresh, and the old root filesystem comes back with the
+# old keys. secretRotation auto: a key changed in the source is applied in the refresh window after the daily check
+# sees it; sooner, `pvebakery refresh labgate-gateway`.
+name: labgate-gateway
+description: labgate's API gateway, same identity, its device keys from a secret source imported at every launch
+recipe: labgate-gateway
+refresh: same-identity
+vmids: [9062]
+node: node1
+hostname: labgate-gateway
+cores: 1
+memoryMiB: 256
+swapMiB: 0
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:62
+dataVolume:
+  sizeGiB: 1
+  mountPoint: /var/lib/labgate/.config/labgate
+hostKey: labgate-gateway-ssh-host-ed25519
+# Who may call the gateway, and as which role: public keys, not secrets. labgate-launch checks them at each launch and
+# refresh before sshd sees them (labgate's packaging/config/authorized_keys.example says what a line needs). Replace
+# both lines with yours; the addresses are documentation ones
+files:
+  - path: /etc/pvebakery/labgate-callers
+    content: |
+      restrict,from="192.0.2.10",command="/usr/local/bin/labgate-ssh agent" ssh-ed25519 <the agent's public key> agent@example
+      restrict,pty,from="192.0.2.20",command="/usr/local/bin/labgate-ssh admin" ssh-ed25519 <your admin public key> admin@example
+# The device keys, one per key, `as` its name in labgate (a target's keys start with its name: labgate.yaml). Each
+# from a file in the site's secrets.dir; the import takes every file in the guest's secrets directory, so list only
+# device keys here
+secrets:
+  - {from: labgate-gateway/unifi-network-api-key, as: UNIFI_NETWORK_API_KEY}
+  - {from: labgate-gateway/home-assistant-token, as: HOME_ASSISTANT_TOKEN}
+# Or from 1Password, with an `op` source in pvebakery.yaml (docs/secret-sources.md): refs by IDs, one request each
+# (by names, about three). Copy each field's ref from the item's field menu, or list them with pvebakery-op-check --item
+#  - {source: op, ref: "op://<vault id>/<item id>/<field id>", as: UNIFI_NETWORK_API_KEY}
+#  - {source: op, ref: "op://<vault id>/<item id>/<field id>", as: HOME_ASSISTANT_TOKEN}
+secretRotation: auto
+refreshWindow: "03:00-04:00"
+launchHook: labgate-gateway
+healthCheck:
+  baked: >-
+    /usr/sbin/sshd -t
+    && test -x /usr/local/bin/labgate-api
+    && ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key >/dev/null
+    && test "$(readlink /etc/ssh/authorized_keys/labgate)" = /etc/pvebakery/labgate-authorized-keys
+  command: >-
+    mountpoint -q /var/lib/labgate/.config/labgate
+    && test "$(stat -c %U:%a /var/lib/labgate/.config/labgate)" = labgate:700
+    && test -f /var/lib/labgate/.config/labgate/secrets.env
+    && test -s /etc/pvebakery/labgate-authorized-keys
+enabled: false
