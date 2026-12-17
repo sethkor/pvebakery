@@ -80,9 +80,16 @@ SHUTDOWN_TIMEOUT = 300
 # agent wait, the registration and GitHub seeing it, and 5 minutes for the config calls. The TimeoutStopSec of every
 # unit that runs a refresh or a build must be at least this, so systemd doesn't SIGKILL a put-back half done; a
 # SIGKILL anyway (a node reboot) is resume_swap's, or a container's resume_ct. A two-slots data volume's put-back
-# (twoslots.put_data_back: two shutdowns, a replica drop, the move, a start and the whole health check) can take
-# longer: a SIGKILL in it leaves its marker, and the next run's resume_handover finishes it.
-PUT_BACK_WORST = 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT + 300 + 60 + 300   # 300 + 60: the registration
+# (twoslots.put_data_back) has its own bound, and the units' stop limit covers the longer of the two: the new slot's
+# shutdown, its replica drop (guest.REPLICA_DROP_WAIT), the move (move_data's 600 s), the old slot's start and agent,
+# the mount and the launch command (120 s each), the whole health check (guest.HEALTH_TRIES of 60 s + HEALTH_WAIT),
+# and 300 s for the config calls, the start task itself and any agent-frozen retries (instance.AGENT_FROZEN_WAIT), with
+# jobs.STOP_LIMIT's 2 minutes of rounding on top. A SIGKILL in it anyway leaves its marker, and the next run's
+# resume_handover finishes it; one that lands inside the move itself can leave the volume in neither config
+# (docs/tree.md says how to find it by hand).
+SAME_PUT_BACK_WORST = 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT + 300 + 60 + 300   # 300 + 60: the registration
+DATA_PUT_BACK_WORST = (SHUTDOWN_TIMEOUT + 60) + 300 + 600 + AGENT_WAIT + 120 + 120 + 12 * (60 + 10) + 300
+PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST)
 UPGRADE_TIMEOUT = 1800
 READ_TIMEOUT = 120   # seconds for each read of exec_large's output, and its removal
 # The reads are idempotent (`tail -c +N | head -c n`), so a read whose agent call fails (qga's "got timeout" under
