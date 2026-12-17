@@ -488,18 +488,18 @@ How a refresh fails:
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret.
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
   every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
-  offline, the image not cached there), before any of a strategy's own (a same-identity VM's image check on the
-  node it's on, say), which can then still refuse a refresh counted as busy. Exit 0: the refresh
-  goes ahead. Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next
-  window tries again. A two-slots guest with a `dataVolume` is asked again just before its handover stops the old
-  slot; busy then, the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot
-  is kept stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json`
-  (two runs under 12 hours apart are one window: the daily timer runs twice a night); from `maxSkips` windows on
-  (default 7) a ⚠️ a day says so, and
-  it's still never forced, because cutting off whatever the guest was doing is the operator's call:
-  `pvebakery refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and
-  counts nothing. The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a
-  first launch, has nothing to interrupt and isn't asked.
+  offline, the image not cached there, its root disk's size not known) and a two-slots VM's image check on the
+  template's node, before the rest of a strategy's own (a same-identity VM's image check on the node it's on, say): a
+  refresh that one of those later refuses may already have counted a busy window. Exit 0: the refresh goes ahead.
+  Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next window tries
+  again. A two-slots guest with a `dataVolume` is asked again shortly before its handover stops the old slot; busy then,
+  the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot is kept stopped, made
+  again at the next window. Each window it waits is counted in `idle.json` beside `holds.json` (two runs under 12 hours
+  apart are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a ⚠️ a day says so,
+  and it's still never forced, because cutting off whatever the guest was doing is the operator's call: `pvebakery
+  refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and counts nothing.
+  The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a first launch, has
+  nothing to interrupt and isn't asked.
 
 ## State and coordination
 
