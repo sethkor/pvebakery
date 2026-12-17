@@ -424,7 +424,7 @@ class Wiring(unittest.TestCase):
 
     def test_alpines_distribution_tables(self):
         """An Alpine parent (distro alpine, family apk): apk's no-updates step alone, ifupdown's network file skipped
-        in a container, and in a VM what cloud-init and udhcpc write at a first boot."""
+        in a container, and in a VM what cloud-init and dhcpcd write at a first boot."""
         ct = pk.BUILTIN["debian-13-standard"]
         vm = pk.BUILTIN["debian-13-genericcloud"]
         alpine = {ct.name: dataclasses.replace(ct, family="apk", distro="alpine"),
@@ -434,8 +434,21 @@ class Wiring(unittest.TestCase):
             self.assertEqual(pk.no_updates(vm.name, {"keepAutoUpdates": True}), pk.KEEP_AUTO_UPDATES)
             self.assertIn("/etc/network/interfaces", pk.baseline_skip({"parent": ct.name}, False))
             self.assertEqual(pk.baseline_skip({"parent": vm.name}, True),
-                             pk.BASELINE_SKIP + ("/etc/network/interfaces", "/etc/resolv.conf"))
+                             pk.BASELINE_SKIP + ("/etc/network/interfaces", "/etc/resolv.conf",
+                                                 "/etc/udev/rules.d/70-persistent-net.rules"))
             self.assertIs(pk.family_of(ct.name), pk.FAMILIES["apk"])
+
+    def test_an_alpine_vms_udev_net_rule_is_skipped_and_inittab_reported(self):
+        """cloud-init's MAC-pinned 70-persistent-net.rules differs in every Alpine VM guest, so it's skipped, by its
+        exact path: any other udev rule is still audited. /etc/inittab, whose serial getty line Alpine's initramfs
+        rewrites at every boot, stays reported (https://github.com/sethkor/pvebakery/issues/173)."""
+        skip = pk.BASELINE_SKIP + pk.BASELINE_SKIP_VM_DISTRO["alpine"]
+        self.assertTrue(pk.match_skip("/etc/udev/rules.d/70-persistent-net.rules", skip))
+        for audited in ("/etc/inittab", "/etc/udev/rules.d/99-x.rules", "/etc/udev/rules.d/70-persistent-net.rulesX",
+                        "/etc/udev/udev.conf", "/lib/udev/rules.d/70-persistent-net.rules"):
+            self.assertFalse(pk.match_skip(audited, skip), audited)
+        self.assertFalse(any("udev" in p or "inittab" in p
+                             for p in pk.BASELINE_SKIP_LXC_NET["alpine"] + pk.BASELINE_SKIP_LXC), "nor a container's")
 
     def test_alpines_own_directories_are_never_skipped(self):
         """guest.config_dir can't be one of Alpine's system directories in /etc (NEVER_SKIP)."""

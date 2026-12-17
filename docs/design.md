@@ -223,8 +223,14 @@ isn't skipped: their VM seal disables and masks `kdump.service`, `instance.MASK_
 `crashkernel=` stays on the kernel command line, its memory still reserved; rpm's `rpmdb.sqlite-shm` isn't either,
 being under `/usr/lib`, which the code rule never skips, so an audit still reports it: [issue
 168](https://github.com/sethkor/pvebakery/issues/168) stays open for it), an Alpine
-VM's what its cloud-init and udhcpc write (`/etc/network/interfaces`, `/etc/resolv.conf`;
-`integrity.BASELINE_SKIP_VM_DISTRO`).
+VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's
+`/etc/udev/rules.d/70-persistent-net.rules`, one rule pinning `eth0` to the guest's own MAC;
+`integrity.BASELINE_SKIP_VM_DISTRO`). That udev file is skipped by path, not checked by content, so an audit doesn't
+see a rule added to it. An Alpine VM's `/etc/inittab` isn't skipped, though an audit reports it changed in every
+guest: Alpine's initramfs rewrites its serial getty line at every boot from the kernel command line
+(`autodetect_serial`), such as `ttyS0::respawn:/sbin/getty -L 0 ttyS0 vt100` for a guest with a serial port. That
+line is expected; any other change to the file isn't, and the file runs commands as root at boot, so it stays
+audited.
 
 **SELinux** (an AlmaLinux or Rocky Linux VM; Proxmox containers run none): the build instance's user data empties the
 guest agent's
