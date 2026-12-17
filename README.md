@@ -99,8 +99,10 @@ tree: [docs/tree.md](docs/tree.md).
   two for each: its cloud image and Proxmox VE's Ubuntu standard template) or AlmaLinux 10 (its GenericCloud image
   and Proxmox VE's `almalinux-10-default` template). Each parent names its security index and its CVE scanner: for
   both Debian parents these are Debian's (the `trixie-security` index and `debsecan`); the Ubuntu parents use
-  Ubuntu's (each release's own: `noble-security` for 24.04, `resolute-security` for 26.04,
-  and Canonical's security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check` refuses less for a VM and warns for a container); both AlmaLinux parents use AlmaLinux's (BaseOS's and AppStream's advisories, and its ALSA OVAL with `oscap`).
+  Ubuntu's (each release's own index, `noble-security` for 24.04 and `resolute-security` for 26.04, and Canonical's
+  security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check`
+  refuses less for a VM and warns for a container); both AlmaLinux parents use AlmaLinux's (BaseOS's and
+  AppStream's advisories, and its ALSA OVAL with `oscap`).
 - **Root SSH between nodes**, as a standard Proxmox VE cluster sets up, with host keys pinned by the cluster's
   `ssh_known_hosts`: images are copied to every node over it.
 - **Outbound network:** every node downloads its parents (`cloud.debian.org` and, for an Ubuntu VM recipe,
@@ -315,10 +317,10 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Tested with
 
-Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents the requirements name; last
-checked on a real cluster on 2026-12-17, with pvebakery 0.4.0 (Debian 13 and AlmaLinux 10, VM and container; Ubuntu
-24.04 last with 0.2.0). The Ubuntu 26.04 parents haven't been built on a real cluster yet. The test suite runs every command against a stand-in for Proxmox VE
-(`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
+Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents (the Ubuntu 26.04 ones not
+yet built on a real cluster); last checked on a real cluster on 2026-12-17, with pvebakery 0.4.0 (Debian 13 and
+AlmaLinux 10, VM and container; Ubuntu 24.04 last with 0.2.0). The test suite runs every command against a stand-in
+for Proxmox VE (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
 
 ## AI assistance
 

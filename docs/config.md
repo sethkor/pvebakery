@@ -448,7 +448,8 @@ the image's manifest records what it resolved. The default is none: every source
 letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`, `almalinux-`) and not ending in
 `-security`. Those names are kept for the built-in parent images and security indexes (one per parent's distribution
 release), today's (`debian-security`, `ubuntu-security`, `ubuntu-resolute-security`, `almalinux-security`) and later
-ones, so a new built-in never takes a name a site already uses. The parent images are built in ([Not configurable](#not-configurable-yet)).
+ones, so a new built-in never takes a name a site already uses. The parent images are built in
+([Not configurable](#not-configurable-yet)).
 
 | `type` | Keys | Fields | Resolves |
 |---|---|---|---|
@@ -627,10 +628,11 @@ These are fixed in the code today; each is a candidate for a setting:
 - The parent images (Debian 13's, Ubuntu 24.04's, Ubuntu 26.04's and AlmaLinux 10's cloud images for VMs, Proxmox
   VE's `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard` and `almalinux-10-default` templates for
   containers) and their security indexes (Debian's for the Debian parents, `ubuntu-security` for Ubuntu 24.04's,
-  `ubuntu-resolute-security` for Ubuntu 26.04's, `almalinux-security` for AlmaLinux's), and the keys their checksum files are checked against: Ubuntu's `SHA256SUMS` and AlmaLinux's
-  `CHECKSUM` are used only once `sqv` has checked their signatures by the distribution's key, pinned by fingerprint
-  in the parent's descriptor and shipped in `lib/pvebakery/keys/`; Debian signs none, so its `SHA512SUMS` rests on
-  HTTPS alone ([threat model](threat-model.md)). The other dependency sources are the site's: [`sources`](#sources).
+  `ubuntu-resolute-security` for Ubuntu 26.04's, `almalinux-security` for AlmaLinux's), and the keys their checksum
+  files are checked against: Ubuntu's `SHA256SUMS` and AlmaLinux's `CHECKSUM` are used only once `sqv` has checked
+  their signatures by the distribution's key, pinned by fingerprint in the parent's descriptor and shipped in
+  `lib/pvebakery/keys/`; Debian signs none, so its `SHA512SUMS` rests on HTTPS alone ([threat model](threat-model.md)).
+  The other dependency sources are the site's: [`sources`](#sources).
 - Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
   unprivileged with `nesting=1`.
 - The CVE scanner in each test instance: each parent's own (`debsecan` for both Debian parents, `oscap` with

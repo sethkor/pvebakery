@@ -252,8 +252,11 @@ class Sources(unittest.TestCase):
         self.assertEqual(pk.parent_of_file("debian-13-standard_13.10-1_amd64.tar.zst").name, "debian-13-standard")
         for f in ("ubuntu-24.04-standard_24.04-2_amd64.tar.zst", "ubuntu-24.04-standard_24.04-3.1_amd64.tar.zst"):
             self.assertEqual(pk.parent_of_file(f).name, "ubuntu-24.04-standard", f)
+        for f in ("ubuntu-26.04-standard_26.04-1_amd64.tar.zst", "ubuntu-26.04-standard_26.04-2.1_amd64.tar.zst"):
+            self.assertEqual(pk.parent_of_file(f).name, "ubuntu-26.04-standard", f)
         for name in ("debian-13-standard_13.10-1_arm64.tar.zst", "debian-13-genericcloud-amd64-latest.qcow2",
-                     "ubuntu-24.04-standard_26.04-1_amd64.tar.zst", "ubuntu-26.04-standard_26.04-1_amd64.tar.zst",
+                     "ubuntu-24.04-standard_26.04-1_amd64.tar.zst", "ubuntu-26.04-standard_24.04-1_amd64.tar.zst",
+                     "ubuntu-26.10-standard_26.10-1_amd64.tar.zst", "ubuntu-26.04-standard_26.04-1_arm64.tar.zst",
                      "img-hello-1.0.0-1.qcow2", "someone-elses.qcow2"):
             self.assertIsNone(pk.parent_of_file(name), name)
         for p in pk.BUILTIN.values():
