@@ -195,7 +195,7 @@ class Purge(unittest.TestCase):
         rc, out = self.main("--storage", "--state", tty=True, answer="y")
         self.assertEqual(rc, 0, out)
         self.assertEqual(len(self.prompts), 2, out)
-        self.assertIn("the secret sources' credentials included", self.prompts[1])
+        self.assertIn("the secret sources' credentials in it included", self.prompts[1])
         self.assertFalse(os.path.exists(self.base))
         self.assertFalse(os.path.exists(self.priv))
 
@@ -216,8 +216,13 @@ class Purge(unittest.TestCase):
         bakery.patch(self, "CLUSTER_RECORDS", self.d)   # holds the tree
         rc, out = self.main("--state", "--yes")
         self.assertEqual(rc, 1, out)
-        self.assertIn(f"--state refused: {self.d} holds what it never removes", out)
+        self.assertIn(f"--state refused: {self.d} holds or is part of what it never removes", out)
         self.assertTrue(os.path.isdir(self.priv))
+        for records in ("/etc/pve/firewall", "/etc/pve/priv", os.path.join(self.tree, "records")):
+            bakery.patch(self, "CLUSTER_RECORDS", records)   # elsewhere in /etc/pve, Proxmox's priv, in the tree
+            rc, out = self.main("--state", "--yes")
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"--state refused: {records} holds or is part of", out)
         with tempfile.TemporaryDirectory() as t:
             conf = os.path.join(t, "pvebakery.yaml")
             open(conf, "w").close()

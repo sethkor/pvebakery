@@ -164,6 +164,10 @@ def purge_storage(yes):
         if not yes and not nodeinstall.confirm(f"Remove {' and '.join(what)}?"):
             say("--storage: nothing removed")
             return DECLINED
+        why = job_running()   # again: one may have started while the question waited
+        if why:
+            say(f"--storage refused: {why}; nothing removed")
+            return 1
         if entry:
             try:
                 pve.pvesh("delete", f"/storage/{config.STORAGE}")
@@ -191,8 +195,10 @@ STATE_PARTS = (("the image library's state", lambda: config.CLUSTER_LIB),
                ("the records", lambda: distribution.CLUSTER_RECORDS),
                ("the secrets guests were given", lambda: guest.SECRETS_DIR),
                ("the secret sources' credentials", lambda: sourcesetup.SOURCES_DIR))
-# Never removed, nor anything holding them: Proxmox's own private files and the guests' configs.
+# Never removed, nor anything holding them: Proxmox's own private files and the guests' configs. Nothing else in
+# /etc/pve either, unless it's below /etc/pve/priv/.
 KEEP_OUT = ("/etc/pve/priv", "/etc/pve/nodes", "/etc/pve/local")
+PVE_DIR, PRIV_DIR = "/etc/pve", "/etc/pve/priv"
 
 
 def inside(path, top):
@@ -203,11 +209,14 @@ def purge_state(yes):
     """--state. 0 when it's done or there's nothing to remove, 1 when it was refused or failed, DECLINED when the
     answer was no."""
     parts = [(what, os.path.normpath(os.path.abspath(get()))) for what, get in STATE_PARTS]
-    keep = KEEP_OUT + tuple(os.path.normpath(os.path.abspath(p)) for p in (config.CONFIG_FILE, config.TREE) if p)
-    bad = [p for _, p in parts if any(inside(k, p) for k in keep)]
+    site = tuple(os.path.normpath(os.path.abspath(p)) for p in (config.CONFIG_FILE, config.TREE) if p)
+    bad = [p for _, p in parts
+           if any(inside(k, p) for k in KEEP_OUT + site) or any(inside(p, k) for k in site)
+           or inside(p, PVE_DIR) and not (inside(p, PRIV_DIR) and p != PRIV_DIR)]
     if bad:
-        say(f"--state refused: {', '.join(sorted(set(bad)))} holds what it never removes (Proxmox's own files, the "
-            "site config or the tree): check state.dir, state.records and secrets.dir in the site config")
+        say(f"--state refused: {', '.join(sorted(set(bad)))} holds or is part of what it never removes (Proxmox's "
+            "own files in /etc/pve, the site config or the tree): check state.dir, state.records and secrets.dir in "
+            "the site config")
         return 1
     tops = sorted({p for _, p in parts if not any(inside(p, q) and p != q for _, q in parts)})
     tops = [t for t in tops if os.path.lexists(t)]
@@ -217,9 +226,14 @@ def purge_state(yes):
     print("pvebakery purge --state, for the whole cluster:")
     for t in tops:
         print(f"  {t}: " + ", ".join(what for what, p in parts if inside(p, t)))
-    if not yes and not nodeinstall.confirm(f"Remove {', '.join(tops)}, the secret sources' credentials included?"):
+    question = f"Remove {', '.join(tops)}, the secret sources' credentials in it included?"
+    if not yes and not nodeinstall.confirm(question):
         say("--state: nothing removed")
         return DECLINED
+    why = job_running()
+    if why:
+        say(f"--state refused: {why}; nothing removed")
+        return 1
     failed = False
     for t in tops:
         try:

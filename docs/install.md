@@ -292,8 +292,9 @@ this order:
    unreachable node is named, with what to run once it's back: `pvebakery purge --storage` again, or `zfs destroy -r
    rpool/pvebakery` on that node.
 2. **`--state`**: `/etc/pve/priv/pvebakery`, once for the cluster: the state, the records, the secrets guests were
-   given and the secret sources' credentials (the site config's `state.dir`, `state.records` and `secrets.dir`, if
-   you moved them). It never removes a path that holds Proxmox's own files in `/etc/pve`, the site config or the
+   given and the secret sources' credentials in its `sources/` (the site config's `state.dir`, `state.records` and
+   `secrets.dir`, if you moved them; a credential file a source names elsewhere stays). It refuses a path in
+   `/etc/pve` that isn't below `/etc/pve/priv/`, and one that holds the site config or the tree or is inside the
    tree.
 
 Each part first lists what goes, the number of image files on each node included, and asks (`[y/N]`); `--yes` skips
