@@ -339,7 +339,8 @@ plain two-slots can't. A refresh:
 2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
    One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot runs
    as before, the new one is stopped (held), nothing was down; the old slot's replication to that target comes back
-   once the job's removal has finished: each run makes the missing job again, the template held or not.
+   once the job's removal has finished: each run that reaches the template (enabled, inside its `refreshWindow`)
+   makes the missing job again, held or not.
 3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
 4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
 5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
