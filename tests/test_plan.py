@@ -1377,8 +1377,8 @@ class Sources(unittest.TestCase):
         """What EL10's cloud-init writes at a VM guest's first boot (https://github.com/sethkor/pvebakery/issues/168):
         its NetworkManager drop-in, skipped by its exact name for Rocky Linux and AlmaLinux alike. Not another drop-in,
         not /etc/locale.conf (login shells evaluate it: the seal writes it instead, LOCALE_DNF), not kdump's initramfs
-        (the seal masks kdump instead), not rpm's sqlite-shm (under a directory named like code, which no skip
-        reaches), and nothing for a container."""
+        (the seal masks kdump instead), not rpm's sqlite-shm (under a directory named like code, which no path skip
+        reaches: it has its own rule, below), and nothing for a container."""
         for parent in ("rocky-10-genericcloud", "almalinux-10-genericcloud"):
             with self.subTest(parent):
                 vm = pk.baseline_skip({"parent": parent}, True)
@@ -1391,6 +1391,53 @@ class Sources(unittest.TestCase):
                     self.assertFalse(pk.match_skip(path, vm), path)
         ct = pk.baseline_skip({"parent": "rocky-10-standard"}, False)
         self.assertFalse(pk.match_skip("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", ct))
+
+    RPMDB = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
+    RECORDED = {RPMDB: "f 644 0 0", RPMDB + "-wal": "f 644 0 0", "/usr/lib/libfoo.so": "f 755 0 0",
+                "/usr/bin/x.sqlite": "f 755 0 0"}
+
+    def test_el10_vms_have_rpms_shm_rule_and_nothing_else_does(self):
+        """https://github.com/sethkor/pvebakery/issues/168: an AlmaLinux or Rocky Linux VM's baseline carries one
+        skip-shm rule, rpm's -shm by its exact path; a container's and every other distribution's carry none."""
+        for parent in ("rocky-10-genericcloud", "almalinux-10-genericcloud"):
+            self.assertEqual(pk.baseline_skip_shm({"parent": parent}, True), (self.RPMDB + "-shm",), parent)
+        for parent, vm in (("rocky-10-standard", False), ("almalinux-10-standard", False),
+                           ("debian-13-genericcloud", True), ("alpine-3.25-cloudinit", True)):
+            self.assertEqual(pk.baseline_skip_shm({"parent": parent}, vm), (), parent)
+        for rules in pk.BASELINE_SKIP_SHM_VM_DISTRO.values():
+            for r in rules:
+                self.assertRegex(r, pk.SHM_RULE, "an exact path ending -shm")
+                self.assertNotRegex(r, r"[*?]", "no wildcards")
+        for bad in ("/usr/lib/*-shm", "/usr/lib/rpm?-shm", "/usr/lib/../bin/x-shm", "/usr/lib/x.sqlite",
+                    "usr/lib/x-shm", "/usr/lib/x-shm/"):
+            self.assertIsNone(pk.SHM_RULE.fullmatch(bad), bad)
+
+    def test_the_shm_rule_passes_only_that_file_as_its_database(self):
+        """match_skip_shm passes rpm's -shm only while it's a regular file with exactly its database's recorded mode,
+        owner and group, none of them executable; its content isn't compared, so nothing else may pass."""
+        rules, shm = pk.BASELINE_SKIP_SHM_VM_DISTRO["rocky"], self.RPMDB + "-shm"
+        self.assertTrue(pk.match_skip_shm(shm, "f 644 0 0", rules, self.RECORDED))
+        for head, why in (("l 777 0 0", "a symlink"), ("d 755 0 0", "a directory"), ("f 755 0 0", "executable"),
+                          ("f 744 0 0", "executable by its owner"), ("f 4644 0 0", "setuid"),
+                          ("f 2644 0 0", "setgid"), ("f 1644 0 0", "sticky"), ("f 600 0 0", "another mode"),
+                          ("f 666 0 0", "another mode, wider"), ("f 644 1000 0", "another owner"),
+                          ("f 644 0 1000", "another group"), ("p 644 0 0", "a fifo"), ("c 644 0 0", "a device")):
+            self.assertFalse(pk.match_skip_shm(shm, head, rules, self.RECORDED), why)
+        for path in ("/usr/lib/sysimage/rpm/other.sqlite-shm", "/var/lib/rpm/rpmdb.sqlite-shm",
+                     "/usr/lib/sysimage/rpm/sub/rpmdb.sqlite-shm", "/usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
+                     self.RPMDB, "/usr/lib/libfoo.so", "/usr/lib/sysimage/rpm/rpmdb.sqlite-shm/x",
+                     "/usr/lib/sysimage/rpm//rpmdb.sqlite-shm", "/usr/lib/sysimage/rpm/RPMDB.SQLITE-SHM"):
+            self.assertFalse(pk.match_skip_shm(path, "f 644 0 0", rules, self.RECORDED), path)
+        self.assertFalse(pk.match_skip_shm(shm, "f 644 0 0", (), self.RECORDED), "no rule, no pass")
+        self.assertFalse(pk.match_skip_shm(shm, "f 644 0 0", rules, {}), "no database in the baseline")
+        for db in ("f 755 0 0", "l 777 0 0", "d 644 0 0", "f 4644 0 0"):
+            guest = "f " + db.split(" ", 1)[1]   # the -shm with the database's own mode, owner and group
+            self.assertFalse(pk.match_skip_shm(shm, guest, rules, {self.RPMDB: db}), f"a database recorded as {db}")
+        # a rule a baseline holds that isn't an exact -shm path never passes anything, even with its "database"
+        self.assertFalse(pk.match_skip_shm("/usr/bin/x.sqlite-shm", "f 755 0 0", ("/usr/bin/x.sqlite-shm",),
+                                           self.RECORDED), "an executable database's -shm")
+        self.assertFalse(pk.match_skip_shm("/usr/lib/libfoo.so", "f 755 0 0", ("/usr/lib/libfoo.so",),
+                                           {"/usr/lib/libfoo.so"[:-4]: "f 755 0 0"}), "not a -shm path")
 
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")

@@ -510,8 +510,9 @@ def build(tree, name, state, now, commit=""):
             raise instance.BuildFailed("build", "seal", common.tail(err or out))
         skip = integrity.baseline_skip(recipe, vm, pkgs.split("\n"))
         skip_links = integrity.baseline_skip_links(vm, pkgs.split("\n"))
+        skip_shm = integrity.baseline_skip_shm(recipe, vm)
         # the sealed image's system files, for audits
-        baseline, nfiles = integrity.record_baseline(b, log, skip, skip_links)
+        baseline, nfiles = integrity.record_baseline(b, log, skip, skip_links, skip_shm)
         b.shutdown()
         b.export(out_file)
         b.destroy()
@@ -570,7 +571,8 @@ def build(tree, name, state, now, commit=""):
             "baseline": {"file": image + ".files.gz", "files": nfiles, "sha256": hashlib.sha256(baseline).hexdigest(),
                          "paths": list(integrity.BASELINE_PATHS), "skip": list(skip),
                          "format": integrity.BASELINE_FORMAT,
-                         "metaSkip": list(integrity.BASELINE_META_SKIP), "skipLinks": list(skip_links)},
+                         "metaSkip": list(integrity.BASELINE_META_SKIP), "skipLinks": list(skip_links),
+                         "skipShm": list(skip_shm)},
         }
         if reset is not None:
             manifest["reset"] = reset
