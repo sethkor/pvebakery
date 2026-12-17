@@ -413,8 +413,8 @@ def keep_handover(lt, name, cur, state, old, new, h, note, log):
     handover done, if its whole health check passes there (the volume mounted, its launch command first if the marker
     says a run started it and the command hasn't run since); then <old> is retired (it no longer holds the volume),
     <new> made active and the row the run would have written recorded. Returns the ✅'s summary, or None (the check
-    failed or couldn't run: the caller puts the volume back). Raises BuildFailed (step `resume`) when the row can't be written: nothing is
-    moved then, and the marker stays for the next run to check again."""
+    failed or couldn't run: the caller puts the volume back). Raises BuildFailed (step `resume`) when the row can't be
+    written: nothing is moved then, and the marker stays for the next run to check again."""
     try:
         new.mount_data()
         # Only when the marker says a run started it and its launch command hasn't run since: one the marker can't
