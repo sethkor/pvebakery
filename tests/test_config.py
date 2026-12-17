@@ -55,6 +55,8 @@ DEFAULTS = {
 # The sources examples/pvebakery.yaml declares (and tests/fixtures/pvebakery.yaml, for the fixture tree)
 EXAMPLE_SOURCES = {"github-runner": {"type": "github-release", "repo": "actions/runner",
                                      "asset": "actions-runner-linux-x64-{version}.tar.gz", "notes_sha": "linux-x64"},
+                   "labgate": {"type": "github-release", "repo": "sethkor/labgate",
+                               "asset": "labgate-v{version}.tar.gz", "notes_sha": None},
                    "claude-code-stable": {"type": "apt", "package": "claude-code",
                                           "index": "https://downloads.claude.ai/claude-code/apt/stable/dists/stable/"
                                                    "main/binary-amd64/Packages"}}

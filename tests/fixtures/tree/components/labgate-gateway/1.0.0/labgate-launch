@@ -1,0 +1,23 @@
+#!/bin/sh
+# labgate-launch: run as root in the guest by the launch hook (launch-hooks/labgate-gateway.sh) at every launch and
+# refresh, after the data volume is mounted and before the device keys are imported. Installed by the
+# labgate-gateway component.
+#   1. Checks the callers' keys (the launch template's file /etc/pvebakery/labgate-callers) with labgate's own
+#      install.sh: restrict, a role, from= on every key. Then copies them, 0644, to the file
+#      /etc/ssh/authorized_keys/labgate links to. A bad key fails the launch, and sshd keeps the keys it had. pvebakery
+#      also rewrites the template's file in a running guest when the template changes: sshd doesn't read that copy,
+#      so a change reaches sshd only through this check, at the next refresh.
+#   2. Gives the gateway user its config directory, the data volume (a new volume is root's), and runs install.sh
+#      again, from the release kept in /opt/labgate: on a new data volume it makes the secrets file; on one that has
+#      it, it changes nothing. The packages are in the image, so it needs no network.
+set -eu
+callers=/etc/pvebakery/labgate-callers
+keys=/etc/pvebakery/labgate-authorized-keys
+conf=/var/lib/labgate/.config/labgate
+/opt/labgate/install.sh --check-keys --keys "$callers"
+install -m 0644 -o root -g root "$callers" "$keys.new"
+mv -f "$keys.new" "$keys"
+chown -h labgate:labgate "$conf"
+chmod 0700 "$conf"
+/opt/labgate/install.sh --no-auto-updates
+chown -R -h labgate:labgate /var/lib/labgate
