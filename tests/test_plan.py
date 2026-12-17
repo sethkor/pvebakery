@@ -463,6 +463,33 @@ class Sources(unittest.TestCase):
                 self.assertEqual("disable kdump.service" in ran, not missing)
                 self.assertEqual(left, [])
 
+    def test_rpm_vm_seal_writes_cloud_inits_default_locale(self):
+        """SEAL_DNF writes /etc/locale.conf (LOCALE_DNF) as cloud-init's rhel apply_locale rewrites an existing one with
+        its default locale: `LANG=en_US.UTF-8` and a newline, no header, 0644, so a default first boot leaves the
+        baseline's file as it is; a file the image already has, or a link, is left alone. Not in a container's seal."""
+        self.assertIn(pk.LOCALE_DNF, pk.SEAL_DNF)
+        self.assertLess(pk.SEAL_DNF.index(pk.LOCALE_DNF), pk.SEAL_DNF.index(pk.RESTORECON), "the file gets its label")
+        self.assertNotIn("locale.conf", pk.SEAL_LXC_DNF)
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "locale.conf")
+            script = "set -eu\n" + pk.LOCALE_DNF.replace("/etc/locale.conf", f).replace("chown 0:0", "true")
+            for before in (None, "LANG=de_DE.UTF-8\n"):
+                with self.subTest(before=before):
+                    if before is not None:
+                        with open(f, "w", encoding="utf-8") as fh:
+                            fh.write(before)
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    with open(f, "rb") as fh:
+                        self.assertEqual(fh.read(), (before or "LANG=en_US.UTF-8\n").encode())
+                    if before is None:
+                        self.assertEqual(os.stat(f).st_mode & 0o7777, 0o644)
+            os.remove(f)
+            os.symlink("/nonexistent", f)
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.islink(f), "a dangling link isn't written through")
+
     def test_hold_dnf_stops_the_timers_and_waits_for_a_run(self):
         """TEST_HOLD_DNF, as TEST_HOLD_APT: dnf's timers stopped and masked first, a dnf-makecache run waited for."""
         timers = pk.DNF_TIMERS.split()
@@ -1348,21 +1375,22 @@ class Sources(unittest.TestCase):
 
     def test_el10_vm_first_boot_files_are_skipped(self):
         """What EL10's cloud-init writes at a VM guest's first boot (https://github.com/sethkor/pvebakery/issues/168):
-        its NetworkManager drop-in (any 30-cloud-init-*.conf, one level only) and /etc/locale.conf, skipped for Rocky
-        Linux and AlmaLinux alike. Not kdump's initramfs (the seal masks kdump instead), not rpm's sqlite-shm (under
-        a directory named like code, which no skip reaches), and nothing for a container."""
+        its NetworkManager drop-in, skipped by its exact name for Rocky Linux and AlmaLinux alike. Not another drop-in,
+        not /etc/locale.conf (login shells evaluate it: the seal writes it instead, LOCALE_DNF), not kdump's initramfs
+        (the seal masks kdump instead), not rpm's sqlite-shm (under a directory named like code, which no skip
+        reaches), and nothing for a container."""
         for parent in ("rocky-10-genericcloud", "almalinux-10-genericcloud"):
             with self.subTest(parent):
                 vm = pk.baseline_skip({"parent": parent}, True)
-                for path in ("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", "/etc/locale.conf"):
-                    self.assertTrue(pk.match_skip(path, vm), path)
-                for path in ("/etc/NetworkManager/conf.d/30-cloud-init-x/y.conf",
+                self.assertTrue(pk.match_skip("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", vm))
+                for path in ("/etc/locale.conf", "/etc/NetworkManager/conf.d/30-cloud-init-x/y.conf",
+                             "/etc/NetworkManager/conf.d/30-cloud-init-other.conf",
                              "/etc/NetworkManager/conf.d/90-site.conf", "/etc/NetworkManager/NetworkManager.conf",
                              "/boot/initramfs-6.12.0-55.el10.x86_64kdump.img",
                              "/usr/lib/sysimage/rpm/rpmdb.sqlite-shm", "/usr/lib/sysimage/rpm/rpmdb.sqlite"):
                     self.assertFalse(pk.match_skip(path, vm), path)
         ct = pk.baseline_skip({"parent": "rocky-10-standard"}, False)
-        self.assertFalse(pk.match_skip("/etc/locale.conf", ct), "a container's first boot doesn't write it")
+        self.assertFalse(pk.match_skip("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", ct))
 
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")
