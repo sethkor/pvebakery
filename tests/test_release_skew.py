@@ -95,7 +95,8 @@ class Skew(bakery.BuildBase):
             f"• pvebakery release skew: node2 not installed, not the runner's 1.2.3 (checked {WHEN}): "
             "pvebakery install-nodes node2",
             f"• pvebakery release skew: node3 on 1.3.0, newer than the runner's 1.2.3 (checked {WHEN}): "
-            "pvebakery install-nodes node1, run on node3"])
+            f"pvebakery install-nodes node1, run on node3; or, if a rollback missed it, {pk.INSTALL_LIB}/1.3.0/"
+            "install.sh --rollback 1.2.3 --this-node, run on node3"])
 
     def test_nodes_that_cant_be_listed(self):
         self.cluster({"node2": "1.2.2"})

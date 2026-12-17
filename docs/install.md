@@ -42,8 +42,8 @@ runs.
 | `--with-op` | Also installs 1Password's `op` CLI, here and on the nodes it installs ([Secret sources](#secret-sources)) |
 | `--rollback [X.Y.Z]` | Goes back to an older release instead of installing this one ([Rolling back](#rolling-back)) |
 
-`--all-nodes` and `--this-node` can't be used together, and neither can `--rollback` and `--with-op`. With no terminal (a script, say) and no `--all-nodes`, it
-asks nothing and installs here only.
+`--all-nodes` and `--this-node` can't be used together, and neither can `--rollback` and `--with-op`. With no
+terminal (a script, say) and no `--all-nodes`, it asks nothing and installs here only.
 
 Every installed release carries its own `install.sh`: `/usr/local/lib/pvebakery/current/install.sh --this-node` runs
 it again on a node, with no tarball to unpack.
@@ -176,8 +176,8 @@ To go back to the release before, run this on one node, as root:
 ```
 
 It goes back to the newest release older than the one `current` points at; `--rollback X.Y.Z` names another one. The
-release has to be one an install kept in `/usr/local/lib/pvebakery`: the two newest, and any older one `current`
-pointed at.
+release has to be one an install kept in `/usr/local/lib/pvebakery`: the two newest, any older one `current`
+pointed at or the units ran, and any a running job was started from.
 
 On this node, it runs the older release's own `install.sh --this-node` from there. That puts back that release's
 links, its systemd units and its secret-source wrappers, and reloads systemd. The units run a release's own path, so
@@ -185,16 +185,20 @@ pointing `current` back by hand isn't enough.
 
 - **The site config:** the one the units were written from. If a unit names one in an `Environment=PVEBAKERY_CONFIG`
   line (a config kept somewhere else), that one; with `PVEBAKERY_CONFIG` set, that one instead. If the units name more
-  than one, it stops and asks you to set `PVEBAKERY_CONFIG`.
-- **A running job** carries on with the release it started from; nothing it runs from is removed.
+  than one, it stops and asks you to set `PVEBAKERY_CONFIG`: that happens when units from another
+  `naming.unit_prefix` are left in `/etc/systemd/system`, which an install tells you to remove.
+- **A running job** carries on with the release it started from. The older release's `install.sh` then prunes as an
+  install does; from 0.3.1 on that never removes a release a running job was started from (0.3.0's doesn't look).
 - **The release you rolled back from** stays in `/usr/local/lib/pvebakery`. To go forward again, run its `install.sh`.
 - **Nothing to go back to** (no older release kept): it says so and changes nothing.
 
 Then it lists the cluster's other nodes, as an install does, and offers the older release to every node on a newer
 one, after asking (or on every one with `--all-nodes`; `--this-node` stops here). Each gets that release sent from
 this node, so a node that no longer has it gets it too, and runs its own `install.sh --this-node`. A node with no
-release or an older one is left alone. A node that was offline: run the same command again once it's back, with the
-version, `install.sh --rollback X.Y.Z`; on this node, which runs it already, that only offers it to the others.
+release or an older one is left alone. A node that was offline: once it's back, run the newer release's
+`install.sh --rollback X.Y.Z` again, from its directory, `/usr/local/lib/pvebakery/<newer X.Y.Z>/install.sh` (the
+listing names it). `current/install.sh` and `pvebakery` are the older release's now, and before 0.5.0 they have no
+`--rollback`. On this node, which runs the older release already, it only offers it to the others.
 
 It goes back to 0.3.0 or later: earlier releases' `install.sh` has no `--this-node`. For those, on every node, point
 the links back, rewrite the units from the release and reload systemd, by hand:

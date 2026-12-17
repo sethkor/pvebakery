@@ -61,7 +61,8 @@
 # place of the pinned fingerprint).
 set -euo pipefail
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Physical: run as current/install.sh, it's still this release's after a rollback points current at another one
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=${DESTDIR:-}
 die() { echo "install.sh: $*" >&2; exit 1; }
 nodes=()   # install-nodes' options; --this-node: none of it
@@ -145,10 +146,13 @@ if [[ -n $rollback ]]; then
     bash "$lib/$to/install.sh" --this-node ||
       die "the rollback to $to failed (above); pvebakery $cur is still in $lib"
   fi
-  if [[ -z $root && ${nodes[*]} != none ]]; then
+  # This release's code, from its own directory ($here, resolved before current moved): an older one's install-nodes
+  # has no --rollback
+  if [[ -n $root ]]; then
+    echo "install.sh: under DESTDIR, not offered to the other nodes: $here/bin/pvebakery install-nodes --rollback $to"
+  elif [[ ${nodes[*]} != none ]]; then
     echo
-    # This release's code, from its own directory (not current, which now points at $to)
-    /usr/bin/python3 -I "$(cd "$here" && pwd -P)/bin/pvebakery" install-nodes --rollback "$to" "${nodes[@]}" || exit 1
+    /usr/bin/python3 -I "$here/bin/pvebakery" install-nodes --rollback "$to" "${nodes[@]}" || exit 1
   fi
   exit 0
 fi

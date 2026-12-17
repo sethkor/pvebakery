@@ -4,12 +4,12 @@ after installing here). Given node names, only those, without asking (the weekly
 on another release).
 
 Each online node's release is read first; a node with none or an older one is offered, a node on this release or a
-newer one (a downgrade is a rollback, not an install) is left alone, and an offline or unreachable node is skipped and
-named. For each node accepted, one at a time: this release, as a tar stream with its sha256, is checked again on that
-node before anything there runs, then that copy's install.sh --this-node installs it, with the site config this run
-read (--config or $PVEBAKERY_CONFIG, as an absolute path) unless it's a default path, which that node finds by
-itself, so its units name the same config. A path outside /etc/pve must be there on that node too. A node that
-fails doesn't stop the rest; the exit is 1 if any failed."""
+newer one (a downgrade is a rollback, not an install: --rollback X.Y.Z, in install_nodes) is left alone, and an
+offline or unreachable node is skipped and named. For each node accepted, one at a time: this release, as a tar
+stream with its sha256, is checked again on that node before anything there runs, then that copy's install.sh
+--this-node installs it, with the site config this run read (--config or $PVEBAKERY_CONFIG, as an absolute path)
+unless it's a default path, which that node finds by itself, so its units name the same config. A path outside
+/etc/pve must be there on that node too. A node that fails doesn't stop the rest; the exit is 1 if any failed."""
 import hashlib
 import io
 import os
@@ -173,7 +173,7 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=(), rol
             offer.append(node)
         else:
             rows.append((node, have, "left alone: not older than this release"))
-    gone = (f"skipped: once it's back, run install.sh --rollback {version} again" if rollback
+    gone = (f"skipped: once it's back, run {again} again" if rollback
             else "skipped: run install-nodes again once it's back")
     rows += [(node, "offline", gone) for node in offline
              if node != me and (not only or node in only)]

@@ -575,6 +575,18 @@ class Install(unittest.TestCase):
         self.assertIn("1.2.0", self.releases(), "the release rolled back from stays")
         self.assertNotIn("Other nodes", p.stdout, "under DESTDIR, never the other nodes")
 
+    def test_rollback_through_current_offers_the_nodes_with_this_releases_code(self):
+        """Run as the docs say, current/install.sh: the other nodes get this release's install-nodes (an older one's has
+        no --rollback), though current points at the older release by then."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        p = subprocess.run(["bash", self.lib("current", "install.sh"), "--rollback"], capture_output=True, text=True,
+                           env=self.env, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(os.readlink(self.lib("current")), "1.0.0")
+        self.assertIn("not offered to the other nodes: "
+                      f"{os.path.realpath(self.lib('1.1.0'))}/bin/pvebakery install-nodes --rollback 1.0.0\n", p.stdout)
+
     def test_rollback_to_a_named_release(self):
         self.three_kept()
         p = self.install("1.2.0", "--rollback", "1.0.0", "--this-node")
