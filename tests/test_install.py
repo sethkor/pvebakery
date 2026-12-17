@@ -596,7 +596,8 @@ class Install(unittest.TestCase):
         # Named again, it's the release this node runs: nothing changes here (the other nodes are still offered)
         p = self.install("1.2.0", "--rollback", "1.0.0")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("this node runs pvebakery 1.0.0 already", p.stdout)
+        self.assertIn("this node runs pvebakery 1.0.0 already: its install.sh again", p.stdout)
+        self.assertTrue(self.unit_runs("1.0.0"))
         self.assertEqual(os.readlink(self.lib("current")), "1.0.0")
 
     def test_rollback_with_nothing_to_go_back_to_changes_nothing(self):

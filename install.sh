@@ -50,7 +50,7 @@
 # ($PVEBAKERY_CONFIG, if set, instead), so its units, links and wrappers are back; nothing is removed but what that
 # install.sh prunes, and the release rolled back from stays. Then, unless --this-node, `pvebakery install-nodes
 # --rollback X.Y.Z` offers it to the other nodes on a newer release, as step 7 does. Naming the release this node
-# runs already only offers it to the other nodes.
+# runs already runs its install.sh again (finishing a rollback that stopped partway), then offers it to the others.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases, and
 # any older one current pointed at, the units ran or a pvebakery process root runs was started from; while one runs
 # through current or /usr/local/sbin/pvebakery, none is removed.
@@ -147,14 +147,16 @@ if [[ -n $rollback ]]; then
       echo "install.sh: the site config the units name: $PVEBAKERY_CONFIG"
     fi
   fi
+  # On $to already: its install.sh runs again all the same (an install again changes only what isn't there yet), so
+  # this finishes a rollback that stopped after current moved (systemd, the wrappers)
   if [[ $to == "$cur" ]]; then
-    echo "install.sh: this node runs pvebakery $to already"
+    echo "install.sh: this node runs pvebakery $to already: its install.sh again, to finish anything left"
   else
     echo "install.sh: rolling back from pvebakery $cur to $to, with $to's own install.sh"
-    bash "$lib/$to/install.sh" --this-node ||
-      die "the rollback to $to failed (above); pvebakery $cur is still in $lib. Once it's fixed, finish it with" \
-        "$here/install.sh --rollback $to (current/install.sh may be $to's already)"
   fi
+  bash "$lib/$to/install.sh" --this-node ||
+    die "the rollback to $to failed (above); pvebakery $cur is still in $lib. Once it's fixed, finish it with" \
+      "$here/install.sh --rollback $to (current/install.sh may be $to's already)"
   # This release's code, from its own directory ($here, resolved before current moved): an older one's install-nodes
   # has no --rollback
   if [[ -n $root ]]; then

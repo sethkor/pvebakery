@@ -198,7 +198,9 @@ this node, so a node that no longer has it gets it too, and runs its own `instal
 release or an older one is left alone. A node that was offline: once it's back, run the newer release's
 `install.sh --rollback X.Y.Z` again, from its directory, `/usr/local/lib/pvebakery/<newer X.Y.Z>/install.sh` (the
 listing names it). `current/install.sh` and `pvebakery` are the older release's now, and before 0.5.0 they have no
-`--rollback`. On this node, which runs the older release already, it only offers it to the others.
+`--rollback`. On this node, which runs the older release already, it runs that release's `install.sh` again, which
+changes nothing that's in place, then offers it to the others. Run it the same way, with the version, to finish a
+rollback that stopped partway: run again without one, it would pick the release before the older one.
 
 It goes back to 0.3.0 or later: earlier releases' `install.sh` has no `--this-node`, so it skips them, and refuses
 one named. For those, on every node, point the links back, rewrite the units from the release and reload systemd,
