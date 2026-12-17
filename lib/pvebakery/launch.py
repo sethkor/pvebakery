@@ -226,7 +226,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     An `onDemand` guest (a same-identity VM kept off between uses) is made, swapped and started only by a refresh asked
     for by name (<force>), which always swaps it onto a fresh root disk, even on the image it runs, and starts it. A
     scheduled run or a build leaves it alone, stopped or running, new image or not: a running one is in use, and the
-    next refresh by name takes the new image anyway. The up-to-date pass is skipped with it, so nothing here starts it."""
+    next refresh by name takes the new image anyway. The up-to-date pass is skipped with it, so nothing here starts
+    it."""
     lt = tree["launch-templates"][name]
     if lt["refresh"] == "warm-pool":
         return pool.refresh_pool(tree, name, now, log)

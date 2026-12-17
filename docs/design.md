@@ -451,7 +451,8 @@ A launch template describes a guest. The image says *what* runs; the template sa
 cores, memory, disk, network (bridge, VLAN, MAC, address), secrets and files to write into it, a health check
 (`baked`, the image's own command, and/or `command`, run in the guest), HA, replication, a data volume that outlives
 the root disk, and when refreshes may happen (`refreshWindow`, in the site's `timezone`, and `idleCheck`, a command
-the running guest answers before a refresh stops or swaps it).
+the running guest answers before a refresh stops or swaps it), or that it's kept off between uses and refreshed only
+when asked for by name (`onDemand`).
 
 **Secrets** are named, not stored in the tree: a launch template lists names, and pvebakery reads each value from the
 site's secrets directory (`secrets.dir`: root-only, in the cluster filesystem), or from a secret source (a secrets

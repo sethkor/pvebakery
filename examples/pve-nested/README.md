@@ -97,7 +97,8 @@ Nested containers and VMs go on `--bridge vmbr0` with DHCP (addresses `.100` to 
 
 **It's on demand, and a refresh wipes it**: `pvebakery refresh pve-nested` makes it, or swaps it onto a fresh root
 disk and starts it, whether it was stopped or running, so every test starts on a clean node (a new image's, once
-there is one: at most every 30 days, or when you change the recipe). Everything done in the guest is lost, by design.
+there is one: at most every 30 days, or when you change the recipe). Everything done in the guest is lost, by design
+(it has no data volume).
 Shut it down when you're done (`qm shutdown 9081` on its node, or the web UI): it stays off, since the daily run and
 new images never start, swap or make it, and it isn't started at boot. While you use it, the integrity audit reports what you install (anything under `/usr`, `/etc`, `/boot` or `/opt`) and a
 root password as drift: expected on a test node.
