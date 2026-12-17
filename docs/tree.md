@@ -244,7 +244,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (with a `dataVolume`, which moves to the new slot: the old slot's shutdown and the new one's boot and health check, plus about a second for the move); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime (with a `dataVolume`, which moves to the new slot, down for the old slot's shutdown and the new one's boot and health check, plus about a second for the move); the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -376,7 +376,7 @@ its put-back, a move that fails, a volume found on neither slot (neither started
 resumed, the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with `target-vmid` on a real node, was
 checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two throwaway VMs without an OS on one
 node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated every minute to two other nodes;
-the new one with a root disk, replicated to one of them. In the refresh's order:
+the new one with a root disk, replicated to one of them. In the refresh's order, but for the new VM's job:
 
 - Removing the old VM's two jobs while it ran took about 35 seconds to finish (`pvesr delete`, then the jobs gone
   from `/cluster/replication`); each removal deleted the job's replicated volumes, both disks, on its target node
@@ -384,8 +384,9 @@ the new one with a root disk, replicated to one of them. In the refresh's order:
 - `qm stop` on both, `qm disk move <old> scsi1 --target-vmid <new> --target-disk scsi1` and `qm start <new>` took
   4.5 seconds in all; the move itself 1.2 seconds (a reassign: the volume renamed to the new VMID's, `scsi1` gone
   from the old VM's config, no `unusedN` left behind). The marker read back intact from the renamed volume.
-- The new VM's job, made before the move, picked the moved volume up at its next run: sent in full, then
-  incrementally, with no error and no change to the job. Removing that job deleted both its volumes on the target.
+- The new VM's job, made before the move (a refresh makes it after, at activation), picked the moved volume up at
+  its next run: sent in full, then incrementally, with no error and no change to the job. A job made after the move
+  sends every volume in full at its first run, as for any new job, so the refresh's order is the simpler case. Removing that job deleted both its volumes on the target.
 
 A guest with an OS adds its shutdown, boot and health check to that downtime. Not checked on a real node: a
 reassign that fails half-way.

@@ -22,7 +22,8 @@ from pvebakery import common, config, configdrift, instance, launch, pipeline, p
 #                  is shut down and kept stopped for rollback. No downtime. With a key read back (`readBack`), the
 #                  old one is shut down only after the hooks.after_readback command has run and the new slot's
 #                  handoverCheck passes. With a `dataVolume`, the new slot passes its baked check without it, then
-#                  the volume is moved over from the stopped old slot (twoslots.handover_data): a minute or two down (not measured).
+#                  the volume is moved over from the stopped old slot (twoslots.handover_data): down for its shutdown, the
+#                  move (about a second, docs/tree.md) and the new slot's boot and health check.
 #   same-identity  one VMID, MAC, address and data volume for good: shut down, the root disk swapped for one from
 #                  the image (the old one stays attached as unused for rollback), started, health-checked; a failed
 #                  check swaps the old disk back. About a minute's downtime.
