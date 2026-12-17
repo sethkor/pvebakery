@@ -88,10 +88,19 @@ def parse_cloud_index(index, build_re, folder="{build}", entry=None):
 
 
 def parse_sums(sums, filename, algo):
-    """<filename>'s digest in a checksum file (<digest>  <file> lines, as sha512sum and sha256sum write them, a
-    leading * on the name allowed), <algo> one of parentdefs.CHECKSUMS."""
-    digest = re.compile(rf"[0-9a-f]{{{parentdefs.CHECKSUMS[algo]}}}")
+    """<filename>'s digest in a checksum file, <algo> one of parentdefs.CHECKSUMS. Either style a line may take:
+    GNU's `<digest>  <file>`, as sha512sum and sha256sum write them, a leading * on the name allowed; or BSD's
+    `<ALGO> (<file>) = <digest>`, as sha256sum --tag writes them (Rocky Linux's CHECKSUM, with `# <file>: <n> bytes`
+    comment lines between), its algorithm named and only <algo>'s taken. Other lines are skipped."""
+    n = parentdefs.CHECKSUMS[algo]
+    digest = re.compile(rf"[0-9a-f]{{{n}}}")
+    bsd = re.compile(rf"{re.escape(algo.upper())} \((.+)\) = ([0-9a-f]{{{n}}})")
     for line in sums.splitlines():
+        m = bsd.fullmatch(line.strip())
+        if m:
+            if m.group(1) == filename:
+                return m.group(2)
+            continue
         parts = line.split()
         if len(parts) == 2 and parts[1].removeprefix("*") == filename and digest.fullmatch(parts[0]):
             return parts[0]
