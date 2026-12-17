@@ -3,6 +3,7 @@
 #
 #   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh [--all-nodes | --this-node] [--with-op]
 #   /usr/local/lib/pvebakery/current/install.sh --rollback [X.Y.Z] [--all-nodes | --this-node]
+#   /usr/local/lib/pvebakery/current/install.sh --uninstall [--all-nodes | --this-node]
 #
 # Run it on one node: it then offers the release to the cluster's other nodes (step 5). Every node needs it (the
 # runner can move; every node runs the timers, and all but the runner exit quietly). Running it again, or a newer
@@ -51,6 +52,12 @@
 # install.sh prunes, and the release rolled back from stays. Then, unless --this-node, `pvebakery install-nodes
 # --rollback X.Y.Z` offers it to the other nodes on a newer release, as step 7 does. Naming the release this node
 # runs already runs its install.sh again (finishing a rollback that stopped partway), then offers it to the others.
+# --uninstall removes pvebakery's own files: first, unless --this-node, on the other nodes (`pvebakery install-nodes
+# --uninstall`: each runs its own install.sh --uninstall --this-node, after asking as step 7 does), then here: the
+# timers disabled, every unit pvebakery wrote (any naming.unit_prefix), /usr/local/sbin/pvebakery, the wrappers step
+# 4 wrote (as step 4 tells them), and /usr/local/lib/pvebakery. It refuses while a pvebakery process runs here (the
+# prune's scan below), and looks again once the timers are disabled. It keeps the site config, the tree, everything
+# in /etc/pve/priv/pvebakery, the datasets, the Proxmox storage, images, guests, and op and its apt repository.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases, and
 # any older one current pointed at, the units ran or a pvebakery process root runs was started from; while one runs
 # through current or /usr/local/sbin/pvebakery, none is removed.
@@ -65,20 +72,24 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=${DESTDIR:-}
 die() { echo "install.sh: $*" >&2; exit 1; }
+sha() { sha256sum < "$1" | cut -d' ' -f1; }
 nodes=()   # install-nodes' options; --this-node: none of it
-with_op='' rollback='' to=''
+with_op='' rollback='' to='' uninstall=''
 usage="usage: install.sh [--all-nodes | --this-node] [--with-op]
-       install.sh --rollback [X.Y.Z] [--all-nodes | --this-node]"
+       install.sh --rollback [X.Y.Z] [--all-nodes | --this-node]
+       install.sh --uninstall [--all-nodes | --this-node]"
 for arg; do
   case $arg in
     --all-nodes) [[ ${nodes[*]} != none ]] || die "--all-nodes or --this-node, not both"; nodes=(--all-nodes) ;;
     --this-node) [[ ${nodes[*]} != --all-nodes ]] || die "--all-nodes or --this-node, not both"; nodes=(none) ;;
     --with-op) with_op=y ;;
     --rollback) rollback=y ;;
+    --uninstall) uninstall=y ;;
     *) [[ -n $rollback && -z $to && $arg =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$usage"; to=$arg ;;
   esac
 done
 [[ -z $rollback || -z $with_op ]] || die "--with-op doesn't go with --rollback"
+[[ -z $uninstall || -z $rollback$with_op ]] || die "--uninstall goes with neither --rollback nor --with-op"
 # systemd: skipped under DESTDIR unless the tests give a stand-in
 systemctl=systemctl
 [[ -z $root ]] || systemctl=${PVEBAKERY_SYSTEMCTL:-}
@@ -92,13 +103,13 @@ if [[ -z $root ]]; then
   [[ -x /usr/bin/pvesh ]] || die "no /usr/bin/pvesh: this isn't a Proxmox VE node"
   # /usr/bin/python3, as the units run it, and -I: no yaml.py from the directory this was run in, as root
   /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "/usr/bin/python3 is older than 3.11"
-  if ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null; then
+  if [[ -z $uninstall ]] && ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null; then
     echo "install.sh: installing python3-yaml"
     apt-get install -y -q python3-yaml
   fi
   # sqv checks the Ubuntu, AlmaLinux and Rocky Linux parents' signed checksum files; Proxmox VE 9 has it (apt and pveam
   # use it)
-  if [[ ! -x /usr/bin/sqv ]]; then
+  if [[ -z $uninstall && ! -x /usr/bin/sqv ]]; then
     echo "install.sh: installing sqv"
     apt-get install -y -q sqv
   fi
@@ -106,6 +117,131 @@ fi
 
 lib=$root/usr/local/lib/pvebakery
 units=$root/etc/systemd/system
+
+# The releases running pvebakery processes were started from, from their command lines: a long job started by units
+# that named an older release (A, while B and then C are installed) runs from it. One started through current or
+# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time. Only root's
+# processes count, and only the program they run: argv[0], or for a python interpreter its script argument (an
+# editor open on the entry, or a guest's process that isn't root on the host, doesn't stop the prune).
+# Sets running (their releases), unsure (pids whose release isn't known) and pids (every one: --uninstall).
+scan_procs() {
+  local proc=/proc c pid uid k v argv prog i g cmdlines=()
+  [[ -z $root ]] || proc=${PVEBAKERY_PROC:-}   # the tests' stand-in; none: no process is looked at
+  running='' unsure='' pids=''
+  [[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
+  for c in "${cmdlines[@]}"; do
+    pid=${c%/cmdline} pid=${pid##*/} uid=''
+    { while read -r k v _; do [[ $k == Uid: ]] && { uid=$v; break; }; done < "$proc/$pid/status"; } 2>/dev/null ||
+      continue   # gone since the glob (set -e would end the install here)
+    [[ $uid == 0 ]] || continue   # not root's
+    argv=()
+    { mapfile -t -d '' argv < "$c"; } 2>/dev/null || continue
+    prog=${argv[0]-}
+    if [[ ${prog##*/} == python || ${prog##*/} == python3* ]]; then   # its script: the first non-option argument
+      prog='' i=1
+      while (( i < ${#argv[@]} )); do
+        case ${argv[i]} in
+          -c|-m|-) break ;;                       # no script file
+          --check-hash-based-pycs) i=$((i + 2)) ;;  # a long option with a separate value
+          --*) i=$((i + 1)) ;;
+          # A group of short options (-I, -IW ignore, -Xdev): Python takes its first W or X as an option with a value:
+          # the rest of the group, or the next argument when nothing follows it (-Xa=X and -IXdev take one argument).
+          # A c or m inside a group (-Ic) isn't parsed: the misread names a script that isn't one, which only keeps
+          # releases (or, through /usr/local/sbin, holds the prune), never removes one
+          -*) g=${argv[i]#-} g=${g%%[WX]*}
+            if [[ $g != "${argv[i]#-}" && ${argv[i]} == "-$g"[WX] ]]; then i=$((i + 2)); else i=$((i + 1)); fi ;;
+          *) prog=${argv[i]}; break ;;
+        esac
+      done
+    fi
+    case $prog in
+      */usr/local/lib/pvebakery/*/bin/pvebakery) v=${prog##*/usr/local/lib/pvebakery/} v=${v%%/*} pids+=" $pid"
+        if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running+=" $v"; else unsure+=" $pid"; fi ;;
+      */usr/local/sbin/pvebakery) unsure+=" $pid" pids+=" $pid" ;;
+    esac
+  done
+}
+
+# --uninstall (docs/install.md, "Uninstalling"): pvebakery's own files on this node, after the other nodes (offered as
+# an install offers them, from this release's code, while it's still here). Never the site config, the tree, the
+# state, secrets and credentials in /etc/pve/priv/pvebakery, the datasets, the Proxmox storage, images or guests
+if [[ -n $uninstall ]]; then
+  scan_procs
+  [[ -z $pids ]] || die "pvebakery runs on this node (pid$pids): run it again once that's done; nothing removed"
+  others_failed=''
+  if [[ ${nodes[*]} == none ]]; then
+    :
+  elif [[ -n $root ]]; then
+    echo "install.sh: under DESTDIR, not offered to the other nodes: $here/bin/pvebakery install-nodes --uninstall"
+  else
+    /usr/bin/python3 -I "$here/bin/pvebakery" install-nodes --uninstall "${nodes[@]}" || others_failed=y
+    echo
+  fi
+  # The units pvebakery wrote, whatever naming.unit_prefix named them (its header, as `units` checks it): the timers
+  # disabled first, so no run starts while the files go
+  unit_files=()
+  for u in "$units"/*.service "$units"/*.timer; do
+    [[ -f $u && ! -L $u ]] && grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$u") && unit_files+=("$u")
+  done
+  if [[ -n $systemctl ]]; then
+    for u in "${unit_files[@]}"; do
+      [[ $u != *.timer ]] || "$systemctl" disable --now "${u##*/}" ||
+        die "${u##*/} couldn't be disabled (above): nothing removed (any timer before it is disabled); run it" \
+          "again once it can be"
+    done
+  fi
+  scan_procs   # one a timer started since the first look
+  [[ -z $pids ]] || die "a pvebakery run started (pid$pids), with the timers now disabled: run it again once it's" \
+    "done; nothing removed"
+  removed=() untouched=()
+  if (( ${#unit_files[@]} )); then
+    rm -f "${unit_files[@]}"
+    removed+=("${unit_files[@]##*/}")
+    [[ -z $systemctl ]] || "$systemctl" daemon-reload
+  fi
+  link=$root/usr/local/sbin/pvebakery
+  if [[ -L $link && $(readlink "$link") == ../lib/pvebakery/current/bin/pvebakery ]]; then
+    rm -f "$link"; removed+=(/usr/local/sbin/pvebakery)
+  elif [[ -e $link || -L $link ]]; then
+    untouched+=("/usr/local/sbin/pvebakery (not the link install.sh makes)")
+  fi
+  # The secret-source wrappers: only a copy pvebakery wrote (the sha256 recorded, or one an installed release
+  # ships), as an install replaces them
+  recorded=$(cat "$lib/secret-source-wrappers.sha256" 2>/dev/null || true)
+  for name in pvebakery-op pvebakery-op-check pvebakery-aws; do
+    w=$root/usr/local/sbin/$name ours_w=''
+    [[ -e $w || -L $w ]] || continue
+    if [[ -f $w && ! -L $w ]]; then
+      have=$(sha "$w")
+      if grep -qxF "$name $have" <<<"$recorded"; then
+        ours_w=y
+      else
+        for shipped in "$lib"/*/examples/secret-sources/"$name".*; do
+          [[ -f $shipped && $(sha "$shipped") == "$have" ]] && { ours_w=y; break; }
+        done
+      fi
+    fi
+    if [[ -n $ours_w ]]; then
+      rm -f "$w"; removed+=("/usr/local/sbin/$name")
+    else
+      untouched+=("/usr/local/sbin/$name (not one pvebakery wrote, or changed)")
+    fi
+  done
+  if [[ -e $lib || -L $lib ]]; then
+    rm -rf "${lib:?}"; removed+=(/usr/local/lib/pvebakery)
+  fi
+  if (( ${#removed[@]} )); then
+    echo "install.sh: removed: ${removed[*]}"
+  else
+    echo "install.sh: pvebakery isn't installed on this node: nothing to remove"
+  fi
+  for k in "${untouched[@]}"; do echo "install.sh: left alone: $k"; done
+  echo "install.sh: kept: the site config, the tree, /etc/pve/priv/pvebakery (state, secrets, credentials), the" \
+    "datasets, the Proxmox storage, images and guests, and op and 1Password's apt repository if --with-op installed" \
+    "them (docs/install.md, \"Uninstalling\")"
+  [[ -z $others_failed ]] || exit 1
+  exit 0
+fi
 
 # --rollback (docs/install.md, "Rolling back"): the older release's own install.sh, run from its directory in $lib,
 # switches this node back (its units, links and wrappers, with the site config the units name), then this release
@@ -159,9 +295,11 @@ if [[ -n $rollback ]]; then
       "$here/install.sh --rollback $to (current/install.sh may be $to's already)"
   # This release's code, from its own directory ($here, resolved before current moved): an older one's install-nodes
   # has no --rollback
-  if [[ -n $root ]]; then
+  if [[ ${nodes[*]} == none ]]; then
+    :
+  elif [[ -n $root ]]; then
     echo "install.sh: under DESTDIR, not offered to the other nodes: $here/bin/pvebakery install-nodes --rollback $to"
-  elif [[ ${nodes[*]} != none ]]; then
+  else
     echo
     /usr/bin/python3 -I "$here/bin/pvebakery" install-nodes --rollback "$to" "${nodes[@]}" || exit 1
   fi
@@ -202,46 +340,7 @@ ln -sfn "../lib/pvebakery/current/bin/pvebakery" "$root/usr/local/sbin/pvebakery
   mv -T "$root/usr/local/sbin/pvebakery.new" "$root/usr/local/sbin/pvebakery"
 echo "install.sh: pvebakery $version in $dest"
 
-# The releases running pvebakery processes were started from, from their command lines: a long job started by units
-# that named an older release (A, while B and then C are installed) runs from it. One started through current or
-# /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time. Only root's
-# processes count, and only the program they run: argv[0], or for a python interpreter its script argument (an
-# editor open on the entry, or a guest's process that isn't root on the host, doesn't stop the prune).
-proc=/proc
-[[ -z $root ]] || proc=${PVEBAKERY_PROC:-}   # the tests' stand-in; none: no process is looked at
-running='' unsure='' cmdlines=()
-[[ -z $proc ]] || cmdlines=("$proc"/[0-9]*/cmdline)
-for c in "${cmdlines[@]}"; do
-  pid=${c%/cmdline} pid=${pid##*/} uid=''
-  { while read -r k v _; do [[ $k == Uid: ]] && { uid=$v; break; }; done < "$proc/$pid/status"; } 2>/dev/null ||
-    continue   # gone since the glob (set -e would end the install here)
-  [[ $uid == 0 ]] || continue   # not root's
-  argv=()
-  { mapfile -t -d '' argv < "$c"; } 2>/dev/null || continue
-  prog=${argv[0]-}
-  if [[ ${prog##*/} == python || ${prog##*/} == python3* ]]; then   # its script: the first non-option argument
-    prog='' i=1
-    while (( i < ${#argv[@]} )); do
-      case ${argv[i]} in
-        -c|-m|-) break ;;                       # no script file
-        --check-hash-based-pycs) i=$((i + 2)) ;;  # a long option with a separate value
-        --*) i=$((i + 1)) ;;
-        # A group of short options (-I, -IW ignore, -Xdev): Python takes its first W or X as an option with a value:
-        # the rest of the group, or the next argument when nothing follows it (-Xa=X and -IXdev take one argument).
-        # A c or m inside a group (-Ic) isn't parsed: the misread names a script that isn't one, which only keeps
-        # releases (or, through /usr/local/sbin, holds the prune), never removes one
-        -*) g=${argv[i]#-} g=${g%%[WX]*}
-          if [[ $g != "${argv[i]#-}" && ${argv[i]} == "-$g"[WX] ]]; then i=$((i + 2)); else i=$((i + 1)); fi ;;
-        *) prog=${argv[i]}; break ;;
-      esac
-    done
-  fi
-  case $prog in
-    */usr/local/lib/pvebakery/*/bin/pvebakery) v=${prog##*/usr/local/lib/pvebakery/} v=${v%%/*}
-      if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running+=" $v"; else unsure+=" $pid"; fi ;;
-    */usr/local/sbin/pvebakery) unsure+=" $pid" ;;
-  esac
-done
+scan_procs   # (defined above)
 
 # The two newest releases stay (the one before is a rollback: docs/install.md, "Rolling back"), and so do the one
 # current pointed at, any the units ran until now and any a running process was started from (a job may run from it)
@@ -335,7 +434,6 @@ fi
 # The reference secret-source wrappers, in /usr/local/sbin without their suffix (step 4)
 sbin=$root/usr/local/sbin
 record=$lib/secret-source-wrappers.sha256   # "<name> <sha256>" of each wrapper this script last wrote or found
-sha() { sha256sum < "$1" | cut -d' ' -f1; }
 recorded=$(cat "$record" 2>/dev/null || true)
 put=() kept=() lines=()
 for w in pvebakery-op.sh:pvebakery-op pvebakery-op-check.py:pvebakery-op-check pvebakery-aws.py:pvebakery-aws; do

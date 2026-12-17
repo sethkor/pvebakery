@@ -136,6 +136,9 @@ def main(argv=None):
     ni.add_argument("--with-op", action="store_true",
                     help="install.sh --with-op on each node: 1Password's apt repository and op (on the nodes on this "
                          "release too)")
+    ni.add_argument("--uninstall", action="store_true",
+                    help="install.sh --uninstall: each other node's own install.sh --uninstall, removing pvebakery's "
+                         "own files there")
     ni.add_argument("--rollback", metavar="X.Y.Z",
                     help="install.sh --rollback: that older release, from /usr/local/lib/pvebakery, to the nodes on "
                          "a newer one")
@@ -178,6 +181,12 @@ def main(argv=None):
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
     if a.cmd == "install-nodes":   # no tree either: install.sh runs it, before there may be one
+        if a.uninstall:
+            if a.with_op or a.rollback:
+                print(f"{config.LOG_PREFIX}: install-nodes --uninstall goes with neither --with-op nor --rollback",
+                      file=sys.stderr)
+                return 2
+            return nodeinstall.uninstall_nodes(all_nodes=a.all_nodes, only=a.nodes)
         return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op, only=a.nodes, rollback=a.rollback)
     if a.cmd == "secret-source" and a.secret_cmd == "set-credential":
         return sourcesetup.set_credential(a.source, a.file)

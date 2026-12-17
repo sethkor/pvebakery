@@ -273,5 +273,48 @@ class InstallNodes(unittest.TestCase):
             self.assertNotIn("node2", out, "refused before any node is probed")
 
 
+    # --uninstall (install.sh --uninstall): each other node's own install.sh --uninstall --this-node
+
+    def test_uninstall_runs_each_nodes_own_install_sh(self):
+        rc, out = self.main("--all-nodes")
+        self.assertEqual((rc, self.installed()), (0, "1.2.3"), out)
+        rc, out = self.main("--uninstall")
+        self.assertEqual((rc, self.installed()), (0, "1.2.3"), out)
+        self.assertIn("not uninstalled from node2 (no terminal to ask, and no --all-nodes)", out)
+        rc, out = self.main("--uninstall", "--all-nodes")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"node2\s+1\.2\.3\s+uninstall")
+        self.assertRegex(out, r"node3\s+offline\s+skipped: once it's back, \S+/current/install\.sh --uninstall "
+                              r"--this-node, run on it")
+        self.assertRegex(out, r"node4\s+unreachable\s+skipped")
+        self.assertIn("== node2: uninstalling pvebakery", out)
+        self.assertIn("node2: install.sh: removed: ", out, "its install.sh's own lines")
+        self.assertIn("pvebakery uninstalled from node2", out)
+        self.assertFalse(os.path.lexists(self.lib), "that node's install.sh removed it")
+        rc, out = self.main("--uninstall", "--all-nodes")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"node2\s+not installed\s+nothing to remove")
+
+    def test_uninstall_on_a_release_without_it_is_named(self):
+        os.makedirs(os.path.join(self.lib, "1.0.0"))
+        with open(os.path.join(self.lib, "1.0.0", "VERSION"), "w", encoding="utf-8") as f:
+            f.write("1.0.0\n")
+        with open(os.path.join(self.lib, "1.0.0", "install.sh"), "w", encoding="utf-8") as f:
+            f.write('echo "install.sh: usage: install.sh [--all-nodes | --this-node] [--with-op]" >&2; exit 1\n')
+        os.symlink("1.0.0", os.path.join(self.lib, "current"))
+        rc, out = self.main("--uninstall", "--all-nodes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("node2: its release's install.sh has no --uninstall: remove it there by hand", out)
+        self.assertIn("FAILED on node2", out)
+        self.assertEqual(self.installed(), "1.0.0")
+
+    def test_uninstall_goes_with_neither_with_op_nor_rollback(self):
+        for opt in (("--with-op",), ("--rollback", "1.2.0")):
+            rc, out = self.main("--uninstall", "--all-nodes", *opt)
+            self.assertEqual(rc, 2, out)
+            self.assertIn("--uninstall goes with neither --with-op nor --rollback", out)
+            self.assertNotIn("node2", out, "refused before any node is probed")
+
+
 if __name__ == "__main__":
     unittest.main()
