@@ -291,11 +291,15 @@ class Cache(unittest.TestCase):
         and AlmaLinux ones too, though no enabled pipeline uses their recipes."""
         ubuntu = dict(SOURCES["ubuntu-24.04-server-cloudimg"])
         ubuntu_ct = dict(SOURCES["ubuntu-24.04-standard"])
+        ubuntu26 = dict(SOURCES["ubuntu-26.04-server-cloudimg"])
+        ubuntu26_ct = dict(SOURCES["ubuntu-26.04-standard"])
         alma = dict(SOURCES["almalinux-10-genericcloud"])
         alma_ct = dict(SOURCES["almalinux-10-standard"])
         bakery.patch(self, "resolve", lambda s: {"debian-13-genericcloud": VM_SRC, "debian-13-standard": LXC_SRC,
                                                  "ubuntu-24.04-server-cloudimg": ubuntu,
                                                  "ubuntu-24.04-standard": ubuntu_ct,
+                                                 "ubuntu-26.04-server-cloudimg": ubuntu26,
+                                                 "ubuntu-26.04-standard": ubuntu26_ct,
                                                  "almalinux-10-genericcloud": alma,
                                                  "almalinux-10-standard": alma_ct}[s])
         bakery.patch(self, "TREE", pk.TREE)   # main() sets it from --root
@@ -305,7 +309,11 @@ class Cache(unittest.TestCase):
         self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
         self.assertEqual(sorted(self.rec()), ["almalinux-10-genericcloud", "almalinux-10-standard",
                                               "debian-13-genericcloud", "debian-13-standard",
-                                              "ubuntu-24.04-server-cloudimg", "ubuntu-24.04-standard"])
+                                              "ubuntu-24.04-server-cloudimg", "ubuntu-24.04-standard",
+                                              "ubuntu-26.04-server-cloudimg", "ubuntu-26.04-standard"])
+        self.assertIn(f"--template {ubuntu26_ct['file']}", self.calls(), "Ubuntu 26.04's template through pveam's too")
+        self.assertIn(f"--filename {ubuntu26['file']} --url {ubuntu26['url']} --checksum {ubuntu26['sha256']} "
+                      "--checksum-algorithm sha256", self.calls())
         self.assertIn("--template ubuntu-24.04-standard_24.04-2_amd64.tar.zst", self.calls(), "through pveam's index")
         self.assertIn(f"--template {alma_ct['file']}", self.calls(), "AlmaLinux's template through pveam's index too")
         self.assertIn(f"--filename {alma['file']} --url {alma['url']} --checksum {alma['sha256']} "

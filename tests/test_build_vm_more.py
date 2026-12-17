@@ -239,6 +239,29 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertIn("2 CVEs with a fix (1 high)", self.posts[-1][1])
         self.assertEqual(pk.security_name(self.tree, "hello-ubuntu"), "ubuntu-security")
 
+    def test_an_ubuntu_26_04_parent_builds_with_its_own_security_index(self):
+        """hello-ubuntu26: Ubuntu 26.04's cloud image, the same Ubuntu steps as 24.04's (fetchers masked, snapd purged,
+        the OVAL scan), matched against resolute-security, never noble's."""
+        self.tree["pipelines"]["hello-ubuntu26"] = {**bakery.tree()["pipelines"]["hello-ubuntu26"], "enabled": True}
+        f = "ubuntu-26.04-server-cloudimg-amd64-20261212.qcow2"
+        with open(os.path.join(pk.IMPORT_DIR, f), "wb") as fh:
+            fh.write(b"RESOLUTE")
+        self.parent = {"version": "20261212", "file": f, "sha256": hashlib.sha256(b"RESOLUTE").hexdigest(),
+                       "url": "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/"
+                              "ubuntu-26.04-server-cloudimg-amd64.img"}
+        rc, out = self.run_it("hello-ubuntu26")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.calls(), rf"qm create 99\d\d .*{re.escape(f)}")
+        sc = self.no_updates_script()
+        self.assertIn(pk.no_updates("ubuntu-26.04-server-cloudimg", {}), sc)
+        self.assertIn("ua-timer.service", sc)
+        self.assertIn("purge -y -q snapd", sc)
+        self.assertEqual(sum("oscap oval eval" in sc for sc in self.scripts("test")), 1, "scanned in the test instance")
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu26", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["parent"]["source"], m["parent"]["version"]), ("ubuntu-26.04-server-cloudimg", "20261212"))
+        self.assertEqual(pk.security_name(self.tree, "hello-ubuntu26"), "ubuntu-resolute-security")
+
     def test_an_ubuntu_oval_scan_it_cant_read_is_unknown(self):
         """The OVAL scan failing (no OVAL file, a stale one, a notice evaluated as error: the extract exits 3) or its
         output not parsing is recorded as unknown, never zero, and the image is still published."""
