@@ -12,7 +12,7 @@ import signal
 import subprocess
 import time
 
-from pvebakery import common, config, guest, instance, launch, pipeline, pve, recovery, schedule, times
+from pvebakery import common, config, guest, instance, launch, pipeline, pve, recovery, schedule, times, units
 
 
 def clock_hms():
@@ -108,13 +108,22 @@ def handover(lt, g, name, image, active, log):
 REAPPLY_SEQ = itertools.count(1)
 
 
+def notify_argv(text):
+    """The command a unit runs to post <text> as an alert (`pvebakery notify --alert`, through notify.backend as this
+    run would): this copy's entry, as the units run it, with the site config this run read, named, since a unit
+    started by systemd-run doesn't inherit $PVEBAKERY_CONFIG."""
+    conf = ["--config", os.path.abspath(config.CONFIG_FILE)] if config.CONFIG_FILE else []
+    return ["/usr/bin/python3", "-I", units.entry(), *conf, "notify", "--alert", text]
+
+
 def reapply(log, names=None):
     """A key that something reads through the after-readback hook changed and wasn't applied during the run: run the
     hook now, as hints.redeploy's command does, in a unit of its own so this run doesn't wait for it. <names>: the
     components it's for (log.read_back's, unless given). Returns whether the unit started. The hook run that started
-    this refresh may still hold its lock (exit 75): retried every 30 s for 30 minutes. Exit 76, this node isn't the
-    runner any more (the runner moved since this refresh began), needs nothing: the new runner runs the hook once
-    when it takes over, this key included. A two-slots swap doesn't wait for this: handover() applies before the old
+    this refresh may still hold its lock (exit 75): retried every 30 s for 30 minutes, then given up with an alert
+    (the unit runs notify_argv, since this run has moved on by then). Exit 76, this node isn't the runner any more
+    (the runner moved since this refresh began), needs nothing: the new runner runs the hook once when it takes
+    over, this key included. A two-slots swap doesn't wait for this: handover() applies before the old
     slot stops, and this runs for what that didn't apply: a first slot's key (no slot ran before it, so nothing is
     cut off until it runs) or, at once, the old slot's key put back after a failed handover. Until it runs the
     readers keep the key they have, and the hook's next run catches up."""
@@ -125,9 +134,11 @@ def reapply(log, names=None):
         # A unit name per call: handover() and the run's end can each start one, and the first may still be looping
         # on the hook's lock when the second starts (systemd-run refuses a name in use)
         unit = f"{config.UNIT_PREFIX}-reapply-{os.getpid()}-{next(REAPPLY_SEQ)}"
+        gave_up = shlex.join(notify_argv(f":x: {what} changed but the re-apply gave up: the after-readback hook was "
+                                         f"still busy (exit 75) after 30 minutes: {config.hint('redeploy')}"))
         pve.run([schedule.SYSTEMD_RUN, "--no-block", "--collect", "--quiet", f"--unit={unit}",
              "/bin/sh", "-c", f"for i in $(seq 60); do {shlex.join(guest.AFTER_READBACK)}; rc=$?; "
-             '[ "$rc" -ne 75 ] && exit "$rc"; sleep 30; done; exit 75'], timeout=60)
+             f'[ "$rc" -ne 75 ] && exit "$rc"; sleep 30; done; {gave_up}; exit 75'], timeout=60)
         log.line(f"re-running the after-readback hook for {what}")
         return True
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:

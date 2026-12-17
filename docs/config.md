@@ -425,7 +425,7 @@ Optional commands (argv lists, absolute path first) pvebakery runs at fixed poin
 
 | Key | When | Contract |
 |---|---|---|
-| `after_readback` | After a refresh reads a key back from a guest (a launch template's `readBack`), so whatever consumes that key picks it up | Run as root in a unit of its own, with no fields (it isn't told which key). Exit 75: busy, retried every 30 s for up to 30 minutes, then given up. Exit 76: this node is no longer the runner, and the new runner runs the hook once when it takes over |
+| `after_readback` | After a refresh reads a key back from a guest (a launch template's `readBack`), so whatever consumes that key picks it up | Run as root in a unit of its own, with no fields (it isn't told which key). Exit 75: busy, retried every 30 s for up to 30 minutes, then given up with an alert (`pvebakery notify --alert`, naming `hints.redeploy`). Exit 76: this node is no longer the runner, and the new runner runs the hook once when it takes over |
 | `export_journal` | Before a refresh deletes a guest's old disk, on that disk's node, to copy its journal out | `{vol}` (the Proxmox volume id), `{guest}` (the launch template's name), `{image}` (the image the disk came from, without `.qcow2` or `.tar.zst`; `unknown-<vol>` if not known). Up to about 27 minutes; a failure alerts and the refresh goes ahead |
 | `prune_journals` | When `distribute` applies the lifecycle (keeping the newest images), on each node, to prune those copies | No fields; up to 60 s |
 
