@@ -437,7 +437,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(m["baseline"]["format"], 4, "a skip-shm rule: v4")
         self.assertIn(f"\n# skip-link:\n# skip-shm: {rpmdb}-shm\n".encode(), head)
         self.assertNotIn(b"eeee", head, "no sum for the -shm")
-        self.assertIn(f"cccc  {rpmdb}\ndddd  {rpmdb}-wal\n".encode(), head)
+        self.assertTrue(head.endswith(f"\ncccc  {rpmdb}\ndddd  {rpmdb}-wal".encode()), head[-80:])
         self.assertEqual([p for _, p, _ in pk.meta_records(meta)],
                          [b"/usr/bin/bash", rpmdb.encode(), f"{rpmdb}-wal".encode()])
         self.assertEqual(self.state()["hello-almalinux"]["sources"]["almalinux-10-genericcloud"], src["version"])
