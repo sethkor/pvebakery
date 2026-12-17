@@ -2,7 +2,8 @@
 # stubpve's cluster: the cluster-wide view the setup commands (storage, parent cache) use: pvesh, pvesm and systemctl
 # over $STUBPVE/state.json, every call appended to $STUBPVE/calls. One script, answering by the name it was called as.
 #
-# State: nodes {name: online|offline}; storages (what `create /storage` made); files {node: {import|vztmpl: [names]}};
+# State: nodes {name: online|offline}; storages (what `create /storage` made, `delete /storage/<id>`
+# removes); files {node: {import|vztmpl: [names]}};
 # the image storage's id is st["image_storage"] ("pvebakery"). Injected: busy {node: task id} (a download running),
 # task (a task's status), avail {node: bytes}, fail [nodes whose download fails], lose [nodes whose download vanishes],
 # print (a download's output), enabled / active [units] for systemctl.
@@ -35,6 +36,12 @@ elif a[:2] == ["create", "/storage"]:
     st.setdefault("storages", []).append({"storage": opt["storage"], "type": opt["type"], "path": opt["path"],
                                           "content": opt["content"], "is_mountpoint": opt["is_mountpoint"],
                                           "shared": int(opt["shared"]), "args": a[2:]})
+elif a[0] == "delete" and a[1].startswith("/storage/"):   # purge --storage: the entry, for the whole cluster
+    sid = a[1].split("/")[2]
+    if not any(e["storage"] == sid for e in st.get("storages", [])):
+        print(f"storage '{sid}' does not exist", file=sys.stderr)
+        sys.exit(2)
+    st["storages"] = [e for e in st["storages"] if e["storage"] != sid]
 elif a[:2] == ["set", "/storage/local"]:
     for e in st.get("storages", []):
         if e["storage"] == "local":

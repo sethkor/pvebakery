@@ -24,6 +24,7 @@ A few Proxmox VE terms this page uses:
 - [Upgrading](#upgrading)
 - [Rolling back](#rolling-back)
 - [Uninstalling](#uninstalling)
+  - [Removing the storage and the state](#removing-the-storage-and-the-state)
 - [Moving the site config to /etc/pve](#moving-the-site-config-to-etcpve) (from 0.2.0 and earlier)
 
 ## Installing a release
@@ -248,8 +249,9 @@ It keeps, on purpose:
 
 - the site config, `/etc/pve/pvebakery/pvebakery.yaml` (or wherever `PVEBAKERY_CONFIG` put it), and the tree;
 - `/etc/pve/priv/pvebakery`: the state, the records, the secrets guests were given and the secret sources'
-  credentials;
-- the datasets (`rpool/pvebakery` by default), the `pvebakery` Proxmox storage and the images in it;
+  credentials (`pvebakery purge --state` removes them: [below](#removing-the-storage-and-the-state));
+- the datasets (`rpool/pvebakery` by default), the `pvebakery` Proxmox storage and the images in it (`pvebakery purge
+  --storage`);
 - every guest, and every disk a guest uses;
 - `python3-yaml` and `sqv`, and `op` with 1Password's apt repository if `--with-op` installed them (`apt-get remove
   1password-cli`, then remove `/etc/apt/sources.list.d/1password.list` and the keyrings `--with-op` added, if you no
@@ -269,6 +271,45 @@ rm -f /usr/local/sbin/pvebakery /usr/local/sbin/pvebakery-op /usr/local/sbin/pve
   /usr/local/sbin/pvebakery-aws   # the wrappers only if you didn't change or write them yourself
 rm -rf /usr/local/lib/pvebakery
 ```
+
+### Removing the storage and the state
+
+`install.sh --uninstall` keeps what pvebakery made beside its software. To remove that too, run `pvebakery purge`
+first, on one node, as root, while pvebakery is still installed:
+
+```sh
+pvebakery purge --storage --state
+```
+
+It works on any node, with or without a tree. `--storage` and `--state` each name one part, and it does the parts in
+this order:
+
+1. **`--storage`**: the `pvebakery` Proxmox storage (`pvesh delete /storage/pvebakery`, for the whole cluster), then
+   `zfs destroy -r` of the dataset (`rpool/pvebakery` by default) on each online node. The images, the cached parents,
+   the manifests and baselines and the build logs go with it (if you install pvebakery again, `pvebakery storage` and
+   `run` make them again). A node's dataset is destroyed only when it's mounted where the site config says and
+   carries the marker `pvebakery storage` leaves (`lib/.initialized`); any other is named and left. An offline or
+   unreachable node is named, with what to run once it's back: `pvebakery purge --storage` again, or `zfs destroy -r
+   rpool/pvebakery` on that node.
+2. **`--state`**: `/etc/pve/priv/pvebakery`, once for the cluster: the state, the records, the secrets guests were
+   given and the secret sources' credentials (the site config's `state.dir`, `state.records` and `secrets.dir`, if
+   you moved them). It never removes a path that holds Proxmox's own files in `/etc/pve`, the site config or the
+   tree.
+
+Each part first lists what goes, the number of image files on each node included, and asks (`[y/N]`); `--yes` skips
+the question. With no terminal (a script, say) and no `--yes`, it removes nothing. `--state` isn't done after a
+`--storage` that was refused, answered no or left a dataset; `--state` on its own still removes the state.
+
+It refuses, before removing anything:
+
+- while an image job (a build, a refresh, `distribute`) runs anywhere in the cluster;
+- with `--storage`, while any guest's config, on any node, names `pvebakery:` anywhere: a disk, a `cicustom`
+  snippet (a guest started from an image keeps one), a snapshot's. It lists their VMIDs: destroy those guests, or
+  take the storage out of their config, first.
+
+It never touches a guest or its disks (on `storage.disk`, `local-zfs` by default), the site config, the tree or the
+software. Until `install.sh --uninstall` removes the timers, the runner's daily run alerts that it didn't run,
+since there's no storage or state left.
 
 ## Moving the site config to /etc/pve
 

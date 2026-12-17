@@ -111,14 +111,19 @@ def remote_uninstall(node):
     return p.returncode, p.stdout.decode(errors="replace")
 
 
-def ask(nodes, version, rollback=False):
-    what = f"Roll back to pvebakery {version} on" if rollback else f"Install pvebakery {version} on"
+def confirm(question):
+    """<question> [y/N], asked on the terminal: True only for y or yes (install-nodes, purge)."""
     try:
-        answer = input(f"{what} {', '.join(nodes)}? [y/N] ")
+        answer = input(f"{question} [y/N] ")
     except (EOFError, KeyboardInterrupt):
         print()
         return False
     return answer.strip().lower() in ("y", "yes")
+
+
+def ask(nodes, version, rollback=False):
+    what = f"Roll back to pvebakery {version} on" if rollback else f"Install pvebakery {version} on"
+    return confirm(f"{what} {', '.join(nodes)}?")
 
 
 def is_root():
@@ -293,12 +298,7 @@ def uninstall_nodes(all_nodes=False, interactive=None, only=()):
               f"--all-nodes): to uninstall it there, {again}")
         return 0
     if not all_nodes and not only:
-        try:
-            answer = input(f"Uninstall pvebakery from {', '.join(offer)}? [y/N] ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
+        if not confirm(f"Uninstall pvebakery from {', '.join(offer)}?"):
             print(f"{config.LOG_PREFIX}: not uninstalled from {', '.join(offer)}: to uninstall it there, {again}")
             return 0
     failed = []

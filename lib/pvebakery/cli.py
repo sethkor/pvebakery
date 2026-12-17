@@ -38,6 +38,12 @@
                                                  (NODE: only those, without asking; --all-nodes: every one, without;
                                                  --with-op: 1Password's op too, on the nodes on this release as
                                                  well); install.sh runs it
+    pvebakery purge [--storage] [--state] [--yes]
+                                                 root, on any node: --storage: the Proxmox storage, then each
+                                                 online node's dataset with every image in it (refused while a
+                                                 guest's config names the storage or an image job runs); --state:
+                                                 /etc/pve/priv/pvebakery, the secret sources' credentials too;
+                                                 storage first, each after asking ([y/N]; --yes: without)
     pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never
                                                  the value (exit 0 ok, 75 temporary, 1 permanent, 2 a
@@ -72,8 +78,8 @@ import signal
 import sys
 
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, nodeinstall, parents,
-                       pipeline, pve, schedule, schema, secretprints, secretsrc, siteinit, sourcesetup, storage, times,
-                       units)
+                       pipeline, pve, purge, schedule, schema, secretprints, secretsrc, siteinit, sourcesetup, storage,
+                       times, units)
 
 BUSY_EXIT = 3   # refresh GUEST: nothing failed, but a guest named was busy (its idleCheck) and wasn't refreshed
 
@@ -142,6 +148,13 @@ def main(argv=None):
     ni.add_argument("--rollback", metavar="X.Y.Z",
                     help="install.sh --rollback: that older release, from /usr/local/lib/pvebakery, to the nodes on "
                          "a newer one")
+    pg = sub.add_parser("purge", help="remove pvebakery's storage and datasets, its state, or both")
+    pg.add_argument("--storage", action="store_true",
+                    help="the Proxmox storage, then each online node's dataset, with every image in it")
+    pg.add_argument("--state", dest="purge_state", action="store_true",
+                    help="/etc/pve/priv/pvebakery: the state, the records, the secrets guests were given and the "
+                         "secret sources' credentials")
+    pg.add_argument("--yes", action="store_true", help="without asking")
     ss = sub.add_parser("secret-source", help="check a secret source (pvebakery.yaml's secrets.sources)")
     ssp = ss.add_subparsers(dest="secret_cmd", required=True)
     sst = ssp.add_parser("test", help="read a ref once, as a refresh would, and report everything but the value")
@@ -188,6 +201,8 @@ def main(argv=None):
                 return 2
             return nodeinstall.uninstall_nodes(all_nodes=a.all_nodes, only=a.nodes)
         return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op, only=a.nodes, rollback=a.rollback)
+    if a.cmd == "purge":   # no tree either: it may be gone already
+        return purge.purge_cluster(do_storage=a.storage, do_state=a.purge_state, yes=a.yes)
     if a.cmd == "secret-source" and a.secret_cmd == "set-credential":
         return sourcesetup.set_credential(a.source, a.file)
     if a.cmd == "secret-source" and a.secret_cmd == "check":
