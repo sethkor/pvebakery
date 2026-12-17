@@ -809,7 +809,8 @@ def _check_all(root, found):
                      f"secrets: {name} is named like a directory of code (bin, sbin, lib, lib32, lib64, libx32, "
                      f"libexec), which the integrity baseline never skips: every audit would report it")
             want(doc.get("secretRotation") is None or doc["secretRotation"] in ROTATION_MODES, w,
-                 "secretRotation: auto, notify or manual (left out: auto for two-slots, notify for same-identity)")
+                 "secretRotation: auto, notify or manual (left out: auto for two-slots, notify for same-identity "
+                 "and for two-slots with a dataVolume)")
             check_files(doc.get("files"), w)
             rb = doc.get("readBack") or []
             want(isinstance(rb, list), w, "readBack: a list")

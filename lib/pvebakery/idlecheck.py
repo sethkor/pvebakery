@@ -119,13 +119,14 @@ def forget_idle(name, log, now=None):
         log.line(f"refresh {name}: its count of busy windows not cleared ({type(e).__name__})")
 
 
-def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False, rotation=False):
+def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False, rotation=False, vmids=None):
     """True if the refresh of <name> onto <image> may stop or swap its running guest now: the template has no
     idleCheck, <skip> (`refresh --force`), or the check passes in every running guest of the template (each of its
     VMIDs, not guests.json's `active`: a two-slots refresh retires whichever slot runs, and a guest whose row was lost
     is asked all the same; one that isn't running, a first launch's above all, isn't asked). Else False, said in the
     log: a scheduled run counts the window (note_skip) and, from maxSkips on, posts a ⚠️ a day that it still isn't
-    forced; a refresh asked for by name (<by_name>) counts nothing and says how to force it."""
+    forced; a refresh asked for by name (<by_name>) counts nothing and says how to force it. <vmids>: only these
+    guests asked (a two-slots handover asks the slot holding the data volume again just before it stops it)."""
     ic = lt.get("idleCheck")
     if not ic:
         return True
@@ -134,7 +135,7 @@ def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False, ro
         log.line(f"{name}: idleCheck skipped (--force); the guest may be busy")
         return True
     asked, busy = [], None
-    for vmid in lt["vmids"]:
+    for vmid in vmids or lt["vmids"]:
         ok, why, did = idle_probe(lt, vmid, lxc, log)
         if did:
             asked.append(vmid)

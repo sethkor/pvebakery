@@ -311,7 +311,7 @@ two-slots template may have.
 | `refreshWindow` | no | `"HH:MM-HH:MM"`, start and end different, in the site config's `timezone` (else the node's local time). May wrap past midnight. Outside it the daily run leaves the guest alone; a refresh asked for by name ignores it |
 | `idleCheck.command` | with `idleCheck` | A shell command run as root in the running guest (each running slot of a two-slots guest) just before a refresh would stop or swap it: exit 0 means idle and the refresh goes ahead. Anything else, a timeout or an agent error included, means busy: the guest is left alone and the next window (or run, without `refreshWindow`) asks again. It runs under the guest's own `timeout` (coreutils, where the guest has it), which kills one still running after 100 s, so a hung check isn't left behind in the guest; pvebakery stops waiting at 120 s whatever happens. A first launch, or a guest that isn't running, isn't asked. `pvebakery refresh --force <name>` skips it; a refresh by name without `--force` still asks |
 | `idleCheck.maxSkips` | no | An integer from 1 to 365 (default 7): after this many windows with the guest busy since its refresh became due (runs under 12 hours apart count once; the count ends when it is refreshed or found up to date), a ⚠️ a day says the refresh is waiting. It is never forced |
-| `secretRotation` | no | `auto`, `notify` or `manual`: what the scheduled run does when one of the guest's secrets changed: a `secrets.dir` file as much as a source's value. `auto` swaps it onto the same image (inside `refreshWindow`), `notify` posts a ⚠️ once a day, `manual` never checks. Default: `auto` for `two-slots`, `notify` for `same-identity` ([config.md](config.md#secret-rotation)) |
+| `secretRotation` | no | `auto`, `notify` or `manual`: what the scheduled run does when one of the guest's secrets changed: a `secrets.dir` file as much as a source's value. `auto` swaps it onto the same image (inside `refreshWindow`), `notify` posts a ⚠️ once a day, `manual` never checks. Default: `auto` for `two-slots`, `notify` for `same-identity` and for `two-slots` with a `dataVolume` (its handover stops the guest for a minute or two) ([config.md](config.md#secret-rotation)) |
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
 Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
@@ -331,10 +331,16 @@ plain two-slots can't. A refresh:
    copy is checked before the idle slot's rollback copy is destroyed, so an image not there yet costs nothing) from
    its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
    yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
+   With an `idleCheck`, the old slot is then asked again (minutes have passed since the refresh first asked): busy
+   now, the new slot is stopped and kept for a look, the old one keeps running with the volume, and the next window
+   tries again, as for a guest found busy at first; but the idle slot's rollback copy is already gone by then, and
+   each busy window makes and boots a new slot again. What's left of the gap is the key's handover (with `readBack`,
+   up to 15 minutes) and step 2 (up to 5 minutes): seconds when neither waits.
 2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
    One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot runs
    as before, the new one is stopped (held), nothing was down; the old slot's replication to that target comes back
-   only once the job's removal has finished and the guest is next activated.
+   once the job's removal has finished: each run that reaches the template (enabled, inside its `refreshWindow`)
+   makes the missing job again, held or not.
 3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
 4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
 5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
@@ -351,16 +357,36 @@ mounted: for the baked check, and after the move (its fstab line is written then
 which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
-which starts (one still running, never stopped, isn't given its launch command again), passes its whole check and
-becomes active again; the new slot stays stopped for a look, and the refresh
-is held (step `handover`). If the volume is on neither slot or both, or can't be moved back, neither slot is started
-(the volume is never in use twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
-(SIGKILL, a node reboot) leaves the marker, and the next run, whatever the window or `enabled` say, puts the volume
-back the same way first; the refresh after that tries again. Throughout, the slot holding the volume is the active
-one, running or not, and is never destroyed; both slots holding one is refused, touching neither. Nor is a slot
-holding any other `scsiN` or `unusedN` volume besides its root disk (an `unusedN` a reassign cut off left behind, or a
-disk added by hand), on any two-slots template, with a `dataVolume` or not: the refresh fails naming it, to be attached
-as `scsi1` or removed by hand.
+which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
+is held (step `handover`). An old slot found still running is given its launch command again only if the marker
+says a put-back started it and doesn't say its launch command ran since (the marker records both as they happen): one
+never stopped, or started again by HA or at boot before the handover took it out, isn't, as any guest HA restarts.
+If the volume is on neither slot or both, or can't be moved back, neither slot is started (the volume is never in use
+twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
+(SIGKILL, a node reboot), or one that finished but couldn't write `guests.json`, leaves the marker, and the next
+run, whatever the window or `enabled` say, settles it first. If the new slot holds the volume and runs, and the
+marker doesn't say it already failed, it's checked there in full (the volume mounted, the launch command if the
+marker says a run started the slot and the command hasn't run since, the whole health check): passing, it's kept and recorded as
+the active slot, the handover done (a ✅). Otherwise the volume goes back the same way, and the refresh after that tries
+again. A put-back that systemd stops is given the units' stop limit (`TimeoutStopSec`, sized for the longest put-back)
+to finish, with SIGTERM ignored; a SIGKILL anyway (a node reboot)
+inside the move itself can leave the volume renamed but in neither config. Then (root): `pvesm list <storage>` shows
+it as `vm-<vmid>-disk-N`, named for one slot; `qm rescan --vmid <vmid>` adds it to that slot as `unusedN`, and `qm set
+<vmid> --scsi1 <volume>` attaches it to that same slot, the one its name names; the next run's resume then keeps it
+there or moves it back to the old slot. To put it on the other slot yourself, reassign it (`qm disk move <vmid>
+<disk> --target-vmid <other> --target-disk scsi1`), which renames it to its new owner. **Never `qm set` a volume onto
+a VMID its name doesn't name:** Proxmox deletes every disk named for a VM with that VM, so a later destroy of that
+slot (a refresh destroys the idle slot) would take the guest's data. Unsure: stop, and destroy neither slot.
+Throughout, the slot holding the volume is the active one, running or not, and is never destroyed; both slots holding
+one is refused, touching neither, and so is neither
+holding one while a slot holds an `unusedN` (the guest's data may be that one, so no new, blank volume is made). Nor
+is a slot destroyed that holds any other volume besides its root disk (`scsi0`) and cloud-init drive (`ide2`), on any
+bus (`scsiN`, `virtioN`, `sataN`, `ideN`, `efidisk0`, `tpmstate0`) or as `unusedN` (one a reassign cut off left
+behind, or a disk added by hand; a CD-ROM isn't counted), on any two-slots template, with a `dataVolume` or not: the
+refresh fails naming it, before anything changed, and says what to do for its case (the template has no
+`dataVolume`; the other slot already holds the guest's volume; neither does), with the same rule: reassign with `qm
+disk move`, never `qm set` onto a VMID the volume isn't named for. The refusal holds the template, so once it's
+settled, `pvebakery refresh <name>` tries again.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
@@ -372,9 +398,12 @@ leaves the volume on its slot: the next refresh refuses to destroy that slot onc
 volume is moved or deleted by hand.
 
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
-its put-back, a move that fails, a volume found on neither slot (neither started), a run cut off mid-handover and
-resumed, the first launch with a blank volume, and both slots holding a volume. What isn't, and rests on Proxmox's own behaviour: `move_disk` with `target-vmid` on a
-real node (the stub moves the config line and renames the volume), and the real timings.
+its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, a move that fails, a
+volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
+slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
+the first launch with a blank volume, and both slots holding a volume. What isn't, and rests on Proxmox's own
+behaviour: `move_disk` with `target-vmid` on a real node (the stub moves the config line and renames the volume),
+and the real timings.
 
 ### warm-pool
 
