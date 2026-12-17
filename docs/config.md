@@ -483,6 +483,21 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.6.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `pve-nested`
+  example (below). The upgrade's `install.sh` rewrites the units.
+  - **A new launch-template key, `onDemand`** (boolean, default `false`), for a same-identity VM that should stay off
+    between uses, such as a nested Proxmox VE test node ([On demand guests](tree.md#on-demand-guests)). `pvebakery refresh <name>` makes it, or
+    swaps it onto a fresh root disk from its target image even when it already runs that image, then starts and
+    health-checks it. The scheduled run and a build's refresh leave it alone, stopped or running, even when a new
+    image has arrived; the next refresh by name takes the new image. It's never started at boot (`onboot` goes off at
+    its next refresh by name) and never held. `check` accepts it on same-identity VMs only, and not together with
+    `ha`. pvebakery has no stop command for it: stop the guest yourself (`qm shutdown`) when you're done with it.
+  - **The `pve-nested` example now sets `onDemand: true`.** A tree copied from it before this release keeps its
+    current behaviour (refreshed on each new image, started at boot) until you add the key; once you add it, new
+    images no longer refresh the guest, so refresh it by name for each test.
+  - **`pvebakery notify [--alert] TEXT`**, a new command: posts TEXT the way the jobs post (`notify.backend`), as an
+    alert with `--alert`. A re-apply unit that gives up because the after-readback hook stayed busy (exit 75) for 30
+    minutes now uses it to post an alert, where before it ended silently in the journal.
 - **v0.5.0**: nothing to change in the site config or the tree, unless a guest's commands rely on the guest agent's
   umask (below). The upgrade's `install.sh` rewrites the units. From this release on, the release you upgrade from
   can be put back with `install.sh --rollback`, and pvebakery can be removed with `install.sh --uninstall` and
