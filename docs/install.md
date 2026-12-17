@@ -2,7 +2,7 @@
 
 The README's [Install](../README.md#install) is the quick start: install a release, write the site config, add a
 tree, then `storage`, `cache` and `run`. This page has the detail: what `install.sh` does, the other nodes in the
-cluster, secret sources, a config kept somewhere else, upgrading and rolling back.
+cluster, secret sources, a config kept somewhere else, upgrading, rolling back and uninstalling.
 
 A few Proxmox VE terms this page uses:
 
@@ -23,6 +23,7 @@ A few Proxmox VE terms this page uses:
 - [Secret sources](#secret-sources)
 - [Upgrading](#upgrading)
 - [Rolling back](#rolling-back)
+- [Uninstalling](#uninstalling)
 - [Moving the site config to /etc/pve](#moving-the-site-config-to-etcpve) (from 0.2.0 and earlier)
 
 ## Installing a release
@@ -41,9 +42,10 @@ runs.
 | `--this-node` | Installs here only |
 | `--with-op` | Also installs 1Password's `op` CLI, here and on the nodes it installs ([Secret sources](#secret-sources)) |
 | `--rollback [X.Y.Z]` | Goes back to an older release instead of installing this one ([Rolling back](#rolling-back)) |
+| `--uninstall` | Removes pvebakery's own files instead of installing ([Uninstalling](#uninstalling)) |
 
-`--all-nodes` and `--this-node` can't be used together, and neither can `--rollback` and `--with-op`. With no
-terminal (a script, say) and no `--all-nodes`, it asks nothing and installs here only.
+`--all-nodes` and `--this-node` can't be used together, and neither can `--rollback` and `--with-op`, or `--uninstall`
+and either of them. With no terminal (a script, say) and no `--all-nodes`, it asks nothing and installs here only.
 
 Every installed release carries its own `install.sh`: `/usr/local/lib/pvebakery/current/install.sh --this-node` runs
 it again on a node, with no tarball to unpack.
@@ -215,6 +217,58 @@ systemctl daemon-reload
 
 Those releases don't read `/etc/pve/pvebakery/pvebakery.yaml` either: put a copy of the config back in
 `/etc/pvebakery` on every node first.
+
+## Uninstalling
+
+To remove pvebakery's own files from every node, run this on one node, as root:
+
+```sh
+/usr/local/lib/pvebakery/current/install.sh --uninstall
+```
+
+First it lists the cluster's other nodes and, after asking (or on every one with `--all-nodes`; `--this-node` skips
+them), runs each one's own `install.sh --uninstall --this-node` there. Then it does the same here. A node whose
+release has no `--uninstall` (one installed before it was added) is named and left as it is: remove it there by
+hand (below). A node that was offline: once it's back, run
+`/usr/local/lib/pvebakery/current/install.sh --uninstall --this-node` on it.
+
+On each node it removes:
+
+- the systemd units pvebakery wrote (the ones that start with its `# Written by` header, whatever
+  `naming.unit_prefix` named them), after disabling their timers, then reloads systemd;
+- `/usr/local/sbin/pvebakery`, if it's the link `install.sh` made;
+- the secret-source wrappers in `/usr/local/sbin`, if they're the copies pvebakery wrote and nobody changed;
+- `/usr/local/lib/pvebakery`: every release kept.
+
+It refuses while a pvebakery process runs on the node (a build, a refresh, a command someone typed), before it
+changes anything, and looks again once the timers are disabled. A unit, a link or a wrapper it didn't write is left
+alone and named. Run again, it removes what's left, and says so when there's nothing.
+
+It keeps, on purpose:
+
+- the site config, `/etc/pve/pvebakery/pvebakery.yaml` (or wherever `PVEBAKERY_CONFIG` put it), and the tree;
+- `/etc/pve/priv/pvebakery`: the state, the records, the secrets guests were given and the secret sources'
+  credentials;
+- the datasets (`rpool/pvebakery` by default), the `pvebakery` Proxmox storage and the images in it;
+- every guest, and every disk a guest uses;
+- `python3-yaml` and `sqv`, and `op` with 1Password's apt repository if `--with-op` installed them (`apt-get remove
+  1password-cli`, then remove `/etc/apt/sources.list.d/1password.list` and the keyrings `--with-op` added, if you no
+  longer want them).
+
+Installing a release again picks up where it left off: the site config, the tree and the state are still there.
+
+By hand, on a node whose release has no `--uninstall`, as root (`pvebakery` is the default `naming.unit_prefix`; use
+yours), with no pvebakery process running:
+
+```sh
+p=pvebakery
+systemctl disable --now $p-daily.timer $p-summary.timer
+grep -l '^# Written by `pvebakery units`' /etc/systemd/system/$p*.service /etc/systemd/system/$p*.timer | xargs -r rm
+systemctl daemon-reload
+rm -f /usr/local/sbin/pvebakery /usr/local/sbin/pvebakery-op /usr/local/sbin/pvebakery-op-check \
+  /usr/local/sbin/pvebakery-aws   # the wrappers only if you didn't change or write them yourself
+rm -rf /usr/local/lib/pvebakery
+```
 
 ## Moving the site config to /etc/pve
 

@@ -666,6 +666,136 @@ class Install(unittest.TestCase):
         self.assertEqual(os.readlink(self.lib("current")), "1.1.0")
 
 
+    # --uninstall: pvebakery's own files on this node; never the site config, the tree, the state or the storage
+
+    def sbin(self, *p):
+        return os.path.join(self.root, "usr", "local", "sbin", *p)
+
+    def units_dir(self):
+        return os.path.join(self.root, "etc", "systemd", "system")
+
+    def uninstall(self, version="1.1.0", *args):
+        return self.install(version, "--uninstall", *args)
+
+    def test_uninstall_removes_pvebakerys_own_files_and_keeps_the_rest(self):
+        self.stub_systemctl()
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        wrappers = ("pvebakery-op", "pvebakery-op-check", "pvebakery-aws")
+        self.assertTrue(all(os.path.isfile(self.sbin(w)) for w in wrappers), "installed, to be removed")
+        kept = [os.path.join(self.root, *p) for p in (("etc", "pve", "pvebakery", "pvebakery.yaml"),
+                                                      ("etc", "pvebakery", "tree", "pipelines", "x.yml"),
+                                                      ("etc", "pve", "priv", "pvebakery", "state.json"),
+                                                      ("etc", "systemd", "system", "other.service"))]
+        for f in kept:
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write("not pvebakery's to remove\n")
+        p = self.uninstall()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(os.path.lexists(self.lib()))
+        self.assertFalse(os.path.lexists(self.sbin("pvebakery")))
+        self.assertFalse([w for w in wrappers if os.path.lexists(self.sbin(w))])
+        self.assertEqual(os.listdir(self.units_dir()), ["other.service"], "only the units pvebakery wrote")
+        self.assertTrue(all(os.path.isfile(f) for f in kept),
+                        "the site config, the tree, the state and others' units stay")
+        calls = self.systemctl_calls()
+        self.assertIn("disable --now kt-units-daily.timer", calls)
+        self.assertIn("disable --now kt-units-summary.timer", calls)
+        self.assertEqual(calls[-1], "daemon-reload", "after the units are gone")
+        self.assertIn("install.sh: removed: ", p.stdout)
+        self.assertIn("kept: the site config, the tree, /etc/pve/priv/pvebakery", p.stdout)
+        self.assertIn("not offered to the other nodes", p.stdout, "under DESTDIR, never the other nodes")
+        p = self.uninstall()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("pvebakery isn't installed on this node: nothing to remove", p.stdout, "a second run")
+
+    def test_uninstall_leaves_what_pvebakery_didnt_write(self):
+        self.assertEqual(self.install("1.1.0").returncode, 0)
+        with open(self.sbin("pvebakery-aws"), "a", encoding="utf-8") as f:
+            f.write("# changed by hand\n")
+        os.remove(self.sbin("pvebakery"))
+        os.symlink("/opt/mine/pvebakery", self.sbin("pvebakery"))
+        with open(os.path.join(self.units_dir(), "mine.timer"), "w", encoding="utf-8") as f:
+            f.write("[Timer]\nOnCalendar=daily\n")
+        p = self.uninstall()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.isfile(self.sbin("pvebakery-aws")))
+        self.assertEqual(os.readlink(self.sbin("pvebakery")), "/opt/mine/pvebakery")
+        self.assertEqual(os.listdir(self.units_dir()), ["mine.timer"])
+        self.assertFalse(os.path.lexists(self.sbin("pvebakery-op")), "an unchanged wrapper goes")
+        self.assertIn("left alone: /usr/local/sbin/pvebakery-aws (not one pvebakery wrote, or changed)", p.stdout)
+        self.assertIn("left alone: /usr/local/sbin/pvebakery (not the link install.sh makes)", p.stdout)
+
+    def test_uninstall_refuses_while_pvebakery_runs(self):
+        self.stub_systemctl()
+        self.assertEqual(self.install("1.1.0").returncode, 0)
+        self.processes(pid4242=["/usr/bin/python3", "-I", "/usr/local/lib/pvebakery/1.1.0/bin/pvebakery", "run", "x"],
+                       pid4243=["sleep", "60"])
+        p = self.uninstall()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("pvebakery runs on this node (pid 4242)", p.stderr)
+        self.assertTrue(os.path.isdir(self.lib("1.1.0")), "nothing removed")
+        self.assertNotIn("disable --now kt-units-daily.timer", self.systemctl_calls(), "nor any timer disabled")
+
+    def test_uninstall_looks_again_once_the_timers_are_disabled(self):
+        """A run a timer started just before it was disabled: found by the second look, and nothing removed."""
+        self.assertEqual(self.install("1.1.0").returncode, 0)
+        proc = os.path.join(self.d, "proc")
+        os.makedirs(proc)
+        self.env["PVEBAKERY_PROC"] = proc   # none running at the first look
+        stub = os.path.join(self.d, "systemctl")
+        argv = "".join(a + "\\0" for a in ("/usr/bin/python3", "-I", "/usr/local/lib/pvebakery/1.1.0/bin/pvebakery",
+                                             "run", "x"))
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f'#!/usr/bin/env bash\nif [[ $1 == disable ]]; then mkdir -p {proc}/4242\n'
+                    f"  printf '{argv}' > {proc}/4242/cmdline\n"
+                    f"  printf 'Uid:\\t0\\t0\\t0\\t0\\n' > {proc}/4242/status\nfi\n")
+        os.chmod(stub, 0o755)
+        self.env["PVEBAKERY_SYSTEMCTL"] = stub
+        p = self.uninstall()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("a pvebakery run started (pid 4242), with the timers now disabled", p.stderr)
+        self.assertTrue(os.path.isdir(self.lib("1.1.0")), "nothing removed")
+        self.assertIn("kt-units-daily.timer", os.listdir(self.units_dir()))
+
+    def test_uninstall_removes_every_prefixs_units(self):
+        self.other_prefix()   # kt-units' units from 1.2.3, then the config says kt-other
+        self.assertEqual(self.install("1.2.4").returncode, 0)
+        units = os.listdir(self.units_dir())
+        self.assertTrue(any(u.startswith("kt-units") for u in units) and any(u.startswith("kt-other") for u in units))
+        p = self.uninstall("1.2.4")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(os.listdir(self.units_dir()), [])
+
+    def test_uninstall_stops_at_a_timer_that_wont_disable(self):
+        self.assertEqual(self.install("1.1.0").returncode, 0)
+        self.stub_systemctl(fail_disable=True)
+        p = self.uninstall()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("couldn't be disabled", p.stderr)
+        self.assertTrue(os.path.isdir(self.lib("1.1.0")))
+        self.assertIn("kt-units-daily.timer", os.listdir(self.units_dir()))
+
+    def test_uninstall_run_from_the_installed_release(self):
+        """current/install.sh --uninstall removes the directory it runs from."""
+        self.assertEqual(self.install("1.1.0").returncode, 0)
+        p = subprocess.run(["bash", self.lib("current", "install.sh"), "--uninstall"], capture_output=True, text=True,
+                           env=self.env, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(os.path.lexists(self.lib()))
+        self.assertIn("kept: the site config", p.stdout, "it ran to the end")
+
+    def test_uninstalls_options(self):
+        for args, why in ((("--rollback",), "--uninstall goes with neither --rollback nor --with-op"),
+                          (("--with-op",), "--uninstall goes with neither --rollback nor --with-op"),
+                          (("1.0.0",), "install.sh --uninstall [--all-nodes | --this-node]")):
+            p = self.uninstall("1.2.3", *args)
+            self.assertEqual(p.returncode, 1, args)
+            self.assertIn(why, p.stderr)
+        self.assertFalse(os.path.exists(self.root), "nothing installed or removed")
+
+
 class Units(unittest.TestCase):
     def test_named_for_the_unit_prefix_with_the_daily_runs_contract(self):
         u = pk.render("kt-units", "/opt/pb/bin/pvebakery")

@@ -1,7 +1,8 @@
 """`pvebakery install-nodes`: this node's release onto the cluster's other nodes, over the cluster's root SSH (pinned
 host keys, as `distribute` uses), so a release is installed once rather than by hand on every node (install.sh runs it
 after installing here). Given node names, only those, without asking (the weekly summary names one this way when it's
-on another release).
+on another release). With --uninstall (install.sh --uninstall), uninstall_nodes runs each node's own installed
+install.sh --uninstall --this-node instead.
 
 Each online node's release is read first; a node with none or an older one is offered, a node on this release or a
 newer one (a downgrade is a rollback, not an install: --rollback X.Y.Z, in install_nodes) is left alone, and an
@@ -90,6 +91,24 @@ def remote_install(node, version, data, with_op=False):
         return False, ("no answer after 15 minutes: its install.sh may still be running; check its "
                        f"{INSTALL_LIB}/current before installing again")
     return p.returncode == 0, p.stdout.decode(errors="replace")
+
+
+NO_UNINSTALL = 3   # remote_uninstall's exit when the node's install.sh has no --uninstall
+
+
+def remote_uninstall(node):
+    """Run <node>'s own installed install.sh --uninstall --this-node. One without --uninstall (an older release's, or
+    none: 0.2.0 and earlier didn't keep install.sh) isn't run: the exit is NO_UNINSTALL. Returns (returncode,
+    output)."""
+    f = shlex.quote(INSTALL_LIB + '/current/install.sh')
+    script = (f"if [ -f {f} ] && grep -q -- '--uninstall)' {f}; then bash {f} --uninstall --this-node; "
+              f"else exit {NO_UNINSTALL}; fi")
+    try:
+        p = subprocess.run(pve.node_ssh(node, f"root@{node}", script), input=b"", stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=300)
+    except subprocess.TimeoutExpired:
+        return 1, "no answer after 5 minutes: its install.sh --uninstall may still be running"
+    return p.returncode, p.stdout.decode(errors="replace")
 
 
 def ask(nodes, version, rollback=False):
@@ -218,5 +237,85 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=(), rol
     if failed:
         print(f"{config.LOG_PREFIX}: FAILED on {', '.join(failed)} (above): fix it and run {again} again",
               file=sys.stderr)
+        return 1
+    return 0
+
+
+def uninstall_nodes(all_nodes=False, interactive=None, only=()):
+    """install.sh --uninstall's other nodes: each online node with a release runs its own installed install.sh
+    --uninstall --this-node (every one with all_nodes, else after asking when there's a terminal, else none; <only>:
+    just these, and naming them is the yes). Its install.sh removes only pvebakery's own files and refuses while a
+    pvebakery process runs there. A node whose release has no --uninstall is named, with the steps by hand. 0 when
+    every node accepted was uninstalled, 1 when any failed, a name isn't another node of the cluster, or the cluster
+    can't be read."""
+    if not is_root():
+        print(f"{config.LOG_PREFIX}: install-nodes needs root (the cluster's root SSH)", file=sys.stderr)
+        return 1
+    me = pve.here()
+    try:
+        online, offline = pve.online_nodes()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
+        print(f"{config.LOG_PREFIX}: can't list the cluster's nodes (pvesh get /nodes): {e}", file=sys.stderr)
+        return 1
+    unknown = sorted(set(only) - (set(online) | set(offline)) | ({me} & set(only)))
+    if unknown:
+        print(f"{config.LOG_PREFIX}: not another node of this cluster: {', '.join(unknown)} (this one is {me}: "
+              "install.sh --uninstall uninstalls here)", file=sys.stderr)
+        return 1
+    again = f"{INSTALL_LIB}/current/install.sh --uninstall --this-node, run on it"
+    rows, offer = [], []
+    for node in online:
+        if node == me or only and node not in only:
+            continue
+        have = probe(node)
+        if have is None:
+            rows.append((node, "unreachable", f"skipped: once it's reachable, {again}"))
+        elif have == "none":
+            rows.append((node, "not installed", "nothing to remove"))
+        else:
+            rows.append((node, have[:15], "uninstall"))
+            offer.append(node)
+    rows += [(node, "offline", f"skipped: once it's back, {again}") for node in offline
+             if node != me and (not only or node in only)]
+    if not rows:
+        print(f"{config.LOG_PREFIX}: no other nodes in the cluster")
+        return 0
+    print(f"Other nodes in the cluster, to uninstall pvebakery from (this one is {me}):")
+    width = max(len(r[0]) for r in rows)
+    for node, have, what in rows:
+        print(f"  {node:<{width}}  {have:<15} {what}")
+    if not offer:
+        return 0
+    if interactive is None:
+        interactive = sys.stdin.isatty()
+    if not all_nodes and not only and not interactive:
+        print(f"{config.LOG_PREFIX}: not uninstalled from {', '.join(offer)} (no terminal to ask, and no "
+              f"--all-nodes): to uninstall it there, {again}")
+        return 0
+    if not all_nodes and not only:
+        try:
+            answer = input(f"Uninstall pvebakery from {', '.join(offer)}? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print(f"{config.LOG_PREFIX}: not uninstalled from {', '.join(offer)}: to uninstall it there, {again}")
+            return 0
+    failed = []
+    for node in offer:
+        print(f"== {node}: uninstalling pvebakery")
+        rc, out = remote_uninstall(node)
+        for line in (out.splitlines() if rc else [x for x in out.splitlines() if x.startswith("install.sh:")]):
+            print(f"   {node}: {line}")
+        if rc == NO_UNINSTALL:
+            print(f"   {node}: its release's install.sh has no --uninstall: remove it there by hand "
+                  "(docs/install.md, \"Uninstalling\")")
+        if rc:
+            failed.append(node)
+    done = [n for n in offer if n not in failed]
+    if done:
+        print(f"{config.LOG_PREFIX}: pvebakery uninstalled from {', '.join(done)}")
+    if failed:
+        print(f"{config.LOG_PREFIX}: FAILED on {', '.join(failed)} (above): fix it, then {again}", file=sys.stderr)
         return 1
     return 0

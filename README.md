@@ -173,7 +173,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery secret-source check [SOURCE ...] [--ref SOURCE=REF ...]` | any node, as root | On each node that can be the runner, over the cluster's root SSH: each source's provider CLI and its version, whether its credential is readable, and a test ref's read, never a value ([secret-sources.md](docs/secret-sources.md#setting-one-up)) |
 | `pvebakery secrets status [GUEST] [--recorded]` | a node that can be the runner, as root (`--recorded`: any node) | Each guest's secrets and whether it has the current value (`current`, `changed`, `removed`, `unknown`), never a value; `--recorded` reads no source ([config.md](docs/config.md#secret-rotation)) |
 | `pvebakery units DIR` | a node | Write the systemd units, named for `naming.unit_prefix` (`install.sh` runs it) |
-| `pvebakery install-nodes [NODE ...] [--all-nodes] [--with-op \| --rollback X.Y.Z]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`NODE`: only those, without asking; `--all-nodes`: every one, without; `--with-op`: 1Password's `op` on each too; `--rollback`: instead, that older release, from `/usr/local/lib/pvebakery`, onto the nodes on a newer one); `install.sh` runs it, and `install.sh --rollback` ([docs/install.md](docs/install.md#rolling-back)) |
+| `pvebakery install-nodes [NODE ...] [--all-nodes] [--with-op \| --rollback X.Y.Z \| --uninstall]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`NODE`: only those, without asking; `--all-nodes`: every one, without; `--with-op`: 1Password's `op` on each too; `--rollback`: instead, that older release, from `/usr/local/lib/pvebakery`, onto the nodes on a newer one; `--uninstall`: instead, each node's own `install.sh --uninstall`); `install.sh` runs it, and `install.sh --rollback` and `--uninstall` ([docs/install.md](docs/install.md#rolling-back), [uninstalling](docs/install.md#uninstalling)) |
 
 `pvebakery --help` lists them with their options, and `--version` says the release.
 
@@ -272,7 +272,8 @@ tar -xzf pvebakery-v$v.tar.gz && pvebakery-v$v/install.sh
 
 `install.sh` installs pvebakery on this node, then lists the cluster's other nodes and offers to install it on them
 too. Its timers are on, but they do nothing until there's a site config. Running a newer release's `install.sh`
-upgrades. What it installs and where, the other nodes, checking a release's provenance, upgrading and rolling back:
+upgrades. What it installs and where, the other nodes, checking a release's provenance, upgrading, rolling back and
+uninstalling:
 [docs/install.md](docs/install.md).
 
 Then, once:
@@ -304,8 +305,8 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 
 ## Docs
 
-- [Install](docs/install.md): what `install.sh` installs, the other nodes, provenance, secret sources, upgrading and
-  rolling back
+- [Install](docs/install.md): what `install.sh` installs, the other nodes, provenance, secret sources, upgrading,
+  rolling back and uninstalling
 - [Design](docs/design.md): concepts, the build and refresh lifecycle, state, scheduling
 - [Threat model](docs/threat-model.md): what pvebakery trusts, what it protects, and what it doesn't
 - [Configuration](docs/config.md): the site config, `pvebakery.yaml`
