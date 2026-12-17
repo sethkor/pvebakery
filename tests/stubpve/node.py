@@ -116,6 +116,9 @@ def run_script(name, script):
                                       "usn USN-6784-1 pro CVE-2024-31755:critical:N\nend 3\n")
         if "updateinfo list --security --with-cve" in script:   # updateinfo_out: the rocky-updateinfo scan's lines
             outd = st.get("updateinfo_out", "updateinfo 812\n"
+                                             "RLSA-2026:301  Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
+                                             "RHSA-2026:301  Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
+                                             "CC-BY-4.0      Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
                                              "CVE-2026-3333  Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
                                              "CVE-2026-4444  Low/Sec.       curl-8.12.1-2.el10_1.x86_64\nend\n")
         if "rpm -qa --qf '%{NAME} %|EPOCH?" in script:   # rpm_packages: RPM_PACKAGE_LIST's answer

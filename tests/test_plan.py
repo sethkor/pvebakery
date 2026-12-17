@@ -958,6 +958,9 @@ class Sources(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
     UPDATEINFO_OUT = ("updateinfo 812\n"
+                      "RLSA-2026:301 Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
+                      "RHSA-2026:301 Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
+                      "CC-BY-4.0     Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
                       "CVE-2026-11   Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
                       "CVE-2026-11   Moderate/Sec.  openssl-1:3.5.1-4.el10_1.x86_64\n"
                       "CVE-2026-12   Moderate/Sec.  curl-8.12.1-2.el10_1.x86_64\n"
@@ -967,7 +970,8 @@ class Sources(unittest.TestCase):
 
     def test_updateinfo_scan_counts_or_refuses(self):
         """rocky-updateinfo's output: distinct CVEs, high those of any Important or Critical advisory, remote None
-        (updateinfo has no CVSS vector: unknown, never 0). Anything else, or fewer advisory lines known than
+        (updateinfo has no CVSS vector: unknown, never 0); an advisory's own, vendor and licence references (dnf lists
+        every reference but bugzilla's) are read, not counted. Anything else, or fewer advisory lines known than
         UPDATEINFO_MIN (dnf read no updateinfo), is refused, never counted as a clean image."""
         self.assertEqual(pk.parse_updateinfo_scan(self.UPDATEINFO_OUT), {"fixable": 4, "high": 2, "remote": None})
         self.assertEqual(pk.parse_updateinfo_scan("updateinfo 812\nend\n"), {"fixable": 0, "high": 0, "remote": None},
@@ -975,8 +979,7 @@ class Sources(unittest.TestCase):
         for bad, why in (("", "no updateinfo summary"), ("end\n", "no updateinfo summary"),
                          ("updateinfo 812\nCVE-2026-1 Important/Sec. x-1-1.x86_64\n", "not an updateinfo summary"),
                          ("updateinfo 99\nend\n", "fewer than 100"),
-                         ("updateinfo 812\nRLSA-2026:1 Important/Sec. x-1-1.x86_64\nend\n",
-                          "not a dnf updateinfo line"),
+                         ("updateinfo 812\nRLSA-2026:1 bugfix x-1-1.x86_64\nend\n", "not a dnf updateinfo line"),
                          ("updateinfo 812\nCVE-2026-1 Important/Sec.\nend\n", "not a dnf updateinfo line"),
                          ("updateinfo 812\nCVE-2026-1 bugfix x-1-1.x86_64\nend\n", "not a dnf updateinfo line"),
                          ("Error: Failed to download metadata\nend\n", "not an updateinfo summary")):

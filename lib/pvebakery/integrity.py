@@ -1346,7 +1346,7 @@ def parse_oval(out):
 # the security index reads), one line per CVE (scans/updateinfo-scan.sh). dnf checks the repositories' metadata
 # against their repomd.xml as it always does; the instance is thrown away. Counted as the OVAL scans count: distinct
 # CVEs, high those of an Important or Critical advisory. updateinfo carries no CVSS vector, so `remote` is null (can't
-# tell), never 0; and an advisory listing no CVE has no line, so isn't counted.
+# tell), never 0; and an advisory listing no CVE has no CVE line, so isn't counted.
 SCANS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scans")   # the scans kept as .sh files
 
 
@@ -1358,15 +1358,19 @@ def scan_script(name):
 
 UPDATEINFO_SCAN = scan_script("updateinfo-scan.sh")
 UPDATEINFO_HEADER = re.compile(r"updateinfo (\d+)")
-# dnf 4's `updateinfo list --with-cve` line (Rocky Linux 10's dnf is 4.20, checked 2026-12-17): the CVE, the
-# advisory's label (its severity, or Unknown, then /Sec.), the package's NEVRA; columns padded with spaces
-UPDATEINFO_LINE = re.compile(r"(CVE-\d{4}-\d+) +(Critical|Important|Moderate|Low|Unknown)/Sec\. +(\S+)")
+# dnf 4's `updateinfo list --with-cve` line (Rocky Linux 10's dnf is 4.20, checked 2026-12-17): a reference id, the
+# advisory's label (its severity, or Unknown, then /Sec.), the package's NEVRA; columns padded with spaces. dnf skips
+# only bugzilla references there, so each advisory also lists its own (RLSA-...), its vendor's (RHSA-...) and its
+# licence's (`other`: CC-BY-4.0, every Rocky advisory, checked 2026-12-17): only the CVE ids are counted
+UPDATEINFO_LINE = re.compile(r"(\S+) +(Critical|Important|Moderate|Low|Unknown)/Sec\. +(\S+)")
+UPDATEINFO_CVE = re.compile(r"CVE-\d{4}-\d+")
 UPDATEINFO_MIN = 100   # a release's repositories list hundreds of security advisories: fewer means dnf read none
 
 
 def parse_updateinfo_scan(out):
     """UPDATEINFO_SCAN's output as counts, {fixable, high, remote}: fixable the distinct CVEs of the security
-    advisories the image lacks, high those of any Important or Critical one, remote None (updateinfo has no CVSS
+    advisories the image lacks (dnf's lines for their other references, RLSA, RHSA and the like, read but not
+    counted), high those of any Important or Critical one, remote None (updateinfo has no CVSS
     vector: unknown, not 0). ValueError on anything else (no header or end, a line that isn't dnf's, fewer advisory
     lines known than UPDATEINFO_MIN), so output in another format, or a dnf that read no updateinfo, is never counted
     as zero."""
@@ -1375,7 +1379,7 @@ def parse_updateinfo_scan(out):
         raise ValueError("no updateinfo summary")
     head = UPDATEINFO_HEADER.fullmatch(lines[0])
     if not head or lines[-1] != "end":
-        raise ValueError(f"not an updateinfo summary: {lines[0][:200]!r} … {lines[-1][:200]!r}")
+        raise ValueError(f"not an updateinfo summary: {lines[0][:200]!r} ... {lines[-1][:200]!r}")
     if int(head.group(1)) < UPDATEINFO_MIN:
         raise ValueError(f"only {head.group(1)} security advisory lines known (fewer than {UPDATEINFO_MIN}): "
                          f"dnf read no updateinfo")
@@ -1384,7 +1388,8 @@ def parse_updateinfo_scan(out):
         m = UPDATEINFO_LINE.fullmatch(x)
         if not m:
             raise ValueError(f"not a dnf updateinfo line: {x[:200]}")
-        cves[m.group(1)] = cves.get(m.group(1), False) or m.group(2) in ("Important", "Critical")
+        if UPDATEINFO_CVE.fullmatch(m.group(1)):   # the advisory's other references: not CVEs
+            cves[m.group(1)] = cves.get(m.group(1), False) or m.group(2) in ("Important", "Critical")
     return {"fixable": len(cves), "high": sum(cves.values()), "remote": None}
 
 

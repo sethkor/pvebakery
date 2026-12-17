@@ -210,8 +210,9 @@ BUILTIN = {p.name: p for p in (
     # Rocky Linux's GenericCloud image, its Base variant (one root partition; the LVM variant and the .latest aliases
     # never match), a flat listing as AlmaLinux's with one CHECKSUM for every file in it, in BSD style
     # (`SHA256 (<file>) = <digest>`, upstream.parse_sums). The build is <minor release>-<date>.<n> (10.3-20261112.0,
-    # checked 2026-12-17). cloud-init is in it (its kiwi description; a 10.2 forum report of it missing went
-    # unconfirmed); its default user is cloud-user or rocky, not checked on a booted image yet
+    # checked 2026-12-17). cloud-init is in it by Rocky's forum (a reply citing its kiwi description and a 10.2 test; a
+    # 10.2 report of it missing went unconfirmed); its default user is cloud-user or rocky: neither checked on a booted
+    # image yet
     Parent(name="rocky-10-genericcloud", kind="vm", family="rpm", distro="rocky", source="cloud-index",
            index="https://dl.rockylinux.org/pub/rocky/10/images/x86_64/", folder="",
            build_re=r"10\.\d+-\d{8}\.\d+", file="Rocky-10-GenericCloud-Base-{build}.x86_64.qcow2", sums="CHECKSUM",

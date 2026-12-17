@@ -571,8 +571,9 @@ apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-up
 """
 # The rpm family's (dnf and rpm: AlmaLinux, Rocky Linux). dnf waits for another dnf's lock by itself
 # (dnf-makecache.timer's, at first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the
-# repositories' metadata now, not a cache the parent image was made with. A changed config file a package ships is written beside the site's as
-# .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a container: its wait is skipped.
+# repositories' metadata now, not a cache the parent image was made with. A changed config file a package ships is
+# written beside the site's as .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a
+# container: its wait is skipped.
 # The guest agent this step runs under is upgraded last, on its own, without its scriptlets: upgraded with them, its
 # package would restart the agent at the end of the transaction (EL_AGENT's comment), stopping this step with it.
 # On an upgrade those scriptlets do nothing else (qemu-kvm.spec: %systemd_post and %systemd_preun act only on a first
