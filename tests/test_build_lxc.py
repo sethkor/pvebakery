@@ -179,7 +179,7 @@ class BuildLxc(Lxc, bakery.BuildBase):
         """hello-ct-alpine (https://github.com/sethkor/pvebakery/issues/151): Proxmox's Alpine 3.24 template (an xz
         tarball) as the parent, the apk family's steps (bash put in through sh first, apk upgrade, component 1.2.0's
         apk and OpenRC branches, apk's no-updates step and container seal), its CVEs from the test container's
-        installed packages against 3.24's secdb (the fixtures': 11, severity unknown), and ifupdown's network file
+        installed packages against 3.24's secdb (the fixtures': 16, severity unknown), and ifupdown's network file
         skipped as Debian's."""
         f = "alpine-3.24-default_20261105_amd64.tar.xz"
         with open(os.path.join(pk.VZTMPL_DIR, f), "wb") as fh:
@@ -191,6 +191,8 @@ class BuildLxc(Lxc, bakery.BuildBase):
             with open(os.path.join(secdb, url.rsplit("/", 2)[1] + "-" + url.rsplit("/", 1)[1]), "rb") as fh:
                 return fh.read()
         bakery.patch(self, "secdb_fetch", fetch)
+        with open(os.path.join(secdb, "apk-scan-alpine-3.24-default.txt"), encoding="utf-8") as fh:
+            self.node(apk_scan_out=fh.read())   # what the scan prints in the template's container
         t = bakery.tree()
         self.tree["pipelines"] = {"hello-ct-alpine": dict(t["pipelines"]["hello-ct-alpine"], enabled=True)}
         rc, out = self.run_it("hello-ct-alpine")
@@ -204,8 +206,7 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertTrue(any("rc-update add hello default" in sc for sc in build), "and its OpenRC service")
         self.assertTrue(any(pk.no_updates("alpine-3.24-standard", {}) in sc for sc in build))
         self.assertIn(pk.SEAL_LXC_APK, build)
-        self.assertEqual(sum(pk.APK_SCAN in sc for sc in tst), 1,
-                         f"scanned in the test container; ran there: {[sc[:80] for sc in tst]}; output: {out[-3000:]}")
+        self.assertEqual(sum(pk.APK_SCAN in sc for sc in tst), 1, "scanned in the test container")
         self.assertFalse(any("oscap" in sc or "debsecan" in sc or "updateinfo" in sc for sc in tst + build))
         with open(os.path.join(self.d, "lib", "images", "hello-ct-alpine", "1.0.0-1.json"), encoding="utf-8") as fh:
             m = json.load(fh)

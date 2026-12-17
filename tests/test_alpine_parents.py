@@ -337,7 +337,7 @@ class Scan(unittest.TestCase):
         self.assertEqual(got, {"fixable": 16, "high": None, "remote": None,
                                "scanner": "apk installed database, Alpine secdb"})
         self.assertIn("test-cve-scan: 16 with a fix (severity unknown)", Log.lines)
-        self.assertEqual(pk.cve_text(got), "11 CVEs with a fix (severity unknown)")
+        self.assertEqual(pk.cve_text(got), "16 CVEs with a fix (severity unknown)")
 
     def test_the_scan_script_reads_apks_installed_database(self):
         """Under bash with a fake root: every package's name, version and origin (its own name with none), in the
