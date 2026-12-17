@@ -363,25 +363,41 @@ class Scripts(unittest.TestCase):
                     self.assertEqual(f.read(), want)
 
 
-class Wiring(unittest.TestCase):
-    def test_the_baseline_skips_a_path_the_image_lacks(self):
-        """baseline_script() lists only the BASELINE_PATHS that exist: Proxmox VE's Alpine container template has
-        no /boot, and find fails on a missing start point (the first real hello-ct-alpine build, 2026-12-17). A
-        present path's files are still listed, and the step still succeeds."""
+class BaselineScript(unittest.TestCase):
+    """integrity.baseline_script() run under bash with BASELINE_PATHS pointed at temporary directories: generic, but
+    here because an Alpine image is the one that lacks a path (Proxmox VE's container template has no /boot; the
+    first real hello-ct-alpine build failed on it, 2026-12-17)."""
+
+    def run_script(self, paths):
+        with mock.patch.object(pk, "BASELINE_PATHS", paths):
+            script = pk.baseline_script()
+        return subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, timeout=30)
+
+    def test_a_path_the_image_lacks_is_left_out(self):
+        """Only the paths that exist are listed: a present path's files and entries are, a missing one's start point
+        isn't (find would fail on it), and the step succeeds."""
         with tempfile.TemporaryDirectory() as d:
             etc, missing = os.path.join(d, "etc"), os.path.join(d, "boot")
             os.mkdir(etc)
             with open(os.path.join(etc, "a"), "w", encoding="utf-8") as f:
                 f.write("x\n")
-            with mock.patch.object(pk, "BASELINE_PATHS", (etc, missing)):
-                script = pk.baseline_script()
-            r = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, timeout=30)
+            r = self.run_script((etc, missing))
             self.assertEqual(r.returncode, 0, r.stderr)
             sums, meta = (gzip.decompress(base64.b64decode(line)) for line in r.stdout.splitlines())
             self.assertIn(os.path.join(etc, "a").encode(), sums)
             self.assertIn(etc.encode() + b"\0", meta)
             self.assertNotIn(missing.encode(), sums + meta)
 
+    def test_no_path_at_all_fails_the_step(self):
+        """None of the paths there: the step fails and says so, rather than find walking its default `.`."""
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_script((os.path.join(d, "usr"), os.path.join(d, "etc")))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(b"baseline: none of", r.stderr)
+            self.assertEqual(r.stdout, b"")
+
+
+class Wiring(unittest.TestCase):
     def test_the_apk_familys_profile(self):
         """FAMILIES["apk"]: Alpine's upgrade, seals, package list, owned check, no-updates step and test hold, the
         kernel check with no old-kernels step (apk keeps one kernel), and the bootstrap only it has; every script
