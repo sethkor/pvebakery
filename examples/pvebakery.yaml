@@ -107,6 +107,10 @@ sources:
     repo: actions/runner
     asset: actions-runner-linux-x64-{version}.tar.gz
     notes_sha: linux-x64
+  labgate:                          # labgate's releases, for examples/labgate-gateway; the component checks the
+    type: github-release            # tarball against the sha256 GitHub records for it
+    repo: sethkor/labgate
+    asset: labgate-v{version}.tar.gz
   claude-code-stable:               # Claude Code's stable apt channel, for examples/claude-remote; the component
     type: apt                       # installs it with apt and the repository's own signing key
     index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages

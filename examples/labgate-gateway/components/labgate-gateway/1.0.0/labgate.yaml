@@ -1,0 +1,11 @@
+# labgate's config, baked into the image as /etc/labgate/labgate.yaml (root 0644): yours goes here, and a change is a
+# new component version (and recipe version) and a rebuild. Every setting with its default: the release's
+# packaging/config/labgate.yaml.example. No keys here: device keys come from the launch template's secrets, which the
+# launch hook imports into the secrets file on the data volume. A target's keys are named after it:
+# UNIFI_NETWORK_API_KEY for unifi-network, HOME_ASSISTANT_TOKEN for home-assistant.
+notify: none
+targets:
+  unifi-network:                # UniFi Network on a UniFi OS console
+    url: https://unifi.example.com
+  home-assistant:
+    url: https://homeassistant.example.com:8123
