@@ -147,7 +147,11 @@ Can serve different bytes. **Mitigation:**
   version), `oscap` from AppStream through dnf. The Rocky Linux scan reads no file of its own: the test instance's
   dnf lists the advisories its packages lack from its repositories' `updateinfo`, metadata dnf checks as it does for
   any install; a mirror that serves stale or trimmed metadata can only misreport the counts, and fewer than 100
-  advisories known is recorded as unknown (`integrity.parse_updateinfo_scan`). The Alpine scan's test instance only
+  advisories known is recorded as unknown (`integrity.parse_updateinfo_scan`). That floor is well under what dnf
+  knows (701 security advisory lines in the GenericCloud VM, 248 in the minimal container: the first real builds,
+  2026-12-17), so it only catches metadata that wasn't read at all: a 0 from this scanner rests on the mirror, since
+  `repomd.xml` is unsigned and dnf checks only the files against it, and a mirror that trims the metadata while staying
+  above the floor hides every advisory it drops. The Alpine scan's test instance only
   lists its installed packages; the runner matches them against the image release's secdb from
   `secdb.alpinelinux.org` over HTTPS only (Alpine signs nothing for it), checked to be that release's and
   repository's file: a tampered one can only misreport the counts, and one that can't be read is recorded as unknown

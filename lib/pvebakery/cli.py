@@ -136,6 +136,9 @@ def main(argv=None):
     ni.add_argument("--with-op", action="store_true",
                     help="install.sh --with-op on each node: 1Password's apt repository and op (on the nodes on this "
                          "release too)")
+    ni.add_argument("--rollback", metavar="X.Y.Z",
+                    help="install.sh --rollback: that older release, from /usr/local/lib/pvebakery, to the nodes on "
+                         "a newer one")
     ss = sub.add_parser("secret-source", help="check a secret source (pvebakery.yaml's secrets.sources)")
     ssp = ss.add_subparsers(dest="secret_cmd", required=True)
     sst = ssp.add_parser("test", help="read a ref once, as a refresh would, and report everything but the value")
@@ -175,7 +178,7 @@ def main(argv=None):
     if a.cmd == "units":   # before the tree: install.sh runs it before there's one
         return units.write(a.dir)
     if a.cmd == "install-nodes":   # no tree either: install.sh runs it, before there may be one
-        return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op, only=a.nodes)
+        return nodeinstall.install_nodes(all_nodes=a.all_nodes, with_op=a.with_op, only=a.nodes, rollback=a.rollback)
     if a.cmd == "secret-source" and a.secret_cmd == "set-credential":
         return sourcesetup.set_credential(a.source, a.file)
     if a.cmd == "secret-source" and a.secret_cmd == "check":
