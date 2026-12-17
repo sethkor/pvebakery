@@ -81,10 +81,18 @@ A source is somewhere a version is resolved from:
   (`SHA256 (<file>) = <digest>`) and signed as `CHECKSUM.asc`; a signed checksum file is used only once `sqv` has
   checked its signature by the key the parent pins (its
   fingerprint in the descriptor, the key in `lib/pvebakery/keys/`), and one that doesn't verify fails the parent,
-  keeping what's cached ([threat model](threat-model.md)); for containers, Proxmox VE's
+  keeping what's cached ([threat model](threat-model.md)); and Alpine 3.25's cloud-init image
+  (`alpine-3.25-cloudinit`), from `dl-cdn.alpinelinux.org`'s flat listing of 3.25's cloud images (its build the
+  release and the image's revision, `3.25.1-x86_64-cloudinit-r0`; the `-metal-` and `-tiny-` variants never taken),
+  with a `.sha512` of its own beside each image, a bare digest, and a signature `.asc` over the image itself rather
+  than a checksum file: the runner fetches a new build's image and checks it against both before any node downloads
+  it (`upstream.verify_signed_image`, from `parents.cache_parent`). Alpine's VM parent tracks 3.25 because 3.24's
+  `community`, where the image's cloud-init and the guest agent a build installs come from, reached end of support
+  on 2026-11-01; for containers, Proxmox VE's
   `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard`, `almalinux-10-default` (the parent
-  `almalinux-10-standard`, an xz tarball) and `rockylinux-10-default` (the parent `rocky-10-standard`, an xz tarball
-  too) templates, from the node's own template index, which `pveam update` fetches and checks
+  `almalinux-10-standard`, an xz tarball), `rockylinux-10-default` (the parent `rocky-10-standard`, an xz tarball
+  too) and `alpine-3.24-default` (the parent `alpine-3.24-standard`, an xz tarball, still 3.24 as Proxmox has no 3.25
+  template yet) templates, from the node's own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
   file names, checksum algorithm and, if it's signed, its signature file and pinned key, its security index, its CVE
@@ -123,7 +131,9 @@ A source is somewhere a version is resolved from:
   (`almalinux-security`) for both AlmaLinux parents: BaseOS's and AppStream's `updateinfo`, the advisories dnf itself
   reads, each found through its repository's `repomd.xml` and checked against the sha256 it gives, its security
   advisories' packages read as one index; Rocky Linux's (`rocky-security`, from `dl.rockylinux.org`) the same way for
-  both Rocky Linux parents. Each
+  both Rocky Linux parents; and Alpine's secdb, one per release (`alpine-3.25-security` for the VM parent,
+  `alpine-3.24-security` for the container one: 3.24's `community` gets no fixes since 2026-11-01), `main` and
+  `community` read as one index. Each
   pipeline is matched only against its own parent's index. The daily run reads the indexes its enabled pipelines'
   parents use, and records and alerts on each under its own name, as it does sources; one no enabled pipeline uses
   isn't read;
@@ -204,11 +214,12 @@ settings", Rocky Linux 10's cloud image, 2026-12-17), so no VM seal writes one.
 **Container:** `pct create` from the cached template, the same phases through `pct exec`, a seal, the baseline, and an
 export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
 from the container's config at every start, the network file its distribution's (`/etc/network/interfaces` on
-Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's `eth0.nmconnection` and
-`/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or
-Rocky Linux VM's baseline skips what its cloud-init and NetworkManager write at a guest's first boot
-(`cloud-init-<interface>.nmconnection`,
-`/etc/resolv.conf`; `integrity.BASELINE_SKIP_VM_DISTRO`).
+Debian and Alpine, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's
+`eth0.nmconnection` and `/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux;
+`integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or Rocky Linux VM's baseline skips what its cloud-init and
+NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`), an Alpine
+VM's what its cloud-init and udhcpc write (`/etc/network/interfaces`, `/etc/resolv.conf`;
+`integrity.BASELINE_SKIP_VM_DISTRO`).
 
 **SELinux** (an AlmaLinux or Rocky Linux VM; Proxmox containers run none): the build instance's user data empties the
 guest agent's
@@ -287,23 +298,28 @@ impact read as Ubuntu's priorities: Important as high); for both Rocky Linux par
 the test instance's own `dnf updateinfo list --security --with-cve` (`scans/updateinfo-scan.sh`): the CVEs of the
 security advisories its installed packages lack, from the same `updateinfo` the security index reads, high those of an
 Important or Critical advisory, and `remote` recorded as unknown (null: `updateinfo` has no CVSS vector); fewer than 100
-security advisory lines known means dnf read no `updateinfo`, recorded as unknown, never as zero; for the Ubuntu parents
-(each release's own USN file, by the image's codename), OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one
-definition per Ubuntu security notice, true when the image lacks that notice's fixed versions), installed only in the
-test instance. The file comes over HTTPS from `security-metadata.canonical.com` (Canonical signs nothing for it); a file
-older than 14 days, for another release, or with any notice evaluated as error or unknown, or missing from oscap's
-results, or with no notice saying "No subscription required" (the phrase that marks a free fix: reworded, notices with
-both kinds of fix would count as Pro), is recorded as unknown; "Available with Ubuntu Pro" reworded alone would count
-Pro-only notices as free, more fixable CVEs, never fewer. `oscap` needs memory: it peaked at 980 MiB on the 55 MB OVAL
-file (measured 2026-12-11), so `check` refuses a VM pipeline on an Ubuntu parent whose infrastructure has `memoryMiB`
-under 2048, and warns (passing) for a container one, whose scan passed in a 1024 MiB container (`schema.memory_short`).
-A refusal stops every command for the tree until the infrastructure is changed, not only that pipeline's builds. In a
-1024 MiB VM the kernel killed it inside the guest agent's cgroup and systemd restarted the agent, which then answered
-"PID … does not exist": a scan killed like that, or exiting 137 (SIGKILL), is recorded as failed, its error naming
-memory, and the agent is waited for again before the reset measurement. Any other agent error still fails the build. A
-parent with no scanner, a scan that can't run, or output the scanner's parser doesn't understand is recorded as unknown,
-never as zero vulnerabilities, and the build notification and the weekly summary say "CVEs unknown". Only an image whose
-tests and health checks pass is published.
+security advisory lines known means dnf read no `updateinfo`, recorded as unknown, never as zero; for both Alpine
+parents, which have no OVAL and no CVE query in apk, `alpine-secdb`: the test instance lists its release and its
+installed packages, each with its origin, from apk's installed database (`scans/apk-scan.sh`), and the runner counts the
+distinct CVEs of every fix in that release's secdb (`main` and `community`, over HTTPS) newer, in apk's order, than an
+installed package of its origin; secdb has no severity, so `high` and `remote` are both recorded as unknown (null), its
+ids that aren't CVEs (GHSA, XSA and the like) aren't counted, and a secdb that can't be read is recorded as unknown; for
+the Ubuntu parents (each release's own USN file, by the image's codename), OpenSCAP's `oscap` evaluating Canonical's USN
+OVAL (one definition per Ubuntu security notice, true when the image lacks that notice's fixed versions), installed only
+in the test instance. The file comes over HTTPS from `security-metadata.canonical.com` (Canonical signs nothing for it);
+a file older than 14 days, for another release, or with any notice evaluated as error or unknown, or missing from
+oscap's results, or with no notice saying "No subscription required" (the phrase that marks a free fix: reworded,
+notices with both kinds of fix would count as Pro), is recorded as unknown; "Available with Ubuntu Pro" reworded alone
+would count Pro-only notices as free, more fixable CVEs, never fewer. `oscap` needs memory: it peaked at 980 MiB on the
+55 MB OVAL file (measured 2026-12-11), so `check` refuses a VM pipeline on an Ubuntu parent whose infrastructure has
+`memoryMiB` under 2048, and warns (passing) for a container one, whose scan passed in a 1024 MiB container
+(`schema.memory_short`). A refusal stops every command for the tree until the infrastructure is changed, not only that
+pipeline's builds. In a 1024 MiB VM the kernel killed it inside the guest agent's cgroup and systemd restarted the
+agent, which then answered "PID … does not exist": a scan killed like that, or exiting 137 (SIGKILL), is recorded as
+failed, its error naming memory, and the agent is waited for again before the reset measurement. Any other agent error
+still fails the build. A parent with no scanner, a scan that can't run, or output the scanner's parser doesn't
+understand is recorded as unknown, never as zero vulnerabilities, and the build notification and the weekly summary say
+"CVEs unknown". Only an image whose tests and health checks pass is published.
 
 **Integrity baseline:** recorded on the build instance after the seal, before the export, so it describes exactly the
 system the image holds: sha256 and metadata of every file under `/usr`, `/etc`, `/boot` and `/opt`, minus a fixed
@@ -350,8 +366,8 @@ go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The ma
 own sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
 it was checked against, and for a parent whose upstream publishes another algorithm the file is hashed once more, so
 the field keeps its name and meaning. Its `cves` is either the counts, `{fixable, high, remote, scanner}`
-(`scanner` a free string naming the scanner as run; `remote` null where the scanner can't tell, Rocky Linux's
-`dnf updateinfo`; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
+(`scanner` a free string naming the scanner as run; `high` null where the scanner has no severity, Alpine's secdb, and
+`remote` null where the scanner can't tell, Rocky Linux's `dnf updateinfo` and Alpine's secdb; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
 whose fixes are all in Ubuntu Pro, which `fixable` leaves out: an image without a Pro subscription can't take them;
 the split is per notice, so a notice with any free fix counts all its CVEs as fixable), or, when the scan couldn't
 tell, `{error, unknown, scanner}`:
@@ -623,7 +639,7 @@ from the plugin's documentation and pvebakery's code:
 
 | | Packer (`proxmox-iso`, `proxmox-clone`) | pvebakery |
 |---|---|---|
-| Build | A VM from an ISO or a template, provisioners (shell, file, or a configuration-management tool), then a template | A VM or container from a Debian 13, Ubuntu 24.04 or 26.04, AlmaLinux 10 or Rocky Linux 10 parent, hashed against its index at every build; `apt full-upgrade`, each component's `build` and `validate` phases, a seal, an integrity baseline of the sealed system, then an export to a file |
+| Build | A VM from an ISO or a template, provisioners (shell, file, or a configuration-management tool), then a template | A VM or container from a Debian 13, Ubuntu 24.04 or 26.04, AlmaLinux 10, Rocky Linux 10 or Alpine parent, hashed against its index at every build; `apt full-upgrade`, each component's `build` and `validate` phases, a seal, an integrity baseline of the sealed system, then an export to a file |
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
@@ -639,7 +655,7 @@ from the plugin's documentation and pvebakery's code:
 
 - **More than Proxmox VE.** Packer builds "identical machine images for multiple platforms from a single source
   configuration", through a plugin per platform. pvebakery builds for one Proxmox VE cluster, from Debian 13, Ubuntu
-  24.04 or 26.04 LTS, AlmaLinux 10 or Rocky Linux 10, amd64 only.
+  24.04 or 26.04 LTS, AlmaLinux 10, Rocky Linux 10 or Alpine, amd64 only.
 - **Maturity and ecosystem.** Packer is long established and widely used, with many plugins and provisioners and
   a large community. pvebakery is new and early.
 - **Where it runs.** Packer runs from any machine that reaches the Proxmox API, as a Proxmox user or API token

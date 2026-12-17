@@ -20,7 +20,7 @@ from pvebakery import common, config, pve
 # The build and test instances' cloud-init user data (SNIPPET), written to the build node's storage before each VM
 # build (pipeline.build): only the guest agent, which pvebakery drives them through. No keys or passwords: nobody
 # logs in. The cloud image's default user (debian, ubuntu, almalinux, rocky: Rocky Linux's checked on its first real
-# build, 2026-12-17) still exists (cloud-init makes it, locked, with no credentials); launch templates add
+# build, 2026-12-17; alpine) still exists (cloud-init makes it, locked, with no credentials); launch templates add
 # whatever access a guest gets. The build instance becomes the image, so what
 # cloud-init sets here stays in it: `ssh_pwauth: false` leaves sshd's PasswordAuthentication no in every VM image.
 # One file for every parent (a node's builds share it), so what only an EL parent needs is a no-op elsewhere

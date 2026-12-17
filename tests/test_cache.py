@@ -288,7 +288,8 @@ class Cache(unittest.TestCase):
 
     def test_the_cache_command_caches_every_parent(self):
         """`pvebakery cache` on the runner: every parent of the tree's recipes, VM and LXC, into --parents; the Ubuntu,
-        AlmaLinux and Rocky Linux ones too, though no enabled pipeline uses their recipes."""
+        AlmaLinux, Rocky Linux and Alpine ones too, though no enabled pipeline uses their recipes. Alpine's cloud image,
+        signed over the image itself, is checked by verify_signed_image before its download-url."""
         ubuntu = dict(SOURCES["ubuntu-24.04-server-cloudimg"])
         ubuntu_ct = dict(SOURCES["ubuntu-24.04-standard"])
         ubuntu26 = dict(SOURCES["ubuntu-26.04-server-cloudimg"])
@@ -297,6 +298,11 @@ class Cache(unittest.TestCase):
         alma_ct = dict(SOURCES["almalinux-10-standard"])
         rocky = dict(SOURCES["rocky-10-genericcloud"])
         rocky_ct = dict(SOURCES["rocky-10-standard"])
+        alpine = dict(SOURCES["alpine-3.25-cloudinit"])
+        alpine_ct = dict(SOURCES["alpine-3.24-standard"])
+        checked = []
+        bakery.patch(self, "verify_signed_image",
+                     lambda p, src, timeout, workdir: checked.append((p.name, src["file"])), module="upstream")
         bakery.patch(self, "resolve", lambda s: {"debian-13-genericcloud": VM_SRC, "debian-13-standard": LXC_SRC,
                                                  "ubuntu-24.04-server-cloudimg": ubuntu,
                                                  "ubuntu-24.04-standard": ubuntu_ct,
@@ -304,13 +310,15 @@ class Cache(unittest.TestCase):
                                                  "ubuntu-26.04-standard": ubuntu26_ct,
                                                  "almalinux-10-genericcloud": alma,
                                                  "almalinux-10-standard": alma_ct,
-                                                 "rocky-10-genericcloud": rocky, "rocky-10-standard": rocky_ct}[s])
+                                                 "rocky-10-genericcloud": rocky, "rocky-10-standard": rocky_ct,
+                                                 "alpine-3.25-cloudinit": alpine, "alpine-3.24-standard": alpine_ct}[s])
         bakery.patch(self, "TREE", pk.TREE)   # main() sets it from --root
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), mock.patch.object(sys, "stderr", err):
             rc = pk.main(["--root", bakery.TREE, "cache", "--parents", self.record])
         self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
         self.assertEqual(sorted(self.rec()), ["almalinux-10-genericcloud", "almalinux-10-standard",
+                                              "alpine-3.24-standard", "alpine-3.25-cloudinit",
                                               "debian-13-genericcloud", "debian-13-standard",
                                               "rocky-10-genericcloud", "rocky-10-standard",
                                               "ubuntu-24.04-server-cloudimg", "ubuntu-24.04-standard",
@@ -327,6 +335,11 @@ class Cache(unittest.TestCase):
                       "--checksum-algorithm sha256", self.calls())
         self.assertIn(f"--filename {ubuntu['file']} --url {ubuntu['url']} --checksum {ubuntu['sha256']} "
                       "--checksum-algorithm sha256", self.calls(), "cached as .qcow2, fetched as the .img")
+        self.assertIn(f"--template {alpine_ct['file']}", self.calls(), "Alpine's template through pveam's index")
+        self.assertIn(f"--filename {alpine['file']} --url {alpine['url']} --checksum {alpine['sha512']} "
+                      "--checksum-algorithm sha512", self.calls())
+        self.assertEqual(set(checked), {("alpine-3.25-cloudinit", alpine["file"])},
+                         "only the parent signed over its image is fetched to check")
         self.assertIn("download-url", self.calls())
         self.assertIn("/aplinfo", self.calls())
 

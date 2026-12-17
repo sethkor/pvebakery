@@ -10,6 +10,17 @@
   "sha512": "88888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888888",
   "version": "20250930"
  },
+ "alpine-3.24-standard": {
+  "file": "alpine-3.24-default_20261105_amd64.tar.xz",
+  "sha512": "5f2ab800b1cf9b9eed768b0cd4b4c395d5bc00a7eda7a185c89111067a25e7ce28d86ffb6d1b3f3181d43d9935e708c713f6b3937f39a5f2839cb56214889c8b",
+  "version": "20261105"
+ },
+ "alpine-3.25-cloudinit": {
+  "file": "alpine-3.25.1-x86_64-cloudinit-r0.qcow2",
+  "sha512": "4d63904efaf98fa2ac46b15a5ba5260e961e8638c328705ff410aa7246211d4c68c91b736d2a442b562cf3521ea7428b107a08d97b7de60db2610db8fd5bf641",
+  "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/cloud/alpine-3.25.1-x86_64-cloudinit-r0.qcow2",
+  "version": "3.25.1-x86_64-cloudinit-r0"
+ },
  "claude-code-stable": {
   "version": "2.1.300-1"
  },

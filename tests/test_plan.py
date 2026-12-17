@@ -45,7 +45,7 @@ class SignedSums(unittest.TestCase):
     def test_every_signed_parents_keyring_is_its_pinned_key_alone(self):
         signed = {p.name for p in pk.BUILTIN.values() if p.signature}
         self.assertEqual(signed, {"ubuntu-24.04-server-cloudimg", "ubuntu-26.04-server-cloudimg",
-                                  "almalinux-10-genericcloud", "rocky-10-genericcloud"})
+                                  "almalinux-10-genericcloud", "rocky-10-genericcloud", "alpine-3.25-cloudinit"})
         self.assertFalse(pk.BUILTIN["debian-13-genericcloud"].signature, "Debian signs no SHA512SUMS")
         for name in signed:
             p = pk.BUILTIN[name]
@@ -282,7 +282,8 @@ class Sources(unittest.TestCase):
                                       "ubuntu-24.04-server-cloudimg": "vm", "ubuntu-24.04-standard": "lxc",
                                       "ubuntu-26.04-server-cloudimg": "vm", "ubuntu-26.04-standard": "lxc",
                                       "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc",
-                                      "rocky-10-genericcloud": "vm", "rocky-10-standard": "lxc"})
+                                      "rocky-10-genericcloud": "vm", "rocky-10-standard": "lxc",
+                                      "alpine-3.25-cloudinit": "vm", "alpine-3.24-standard": "lxc"})
         self.assertEqual(pk.parent_of_file("debian-13-genericcloud-amd64-20261015-2632.qcow2").name,
                          "debian-13-genericcloud")
         self.assertEqual(pk.parent_of_file("debian-13-standard_13.10-1_amd64.tar.zst").name, "debian-13-standard")
@@ -303,9 +304,10 @@ class Sources(unittest.TestCase):
             self.assertEqual(pk.SECURITY[p.security].family, p.family, f"{p.name}: its security index's family")
         for s in pk.SECURITY.values():
             self.assertTrue(s.name.endswith("-security") and s.urls, s.name)
-            for url in s.urls:   # deb: an apt Packages file; rpm: a repository's repomd.xml
+            for url in s.urls:   # deb: an apt Packages file; rpm: a repository's repomd.xml; apk: a secdb file
                 self.assertRegex(url, {"deb": r"^https://[^/]+/.+/Packages\.xz$",
-                                       "rpm": r"^https://[^/]+/.+/repodata/repomd\.xml$"}[s.family], s.name)
+                                       "rpm": r"^https://[^/]+/.+/repodata/repomd\.xml$",
+                                       "apk": pk.SECDB_URL.pattern}[s.family], s.name)
             self.assertNotIn(s.name, pk.BUILTIN, "a security index's name is no parent's")
         for p in pk.BUILTIN.values():
             if p.scanner:

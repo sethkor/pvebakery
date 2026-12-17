@@ -121,6 +121,10 @@ def run_script(name, script):
                                              "CC-BY-4.0      Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
                                              "CVE-2026-3333  Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
                                              "CVE-2026-4444  Low/Sec.       curl-8.12.1-2.el10_1.x86_64\nend\n")
+        if "/lib/apk/db/installed" in script and "/etc/alpine-release" in script:   # apk_scan_out: alpine-secdb's
+            outd = st.get("apk_scan_out", "")   # list: the test sets it (the stub runs from a copy, away from fixtures)
+        if "/^V:/ { print p" in script:   # apk_packages: APK_PACKAGE_LIST's answer
+            outd = st.get("apk_packages", "bash 5.3.3-r1\npython3 3.12.13-r0\n")
         if "rpm -qa --qf '%{NAME} %|EPOCH?" in script:   # rpm_packages: RPM_PACKAGE_LIST's answer
             outd = st.get("rpm_packages", "bash 5.2.26-6.el10\npython3 3.12.11-2.el10\n")
         outd = outd or (st.get("packages", "base-files 13.8\nbash 5.2.37-2\n") if "dpkg-query" in script else
