@@ -1,0 +1,14 @@
+# The container recipe on Alpine 3.24: Proxmox VE's Alpine 3.24 template as parent (Proxmox has no 3.25 template
+# yet), and the component's 1.2.0, which installs python3 with apk and an OpenRC service where the Debian and Ubuntu
+# recipes' 1.0.0 uses apt and a systemd unit.
+name: hello-ct-alpine
+version: 1.0.0
+description: Alpine 3.24 container serving the hello page
+kind: lxc
+parent: alpine-3.24-standard
+components:
+  - name: hello-ct
+    version: 1.2.0
+    parameters:
+      greeting: hello from pvebakery, in an Alpine container
+rootDiskGiB: 4

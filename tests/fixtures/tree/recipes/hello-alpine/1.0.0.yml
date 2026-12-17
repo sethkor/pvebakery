@@ -1,0 +1,16 @@
+# The hello recipe on Alpine 3.25: Alpine's cloud-init image as parent (the apk family: a build first puts bash in
+# through sh, as every step runs under bash), and the component's 1.1.0, which installs an OpenRC service where the
+# other recipes' 1.0.0 installs a systemd unit. No snapd to purge. Its root disk is 4 GiB, as Debian's: the image's
+# own disk is under 0.5 GiB (its qcow2 header's virtual size, checked 2026-12-17), and cloud-init grows the root
+# partition to the disk at first boot (cloud-utils-growpart, a dependency of Alpine's cloud-init).
+name: hello-alpine
+version: 1.0.0
+description: Alpine 3.25 VM serving the hello page
+kind: vm
+parent: alpine-3.25-cloudinit
+components:
+  - name: hello
+    version: 1.1.0
+    parameters:
+      greeting: hello from pvebakery on Alpine
+rootDiskGiB: 4

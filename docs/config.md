@@ -446,10 +446,10 @@ template, `{vmid}` a guest's VMID. Each is one line whose only fields are those 
 The dependency sources recipes resolve: a recipe parameter `{resolve: <name>}` is the source's current version, and
 `{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and
 the image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
-letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`, `almalinux-`, `rocky-`) and
-not ending in `-security`. Those names are kept for the built-in parent images and security indexes (one per parent's
-distribution release), today's (`debian-security`, `ubuntu-security`, `ubuntu-resolute-security`, `almalinux-security`,
-`rocky-security`) and later ones, so a new built-in never takes a name a site already uses. The parent images are
+letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`, `almalinux-`, `rocky-`,
+`alpine-`) and not ending in `-security`. Those names are kept for the built-in parent images and security indexes (one
+per parent's distribution release), today's (`debian-security`, `ubuntu-security`, `ubuntu-resolute-security`,
+`almalinux-security`, `rocky-security`, `alpine-3.25-security`, `alpine-3.24-security`) and later ones, so a new built-in never takes a name a site already uses. The parent images are
 built in ([Not configurable](#not-configurable-yet)).
 
 | `type` | Keys | Fields | Resolves |
@@ -650,21 +650,24 @@ These are fixed in the code today; each is a candidate for a setting:
 
 - The build instances' cloud-init user data (`naming.snippet` names its file, pvebakery writes it): a build that
   needs more at first boot (an apt proxy to install the guest agent, say) can't add it yet.
-- The parent images (Debian 13's, Ubuntu 24.04's, Ubuntu 26.04's, AlmaLinux 10's and Rocky Linux 10's cloud images
-  for VMs, Proxmox VE's `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard`, `almalinux-10-default`
-  and `rockylinux-10-default` templates for containers) and their security indexes (Debian's for the Debian parents,
-  `ubuntu-security` for Ubuntu 24.04's, `ubuntu-resolute-security` for Ubuntu 26.04's, `almalinux-security` for
-  AlmaLinux's, `rocky-security` for Rocky Linux's), and the keys their checksum files are checked against: Ubuntu's
-  `SHA256SUMS` and AlmaLinux's and Rocky Linux's `CHECKSUM` are used only once `sqv` has checked their signatures by
-  the distribution's key, pinned by fingerprint in the parent's descriptor and shipped in `lib/pvebakery/keys/`;
-  Debian signs none, so its `SHA512SUMS` rests on HTTPS alone ([threat model](threat-model.md)). The other dependency
+- The parent images (Debian 13's, Ubuntu 24.04's, Ubuntu 26.04's, AlmaLinux 10's, Rocky Linux 10's and Alpine 3.25's
+  cloud images for VMs, Proxmox VE's `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard`,
+  `almalinux-10-default`, `rockylinux-10-default` and `alpine-3.24-default` templates for containers) and their
+  security indexes (Debian's for the Debian parents, `ubuntu-security` for Ubuntu 24.04's, `ubuntu-resolute-security`
+  for Ubuntu 26.04's, `almalinux-security` for AlmaLinux's, `rocky-security` for Rocky Linux's, `alpine-3.25-security`
+  and `alpine-3.24-security`, each Alpine release's secdb, for Alpine's), and the keys their checksum files are checked
+  against: Ubuntu's `SHA256SUMS` and AlmaLinux's and Rocky Linux's `CHECKSUM` are used only once `sqv` has checked
+  their signatures by the distribution's key, pinned by fingerprint in the parent's descriptor and shipped in
+  `lib/pvebakery/keys/`, and Alpine's cloud image, which is signed itself, is downloaded only once `sqv` has checked
+  its signature the same way; Debian signs none, so its `SHA512SUMS` rests on HTTPS alone ([threat model](threat-model.md)). The other dependency
   sources are the site's: [`sources`](#sources).
 - Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
   unprivileged with `nesting=1`.
 - The CVE scanner in each test instance: each parent's own (`debsecan` for both Debian parents, `oscap` with
   Canonical's USN OVAL for the Ubuntu parents (each release's own file), `oscap` with AlmaLinux's ALSA OVAL for both
   AlmaLinux parents, the instance's own `dnf updateinfo` for both Rocky Linux parents, which records `remote` as
-  unknown). A parent with none records its images' CVEs as unknown. `oscap` with the USN OVAL
+  unknown, and the instance's installed packages against Alpine's secdb for both Alpine parents, which records `high`
+  and `remote` as unknown). A parent with none records its images' CVEs as unknown. `oscap` with the USN OVAL
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,

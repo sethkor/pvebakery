@@ -7,6 +7,7 @@ call, which is where tests patch it.
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -1025,10 +1026,9 @@ APKINDEX_URL = "https://dl-cdn.alpinelinux.org/alpine/{release}/{repo}/x86_64/AP
 APKINDEX_MAX = 64 << 20   # bytes one APKINDEX may decompress to (v3.24 main's: 2.4 MB, checked 2026-12-17)
 
 
-def parse_secdb(data, name="security index"):
-    """(release, repository, {origin: newest fixed version}) from one secdb file (<data>, its JSON bytes; <name>, for
-    the log). A "0" isn't a fix; a version apk wouldn't take is skipped with a line. ValueError when it isn't secdb's
-    format."""
+def secdb_entries(data):
+    """(release, repository, [(origin, {version: [ids]})]) from one secdb file (<data>, its JSON bytes), every entry
+    as the file has it. ValueError when it isn't secdb's format."""
     try:
         d = json.loads(data)
     except ValueError as e:
@@ -1037,14 +1037,24 @@ def parse_secdb(data, name="security index"):
              and isinstance(d.get("reponame"), str))
     if not secdb:   # a format change: never read as "no fixes"
         raise ValueError("not a secdb file (no packages, distroversion or reponame)")
-    out = {}
+    out = []
     for e in d["packages"]:
         pkg = e.get("pkg") if isinstance(e, dict) else None
         entry = isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and isinstance(pkg.get("secfixes"), dict)
         if not entry:
             raise ValueError(f"a secdb entry that isn't a package's: {str(e)[:100]!r}")
-        p = pkg["name"]
-        for v in pkg["secfixes"]:
+        out.append((pkg["name"], pkg["secfixes"]))
+    return d["distroversion"], d["reponame"], out
+
+
+def parse_secdb(data, name="security index"):
+    """(release, repository, {origin: newest fixed version}) from one secdb file (<data>, its JSON bytes; <name>, for
+    the log). A "0" isn't a fix; a version apk wouldn't take is skipped with a line. ValueError when it isn't secdb's
+    format."""
+    release, repo, entries = secdb_entries(data)
+    out = {}
+    for p, secfixes in entries:
+        for v in secfixes:
             if v == "0":
                 continue
             if not apk_valid(v):   # one version apk wouldn't take: the rest of the index still counts
@@ -1052,7 +1062,7 @@ def parse_secdb(data, name="security index"):
                 continue
             if p not in out or apk_vercmp(v, out[p]) > 0:
                 out[p] = v
-    return d["distroversion"], d["reponame"], out
+    return release, repo, out
 
 
 def gunzip_members(data, limit):
@@ -1747,15 +1757,88 @@ def parse_updateinfo_scan(out):
     return {"fixable": len(cves), "high": sum(cves.values()), "remote": None}
 
 
+# alpine-secdb: Alpine publishes no OVAL, and apk has no CVE query, so the test instance only lists what it has
+# installed, each package with its version and origin (scans/apk-scan.sh, from apk's installed database), and the
+# release it is (/etc/alpine-release); pvebakery fetches that release's secdb, main and community, over HTTPS (the
+# files the security index reads), and counts the distinct CVEs of every fix an installed package lacks: a fixed
+# version of its origin newer, in apk's order, than the package's own. The origin comes from the installed database
+# itself (`o:`), as apk_index has it from the release's APKINDEX. A fix of "0" isn't one (apk_index's comment). secdb's
+# ids aren't all CVEs (GHSA, XSA, ALPINE-, TALOS-, "CVE pending", and compound ones such as "CVE-2016-10013 XSA-204",
+# checked 2026-12-17): only the CVE ids in each are counted. secdb has no severity and no CVSS vector, so `high` and
+# `remote` are both null (can't tell), never 0.
+APK_SCAN = scan_script("apk-scan.sh")
+APK_SCAN_HEADER = re.compile(r"alpine (\d+\.\d+)\.\d+")
+APK_SCAN_END = re.compile(r"end (\d+)")
+APK_SCAN_MIN = 10   # alpine-base alone installs more (the 3.24 template has 34 packages, checked 2026-12-17)
+SECDB_FILE = "https://secdb.alpinelinux.org/v{release}/{repo}.json"
+SECDB_CVE = re.compile(r"CVE-\d{4}-\d+")
+
+
+class ScanSourceDown(ValueError):
+    """A scanner's own data can't be had (alpine-secdb's secdb unreachable): cve_scan records it as `failed`, the scan
+    not run, rather than as `unparsed`."""
+
+
+def secdb_fetch(url):
+    """One secdb file's bytes (a name of its own, where the tests patch it)."""
+    return upstream.fetch_raw(url)
+
+
+def parse_apk_scan(out):
+    """APK_SCAN's output as counts, {fixable, high, remote}: fixable the distinct CVEs of the fixes in the release's
+    secdb (main and community) that an installed package lacks, high and remote None (secdb has no severity: unknown,
+    not 0). ValueError on anything else (no header or end, a count that isn't the lines', fewer packages than
+    APK_SCAN_MIN, a line that isn't a package's, a secdb file that isn't that release's and repository's), so output
+    in another format is never counted as zero; ScanSourceDown when secdb can't be fetched."""
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    if len(lines) < 2:
+        raise ValueError("no apk package list")
+    head, end = APK_SCAN_HEADER.fullmatch(lines[0]), APK_SCAN_END.fullmatch(lines[-1])
+    if not head or not end:
+        raise ValueError(f"not an apk package list: {lines[0][:200]!r} ... {lines[-1][:200]!r}")
+    pkgs = lines[1:-1]
+    if int(end.group(1)) != len(pkgs):
+        raise ValueError(f"the list says {end.group(1)} packages, and has {len(pkgs)}")
+    if len(pkgs) < APK_SCAN_MIN:
+        raise ValueError(f"only {len(pkgs)} packages installed (fewer than {APK_SCAN_MIN}): not a whole list")
+    installed = []
+    for x in pkgs:
+        f = x.split(" ")
+        if len(f) != 3 or not APK_NAME.fullmatch(f[0]) or not APK_NAME.fullmatch(f[2]) or not apk_valid(f[1]):
+            raise ValueError(f"not an installed package's line: {x[:200]}")
+        installed.append(f)
+    release = head.group(1)
+    fixes = {}   # origin: [(fixed version, its ids)], from both repositories
+    for repo in ("main", "community"):
+        url = SECDB_FILE.format(release=release, repo=repo)
+        try:
+            data = secdb_fetch(url)
+        except (OSError, http.client.HTTPException) as e:
+            raise ScanSourceDown(f"{url} unreadable ({type(e).__name__}: {e})") from None
+        got_release, got_repo, entries = secdb_entries(data)
+        if (got_release, got_repo) != (f"v{release}", repo):
+            raise ValueError(f"{url} holds {got_release} {got_repo}'s fixes")
+        for origin, secfixes in entries:
+            fixes.setdefault(origin, []).extend((v, ids) for v, ids in secfixes.items()
+                                                if v != "0" and apk_valid(v) and isinstance(ids, list))
+    cves = set()
+    for _, version, origin in installed:
+        for fixed, ids in fixes.get(origin, ()):
+            if apk_vercmp(version, fixed) < 0:
+                cves.update(c for i in ids if isinstance(i, str) for c in SECDB_CVE.findall(i))
+    return {"fixable": len(cves), "high": None, "remote": None}
+
+
 # Each scanner's implementation, by its name in parentdefs.SCANNERS: (script, parser, the manifest's `scanner`). A
-# parser returns {fixable, high, remote} (remote None where it can't tell: rocky-updateinfo's; and may add counts
-# of its own: ubuntu-oval's pro) and raises ValueError on
-# output it doesn't understand: cve_scan catches only that (recorded as unparsed), so any other exception would fail
-# the build.
+# parser returns {fixable, high, remote} (high or remote None where it can't tell: rocky-updateinfo's remote, both
+# alpine-secdb's; and may add counts of its own: ubuntu-oval's pro) and raises ValueError on output it doesn't
+# understand: cve_scan catches only that (recorded as unparsed; ScanSourceDown, the scanner's own data unreachable,
+# as failed), so any other exception would fail the build.
 CVE_SCANS = {"debsecan": (CVE_SCAN, parse_debsecan, "debsecan --only-fixed"),
              "ubuntu-oval": (OVAL_SCAN, parse_oval, "oscap oval eval, Canonical USN OVAL"),
              "almalinux-oval": (ALMA_OVAL_SCAN, parse_oval, "oscap oval eval, AlmaLinux ALSA OVAL"),
-             "rocky-updateinfo": (UPDATEINFO_SCAN, parse_updateinfo_scan, "dnf updateinfo, Rocky Linux advisories")}
+             "rocky-updateinfo": (UPDATEINFO_SCAN, parse_updateinfo_scan, "dnf updateinfo, Rocky Linux advisories"),
+             "alpine-secdb": (APK_SCAN, parse_apk_scan, "apk installed database, Alpine secdb")}
 
 # What `unknown` records, and how a notification says it. A manifest from before `unknown` has only `error`.
 UNKNOWN = {"no-scanner": "no scanner for its parent", "failed": "scan didn't run",
@@ -1830,11 +1913,19 @@ def cve_scan(inst, parent, log):
         return {"error": common.tail(err or out, 3) or f"exit {code}", "unknown": "failed", "scanner": label}
     try:
         result = {**parse(out), "scanner": label}
+    except ScanSourceDown as e:
+        log.line(f"test-cve-scan: {sc.name}'s data unreachable ({e}): CVEs recorded as unknown")
+        return {"error": str(e), "unknown": "failed", "scanner": label}
     except ValueError as e:
         log.line(f"test-cve-scan: {sc.name}'s output not understood ({e}): CVEs recorded as unknown")
         return {"error": str(e), "unknown": "unparsed", "scanner": label}
-    log.line(f"test-cve-scan: {result['fixable']} with a fix ({result['high']} high)")
+    log.line(f"test-cve-scan: {result['fixable']} with a fix ({high_text(result['high'])})")
     return result
+
+
+def high_text(high):
+    """A scan's `high` as text: "<n> high", or "severity unknown" for a scanner with no severity (alpine-secdb)."""
+    return "severity unknown" if high is None else f"{high} high"
 
 
 def cve_text(cves):
@@ -1842,7 +1933,7 @@ def cve_text(cves):
     tell, so an image is never shown as clean because nothing was counted."""
     cves = cves if isinstance(cves, dict) else {}
     if "fixable" in cves:
-        return f"{cves['fixable']} CVEs with a fix ({cves['high']} high)"
+        return f"{cves['fixable']} CVEs with a fix ({high_text(cves.get('high'))})"
     return f"CVEs unknown ({UNKNOWN.get(cves.get('unknown'), UNKNOWN['failed'])})"
 
 

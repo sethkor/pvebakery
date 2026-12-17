@@ -45,7 +45,8 @@ flowchart LR
   refreshed from the new image rather than upgraded in place. Nothing in an image updates itself: the build takes
   out, on Debian and Ubuntu, apt's timers and unattended-upgrades (on Ubuntu also Canonical's news, Pro and
   firmware-metadata timers, and snapd unless the recipe keeps it, `keepSnapd`); on AlmaLinux and Rocky Linux,
-  dnf-automatic's and dnf-makecache's timers and PackageKit's offline update.
+  dnf-automatic's and dnf-makecache's timers and PackageKit's offline update; on Alpine, `apk-cron`'s daily upgrade
+  where it's installed.
   A recipe can keep what its parent ships instead (`keepAutoUpdates: true`, [tree.md](docs/tree.md#recipes)); its
   guests then drift from their baseline.
 - **Same identity.** A refresh can swap a guest's root disk or root filesystem in place, keeping its VMID, MAC,
@@ -69,7 +70,7 @@ If you know EC2 Image Builder, you know pvebakery. The terms map one to one wher
 |---|---|---|
 | Component (AWSTOE document) | `components/<name>/<x.y.z>.yml` | Steps in AWSTOE format: phases `build`, `validate`, `test`; actions `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions`, `Reboot`; `{{ param }}` placeholders. An optional sibling directory holds files to upload, as S3 would |
 | Image recipe | `recipes/<name>/<x.y.z>.yml` | `kind: vm` or `lxc`, a parent image, ordered components with parameters, root disk size |
-| Base image | Parent | A Debian 13, Ubuntu 24.04, Ubuntu 26.04, AlmaLinux 10 or Rocky Linux 10 cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
+| Base image | Parent | A Debian 13, Ubuntu 24.04, Ubuntu 26.04, AlmaLinux 10, Rocky Linux 10 or Alpine cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
 | Infrastructure configuration | `infrastructure/<name>.yml` | Where and how a build runs: the build node, cores and memory, a VMID range, the network |
 | Distribution configuration | `distribution/<name>.yml` | How many versions to keep. Every image goes to every online node: nodes are the regions |
 | Image pipeline | `pipelines/<name>.yml` | A recipe version, its infrastructure and distribution, and when the daily run starts it |
@@ -94,36 +95,46 @@ tree: [docs/tree.md](docs/tree.md).
   sets up Proxmox storage replication only for guests whose launch template says `replicate: true` (which `ha: true`
   needs). Such a guest is copied to every other online node, so then every node needs the same `disk` storage, even
   one that runs no replicated guest; with no such guests, pvebakery sets up no replication.
-- **Debian 13, Ubuntu 24.04, Ubuntu 26.04, AlmaLinux 10 and Rocky Linux 10 parents, amd64 only.** Images are built
+- **Debian 13, Ubuntu 24.04, Ubuntu 26.04, AlmaLinux 10, Rocky Linux 10 and Alpine parents, amd64 only.** Images
+  are built
   from Debian 13 (the cloud image for VMs, the Proxmox VE standard template for containers), Ubuntu 24.04 LTS or 26.04
   LTS (the same two for each: its cloud image and Proxmox VE's Ubuntu standard template), AlmaLinux 10 (its
-  GenericCloud image and Proxmox VE's `almalinux-10-default` template) or Rocky Linux 10 (its GenericCloud Base image
-  and Proxmox VE's `rockylinux-10-default` template). Each parent names its security index and its CVE scanner: for
+  GenericCloud image and Proxmox VE's `almalinux-10-default` template), Rocky Linux 10 (its GenericCloud Base image
+  and Proxmox VE's `rockylinux-10-default` template) or Alpine (its 3.25 cloud-init image, and Proxmox VE's
+  `alpine-3.24-default` template, as Proxmox has no 3.25 one yet). Each parent names its security index and its CVE
+  scanner: for
   both Debian parents these are Debian's (the `trixie-security` index and `debsecan`); the Ubuntu parents use
   Ubuntu's (each release's own index, `noble-security` for 24.04 and `resolute-security` for 26.04, and Canonical's
   security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check`
   refuses less for a VM and warns for a container); both AlmaLinux parents use AlmaLinux's (BaseOS's and
   AppStream's advisories, and its ALSA OVAL with `oscap`); both Rocky Linux parents use Rocky Linux's (BaseOS's and
   AppStream's advisories, and, as Rocky publishes no OVAL for release 10, the test instance's own `dnf updateinfo`,
-  which counts CVEs and their severity but can't tell which are remotely exploitable).
+  which counts CVEs and their severity but can't tell which are remotely exploitable); both Alpine parents use
+  Alpine's secdb, each its own release's (main and community), and match the test instance's installed packages
+  against it (`alpine-secdb`), which counts CVEs but has no severity at all.
 - **Root SSH between nodes**, as a standard Proxmox VE cluster sets up, with host keys pinned by the cluster's
   `ssh_known_hosts`: images are copied to every node over it.
 - **Outbound network:** every node downloads its parents (`cloud.debian.org` and, for an Ubuntu VM recipe,
-  `cloud-images.ubuntu.com`, for an AlmaLinux one `repo.almalinux.org`, for a Rocky Linux one `dl.rockylinux.org`, over
-  HTTPS; container templates through Proxmox's own `pveam`); the runner resolves the sources (each parent's security
-  index: Debian's on `deb.debian.org`, Ubuntu's on `security.ubuntu.com`, AlmaLinux's on `repo.almalinux.org`, Rocky
-  Linux's on `dl.rockylinux.org`, all over HTTPS; `api.github.com` and the apt indexes your `sources` name); the build
+  `cloud-images.ubuntu.com`, for an AlmaLinux one `repo.almalinux.org`, for a Rocky Linux one `dl.rockylinux.org`,
+  for an Alpine one `dl-cdn.alpinelinux.org`, which the runner also downloads it from first to check its signature,
+  over HTTPS; container templates through Proxmox's own `pveam`); the runner resolves the sources (each parent's
+  security index: Debian's on `deb.debian.org`, Ubuntu's on `security.ubuntu.com`, AlmaLinux's on
+  `repo.almalinux.org`, Rocky Linux's on `dl.rockylinux.org`, Alpine's on `secdb.alpinelinux.org` with its
+  `APKINDEX` from `dl-cdn.alpinelinux.org`, all over HTTPS; `api.github.com` and the apt indexes your `sources`
+  name); the build
   instances reach their distribution's mirrors (Debian's, Ubuntu's `archive.ubuntu.com` and `security.ubuntu.com`, or
-  AlmaLinux's and Rocky Linux's mirrors, which dnf picks from `mirrors.almalinux.org` and `mirrors.rockylinux.org`) and
+  AlmaLinux's and Rocky Linux's mirrors, which dnf picks from `mirrors.almalinux.org` and `mirrors.rockylinux.org`,
+  or Alpine's, `dl-cdn.alpinelinux.org`) and
   whatever your components download; and the test instances reach their distribution's mirrors, and for the CVE scan
   Debian's security tracker (`debsecan`, a Debian parent), `security-metadata.canonical.com` (Canonical's OVAL, an
   Ubuntu parent) or `security.almalinux.org` (AlmaLinux's OVAL, an AlmaLinux parent), the last two over HTTPS; a Rocky
-  Linux parent's scan needs only its mirrors.
+  Linux parent's scan needs only its mirrors, and an Alpine parent's has the runner read `secdb.alpinelinux.org` over
+  HTTPS.
 - **One runner:** the site config names the node that builds, distributes and refreshes (`runner.node`), or a command
   that says which one it is (`runner.check`). With neither, nothing runs.
 - Python 3.11 or later and `python3-yaml` on the nodes: Proxmox VE 9 comes with Python 3.13, and `install.sh` installs
   `python3-yaml` from Debian if it's missing. `sqv` (`/usr/bin/sqv`), which checks the Ubuntu, AlmaLinux and Rocky Linux
-  cloud images' signed checksum files, comes with Proxmox VE 9 (apt and `pveam` use it), and `install.sh` installs it
+  cloud images' signed checksum files and the Alpine cloud image's own signature, comes with Proxmox VE 9 (apt and `pveam` use it), and `install.sh` installs it
   from Debian if it's missing.
 
 ## Why it runs as root
@@ -158,7 +169,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 
 | Command | Where | What |
 |---|---|---|
-| `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu, AlmaLinux and Rocky Linux recipes and pipelines, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). A stand-in node an example leaves (`github-actions-runner`'s `node2` row), or this node named twice in one launch template, is printed as a note, to fix by hand. It never writes over a site config, on a host without `/etc/pve`, into a cluster where pvebakery has state already (in the default `state.dir`, or with `--ignore-legacy` the older config's), beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
+| `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu, AlmaLinux, Rocky Linux and Alpine recipes and pipelines, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). A stand-in node an example leaves (`github-actions-runner`'s `node2` row), or this node named twice in one launch template, is printed as a note, to fix by hand. It never writes over a site config, on a host without `/etc/pve`, into a cluster where pvebakery has state already (in the default `state.dir`, or with `--ignore-legacy` the older config's), beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
 | `pvebakery check` | anywhere | Validate every document of the tree and its cross-references |
 | `pvebakery run --dry-run [PIPELINE ...]` | a node | What each pipeline would build and why; builds nothing |
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |
@@ -204,8 +215,8 @@ does by hand.
 `/etc/pve/pvebakery/pvebakery.yaml`, from the release's example with this node as the runner; it's in the cluster
 filesystem, so every node reads it. `--example hello` copies the `hello` tree to the config's `tree`,
 `/etc/pvebakery/tree`, with this node as the guest's node. The tree drops what this walkthrough doesn't use: the
-Ubuntu, AlmaLinux and Rocky Linux recipes and pipelines, and the `hello-same` guest, which needs a fixed address on your
-network.
+Ubuntu, AlmaLinux, Rocky Linux and Alpine recipes and pipelines (and the component version only the Alpine one uses),
+and the `hello-same` guest, which needs a fixed address on your network.
 
 ```sh
 pvebakery init --example hello
@@ -323,8 +334,8 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Tested with
 
-Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents (the Ubuntu 26.04 and Rocky
-Linux 10 ones not yet built on a real cluster); last checked on a real cluster on 2026-12-17, with pvebakery 0.4.0
+Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents (the Ubuntu 26.04, Rocky
+Linux 10 and Alpine ones not yet built on a real cluster); last checked on a real cluster on 2026-12-17, with pvebakery 0.4.0
 (Debian 13 and AlmaLinux 10, VM and container; Ubuntu 24.04 last with 0.2.0). The test suite runs every command
 against a stand-in for Proxmox VE (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue
 saying whether it worked helps others.

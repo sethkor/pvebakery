@@ -195,7 +195,7 @@ class Check(bakery.TreeCase):
         self.fails("name must be 'hello'")
 
     def test_recipe_needs_an_existing_component_version(self):
-        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0].update(version="1.1.0"))
+        self.edit("recipes/hello/1.0.0.yml", lambda d: d["components"][0].update(version="1.9.0"))
         self.fails("no such component version")
 
     def test_recipe_parameter_must_be_declared(self):

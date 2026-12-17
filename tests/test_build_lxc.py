@@ -184,6 +184,49 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(self.state()["hello-ct-rocky"]["sources"]["rocky-10-standard"], "20251001")
         self.assertEqual(self.node()["cts"], {}, "both destroyed")
 
+    def test_an_alpine_container_from_proxmoxs_alpine_template(self):
+        """hello-ct-alpine (https://github.com/sethkor/pvebakery/issues/151): Proxmox's Alpine 3.24 template (an xz
+        tarball) as the parent, the apk family's steps (bash put in through sh first, apk upgrade, component 1.2.0's
+        apk and OpenRC branches, apk's no-updates step and container seal), its CVEs from the test container's
+        installed packages against 3.24's secdb (the fixtures': 16, severity unknown), and ifupdown's network file
+        skipped as Debian's."""
+        f = "alpine-3.24-default_20261105_amd64.tar.xz"
+        with open(os.path.join(pk.VZTMPL_DIR, f), "wb") as fh:
+            fh.write(b"ALPINE-TEMPLATE")
+        self.parent = {"version": "20261105", "file": f, "sha512": hashlib.sha512(b"ALPINE-TEMPLATE").hexdigest()}
+        secdb = os.path.join(bakery.REPO, "tests", "fixtures", "secdb")
+
+        def fetch(url):
+            with open(os.path.join(secdb, url.rsplit("/", 2)[1] + "-" + url.rsplit("/", 1)[1]), "rb") as fh:
+                return fh.read()
+        bakery.patch(self, "secdb_fetch", fetch)
+        with open(os.path.join(secdb, "apk-scan-alpine-3.24-default.txt"), encoding="utf-8") as fh:
+            self.node(apk_scan_out=fh.read())   # what the scan prints in the template's container
+        t = bakery.tree()
+        self.tree["pipelines"] = {"hello-ct-alpine": dict(t["pipelines"]["hello-ct-alpine"], enabled=True)}
+        rc, out = self.run_it("hello-ct-alpine")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.calls(), rf"pct create \d+ pvebakery:vztmpl/{re.escape(f)} "
+                                       r"--hostname bake-hello-ct-alpine-1-build")
+        build, tst = self.scripts("build"), self.scripts("test")
+        self.assertEqual(build[0], pk.APK_BOOTSTRAP, "bash first, through sh")
+        self.assertTrue(any(pk.UPGRADE_APK in sc for sc in build), "apk upgrade, not apt's or dnf's")
+        self.assertTrue(any("apk add -q python3" in sc for sc in build), "component 1.2.0's apk branch")
+        self.assertTrue(any("rc-update add hello default" in sc for sc in build), "and its OpenRC service")
+        self.assertTrue(any(pk.no_updates("alpine-3.24-standard", {}) in sc for sc in build))
+        self.assertIn(pk.SEAL_LXC_APK, build)
+        self.assertEqual(sum(pk.APK_SCAN in sc for sc in tst), 1, "scanned in the test container")
+        self.assertFalse(any("oscap" in sc or "debsecan" in sc or "updateinfo" in sc for sc in tst + build))
+        with open(os.path.join(self.d, "lib", "images", "hello-ct-alpine", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
+                         ("lxc", "alpine-3.24-standard", "20261105"))
+        self.assertEqual(m["cves"], {"fixable": 16, "high": None, "remote": None,
+                                     "scanner": "apk installed database, Alpine secdb"})
+        self.assertIn("/etc/network/interfaces", m["baseline"]["skip"])
+        self.assertEqual(self.state()["hello-ct-alpine"]["sources"]["alpine-3.24-standard"], "20261105")
+        self.assertEqual(self.node()["cts"], {}, "both destroyed")
+
     def test_the_rpm_container_seal_pins_enabled_units_and_instances_in_a_preset(self):
         """PRESET_ENABLED under bash, its /etc/systemd a temporary directory and systemctl a fake: a template's
         enabled instances (wants and requires links) one line per template, first, in first-seen order; then each
