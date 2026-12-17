@@ -455,7 +455,7 @@ Four strategies:
 
 | Strategy | Kinds | How | Use for |
 |---|---|---|---|
-| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`). A `dataVolume` is handed over: the old slot stops, the volume moves to the new one, which starts with it (a minute or two down, not measured) | Guests whose clients follow a name, not a MAC |
+| `two-slots` | VM | A blue/green pair of VMIDs. The new guest starts in the free slot; once healthy, the old one stops and is kept for rollback. Needs DHCP and a MAC per slot (`network.macs`). A `dataVolume` is handed over: the old slot stops, the volume moves to the new one, which starts with it (down for the guest's shutdown, its boot and health check, and about a second's move; [tree.md](tree.md#a-two-slots-data-volume)) | Guests whose clients follow a name, not a MAC |
 | `same-identity` | VM, container | Swap the root disk (VM) or root filesystem (container) in place, keeping VMID, MAC, HA, replication and data volume. If the new root fails its health check, the old one is put back | Gateways and anything addressed by its identity |
 | `warm-pool` | VM | N disposable workers, each snapshotted `clean` after launch, handed out and rolled back by a dispatcher you run; refreshed one at a time so the pool never empties | Short-lived, untrusted jobs |
 | `template` | VM | A template VM on each node the launch template lists in `templates` (two VMIDs used in turn), for linked clones made by something else (a CI runner manager, say) | Ephemeral runners |
