@@ -17,7 +17,8 @@ IDLE_EXEC = 120          # one idleCheck, at most: a slow or hung one counts as 
 # killed in the guest and its exit comes back before the exec gives up. The agent can't kill what outlives the exec.
 IDLE_GUEST = 100
 IDLE_KILL_AFTER = 5
-TIMED_OUT = 124          # timeout's exit when it had to stop the command
+TIMED_OUT = 124          # timeout's exit when it had to stop the command (or the command's own 124)
+KILLED = 137             # 128 + SIGKILL: -k's kill of a command that outlived the stop (or any other SIGKILL)
 IDLE_MAX_SKIPS = 7       # idleCheck.maxSkips's default: the windows a refresh waits before it says so
 # Two skips closer than this are one window: the daily timer runs twice a night (02:15 and 03:00), and a window that
 # opens during a run gets its guest again at the run's end.
@@ -55,7 +56,12 @@ def idle_probe(lt, vmid, lxc, log):
     if code == 0:
         return True, None, True
     said = common.tail(err or out or "", 1).strip()
-    what = (f"no answer in {IDLE_EXEC} s" if code is None else f"no answer in {IDLE_GUEST} s" if code == TIMED_OUT
+    # The guest's exit alone can't tell timeout's stop from the check's own 124, or -k's SIGKILL from any other:
+    # both readings are given. Either way it's busy.
+    what = (f"no answer in {IDLE_EXEC} s" if code is None
+            else f"exit {code}: stopped after {IDLE_GUEST} s, or the check's own {code}" if code == TIMED_OUT
+            else f"exit {code}: SIGKILLed, by timeout if it ignored its stop at {IDLE_GUEST} s, or by something else "
+                 "(out of memory, say)" if code == KILLED
             else f"exit {code}")
     return False, what + (f": {said[:200]}" if said else ""), True
 
@@ -126,7 +132,7 @@ def idle_gate(lt, name, cur, image, lxc, now, log, by_name=False, skip=False, ro
     is asked all the same; one that isn't running, a first launch's above all, isn't asked). Else False, said in the
     log: a scheduled run counts the window (note_skip) and, from maxSkips on, posts a ⚠️ a day that it still isn't
     forced; a refresh asked for by name (<by_name>) counts nothing and says how to force it. <vmids>: only these
-    guests asked (a two-slots handover asks the slot holding the data volume again just before it stops it)."""
+    guests asked (a two-slots handover asks the slot holding the data volume again shortly before it stops it)."""
     ic = lt.get("idleCheck")
     if not ic:
         return True

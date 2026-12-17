@@ -134,8 +134,86 @@ class IdleCheck(bakery.RefreshBase):
         fails, out = self.refresh_at(night(17))
         self.assertEqual(fails, 0, out)
         self.assertEqual(self.image(SAME), IMG1)
-        self.assertIn(f"VM {SAME} isn't idle (no answer in 100 s", out)
+        self.assertIn(f"VM {SAME} isn't idle (exit 124: stopped after 100 s, or the check's own 124", out)
         self.assertIn(f"exec timeout -k 5 100 bash -c {PROBE}\n", self.probes()[-1])
+
+    def test_a_check_killed_after_ignoring_its_stop_is_busy_and_read_as_either(self):
+        self.first_then_built()
+        self.node(codes={PROBE: 137})   # 128 + SIGKILL: -k's kill, or any other (out of memory)
+        fails, out = self.refresh_at(night(17))
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.image(SAME), IMG1)
+        self.assertIn(f"VM {SAME} isn't idle (exit 137: SIGKILLed, by timeout if it ignored its stop at 100 s, or by "
+                      "something else (out of memory, say)", out)
+        self.assertEqual(self.idle()["hello-same"]["skips"], 1, "a window like any busy one")
+        self.node(codes={PROBE: 3})
+        fails, out = self.refresh_at(night(18))
+        self.assertIn(f"VM {SAME} isn't idle (exit 3: boom); window 2 of 7", out, "any other exit is only that")
+
+    def test_a_guest_ha_moved_is_asked_on_the_node_it_runs_on_now(self):
+        self.first_then_built()
+        self.node(nodes={bakery.LOCAL: "online", bakery.OTHER: "online", "node3": "online"})
+        st = self.node()
+        st["vms"][str(SAME)]["moved_to"] = "node3"   # since guests.json was written: only node3 answers for it
+        self.node(st)
+        self.node(fail=[PROBE])
+        before = len(self.calls().splitlines())
+        fails, out = self.refresh_at(night(17))
+        self.assertEqual(fails, 0, out)
+        self.assertIn(f"VM {SAME} isn't idle (exit 1: boom)", out, "an answer, not 'not known': asked where it is")
+        calls = "\n".join(self.calls().splitlines()[before:])
+        self.assertIn(f"/nodes/node3/qemu/{SAME}/agent/exec", calls)
+        self.assertNotIn(f"/nodes/{bakery.OTHER}/qemu/{SAME}/agent/exec", calls)
+        self.assertNotIn(f"qemu/{SAME}/status/shutdown", calls)
+
+    def test_an_unwritable_idle_json_counts_nothing_and_never_forces(self):
+        self.first_then_built()
+        self.node(fail=[PROBE])
+        common = pk.module("common")
+        real = common.write_json
+
+        def write(path, data):
+            if os.path.basename(path) == "idle.json":
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, data)
+        with mock.patch.object(common, "write_json", write):
+            fails, out = self.refresh_at(night(17))
+            self.assertEqual(fails, 0, out)
+            self.assertIn("refresh hello-same: idle.json not written (PermissionError); the window not counted", out)
+            self.assertIn("window 1 of 7", out)
+            fails, out = self.refresh_at(night(18))
+            self.assertIn("window 1 of 7", out, "nothing was counted, so tonight's is the first again")
+        self.assertEqual(self.image(SAME), IMG1, "still never forced")
+        self.assertNotIn("hello-same", self.idle())
+        # a count already there that can't be cleared once the guest is refreshed: said, and left for the next run
+        row = {"skips": 2, "first": "2026-10-16T17:00Z", "last": "2026-10-17T17:00Z"}
+        pk.write_json(pk.idle_path(), {"hello-same": row})
+        self.node(fail=[])
+        with mock.patch.object(common, "write_json", write):
+            fails, out = self.refresh_at(night(19))
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.image(SAME), IMG2)
+        self.assertIn("refresh hello-same: its count of busy windows not cleared (PermissionError)", out)
+        self.assertEqual(self.idle()["hello-same"], row)
+        self.refresh_at(night(20))   # up to date, and writable again: the count ends
+        self.assertNotIn("hello-same", self.idle())
+
+    def test_a_window_that_opens_during_the_run_asks_then_and_counts_that_window(self):
+        self.first_then_built()
+        self.node(fail=[PROBE])
+        times = iter([night(17, 1, 50)])   # reached before 02:00, then the clock moves on
+
+        def clock():
+            return next(times, night(17, 2, 5))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(pk.refresh_all(self.tree, night(17, 1, 50), clock=clock), 0, out.getvalue())
+        out = out.getvalue()
+        self.assertIn("refresh hello-same: its window 02:00-05:00 opened during this run", out)
+        self.assertIn(f"hello-same: not refreshed now: VM {SAME} isn't idle (exit 1: boom); window 1 of 7", out)
+        self.assertEqual(len(self.probes()), 1, "asked once, when its window opened")
+        self.assertEqual(self.idle()["hello-same"]["first"], pk.stamp(night(17, 2, 5)), "counted at the window's time")
+        self.assertEqual(self.image(SAME), IMG1)
 
     def test_the_wrapper_kills_a_hung_command_and_keeps_its_quoting(self):
         bakery.patch(self, "IDLE_GUEST", 1, module="idlecheck")
