@@ -7,6 +7,7 @@ call, which is where tests patch it.
 import base64
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -67,23 +68,29 @@ BASELINE_SKIP_LXC = ("/etc/timezone", "/etc/resolv.conf", "/etc/ssh/sshd_config.
 # against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11); on AlmaLinux 10, NetworkManager's keyfile for
 # eth0, and the HOSTNAME line in /etc/sysconfig/network, rewritten when that file is there (Setup/CentOS.pm, which
 # Proxmox uses for AlmaLinux: from release 10 a keyfile, no network-scripts; checked 2026-12-16), and the same on Rocky
-# Linux 10 (Setup.pm maps rocky to the same CentOS.pm, checked 2026-12-17); a distribution not
+# Linux 10 (Setup.pm maps rocky to the same CentOS.pm, checked 2026-12-17); on Alpine, ifupdown's file as Debian's
+# (Setup/Alpine.pm's setup_network is Debian's, with DHCPv6 made manual; its setup_init rewrites /etc/inittab's getty
+# lines at every start, the same each time, so no drift; checked 2026-12-17); a distribution not
 # here adds none. Its systemd preset (00-pve.preset) and console getty link are the same at every start, so they're no
 # drift and not skipped.
 BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/etc/systemd/network/eth0.network",),
                          "almalinux": ("/etc/NetworkManager/system-connections/eth0.nmconnection",
                                        "/etc/sysconfig/network"),
                          "rocky": ("/etc/NetworkManager/system-connections/eth0.nmconnection",
-                                   "/etc/sysconfig/network")}
+                                   "/etc/sysconfig/network"),
+                         "alpine": ("/etc/network/interfaces",)}
 # A VM's, beyond BASELINE_SKIP, by distribution: what its cloud-init writes at a guest's first boot that Debian's and
 # Ubuntu's don't. On AlmaLinux, cloud-init renders the network as NetworkManager keyfiles, one per interface named
 # for it (cloud-init-<interface>.nmconnection, matched by MAC), and NetworkManager writes /etc/resolv.conf itself, a
 # file, not systemd-resolved's link. Rocky Linux 10's cloud image is assumed the same (the same EL10 cloud-init and
-# NetworkManager). Measured on no Rocky guest yet: the first real build checks it.
+# NetworkManager). Measured on no Rocky guest yet: the first real build checks it. On Alpine, cloud-init renders the
+# network as ifupdown's /etc/network/interfaces (its Alpine distro's renderer) and BusyBox's udhcpc writes
+# /etc/resolv.conf at each lease; measured on no Alpine guest yet either.
 BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
                                          "/etc/resolv.conf"),
                            "rocky": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
-                                     "/etc/resolv.conf")}
+                                     "/etc/resolv.conf"),
+                           "alpine": ("/etc/network/interfaces", "/etc/resolv.conf")}
 # A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
 # certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
 # Ubuntu's too: snakeoil_fixup) deletes the key and installs a first-boot unit that makes a new pair, named for the
@@ -559,7 +566,7 @@ if dpkg-query -W -f '${Status}' snapd 2>/dev/null | grep -qx 'install ok install
   rm -f /etc/systemd/system/cloud-final.service.wants/snapd.seeded.service   # cloud-final's want of it, if left
 fi
 """
-NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU, "almalinux": "", "rocky": ""}
+NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU, "almalinux": "", "rocky": "", "alpine": ""}
 
 
 KEEP_AUTO_UPDATES = "set -eu\necho 'automatic updates kept as the parent has them (keepAutoUpdates: true)'\n"
@@ -869,6 +876,340 @@ echo "dnf's timers stopped and masked in the test instance; the image keeps them
 """
 
 
+# ---- the apk family: apk-tools and OpenRC (Alpine) -----------------------------------------------------------------
+# What the deb and rpm families' pieces do, for an Alpine image: apk's version order, Alpine's security database
+# (secdb) as the security index, the seen check, the owned check, the package list, the no-updates step and the test
+# hold. FAMILIES below names them, with instance's APK_BOOTSTRAP, UPGRADE_APK, KERNEL_BOOTS_APK and seals. Facts from
+# apk-tools 3.0.12 (Alpine 3.24's and 3.25's, aports main/apk-tools, checked 2026-12-17) unless said otherwise.
+
+# apk's version order, ported from apk-tools' src/version.c (3.0.12): `digit{.digit}...{letter}{_suf{#}}...{~hash}
+# {-r#}`. The first number and each later one compare as numbers, unless either of a pair after the first starts with
+# 0 (then as strings, Gentoo's rule); one lowercase letter after the numbers; suffixes in the order alpha, beta, pre,
+# rc, (none), cvs, svn, git, hg, p, each with an optional number; a commit hash (lowercase hex) compared as a string;
+# the revision (-r#) as a number. Two versions equal up to where one ends: the longer is newer, unless what it has next
+# is a pre-release suffix (alpha to rc). Anything else makes a version invalid (apk version -c); apk still orders an
+# invalid one by the same walk, and so does apk_vercmp. A number over 64 bits is invalid, as apk's parse fails on
+# overflow.
+# Checked against every line of apk-tools 3.0.12's own version table (test/unit/version.data), 2026-12-17.
+APK_SUFFIXES = {"alpha": 0, "beta": 1, "pre": 2, "rc": 3, "cvs": 5, "svn": 6, "git": 7, "hg": 8, "p": 9}
+APK_SUFFIX_NONE = 4   # where no suffix sits in that order: before cvs, after rc
+_T_INITIAL, _T_DIGIT, _T_LETTER, _T_SUFFIX, _T_SUFFIX_NO, _T_HASH, _T_REVISION, _T_END, _T_INVALID = range(9)
+_UINT64 = (1 << 64) - 1
+
+
+def _apk_tokens(v):
+    """(kind, text) for each part of apk version <v>, as version.c's token_first and token_next read it, ending with
+    (_T_END, None) or, where it stops making sense, (_T_INVALID, None)."""
+    def digits(i):
+        j = i
+        while j < len(v) and "0" <= v[j] <= "9":
+            j += 1
+        return j, (v[i:j] if i < j and int(v[i:j]) <= _UINT64 else None)
+    i, val = digits(0)
+    if val is None:
+        yield _T_INVALID, None
+        return
+    tok = _T_INITIAL
+    yield tok, val
+    while i < len(v):
+        c = v[i]
+        if "a" <= c <= "z":
+            if tok > _T_DIGIT:
+                break
+            tok, val, i = _T_LETTER, c, i + 1
+        elif c == "." or "0" <= c <= "9":
+            if c == ".":
+                if tok > _T_DIGIT:
+                    break
+                i += 1
+            if tok in (_T_INITIAL, _T_DIGIT):
+                tok = _T_DIGIT
+            elif tok == _T_SUFFIX:
+                tok = _T_SUFFIX_NO
+            else:
+                break
+            i, val = digits(i)
+            if val is None:
+                break
+        elif c == "_":
+            if tok > _T_SUFFIX_NO:
+                break
+            j = i + 1
+            while j < len(v) and "a" <= v[j] <= "z":
+                j += 1
+            if v[i + 1:j] not in APK_SUFFIXES:
+                break
+            tok, val, i = _T_SUFFIX, v[i + 1:j], j
+        elif c == "~":
+            if tok >= _T_HASH:
+                break
+            j = i + 1
+            while j < len(v) and v[j] in "0123456789abcdef":
+                j += 1
+            if j == i + 1:
+                break
+            tok, val, i = _T_HASH, v[i + 1:j], j
+        elif c == "-":
+            if tok >= _T_REVISION or v[i:i + 2] != "-r":
+                break
+            tok = _T_REVISION
+            i, val = digits(i + 2)
+            if val is None:
+                break
+        else:
+            break
+        yield tok, val
+    else:
+        yield _T_END, None
+        return
+    yield _T_INVALID, None
+
+
+def apk_valid(v):
+    """Whether apk takes <v> as a version (`apk version -c`)."""
+    return all(t != _T_INVALID for t, _ in _apk_tokens(v))
+
+
+def _apk_token_cmp(kind, a, b):
+    if kind == _T_HASH or kind == _T_DIGIT and (a[0] == "0" or b[0] == "0"):
+        a, b = a.encode(), b.encode()   # apk_blob_sort: bytes, then the shorter first
+    elif kind == _T_SUFFIX:
+        a, b = APK_SUFFIXES[a], APK_SUFFIXES[b]
+    elif kind != _T_LETTER:
+        a, b = int(a), int(b)
+    return (a > b) - (a < b)
+
+
+def apk_vercmp(a, b):
+    """-1, 0 or 1 as apk orders two versions (`apk version -t a b`), valid or not (apk_version_compare)."""
+    ta, tb = _apk_tokens(a), _apk_tokens(b)
+    while True:
+        (ka, va), (kb, vb) = next(ta), next(tb)
+        if ka != kb or ka >= _T_END:
+            break
+        r = _apk_token_cmp(ka, va, vb)
+        if r:
+            return r
+    if ka == kb:
+        return 0
+    if ka == _T_SUFFIX and APK_SUFFIXES[va] < APK_SUFFIX_NONE:
+        return -1
+    if kb == _T_SUFFIX and APK_SUFFIXES[vb] < APK_SUFFIX_NONE:
+        return 1
+    return -1 if ka > kb else 1
+
+
+def apk_cmp(a, b):
+    """-1, 0 or 1 as apk orders two package versions; ValueError for one apk wouldn't take (apk_valid)."""
+    for v in (a, b):
+        if not apk_valid(v):
+            raise ValueError(f"not an apk version: {v!r}")
+    return apk_vercmp(a, b)
+
+
+# Alpine's security database, one JSON file per release and repository (https://secdb.alpinelinux.org/<release>/
+# <main|community>.json; checked 2026-12-17, v3.24's and v3.25's): `packages`, each {"pkg": {"name": <origin>,
+# "secfixes": {<version>: [<CVE-… and other ids>]}}}, plus the release (`distroversion`) and repository (`reponame`)
+# it's for. No severity, and no signature or checksum: HTTPS alone, as Debian's checksums. Keyed by the origin (the
+# aport, the source package), never by each binary package an image lists: openssl's fixes are libcrypto3's and
+# libssl3's too, at the same version, as every binary package an aport builds has its version. So each repository's
+# APKINDEX (its binary packages, each with its origin, `P:` and `o:`) is read beside it, from Alpine's mirror at the
+# release and repository the secdb file's own url names (checked against the file's distroversion and reponame), for
+# amd64 (x86_64: the nodes'), and every binary package of an origin with fixes gets that origin's newest fixed version.
+# A version of "0" lists CVEs that never applied to the release's package (inferred from the data, 2026-12-17:
+# openssl's "0" lists CVEs fixed long before the release), so it's no fix. The APKINDEX is read over HTTPS only too:
+# its signature (an RSA one, by Alpine's keys) isn't checked here.
+SECDB_URL = re.compile(r"https://secdb\.alpinelinux\.org/(v[0-9]+\.[0-9]+)/(main|community)\.json")
+APKINDEX_URL = "https://dl-cdn.alpinelinux.org/alpine/{release}/{repo}/x86_64/APKINDEX.tar.gz"
+APKINDEX_MAX = 64 << 20   # bytes one APKINDEX may decompress to (v3.24 main's: 2.4 MB, checked 2026-12-17)
+
+
+def parse_secdb(data, name="security index"):
+    """(release, repository, {origin: newest fixed version}) from one secdb file (<data>, its JSON bytes; <name>, for
+    the log). A "0" isn't a fix; a version apk wouldn't take is skipped with a line. ValueError when it isn't secdb's
+    format."""
+    try:
+        d = json.loads(data)
+    except ValueError as e:
+        raise ValueError(f"secdb doesn't parse ({e})") from None
+    secdb = (isinstance(d, dict) and isinstance(d.get("packages"), list) and isinstance(d.get("distroversion"), str)
+             and isinstance(d.get("reponame"), str))
+    if not secdb:   # a format change: never read as "no fixes"
+        raise ValueError("not a secdb file (no packages, distroversion or reponame)")
+    out = {}
+    for e in d["packages"]:
+        pkg = e.get("pkg") if isinstance(e, dict) else None
+        entry = isinstance(pkg, dict) and isinstance(pkg.get("name"), str) and isinstance(pkg.get("secfixes"), dict)
+        if not entry:
+            raise ValueError(f"a secdb entry that isn't a package's: {str(e)[:100]!r}")
+        p = pkg["name"]
+        for v in pkg["secfixes"]:
+            if v == "0":
+                continue
+            if not apk_valid(v):   # one version apk wouldn't take: the rest of the index still counts
+                print(f"{config.LOG_PREFIX}: {name}: {p} {v!r} isn't an apk version; skipped", file=sys.stderr)
+                continue
+            if p not in out or apk_vercmp(v, out[p]) > 0:
+                out[p] = v
+    return d["distroversion"], d["reponame"], out
+
+
+def gunzip_members(data, limit):
+    """Every gzip member of <data> one after another (an APKINDEX.tar.gz is two: the signature's, then the index's),
+    refusing (ValueError) output over <limit> bytes or a member cut short."""
+    out = bytearray()
+    while data:
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            out += d.decompress(data, limit + 1 - len(out))
+        except zlib.error as e:
+            raise ValueError(f"not a whole gzip stream ({e})") from None
+        if len(out) > limit or d.unconsumed_tail:
+            raise ValueError(f"over {limit} bytes decompressed")
+        if not d.eof:
+            raise ValueError("the gzip stream is cut short")
+        data = d.unused_data
+    return bytes(out)
+
+
+def parse_apkindex(data):
+    """{binary package: its origin} from one APKINDEX.tar.gz (<data>, its bytes): the APKINDEX file's `P:` and `o:`
+    lines (a package with no origin is its own). ValueError when there's no APKINDEX in it, or it names no package."""
+    import tarfile
+    try:
+        with tarfile.open(fileobj=io.BytesIO(gunzip_members(data, APKINDEX_MAX))) as t:
+            m = t.getmember("APKINDEX")
+            f = t.extractfile(m) if m.isfile() else None
+            text = f.read().decode("utf-8", "replace") if f else ""
+    except (tarfile.TarError, KeyError) as e:
+        raise ValueError(f"no APKINDEX in the archive ({e})") from None
+    out = {}
+    for rec in text.split("\n\n"):
+        f = dict(x.split(":", 1) for x in rec.split("\n") if len(x) > 2 and x[1] == ":")
+        if f.get("P"):
+            out[f["P"]] = f.get("o") or f["P"]
+    if not out:
+        raise ValueError("an APKINDEX that names no package")
+    return out
+
+
+def apk_index(data, name, url):
+    """{binary package: newest fixed version} from one secdb file: <data> as fetched from <url> (SECDB_URL's form),
+    each origin's fix given to every binary package the release's APKINDEX for that repository names with that origin
+    (fetched here). ValueError when <url> isn't a secdb file's, or the file is another release's or repository's."""
+    m = SECDB_URL.fullmatch(url)
+    if not m:
+        raise ValueError(f"{url} isn't a secdb file's url")
+    release, repo, fixes = parse_secdb(data, name)
+    if (release, repo) != m.groups():
+        raise ValueError(f"{url} holds {release} {repo}'s fixes")
+    req = urllib.request.Request(APKINDEX_URL.format(release=release, repo=repo),
+                                 headers={"User-Agent": config.USER_AGENT})
+    with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
+        origins = parse_apkindex(r.read())
+    return {p: fixes[o] for p, o in origins.items() if o in fixes}
+
+
+APK_NAME = re.compile(r"[A-Za-z0-9_+][A-Za-z0-9_.+-]*")   # what an apk package name may hold (ctype.c), no leading -
+
+
+def apk_seen(b, pkgs, index, log):
+    """apt_seen for the apk family: {pkg: {versions}} the build instance's own apk offers for each package whose
+    security fix the image still lacks (`apk policy`, after the upgrade and before the seal empties its indexes: every
+    version its repositories hold, and the installed one). {} when nothing is lacking; None when apk couldn't be asked.
+    A name that fails APK_NAME isn't asked and counts as seen, so as tried."""
+    if not index:
+        return None
+    lacking = fix_set(security_fixes({"packages": pkgs}, index, family="apk"))
+    names = sorted(p for p in lacking if APK_NAME.fullmatch(p))
+    odd = {p: lacking[p] for p in lacking if p not in names}
+    if odd:
+        log.line(f"build: {', '.join(sorted(odd))}: not an apk package name; not asked of apk, counted as tried")
+    if not names:
+        return {p: {v} for p, v in odd.items()}
+    code, out, err = b.exec("set -e\napk policy " + " ".join(names) + "\n", 120)
+    if code != 0 or instance.stdout_cut(b):
+        why = common.tail(err or out, 2) if code != 0 else "its output cut by the guest agent"
+        log.line(f"build: apk policy failed ({why}); the fixes the image lacks count as tried")
+        return None
+    seen = {p: {v} for p, v in odd.items()}
+    cur = None
+    # app_policy.c's lines: "<name> policy:", then "  <version>:" for each version, each followed by "    <where>"
+    for line in (out or "").splitlines():
+        if line.endswith(" policy:") and not line.startswith(" "):
+            cur = line[:-len(" policy:")]
+        elif cur in names and line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+            seen.setdefault(cur, set()).add(line.strip()[:-1])
+    missed = [f"{p} {v}" for p, v in lacking.items() if p in names and v not in seen.get(p, ())]
+    if missed:
+        log.line(f"build: apk here doesn't offer {', '.join(missed)} yet (a mirror behind the security index): "
+                 f"not recorded as tried, so the next run builds for it")
+    return seen
+
+
+# OWNED_CHECK for the apk family, with its exit codes. `apk info --who-owns` takes a file or a directory, but can't
+# search under a directory, and exits with the count of paths it found no owner for, alike for "not owned" and a
+# database it can't read (app_info.c's info_who_owns, and apk-tools' own query test). So, as rpm's, every directory
+# and file every installed package owns is read once, from apk's installed database, /lib/apk/db/installed (each
+# package's `P:` name, its `F:` directories and the `R:` files in the directory before them, paths relative to /:
+# database.c's apk_db_fdb_write), and any that is the directory or under it is an owner. A database that's missing or
+# names no package: exit 4. No apk here: exit 3.
+OWNED_CHECK_APK = """set -u
+command -v apk >/dev/null || { echo "no apk in the image" >&2; exit 3; }
+dir=@DIR@
+db=/lib/apk/db/installed
+grep -q '^P:' "$db" 2>/dev/null || { echo "$db unreadable or names no package" >&2; exit 4; }
+# readable and naming packages (above), so awk failing on it is all but ruled out; as OWNED_CHECK_RPM, an awk that
+# did fail would leave "owned" empty: unowned
+owned=$(D="${dir#/}" awk '
+  /^P:/ { p = substr($0, 3); f = "" }
+  /^F:/ { f = substr($0, 3); x = f }
+  /^R:/ { x = (f == "" ? "" : f "/") substr($0, 3) }
+  /^[FR]:/ { if (x == ENVIRON["D"] || index(x, ENVIRON["D"] "/") == 1) print p ": /" x }' "$db" | head -n 3)
+if [ -n "$owned" ]; then printf '%s\\n' "$owned"; exit 5; fi
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then exit 6; fi
+mkdir -p "$dir" && chown 0:0 "$dir" && chmod 00755 "$dir" || exit 7
+exit 0
+"""
+
+# The image's packages, "name version" per line, sorted, from the same installed database (`P:` then `V:` in each
+# package's record, apk_pkg_write_index_header). Every installed package: apk has no config-files state and keeps one
+# version of each.
+APK_PACKAGE_LIST = ("set -o pipefail\n"
+                    "awk '/^P:/ { p = substr($0, 3) } /^V:/ { print p \" \" substr($0, 3) }' /lib/apk/db/installed |"
+                    " LC_ALL=C sort\n")
+
+# NO_UPDATES for the apk family: Alpine updates nothing by itself unless apk-cron is installed (main/apk-cron: a daily
+# `apk upgrade` from /etc/periodic/daily/apk, which BusyBox's crond runs through run-parts; aports 3.24-stable,
+# checked 2026-12-17; apk-autoupdate is only in edge's testing): removed, as apt's unattended-upgrades is purged.
+NO_UPDATES_APK = """set -eu
+if apk info -e apk-cron >/dev/null 2>&1; then
+  apk --wait 600 del apk-cron
+fi
+"""
+# TEST_HOLD_APT for the apk family: apk-cron's daily job (and any other periodic job named apk) made not executable
+# in the test instance of a keepAutoUpdates recipe, so run-parts skips it (BusyBox 1.37.0's run-parts runs only
+# executable files, checked 2026-12-17), and a run already going waited for (15 minutes at most), as apt's.
+TEST_HOLD_APK = """set -u
+for f in /etc/periodic/*/apk; do
+  if [ -f "$f" ]; then
+    chmod a-x "$f" && echo "$f held: not executable, so run-parts skips it"
+  fi
+done
+waited=0
+while pidof apk >/dev/null 2>&1; do
+  if [ "$waited" -ge 900 ]; then
+    echo "apk's own run still going after 15 minutes" >&2
+    exit 1
+  fi
+  [ "$waited" -eq 0 ] && echo "waiting for apk's own run to finish"
+  sleep 5
+  waited=$((waited + 5))
+done
+echo "apk's periodic job held in the test instance; the image keeps it"
+"""
+
+
 def no_updates(parent, recipe):
     """The build's no-updates step for <recipe> (its document) on built-in parent <parent>: its family's (FAMILIES;
     deb's is NO_UPDATES), then what its distribution adds (NO_UPDATES_DISTRO; nothing for one not there), then the
@@ -887,11 +1228,11 @@ def no_updates(parent, recipe):
 class Family:
     """One package family's profile: what a build runs and reads that depends on the package manager, not on the
     distribution (that's parentdefs.Parent.distro, and the tables keyed by it here). A parent, its security index and
-    its CVE scanner each name one (parentdefs): deb (apt and dpkg: Debian, Ubuntu) and rpm (dnf and rpm: AlmaLinux,
-    Rocky Linux).
+    its CVE scanner each name one (parentdefs): deb (apt and dpkg: Debian, Ubuntu), rpm (dnf and rpm: AlmaLinux,
+    Rocky Linux) and apk (apk-tools, with OpenRC and BusyBox: Alpine).
     Still deb-only outside it, and run only where they apply: the snapd purge (PURGE_SNAPD, for a parent with snapd), a
     container's ssl-cert purge and snakeoil strip (purge_ssl_cert, strip_snakeoil: each exits 0 with no dpkg-query
-    answer, as on an rpm image), and the build log's step names (build-upgrade, test-hold-apt).
+    answer, as on an rpm or apk image), and the build log's step names (build-upgrade, test-hold-apt).
 
     name           its key: parentdefs' `family`
     upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)
@@ -899,11 +1240,13 @@ class Family:
     kernel_boots   a VM's check, after the upgrade, that it runs the kernel the image boots: exit 0 it does, 10 it
                    doesn't (the build restarts it); "" for none (deb: not looked at yet)
     old_kernels    a VM's removal of the kernels it no longer boots, after kernel_boots (and the restart); "" for none
+                   (apk: one version of a package, so the upgrade replaced the kernel)
     seal           a VM image's seal, its last step before the export
     seal_lxc       a container image's seal; @SEAL_DROPIN@ stands for config.SEAL_DROPIN
     package_list   the image's installed packages, "name version" per line (the manifest's `packages`)
     owned_check    whether a package owns guest.config_dir, with OWNED_CHECK's exit codes; @DIR@ stands for it
-    owner_tool     how check_config_dir_unowned's failures name the owned check's tool ("dpkg -S")
+    owner_tool     how check_config_dir_unowned's failures name the owned check's tool ("dpkg -S"; its first word
+                   is the program its "no <word> in the image" names)
     no_updates     the image's automatic updates off (no_updates() adds the distribution's and the snapd purge)
     test_hold      a keepAutoUpdates image's test instance: its own updates held while the tests run
     hold_what      how a failed hold is named in the build's failure ("apt's timers")
@@ -912,6 +1255,8 @@ class Family:
                    from <url> (rpm's, a repomd.xml, fetches the updateinfo it names beside it)
     seen           (instance, packages, index, log) -> {package: {versions}} the build instance's own package manager
                    offers for each fix the image lacks, or None when it couldn't be asked (security_tried)
+    bootstrap      a /bin/sh script run in a new build instance before anything else, for a parent without what every
+                   step needs (bash): apk's installs it (instance.APK_BOOTSTRAP); "" for none
     """
     name: str
     upgrade: str
@@ -929,6 +1274,7 @@ class Family:
     cmp: Callable
     parse_index: Callable
     seen: Callable
+    bootstrap: str = ""
 
 
 FAMILIES = {f.name: f for f in (
@@ -942,6 +1288,12 @@ FAMILIES = {f.name: f for f in (
            seal_lxc=instance.SEAL_LXC_DNF, package_list=RPM_PACKAGE_LIST, owned_check=OWNED_CHECK_RPM,
            owner_tool="rpm -qa", no_updates=NO_UPDATES_DNF, test_hold=TEST_HOLD_DNF, hold_what="dnf's timers",
            cmp=rpm_cmp, parse_index=rpm_index, seen=dnf_seen),
+    Family(name="apk", upgrade=instance.UPGRADE_APK, upgrade_what="apk upgrade",
+           kernel_boots=instance.KERNEL_BOOTS_APK, old_kernels="", seal=instance.SEAL_APK,
+           seal_lxc=instance.SEAL_LXC_APK, package_list=APK_PACKAGE_LIST, owned_check=OWNED_CHECK_APK,
+           owner_tool="apk database", no_updates=NO_UPDATES_APK, test_hold=TEST_HOLD_APK,
+           hold_what="apk's periodic job", cmp=apk_cmp, parse_index=apk_index, seen=apk_seen,
+           bootstrap=instance.APK_BOOTSTRAP),
 )}
 
 

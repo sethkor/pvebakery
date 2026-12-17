@@ -442,7 +442,8 @@ def build(tree, name, state, now, commit=""):
         t = time.monotonic()
         b = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-build", log)
         instances.append(b)
-        b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"])
+        # A family's bootstrap (apk's: bash) first: every step after it runs under bash.
+        b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"], bootstrap=fam.bootstrap)
         code, out, err = b.exec(fam.upgrade, instance.UPGRADE_TIMEOUT)
         log.step("build-upgrade", out, err)
         if code != 0:
@@ -460,6 +461,7 @@ def build(tree, name, state, now, commit=""):
             elif code != 0:
                 raise instance.BuildFailed("build", "kernel check", ("timed out" if code is None else f"exit {code}")
                                            + "\n" + common.tail(err or out))
+        if vm and fam.old_kernels:   # none for apk: its upgrade replaced the kernel (instance.KERNEL_BOOTS_APK)
             code, out, err = b.exec(fam.old_kernels, 900)
             log.step("build-old-kernels", out, err)
             if code != 0:

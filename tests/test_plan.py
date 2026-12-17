@@ -620,10 +620,9 @@ class Sources(unittest.TestCase):
         permissive module is loaded first, then the list is emptied and the agent's restart queued (--no-block: bootcmd
         must not wait on a unit). A failed load is reported and fails the script, leaving the list as it was so
         the runcmd copy or the next boot tries again; with no semodule, the list is still lifted. The agent is
-        then started with enable --now, as before."""
+        then started by AGENT_ON (systemd's enable --now, or OpenRC's rc-update and rc-service)."""
         self.assertIn(f'bootcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n', pk.USER_DATA)
-        self.assertIn(f'runcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n  - [systemctl, enable, --now, qemu-guest-agent]\n',
-                      pk.USER_DATA)
+        self.assertIn(f'runcmd:\n  - [sh, -c, "{pk.EL_AGENT}"]\n  - [sh, -c, "{pk.AGENT_ON}"]\n', pk.USER_DATA)
         self.assertNotIn("restart", pk.USER_DATA.replace(pk.EL_AGENT, ""), "no other restart")
         self.assertNotIn('"', pk.EL_AGENT, "it sits in a YAML double-quoted string")
         with tempfile.TemporaryDirectory() as d:
@@ -1164,7 +1163,7 @@ class Sources(unittest.TestCase):
                 with self.subTest(family=name, field=field.name):
                     self.assertTrue(callable(v) if field.name in ("cmp", "parse_index", "seen")
                                     else isinstance(v, str) and (v.strip() or field.name in ("kernel_boots",
-                                                                                         "old_kernels")))
+                                                                                         "old_kernels", "bootstrap")))
         deb = pk.FAMILIES["deb"]
         self.assertEqual((deb.upgrade, deb.seal, deb.seal_lxc, deb.package_list, deb.owned_check, deb.no_updates,
                           deb.test_hold), (pk.UPGRADE, pk.SEAL, pk.SEAL_LXC, pk.PACKAGE_LIST, pk.OWNED_CHECK,

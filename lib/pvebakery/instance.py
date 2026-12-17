@@ -53,6 +53,12 @@ EL_AGENT = (
     " so guest-exec stays refused'; exit 1; fi;"
     " sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
     " systemctl --no-block restart qemu-guest-agent; fi")
+# The agent enabled and started by the init system the image runs: systemd's (Debian, Ubuntu, AlmaLinux, Rocky Linux)
+# or OpenRC's (Alpine, whose qemu-guest-agent-openrc subpackage, installed with the agent, holds its service of the
+# same name; checked against aports 3.24-stable, 2026-12-17). An image with neither fails here and the build fails at
+# wait_agent.
+AGENT_ON = ("if command -v systemctl >/dev/null; then systemctl enable --now qemu-guest-agent;"
+            " else rc-update add qemu-guest-agent default && rc-service qemu-guest-agent start; fi")
 USER_DATA = f"""#cloud-config
 # pvebakery's build and test instances: the guest agent only (pvebakery writes this file before each VM build)
 package_update: true
@@ -62,7 +68,7 @@ bootcmd:
   - [sh, -c, "{EL_AGENT}"]
 runcmd:
   - [sh, -c, "{EL_AGENT}"]
-  - [systemctl, enable, --now, qemu-guest-agent]
+  - [sh, -c, "{AGENT_ON}"]
 disable_root: true
 ssh_pwauth: false
 """
@@ -106,6 +112,7 @@ SAME_PUT_BACK_WORST = 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT + 300 + 60 + 300 
 DATA_PUT_BACK_WORST = (SHUTDOWN_TIMEOUT + 60) + 300 + 600 + AGENT_WAIT + 120 + 120 + 12 * (60 + 10) + 300
 PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST)
 UPGRADE_TIMEOUT = 1800
+BOOTSTRAP_TIMEOUT = 1200  # s: a bootstrap's route wait (300), apk's lock wait (600), the install
 READ_TIMEOUT = 120   # seconds for each read of exec_large's output, and its removal
 # The reads are idempotent (`tail -c +N | head -c n`), so a read whose agent call fails (qga's "got timeout" under
 # load, say) is tried again, READ_RETRIES more times; and all of one output's reads together get READ_DEADLINE, so a
@@ -237,8 +244,9 @@ class Instance:
     def config(self):
         return pve.pvesh_json("get", f"/nodes/{self.node}/qemu/{self.vmid}/config")
 
-    def create(self, source, infra, disk_gib_want, image=False):
-        """<image>: ignored for a VM (Container.create's)."""
+    def create(self, source, infra, disk_gib_want, image=False, bootstrap=""):
+        """<image>: ignored for a VM (Container.create's). <bootstrap>: a /bin/sh script run once the agent is up,
+        before anything else (a build instance's Family.bootstrap; "" for none)."""
         self.run([pve.QM, "create", str(self.vmid), "--name", self.name, "--tags", TAG,
              "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]), "--cpu", "host",
              "--ostype", "l26", "--scsihw", "virtio-scsi-single",
@@ -255,6 +263,19 @@ class Instance:
         self.run([pve.QM, "start", str(self.vmid)], timeout=120)
         self.log.line(f"{self.name}: VM {self.vmid} created from {source}, started")
         self.wait_agent()
+        self.run_bootstrap(bootstrap)
+
+    def run_bootstrap(self, bootstrap):
+        """<bootstrap> (Family.bootstrap) through /bin/sh, its log step build-bootstrap; BuildFailed if it fails.
+        Nothing for an empty one."""
+        if not bootstrap:
+            return
+        code, out, err = self.exec(bootstrap, BOOTSTRAP_TIMEOUT, "build-bootstrap", shell="sh")
+        self.log.step("build-bootstrap", out, err)
+        if code != 0:
+            raise BuildFailed("build", "bootstrap", ("timed out" if code is None else f"exit {code}") + "\n"
+                              + common.tail(err or out))
+        self.log.line("build-bootstrap: ok")
 
     def wait_agent(self):
         """Until the guest agent runs a command, not only answers a ping, and cloud-init has finished: an EL build
@@ -332,16 +353,20 @@ class Instance:
                     raise
                 time.sleep(EXEC_POLL)
 
-    def exec(self, script, timeout, step="exec"):
+    def exec(self, script, timeout, step="exec", shell="bash"):
         """Run a bash script as root inside; returns (exit code or None if it ran out of time, stdout, stderr).
-        <step> names it in an agent error. Out of time, the script is left running (the agent has no kill): the
-        build fails, and with terminateOnFailure (default.yml) the instance is destroyed with it; kept for a look
-        (false), it may still be running.
+        <step> names it in an agent error. <shell> "sh": run by /bin/sh instead, for a family's bootstrap, which puts
+        bash in an image that has none (Family.bootstrap). Out of time, the script is left running (the agent has no
+        kill): the build fails, and with terminateOnFailure (default.yml) the instance is destroyed with it; kept for a
+        look (false), it may still be running.
 
         The agent hands input-data to bash on stdin, so a command in the script that reads stdin would eat the rest
         of it. The script goes into a file first (a heredoc with a random delimiter) and runs from there with stdin
-        from /dev/null. Proxmox's agent code refuses input-data that isn't ASCII, so a script that isn't is refused
-        here, with where, before anything runs (containers' pct exec takes any bytes on stdin).
+        from /dev/null, under umask 022 as a container's pct exec and a root login are: Rocky Linux 10's agent runs
+        with UMask=0077 (AlmaLinux 10's, the same RHEL package, not checked), so a component's `mkdir -p` made every
+        missing parent 0700 there. A launched guest's commands (Guest is an Instance) get the same umask. Proxmox's
+        agent code refuses input-data that isn't ASCII, so a script that isn't is refused here, with where, before
+        anything runs (containers' pct exec takes any bytes on stdin).
 
         Output the agent cut (its exec-status out-truncated or err-truncated) comes back as it is, the exit code
         unchanged, with self.cut naming the streams cut ("stdout", "stderr"; () when none), so a step that only reads
@@ -351,8 +376,8 @@ class Instance:
         delim = "BAKE_EOF_" + os.urandom(8).hex()
         while delim in script:
             delim = "BAKE_EOF_" + os.urandom(8).hex()
-        wrapped = (f"f=$(mktemp)\ncat > \"$f\" <<'{delim}'\n{script}\n{delim}\n"
-                   'bash "$f" </dev/null\nrc=$?\nrm -f "$f"\nexit $rc\n')
+        wrapped = (f"umask 022\nf=$(mktemp)\ncat > \"$f\" <<'{delim}'\n{script}\n{delim}\n"
+                   f'{shell} "$f" </dev/null\nrc=$?\nrm -f "$f"\nexit $rc\n')
         if len(wrapped.encode()) > config.AGENT_INPUT_MAX:   # Proxmox would refuse it; say why, before anything runs
             raise BuildFailed(step.split("-", 1)[0], step, f"{len(wrapped.encode())} bytes of input-data, over "
                               f"the agent's {config.AGENT_INPUT_MAX}")
@@ -360,7 +385,7 @@ class Instance:
         if bad:
             raise BuildFailed(step.split("-", 1)[0], step, f"non-ASCII character U+{ord(bad[0]):04X} on line {bad[1]} "
                               "of the script: the guest agent takes ASCII input-data only")
-        start = self.agent(step, "create", "exec", "--command", "bash", "--input-data", wrapped)
+        start = self.agent(step, "create", "exec", "--command", shell, "--input-data", wrapped)
         pid = start["pid"]
         end = time.monotonic() + timeout
         while True:
@@ -518,11 +543,15 @@ class Instance:
 ID_MAP = ("-m", "u:0:100000:65536", "-m", "g:0:100000:65536")   # an unprivileged container's: host 100000 is its root
 CT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 READY_WAIT = 300   # seconds for a new container's boot and its DHCP lease
-# systemd says when boot is done (networking.service waits for the lease); the route check covers a degraded boot.
+# systemd says when boot is done (networking.service waits for the lease); the route check covers a degraded boot, and
+# is all there is under OpenRC (no systemctl: the wait fails at once and is ignored). The default route is read from
+# the whole table (`^default `), which iproute2's ip and BusyBox's (Alpine) both print alike; BusyBox's ip takes
+# `default` as a prefix of length 0, which could match every route (its get_prefix_1, BusyBox 1.37.0, checked
+# 2026-12-17).
 CT_READY = f"""set -eu
 timeout {READY_WAIT} systemctl is-system-running --wait >/dev/null 2>&1 || true
 for i in $(seq 1 60); do
-  ip -4 route show default | grep -q . && exit 0
+  ip -4 route show | grep -q '^default ' && exit 0
   sleep 1
 done
 echo "no default route" >&2
@@ -533,7 +562,8 @@ exit 1
 # come from `pct create` or the launch template. The shutdown that follows writes nothing under /var/log (the node
 # never deletes inside the container's tree): from here the journal lives in /run only (a runtime drop-in, gone with
 # the container, so nothing in the image to undo), and utmp's shutdown record is written now, before the logs go. The
-# deb family's (integrity.FAMILIES), as SEAL and UPGRADE below; the rpm family's are the *_DNF ones after them.
+# deb family's (integrity.FAMILIES), as SEAL and UPGRADE below; the rpm family's are the *_DNF ones after them, and
+# the apk family's the *_APK ones.
 SEAL_LXC = """set -eu
 mkdir -p /run/systemd/journald.conf.d
 printf '[Journal]\\nStorage=volatile\\n' > /run/systemd/journald.conf.d/@SEAL_DROPIN@
@@ -706,6 +736,80 @@ find /var/log -type f -delete
 sync
 """
 
+# The apk family's (apk-tools and OpenRC: Alpine; integrity.FAMILIES). Alpine has no bash (BusyBox's ash is /bin/sh),
+# and every step here runs under bash, so APK_BOOTSTRAP, run by /bin/sh in the build instance before anything else
+# (Instance.create's bootstrap), installs it; a container's network may still be coming up then, so it waits for a
+# default route first (BusyBox's ip, as CT_READY reads it). It stays in the image, so the test instance, every launch
+# and every refresh run their steps the same way. Alpine's bash is /bin/bash, as ct_exec_args names it (aports
+# 3.24-stable main/bash, --bindir=/bin, checked 2026-12-17).
+APK_BOOTSTRAP = """set -eu
+command -v bash >/dev/null 2>&1 && exit 0
+i=0
+until ip -4 route show | grep -q '^default '; do
+  i=$((i + 1))
+  if [ "$i" -gt 300 ]; then
+    echo "no default route after 300 s: bash not installed" >&2
+    exit 1
+  fi
+  sleep 1
+done
+apk --wait 600 add bash
+"""
+# The upgrade, as UPGRADE: cloud-init (a VM's first boot installs the agent with apk) waited for, then `apk upgrade`,
+# its indexes read now (`apk update`), another apk's lock waited for (--wait, apk-tools 3.0.12's global option, as in
+# Alpine 3.24 and 3.25, checked 2026-12-17). apk is non-interactive by default and keeps a configuration file the site
+# changed, writing the package's beside it as .apk-new, as apt's --force-confold and dnf's .rpmnew do. GNU findutils is
+# added: the integrity baseline's find uses -printf, which BusyBox's find doesn't have (BusyBox 1.37.0, as Alpine 3.24
+# builds it, checked 2026-12-17); it stays in the image, as bash does. apk keeps one version of each package, so an
+# upgraded kernel replaces the parent's (KERNEL_BOOTS_APK). OpenRC restarts no service when its package is upgraded, so
+# the guest agent this step runs under goes on as it was (the image boots the new one).
+UPGRADE_APK = """set -eu
+cloud-init status --wait >/dev/null 2>&1 || true
+apk --wait 600 update
+apk --wait 600 upgrade
+apk --wait 600 add bash findutils
+"""
+# A VM's kernel (linux-virt in Alpine's cloud images): apk replaces a package in place, so an upgraded kernel removes
+# the running one's modules (/lib/modules/<release>) and puts the new kernel where the bootloader already looks. Exit
+# 10 (the build restarts the instance, so the components run on the kernel the image boots) when the running kernel's
+# modules are gone; 0 when they're there. No old kernel is left beside it, so the family has no old_kernels step.
+KERNEL_BOOTS_APK = r"""set -eu
+running=$(uname -r)
+if [ -d "/lib/modules/$running" ]; then
+  echo "running $running, the kernel the image boots"
+  exit 0
+fi
+echo "running $running, whose modules the upgrade replaced: restarting into the new kernel"
+exit 10
+"""
+# A VM's seal, as SEAL: apk's cached indexes (/var/cache/apk: with no /etc/apk/cache link apk keeps only indexes
+# there, apk-cache(5), apk-tools 3.0.12, checked 2026-12-17), temporary files, root's history (ash's and bash's) and the
+# host keys gone (cloud-init makes the guest's), cloud-init's state and logs cleaned: on a system without systemd its
+# --machine-id removes /etc/machine-id rather than writing "uninitialized" (cloud-init 26.2.1's cmd/clean.py, Alpine
+# 3.24's, checked 2026-12-17). BusyBox's syslogd logs to files in /var/log (no journal to vacuum): emptied, as
+# SEAL's journal vacuum empties the journal. BusyBox's fstrim takes one mount point, no -a.
+SEAL_APK = """set -eu
+rm -rf /var/cache/apk/* /tmp/* /var/tmp/* /root/.ash_history /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+cloud-init clean --logs --machine-id
+find /var/log -type f -exec truncate -s 0 {} +
+fstrim / 2>/dev/null || true
+sync
+"""
+# A container's seal, as SEAL_LXC: no journal; BusyBox's syslogd (OpenRC's syslog service) stopped where it runs, so
+# nothing more is logged to /var/log before the shutdown, and the logs deleted; no machine-id under OpenRC (removed if
+# a component left one, with D-Bus's); apk's indexes, temporary files, root's history and the host keys gone (OpenRC's
+# sshd service makes a guest's at its start). OpenRC's bootmisc writes a halt record (`halt -w`) at the shutdown, which
+# can leave /var/log/wtmp (bootmisc.in, OpenRC 0.63.2, checked 2026-12-17). @SEAL_DROPIN@ isn't used.
+SEAL_LXC_APK = """set -eu
+rc-service -s syslog stop >/dev/null 2>&1 || true
+rm -rf /var/cache/apk/* /tmp/* /var/tmp/* /root/.ash_history /root/.bash_history
+rm -f /etc/ssh/ssh_host_*
+rm -f /etc/machine-id /var/lib/dbus/machine-id
+find /var/log -type f -delete
+sync
+"""
+
 # Proxmox's `pct create` randomises the minutes of root's entries in /etc/crontab and every file in /etc/cron.d
 # (pve-container's Setup/Base.pm, randomize_crontab), so a container made from an image would differ from its
 # baseline there. Run as root on the container's node before its first start: the image's own copies of exactly those
@@ -779,11 +883,12 @@ def secret_write(path, q=""):
             f"cat > {q}{path}{q}")
 
 
-def ct_exec_args(vmid):
+def ct_exec_args(vmid, shell="bash"):
     """`pct exec`'s arguments for Container.exec and CtGuest.exec: a script on stdin into a file, run from there with
-    stdin from /dev/null, in pct exec's empty environment with PATH and HOME set."""
-    wrapper = 'f=$(mktemp) && cat > "$f" && bash "$f" </dev/null; rc=$?; rm -f "$f"; exit $rc'
-    return ["exec", str(vmid), "--", "/usr/bin/env", f"PATH={CT_PATH}", "HOME=/root", "LANG=C.UTF-8", "/bin/bash",
+    stdin from /dev/null, in pct exec's empty environment with PATH and HOME set. <shell>: bash, or sh (/bin/sh: a
+    family's bootstrap, Container.exec's)."""
+    wrapper = f'f=$(mktemp) && cat > "$f" && {shell} "$f" </dev/null; rc=$?; rm -f "$f"; exit $rc'
+    return ["exec", str(vmid), "--", "/usr/bin/env", f"PATH={CT_PATH}", "HOME=/root", "LANG=C.UTF-8", f"/bin/{shell}",
             "-c", wrapper]
 
 
@@ -794,9 +899,10 @@ class Container(Instance):
     def config(self):
         return pve.pvesh_json("get", f"/nodes/{self.node}/lxc/{self.vmid}/config")
 
-    def create(self, source, infra, disk_gib_want, image=False):
+    def create(self, source, infra, disk_gib_want, image=False, bootstrap=""):
         """<image>: <source> is our image, a path on the node (the test container), whose cron files are written
-        back over pct create's before the first start (restore_cron)."""
+        back over pct create's before the first start (restore_cron). <bootstrap>: as Instance.create's, run before
+        the readiness check, which is bash's."""
         net = infra["network"]
         self.run([pve.PCT, "create", str(self.vmid), source, "--hostname", self.name, "--tags", TAG,
              "--unprivileged", "1", "--features", "nesting=1",
@@ -809,6 +915,7 @@ class Container(Instance):
                          self.log)
         self.run([pve.PCT, "start", str(self.vmid)], timeout=120)
         self.log.line(f"{self.name}: CT {self.vmid} created from {source}, started")
+        self.run_bootstrap(bootstrap)
         self.wait_ready()
 
     def wait_ready(self):
@@ -818,12 +925,13 @@ class Container(Instance):
                               + ("timed out" if code is None else common.tail(err or out, 3)))
         self.log.line(f"{self.name}: up")
 
-    def exec(self, script, timeout, step="exec"):
+    def exec(self, script, timeout, step="exec", shell="bash"):
         """Run a bash script as root inside; returns (exit code or None if it ran out of time, stdout, stderr).
-        Out of time, pct exec is killed here but the script may go on inside, as Instance.exec says.
+        <shell> as Instance.exec's. Out of time, pct exec is killed here but the script may go on inside, as
+        Instance.exec says.
         The script goes in on stdin into a file and runs from there with stdin from /dev/null, as through the agent.
         pct exec starts with an empty environment: PATH and HOME are set here."""
-        argv = [pve.PCT, *ct_exec_args(self.vmid)]
+        argv = [pve.PCT, *ct_exec_args(self.vmid, shell)]
         if self.node != pve.here():
             argv = pve.node_ssh(self.node, f"root@{self.node}", shlex.join(["pct", *argv[1:]]))
         try:
