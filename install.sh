@@ -2,6 +2,7 @@
 # Install this pvebakery release on a Proxmox VE node, as root, from the unpacked release tarball:
 #
 #   tar -xzf pvebakery-vX.Y.Z.tar.gz && cd pvebakery-vX.Y.Z && ./install.sh [--all-nodes | --this-node] [--with-op]
+#   /usr/local/lib/pvebakery/current/install.sh --rollback [X.Y.Z] [--all-nodes | --this-node]
 #
 # Run it on one node: it then offers the release to the cluster's other nodes (step 5). Every node needs it (the
 # runner can move; every node runs the timers, and all but the runner exit quietly). Running it again, or a newer
@@ -44,6 +45,12 @@
 #      failed, or if the other nodes couldn't be read (installed here all the same).
 # Every installed release carries this script: /usr/local/lib/pvebakery/current/install.sh --this-node runs it again
 # on a node that never had the tarball unpacked.
+# --rollback [X.Y.Z] goes back to an older release still in /usr/local/lib/pvebakery (default: the newest one older
+# than current): it runs that release's own install.sh --this-node from there, with the site config the units name
+# ($PVEBAKERY_CONFIG, if set, instead), so its units, links and wrappers are back; nothing is removed but what that
+# install.sh prunes, and the release rolled back from stays. Then, unless --this-node, `pvebakery install-nodes
+# --rollback X.Y.Z` offers it to the other nodes on a newer release, as step 7 does. Naming the release this node
+# runs already only offers it to the other nodes.
 # It never writes a site config, a tree or anything under the image storage, and keeps the two newest releases, and
 # any older one current pointed at, the units ran or a pvebakery process root runs was started from; while one runs
 # through current or /usr/local/sbin/pvebakery, none is removed.
@@ -58,15 +65,19 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=${DESTDIR:-}
 die() { echo "install.sh: $*" >&2; exit 1; }
 nodes=()   # install-nodes' options; --this-node: none of it
-with_op=
+with_op='' rollback='' to=''
+usage="usage: install.sh [--all-nodes | --this-node] [--with-op]
+       install.sh --rollback [X.Y.Z] [--all-nodes | --this-node]"
 for arg; do
   case $arg in
     --all-nodes) [[ ${nodes[*]} != none ]] || die "--all-nodes or --this-node, not both"; nodes=(--all-nodes) ;;
     --this-node) [[ ${nodes[*]} != --all-nodes ]] || die "--all-nodes or --this-node, not both"; nodes=(none) ;;
     --with-op) with_op=y ;;
-    *) die "usage: install.sh [--all-nodes | --this-node] [--with-op]" ;;
+    --rollback) rollback=y ;;
+    *) [[ -n $rollback && -z $to && $arg =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$usage"; to=$arg ;;
   esac
 done
+[[ -z $rollback || -z $with_op ]] || die "--with-op doesn't go with --rollback"
 # systemd: skipped under DESTDIR unless the tests give a stand-in
 systemctl=systemctl
 [[ -z $root ]] || systemctl=${PVEBAKERY_SYSTEMCTL:-}
@@ -93,6 +104,55 @@ if [[ -z $root ]]; then
 fi
 
 lib=$root/usr/local/lib/pvebakery
+units=$root/etc/systemd/system
+
+# --rollback (docs/install.md, "Rolling back"): the older release's own install.sh, run from its directory in $lib,
+# switches this node back (its units, links and wrappers, with the site config the units name), then this release
+# offers the other nodes on a newer one the older release (`pvebakery install-nodes --rollback`)
+if [[ -n $rollback ]]; then
+  cur=$(readlink "$lib/current" 2>/dev/null) || die "no $lib/current: no release installed to roll back"
+  [[ $cur =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$lib/current points at '$cur', not a release: check it"
+  if [[ -z $to ]]; then   # the newest release kept that's older than current
+    while read -r v; do
+      [[ $v != "$cur" ]] || break
+      to=$v
+    done < <({ echo "$cur"; find "$lib" -mindepth 1 -maxdepth 1 -type d -regex '.*/[0-9]+\.[0-9]+\.[0-9]+' \
+      -printf '%f\n'; } | sort -uV)
+    [[ -n $to ]] || die "no release older than $cur in $lib: nothing to roll back to"
+  elif [[ $to != "$cur" && $(printf '%s\n' "$to" "$cur" | sort -V | head -n 1) != "$to" ]]; then
+    die "$to is newer than this node's $cur: to move to it, run its install.sh"
+  fi
+  [[ -f $lib/$to/install.sh && -f $lib/$to/VERSION ]] ||
+    die "pvebakery $to isn't in $lib (an install keeps the two newest releases): install it from its tarball"
+  # The site config the units were written from, which the older release's units must name too: the one
+  # $PVEBAKERY_CONFIG gives, else the one pvebakery-written units name (none: the default search, as theirs)
+  if [[ -z ${PVEBAKERY_CONFIG:-} ]]; then
+    mapfile -t confs < <(for u in "$units"/*.service; do
+        [[ -f $u ]] && grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$u") &&
+          sed -n 's/^Environment="PVEBAKERY_CONFIG=\(.*\)"$/\1/p' "$u"
+      done | sort -u)
+    (( ${#confs[@]} <= 1 )) || die "the units in $units name more than one site config (${confs[*]}):" \
+      "run it again with PVEBAKERY_CONFIG set to the one to use"
+    if (( ${#confs[@]} == 1 )); then
+      export PVEBAKERY_CONFIG=${confs[0]//%%/%}   # systemd's %% is a %
+      echo "install.sh: the site config the units name: $PVEBAKERY_CONFIG"
+    fi
+  fi
+  if [[ $to == "$cur" ]]; then
+    echo "install.sh: this node runs pvebakery $to already"
+  else
+    echo "install.sh: rolling back from pvebakery $cur to $to, with $to's own install.sh"
+    bash "$lib/$to/install.sh" --this-node ||
+      die "the rollback to $to failed (above); pvebakery $cur is still in $lib"
+  fi
+  if [[ -z $root && ${nodes[*]} != none ]]; then
+    echo
+    # This release's code, from its own directory (not current, which now points at $to)
+    /usr/bin/python3 -I "$(cd "$here" && pwd -P)/bin/pvebakery" install-nodes --rollback "$to" "${nodes[@]}" || exit 1
+  fi
+  exit 0
+fi
+
 dest=$lib/$version
 install -d -m 755 "$lib" "$root/usr/local/sbin"
 rm -rf "$dest.new"
@@ -112,7 +172,6 @@ else
   rm -rf "$dest.old"
 fi
 was=$(readlink "$lib/current" 2>/dev/null || true)   # what current pointed at (a rollback may have changed it)
-units=$root/etc/systemd/system
 # The releases pvebakery-written units run now (a versioned path, which a rollback by hand may have changed without
 # moving current): read before the units are rewritten, so the prune below keeps them
 live=$(grep -ho '/usr/local/lib/pvebakery/[0-9][0-9.]*/bin/pvebakery' "$units/"*.service 2>/dev/null |

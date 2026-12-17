@@ -539,6 +539,106 @@ class Install(unittest.TestCase):
         self.assertIn("not X.Y.Z", p.stderr)
         self.assertFalse(os.path.exists(self.root))
 
+    # --rollback: the older release's own install.sh, from its directory in /usr/local/lib/pvebakery
+
+    def lib(self, *p):
+        return os.path.join(self.root, "usr", "local", "lib", "pvebakery", *p)
+
+    def releases(self):
+        return sorted(x for x in os.listdir(self.lib()) if x[0].isdigit())
+
+    def unit_runs(self, version):
+        """The kt-units services run <version>'s entry."""
+        with open(os.path.join(self.root, "etc", "systemd", "system", "kt-units@.service"), encoding="utf-8") as f:
+            return f"/{version}/bin/pvebakery run %i\n" in f.read()
+
+    def three_kept(self):
+        """1.0.0, 1.1.0 and 1.2.0 kept (1.0.0 because current pointed at it when 1.2.0 was installed), on 1.2.0."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        os.remove(self.lib("current"))
+        os.symlink("1.0.0", self.lib("current"))
+        self.assertEqual(self.install("1.2.0").returncode, 0)
+        self.assertEqual(self.releases(), ["1.0.0", "1.1.0", "1.2.0"])
+
+    def test_rollback_goes_to_the_release_before(self):
+        self.three_kept()
+        self.stub_systemctl()
+        p = self.install("1.2.0", "--rollback")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("rolling back from pvebakery 1.2.0 to 1.1.0, with 1.1.0's own install.sh", p.stdout)
+        self.assertEqual(os.readlink(self.lib("current")), "1.1.0", "the newest release older than current")
+        sbin = os.path.join(self.root, "usr", "local", "sbin", "pvebakery")
+        self.assertEqual(os.path.realpath(sbin), os.path.realpath(self.lib("1.1.0", "bin", "pvebakery")))
+        self.assertTrue(self.unit_runs("1.1.0"), "the units rewritten from it")
+        self.assertIn("daemon-reload", self.systemctl_calls())
+        self.assertIn("1.2.0", self.releases(), "the release rolled back from stays")
+        self.assertNotIn("Other nodes", p.stdout, "under DESTDIR, never the other nodes")
+
+    def test_rollback_to_a_named_release(self):
+        self.three_kept()
+        p = self.install("1.2.0", "--rollback", "1.0.0", "--this-node")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(os.readlink(self.lib("current")), "1.0.0")
+        self.assertTrue(self.unit_runs("1.0.0"))
+        # Named again, it's the release this node runs: nothing changes here (the other nodes are still offered)
+        p = self.install("1.2.0", "--rollback", "1.0.0")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("this node runs pvebakery 1.0.0 already", p.stdout)
+        self.assertEqual(os.readlink(self.lib("current")), "1.0.0")
+
+    def test_rollback_with_nothing_to_go_back_to_changes_nothing(self):
+        p = self.install("1.0.0", "--rollback")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("no release installed to roll back", p.stderr)
+        self.assertEqual(self.install("1.0.0").returncode, 0)
+        p = self.install("1.0.0", "--rollback")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("no release older than 1.0.0", p.stderr)
+        self.assertEqual(self.install("1.1.0").returncode, 0)
+        for named, why in (("0.9.0", "pvebakery 0.9.0 isn't in"), ("1.2.0", "1.2.0 is newer than this node's 1.1.0")):
+            p = self.install("1.1.0", "--rollback", named)
+            self.assertEqual(p.returncode, 1, named)
+            self.assertIn(why, p.stderr)
+        self.assertEqual(os.readlink(self.lib("current")), "1.1.0")
+        self.assertTrue(self.unit_runs("1.1.0"))
+
+    def test_rollbacks_options(self):
+        for args in (("1.0.0",), ("--rollback", "1.0"), ("--rollback", "1.0.0", "1.0.0")):
+            p = self.install("1.2.3", *args)
+            self.assertEqual(p.returncode, 1, args)
+            self.assertIn("install.sh --rollback [X.Y.Z] [--all-nodes | --this-node]", p.stderr, args)
+        p = self.install("1.2.3", "--rollback", "--with-op")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("--with-op doesn't go with --rollback", p.stderr)
+        self.assertFalse(os.path.exists(self.root), "nothing installed")
+
+    def test_rollback_uses_the_site_config_the_units_name(self):
+        """Not in the environment: the config a unit's Environment= line names, so the older release's units are named
+        from it too (the default search would find none here, and name them pvebakery-*)."""
+        for v in ("1.0.0", "1.1.0"):
+            self.assertEqual(self.install(v).returncode, 0)
+        conf = self.env.pop("PVEBAKERY_CONFIG")
+        p = self.install("1.1.0", "--rollback")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"the site config the units name: {conf}\n", p.stdout)
+        self.assertTrue(self.unit_runs("1.0.0"))
+        units = os.listdir(os.path.join(self.root, "etc", "systemd", "system"))
+        self.assertFalse([u for u in units if u.startswith("pvebakery")], units)
+
+    def test_rollback_refuses_units_naming_two_site_configs(self):
+        self.assertEqual(self.install("1.0.0").returncode, 0)
+        other = os.path.join(self.d, "other.yaml")
+        with open(other, "w", encoding="utf-8") as f:
+            f.write("naming: {unit_prefix: kt-other}\n")
+        self.env["PVEBAKERY_CONFIG"] = other
+        self.assertEqual(self.install("1.1.0").returncode, 0)   # kt-units' units left, naming site.yaml
+        del self.env["PVEBAKERY_CONFIG"]
+        p = self.install("1.1.0", "--rollback")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("name more than one site config", p.stderr)
+        self.assertEqual(os.readlink(self.lib("current")), "1.1.0")
+
 
 class Units(unittest.TestCase):
     def test_named_for_the_unit_prefix_with_the_daily_runs_contract(self):

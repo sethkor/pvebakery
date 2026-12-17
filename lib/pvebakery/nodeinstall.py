@@ -26,10 +26,11 @@ RELEASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file
 FILES = ("bin", "lib", "install.sh", "VERSION", "LICENSE", "NOTICE", "README.md", "docs", "examples")
 
 
-def release():
-    """The release in RELEASE (its VERSION file), the one sent: "unknown" when it can't be read."""
+def release(where=None):
+    """The release in <where> (default RELEASE, this copy) from its VERSION file, the one sent: "unknown" when it
+    can't be read."""
     try:
-        with open(os.path.join(RELEASE, "VERSION"), encoding="utf-8") as f:
+        with open(os.path.join(where or RELEASE, "VERSION"), encoding="utf-8") as f:
             return f.read().strip() or "unknown"
     except OSError:
         return "unknown"
@@ -52,9 +53,9 @@ def probe(node):
     return p.stdout.strip() or "none" if p.returncode == 0 else None
 
 
-def tarball(version):
-    """This release as an uncompressed tar, every file root's, under pvebakery-v<version>/, as the release tarball
-    unpacks; compiled caches left out."""
+def tarball(version, where=None):
+    """The release in <where> (default RELEASE, this copy) as an uncompressed tar, every file root's, under
+    pvebakery-v<version>/, as the release tarball unpacks; compiled caches left out."""
     buf = io.BytesIO()
 
     def own(ti):
@@ -65,7 +66,7 @@ def tarball(version):
         return ti
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as t:
         for f in FILES:
-            src = os.path.join(RELEASE, f)
+            src = os.path.join(where or RELEASE, f)
             if os.path.lexists(src):
                 t.add(src, arcname=f"pvebakery-v{version}/{f}", filter=own)
     return buf.getvalue()
@@ -89,9 +90,10 @@ def remote_install(node, version, data, with_op=False):
     return p.returncode == 0, p.stdout.decode(errors="replace")
 
 
-def ask(nodes, version):
+def ask(nodes, version, rollback=False):
+    what = f"Roll back to pvebakery {version} on" if rollback else f"Install pvebakery {version} on"
     try:
-        answer = input(f"Install pvebakery {version} on {', '.join(nodes)}? [y/N] ")
+        answer = input(f"{what} {', '.join(nodes)}? [y/N] ")
     except (EOFError, KeyboardInterrupt):
         print()
         return False
@@ -102,20 +104,35 @@ def is_root():
     return os.geteuid() == 0
 
 
-def install_nodes(all_nodes=False, interactive=None, with_op=False, only=()):
+def install_nodes(all_nodes=False, interactive=None, with_op=False, only=(), rollback=None):
     """Offer this release to the cluster's other nodes (every one with all_nodes, else after asking when there's a
     terminal, else none); with_op: install.sh --with-op on each, and the nodes on this release are offered too, for
     op. <only>: just these nodes, and naming them is the yes (the weekly summary's fix for release skew). 0 when every
     node accepted installed, 1 when any failed, a name isn't another node of the cluster, or the cluster can't be
-    read."""
+    read.
+    rollback=X.Y.Z (install.sh --rollback): that release, from INSTALL_LIB, is offered instead to the nodes on a newer
+    one, and installed there by its own install.sh, as any release is; a node with none or an older one is left
+    alone."""
     if not is_root():
         print(f"{config.LOG_PREFIX}: install-nodes needs root (the cluster's root SSH)", file=sys.stderr)
         return 1
-    version = release()
+    where = None
+    if rollback is not None:
+        if with_op:
+            print(f"{config.LOG_PREFIX}: install-nodes: --with-op doesn't go with --rollback", file=sys.stderr)
+            return 1
+        where = os.path.join(INSTALL_LIB, rollback)
+        if vkey(rollback) is None or release(where) != rollback:
+            print(f"{config.LOG_PREFIX}: pvebakery {rollback} isn't in {INSTALL_LIB}: nothing to roll back to",
+                  file=sys.stderr)
+            return 1
+    version = release(where)
     if vkey(version) is None:
         print(f"{config.LOG_PREFIX}: this copy's release is {version!r}, not X.Y.Z: install-nodes runs from an "
               "installed release", file=sys.stderr)
         return 1
+    # What to run again, for a node skipped or failed
+    again = f"{os.path.join(RELEASE, 'install.sh')} --rollback {version}" if rollback else "pvebakery install-nodes"
     me = pve.here()
     try:
         online, offline = pve.online_nodes()
@@ -134,9 +151,13 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=()):
         have = probe(node)
         if have is None:
             rows.append((node, "unreachable", "skipped: no root SSH to it"))
+        elif have == "none" and rollback:
+            rows.append((node, "not installed", "left alone"))
         elif have == "none":
             rows.append((node, "not installed", "install"))
             offer.append(node)
+        elif vkey(have) is not None and vkey(have) < vkey(version) and rollback:
+            rows.append((node, have, "left alone: older than this release"))
         elif vkey(have) is not None and vkey(have) < vkey(version):
             rows.append((node, have, "upgrade"))
             offer.append(node)
@@ -147,14 +168,20 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=()):
             rows.append((node, have, "up to date"))
         elif vkey(have) is None:
             rows.append((node, have[:15], "left alone: its current release isn't X.Y.Z; check it"))
+        elif rollback:
+            rows.append((node, have, "roll back"))
+            offer.append(node)
         else:
             rows.append((node, have, "left alone: not older than this release"))
-    rows += [(node, "offline", "skipped: run install-nodes again once it's back") for node in offline
+    gone = (f"skipped: once it's back, run install.sh --rollback {version} again" if rollback
+            else "skipped: run install-nodes again once it's back")
+    rows += [(node, "offline", gone) for node in offline
              if node != me and (not only or node in only)]
     if not rows:
         print(f"{config.LOG_PREFIX}: no other nodes in the cluster")
         return 0
-    print(f"Other nodes in the cluster (this one, {me}, has {version}):")
+    print(f"Other nodes in the cluster, rolling back to {version} (this one is {me}):" if rollback
+          else f"Other nodes in the cluster (this one, {me}, has {version}):")
     width = max(len(r[0]) for r in rows)
     for node, have, what in rows:
         print(f"  {node:<{width}}  {have:<15} {what}")
@@ -162,15 +189,15 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=()):
         return 0
     if interactive is None:
         interactive = sys.stdin.isatty()
-    if not all_nodes and not only and not (interactive and ask(offer, version)):
-        how = ("pvebakery install-nodes" + ("" if interactive else " --all-nodes")
-               + (" --with-op" if with_op else ""))
-        print(f"{config.LOG_PREFIX}: not installed on {', '.join(offer)}: to install it there, run {how}")
+    if not all_nodes and not only and not (interactive and ask(offer, version, rollback=bool(rollback))):
+        how = (again + ("" if interactive else " --all-nodes") + (" --with-op" if with_op else ""))
+        print(f"{config.LOG_PREFIX}: not {'rolled back' if rollback else 'installed'} on {', '.join(offer)}: to "
+              f"{'roll them back' if rollback else 'install it there'}, run {how}")
         return 0
-    data = tarball(version)
+    data = tarball(version, where)
     failed = []
     for node in offer:
-        print(f"== {node}: installing pvebakery {version}")
+        print(f"== {node}: {'rolling back to' if rollback else 'installing'} pvebakery {version}")
         ok, out = remote_install(node, version, data, with_op)
         # Its install.sh's own lines when it worked (not the what's-next text, which is this node's to say); all of
         # it when it didn't
@@ -180,9 +207,10 @@ def install_nodes(all_nodes=False, interactive=None, with_op=False, only=()):
             failed.append(node)
     done = [n for n in offer if n not in failed]
     if done:
-        print(f"{config.LOG_PREFIX}: pvebakery {version} installed on {', '.join(done)}")
+        print(f"{config.LOG_PREFIX}: rolled back to pvebakery {version} on {', '.join(done)}" if rollback
+              else f"{config.LOG_PREFIX}: pvebakery {version} installed on {', '.join(done)}")
     if failed:
-        print(f"{config.LOG_PREFIX}: FAILED on {', '.join(failed)} (above): fix it and run pvebakery install-nodes "
-              "again", file=sys.stderr)
+        print(f"{config.LOG_PREFIX}: FAILED on {', '.join(failed)} (above): fix it and run {again} again",
+              file=sys.stderr)
         return 1
     return 0

@@ -87,7 +87,7 @@ def summary_lines(rec, mine):
         elif have == NONE:
             what = "not installed"
             fix = f"pvebakery install-nodes {node}"
-        elif nodeinstall.vkey(have) > nodeinstall.vkey(mine):   # install-nodes never downgrades: the runner's upgrade
+        elif nodeinstall.vkey(have) > nodeinstall.vkey(mine):   # install-nodes downgrades only with --rollback
             lines.append(f"• pvebakery release skew: {node} on {have}, newer than the runner's {mine} (checked "
                          f"{when}): pvebakery install-nodes {pve.here()}, run on {node}")
             continue

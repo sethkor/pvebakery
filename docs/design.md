@@ -578,7 +578,8 @@ With every node on the runner's release it's one line, `• pvebakery 1.4.0 on e
 online that doesn't answer over SSH, is "unreachable", never a guess at what it has; one whose answer isn't a release
 (`X.Y.Z`, or none installed) is "release unreadable", with the start of what it said; a node on a newer release than
 the runner's names the runner's upgrade from that node as the fix (`pvebakery install-nodes <runner>`, run there), as
-`install-nodes` never downgrades. A runner whose own release can't be read says so, in one line, rather than call
+`install-nodes` downgrades only when asked to roll back. After a rollback that missed a node, the fix is the rollback
+again rather than that upgrade: `install.sh --rollback X.Y.Z` ([Rolling back](install.md#rolling-back)). A runner whose own release can't be read says so, in one line, rather than call
 every node skewed.
 
 It reads each node live rather than a file each node writes, because a node's own record goes stale exactly when it
