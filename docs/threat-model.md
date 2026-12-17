@@ -258,7 +258,10 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   wrote: treat that input as hostile in the hook.
 - **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077 (a new `config_dir`
   above it 0755, a new `secrets` 0700); an existing file or directory in the image keeps its mode, so an image that
-  ships `<config_dir>/secrets` with loose modes loosens them.
+  ships `<config_dir>/secrets` with loose modes loosens them. Every other command pvebakery runs in a VM (build and
+  test steps, `launchCommand`, `healthCheck`, `handoverCheck`, `idleCheck`) runs under umask 022, as in a container,
+  whatever the guest agent's own (Rocky Linux 10's, and likely AlmaLinux 10's, is 077): a file such a command makes
+  without its own `chmod` or `umask`, a config rendered from a secret say, is readable by every local user.
 - **A secret source's token outlives the cluster.** Root on any node can already read every guest's secrets, so a
   token scoped to them adds no reader on the cluster; but a stolen token keeps working elsewhere, and gets each new
   value after a rotation. Use a dedicated vault, a read-only account that sees only it, the manager's network
