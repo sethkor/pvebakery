@@ -149,9 +149,12 @@ for c in "${cmdlines[@]}"; do
     while (( i < ${#argv[@]} )); do
       case ${argv[i]} in
         -c|-m|-) break ;;                       # no script file
-        # an option with a separate value: -W/-X, alone or ending a group of short ones (-IW ignore)
-        -[!-]*[WX]|-[WX]|--check-hash-based-pycs) i=$((i + 2)) ;;
-        -*) i=$((i + 1)) ;;
+        --check-hash-based-pycs) i=$((i + 2)) ;;  # a long option with a separate value
+        --*) i=$((i + 1)) ;;
+        # A group of short options (-I, -IW ignore, -Xdev): Python takes its first W or X as an option with a value,
+        # the rest of the group, or the next argument when nothing follows it (-Xa=X and -IXdev take one argument)
+        -*) g=${argv[i]#-} g=${g%%[WX]*}
+          if [[ $g != "${argv[i]#-}" && ${argv[i]} == "-$g"[WX] ]]; then i=$((i + 2)); else i=$((i + 1)); fi ;;
         *) prog=${argv[i]}; break ;;
       esac
     done
