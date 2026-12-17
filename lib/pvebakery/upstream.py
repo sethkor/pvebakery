@@ -4,11 +4,13 @@ pvebakery.yaml's `sources`), fetched and parsed: resolve().
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import hashlib
 import json
 import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -28,19 +30,24 @@ def fetch(url):
     return fetch_raw(url).decode("utf-8", "replace")
 
 
+def open_stream(url):
+    """<url>'s response, to read in parts: a file too big to hold in memory (verify_signed_image's image)."""
+    req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
+    return urllib.request.urlopen(req, timeout=config.TIMEOUT)
+
+
 SQV = "/usr/bin/sqv"   # Sequoia's signature verifier: apt's and pveam's on Proxmox VE 9 (pve-manager depends on it)
 
 
 class Unverified(ValueError):
-    """A parent's signed checksum file that doesn't verify by its pinned key (a bad or missing signature, another
-    key's, its keyring wrong, sqv missing or failing): may be tampering, so the daily run warns at once, not after
-    warn.source_down_days as for a source it can't reach. A ValueError, so every caller still fails closed."""
+    """A parent's signed checksum file (or signed image) that doesn't verify by its pinned key (a bad or missing
+    signature, another key's, its keyring wrong, sqv missing or failing; an image that isn't its checksum file's):
+    may be tampering, so the daily run warns at once, not after warn.source_down_days as for a source it can't reach.
+    A ValueError, so every caller still fails closed."""
 
 
-def verify_signed(p, data, sig):
-    """Check <sig> (bytes: an OpenPGP detached signature, armored or binary) over <data> (bytes: parent <p>'s
-    checksum file) with sqv, against p.keyring, which must hold p.signer's key alone; raises Unverified if it doesn't
-    verify, and sqv must name p.signer as the key that signed (not only exit 0)."""
+def pinned_keyring(p):
+    """The path of parent <p>'s keyring, once it's checked to hold p.signer's key alone; raises Unverified if not."""
     keyring = os.path.join(parentdefs.KEYS, p.keyring)
     try:
         with open(keyring, "rb") as f:
@@ -52,22 +59,97 @@ def verify_signed(p, data, sig):
         raise Unverified(f"parent {p.name}: keyring {p.keyring}: {e}") from None
     if got != p.signer:
         raise Unverified(f"parent {p.name}: keyring {p.keyring} holds {got}, not the pinned {p.signer}")
+    return keyring
+
+
+def sqv_check(p, keyring, sig_path, data_path, what):
+    """sqv: the detached signature at <sig_path> over the file at <data_path> (<what>, for the message: the signature
+    and the file it's over), by <keyring>; raises Unverified unless it verifies and sqv names p.signer as the key that
+    signed (not only exit 0)."""
+    try:
+        r = subprocess.run([SQV, "--keyring", keyring, sig_path, data_path], capture_output=True,
+                           text=True, errors="replace", timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unverified(f"parent {p.name}: sqv didn't run ({type(e).__name__}: {e})") from None
+    if r.returncode != 0:
+        detail = " ".join((r.stderr or r.stdout).split())[-300:]
+        raise Unverified(f"parent {p.name}: {what} (sqv exit {r.returncode}: {detail})")
+    signers = {line.strip().upper() for line in r.stdout.splitlines() if line.strip()}
+    if p.signer not in signers:
+        raise Unverified(f"parent {p.name}: sqv names {sorted(signers)} as the signer, not the pinned {p.signer}")
+
+
+def verify_signed(p, data, sig):
+    """Check <sig> (bytes: an OpenPGP detached signature, armored or binary) over <data> (bytes: parent <p>'s
+    checksum file) with sqv, against p.keyring, which must hold p.signer's key alone; raises
+    Unverified if it doesn't verify, and sqv must name p.signer as the key that signed (not only exit 0)."""
+    keyring = pinned_keyring(p)
     with tempfile.TemporaryDirectory(prefix="pvebakery-sums-") as d:
         paths = {n: os.path.join(d, n) for n in ("sums", "sig")}
         for n, b in (("sums", data), ("sig", sig)):
             with open(paths[n], "wb") as f:
                 f.write(b)
-        try:
-            r = subprocess.run([SQV, "--keyring", keyring, paths["sig"], paths["sums"]], capture_output=True,
-                               text=True, errors="replace", timeout=60)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            raise Unverified(f"parent {p.name}: sqv didn't run ({type(e).__name__}: {e})") from None
-    if r.returncode != 0:
-        detail = " ".join((r.stderr or r.stdout).split())[-300:]
-        raise Unverified(f"parent {p.name}: {p.signature} doesn't verify {p.sums} (sqv exit {r.returncode}: {detail})")
-    signers = {line.strip().upper() for line in r.stdout.splitlines() if line.strip()}
-    if p.signer not in signers:
-        raise Unverified(f"parent {p.name}: sqv names {sorted(signers)} as the signer, not the pinned {p.signer}")
+        sqv_check(p, keyring, paths["sig"], paths["sums"], f"{p.signature} doesn't verify {p.sums}")
+
+
+IMAGE_MAX = 8 << 30   # bytes verify_signed_image fetches of an image at most (Alpine's 3.25 qcow2: 172 MB)
+CHUNK = 1 << 20
+_verified = set()   # (parent, url, digest) verify_signed_image has passed in this process: each once, for every node
+_refused = {}   # (parent, url, digest) -> why it was refused in this process: not fetched again for each node
+
+
+def verify_signed_image(p, src, timeout, workdir):
+    """For a parent whose signature is over the image itself (p.signs "image": Alpine's), check build <src> (as
+    resolve_parent returns it) before any node downloads it: fetch the image from src["url"] into a temporary file
+    under <workdir>, within <timeout> seconds, and check that it hashes to the digest its checksum file gave
+    (src[p.checksum], which the node's download is then checked against) and that its signature, beside it, verifies
+    over it by the pinned key. So the bytes a node accepts are the bytes the key signed. Raises Unverified (a 404 for
+    the signature, a digest or signature that doesn't match); a network error or timeout raises as it is (an
+    outage, retried at the next apply). Each build is checked once per process, and a refusal stands for the rest
+    of it (the next run checks again)."""
+    key = (p.name, src["url"], src[p.checksum])
+    if key in _verified:
+        return
+    if key in _refused:
+        raise Unverified(_refused[key])
+    try:
+        _verify_signed_image(p, src, timeout, workdir)
+    except Unverified as e:
+        _refused[key] = str(e)
+        raise
+    _verified.add(key)
+
+
+def _verify_signed_image(p, src, timeout, workdir):
+    """verify_signed_image's check, uncached."""
+    keyring = pinned_keyring(p)
+    sig_url = src["url"].rsplit("/", 1)[0] + "/" + p.signature.format(build=src["version"])
+    try:
+        sig = fetch_raw(sig_url)
+    except urllib.error.HTTPError as e:   # the image is there: a signature gone is no outage
+        if e.code != 404:
+            raise
+        raise Unverified(f"parent {p.name}: no {sig_url.rsplit('/', 1)[1]} beside its image (HTTP 404)") from None
+    end = time.monotonic() + timeout
+    with tempfile.TemporaryDirectory(prefix="pvebakery-image-", dir=workdir) as d:
+        paths = {n: os.path.join(d, n) for n in ("image", "sig")}
+        with open(paths["sig"], "wb") as f:
+            f.write(sig)
+        h, size = hashlib.new(p.checksum), 0
+        with open_stream(src["url"]) as r, open(paths["image"], "wb") as f:
+            while chunk := r.read1(CHUNK):   # what has arrived: the deadline is checked at every receive
+                size += len(chunk)
+                if size > IMAGE_MAX:
+                    raise Unverified(f"parent {p.name}: {src['file']} is over {IMAGE_MAX} bytes; not checked")
+                if time.monotonic() > end:
+                    raise TimeoutError(f"{src['file']}: not fetched within {timeout} s to check its signature")
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != src[p.checksum]:
+            raise Unverified(f"parent {p.name}: {src['file']} as fetched has {p.checksum} {h.hexdigest()[:12]}..., "
+                             f"not its checksum file's {src[p.checksum][:12]}...")
+        sqv_check(p, keyring, paths["sig"], paths["image"],
+                  f"{p.signature.format(build=src['version'])} doesn't verify {src['file']}")
 
 
 def vkey(v):
@@ -87,13 +169,18 @@ def parse_cloud_index(index, build_re, folder="{build}", entry=None):
     return max(builds, key=vkey)
 
 
-def parse_sums(sums, filename, algo):
+def parse_sums(sums, filename, algo, bare=False):
     """<filename>'s digest in a checksum file, <algo> one of parentdefs.CHECKSUMS. Either style a line may take:
     GNU's `<digest>  <file>`, as sha512sum and sha256sum write them, a leading * on the name allowed; or BSD's
     `<ALGO> (<file>) = <digest>`, as sha256sum --tag writes them (Rocky Linux's CHECKSUM, with `# <file>: <n> bytes`
-    comment lines between), its algorithm named and only <algo>'s taken. Other lines are skipped."""
+    comment lines between), its algorithm named and only <algo>'s taken. Other lines are skipped. With <bare>, the
+    file is <filename>'s own (Alpine's <image>.sha512): a file of one line that's a digest alone, with no file name,
+    is that digest; any other is read as above."""
     n = parentdefs.CHECKSUMS[algo]
     digest = re.compile(rf"[0-9a-f]{{{n}}}")
+    lines = [x.strip() for x in sums.splitlines() if x.strip()]
+    if bare and len(lines) == 1 and digest.fullmatch(lines[0]):
+        return lines[0]
     bsd = re.compile(rf"{re.escape(algo.upper())} \((.+)\) = ([0-9a-f]{{{n}}})")
     for line in sums.splitlines():
         m = bsd.fullmatch(line.strip())
@@ -208,28 +295,32 @@ def resolve(source):
 def resolve_parent(p):
     """A built-in parent's newest build (<p> its parentdefs.Parent): {version, file, and the digest under its
     algorithm's name; url for a cloud image}. The file must be one of p's names (file_re), or it couldn't be pruned
-    or checked later: raises otherwise. A cloud image's checksum file with a `signature` is used only once sqv has
-    checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing (404),
-    raises Unverified, so the parent fails and keeps what's cached."""
+    or checked later: raises otherwise. A cloud image's checksum file with a `signature` over it is used only once sqv
+    has checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing (404),
+    raises Unverified, so the parent fails and keeps what's cached. A signature over the image itself (p.signs
+    "image") can only be checked over the image: verify_signed_image, before a node downloads it
+    (parents.cache_parent)."""
     if p.source == "cloud-index":
-        flat = p.folder == ""   # every build's file directly in the index, one checksum file for them all
+        flat = p.folder == ""   # every build's file directly in the index, beside one checksum file or its own
         build = parse_cloud_index(fetch(p.index), p.build_re, p.folder, (p.remote or p.file) if flat else None)
         d, f = "" if flat else p.folder.format(build=build) + "/", p.file.format(build=build)
         remote = (p.remote or p.file).format(build=build)   # its name upstream; cached as f
-        if p.signature:   # the checksum file only once its signature checks out, by the pinned key
-            sums = fetch_raw(f"{p.index}{d}{p.sums}")
+        sums_name = p.sums.format(build=build)
+        if p.signature and p.signs == "sums":   # the checksum file only once its signature checks out
+            sums = fetch_raw(f"{p.index}{d}{sums_name}")
+            sig_name = p.signature.format(build=build)
             try:
-                sig = fetch_raw(f"{p.index}{d}{p.signature}")
+                sig = fetch_raw(f"{p.index}{d}{sig_name}")
             except urllib.error.HTTPError as e:   # its checksum file is there: a signature gone is no outage
                 if e.code != 404:
                     raise
-                raise Unverified(f"parent {p.name}: no {p.signature} beside {p.sums} (HTTP 404)") from None
+                raise Unverified(f"parent {p.name}: no {sig_name} beside {sums_name} (HTTP 404)") from None
             verify_signed(p, sums, sig)
             sums = sums.decode("utf-8", "replace")
-        else:   # no signature upstream (Debian's): HTTPS alone
-            sums = fetch(f"{p.index}{d}{p.sums}")
+        else:   # no signature upstream (Debian's), or one over the image (verify_signed_image's): HTTPS alone here
+            sums = fetch(f"{p.index}{d}{sums_name}")
         src = {"version": build, "file": f, "url": f"{p.index}{d}{remote}",
-               p.checksum: parse_sums(sums, remote, p.checksum)}
+               p.checksum: parse_sums(sums, remote, p.checksum, bare=sums_name != p.sums)}
     elif p.source == "pve-template":
         # The node's own template index (pveam update fetches it and checks Proxmox's signature on it; Proxmox
         # runs that daily), not a fresh download: Proxmox serves the index over plain HTTP. What's left: pveam update
