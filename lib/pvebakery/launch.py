@@ -210,10 +210,9 @@ def held_advice(lt, idle, src):
     return ("no slot holds a data volume as scsi1: if this is the guest's data (root), reassign it to the slot that "
             f"should run it: `qm disk move {idle} <disk> --target-vmid <vmid> --target-disk scsi1` (Proxmox moves the "
             "config line and renames it to that slot's; never a second `qm set` line for a volume still attached), "
-            "then "
-            f"`{config.hint('refresh', name=lt['name'])}` takes that slot as the active one and hands the volume over "
-            f"(this refusal holds the template); {twoslots.NEVER_ATTACH}. If it isn't the guest's data, remove it by "
-            "hand (root)")
+            f"then `{config.hint('refresh', name=lt['name'])}` takes that slot as the active one and hands the volume "
+            f"over (this refusal holds the template); {twoslots.NEVER_ATTACH}. If it isn't the guest's data, remove "
+            "it by hand (root)")
 
 
 def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
