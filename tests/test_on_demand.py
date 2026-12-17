@@ -43,7 +43,7 @@ class OnDemand(bakery.RefreshBase):
         """Built once (the build leaves it alone), then made by a refresh by name."""
         self.assertEqual(self.run_it()[0], 0)
         self.by_name()
-        self.assertEqual((self.vm(SAME)["status"], self.vm(SAME)["image"]), ("running", IMG1))
+        self.assertEqual((self.vm(SAME)["status"], self.guests()["hello-same"]["image"]), ("running", IMG1))
 
     def test_a_build_and_the_scheduled_run_dont_make_it(self):
         rc, out = self.run_it()
@@ -71,7 +71,7 @@ class OnDemand(bakery.RefreshBase):
         self.assertNotIn(f"qemu/{SAME}/status/shutdown", c, "already stopped")
         self.assertIn(f"qemu/{SAME}/status/start", c)
         vm = self.vm(SAME)
-        self.assertEqual((vm["status"], vm["image"]), ("running", IMG1))
+        self.assertEqual((vm["status"], self.guests()["hello-same"]["image"]), ("running", IMG1))
         self.assertNotEqual(vm["cfg"]["scsi0"].split(",")[0], first)
         self.assertIn(first, [v for k, v in vm["cfg"].items() if k.startswith("unused")], "kept for rollback")
         self.assertEqual(vm["cfg"]["onboot"], "0", "still not at boot")
@@ -100,9 +100,9 @@ class OnDemand(bakery.RefreshBase):
         self.assertNotIn(f"qemu/{SAME}/status/start", c, "never started")
         # Read only (a build reads every guest's image note): nothing written, no up-to-date pass
         self.assertNotRegex(c, rf"pvesh (set|create|delete) \S*qemu/{SAME}/", "nor changed")
-        self.assertEqual((self.vm(SAME)["status"], self.vm(SAME)["image"]), ("stopped", IMG1))
+        self.assertEqual((self.vm(SAME)["status"], self.guests()["hello-same"]["image"]), ("stopped", IMG1))
         self.by_name()   # the next use takes the new image
-        self.assertEqual((self.vm(SAME)["status"], self.vm(SAME)["image"]), ("running", IMG2))
+        self.assertEqual((self.vm(SAME)["status"], self.guests()["hello-same"]["image"]), ("running", IMG2))
         self.assertIn(f"runs {IMG2} (was {IMG1})", self.posts[-1][1])
 
     def test_a_running_guest_isnt_swapped_by_a_new_build(self):
@@ -111,14 +111,14 @@ class OnDemand(bakery.RefreshBase):
         self.assertEqual(self.run_it()[0], 0)
         c = self.calls()[before:]
         self.assertNotIn(f"qemu/{SAME}/status/shutdown", c, "in use: left alone")
-        self.assertEqual((self.vm(SAME)["status"], self.vm(SAME)["image"]), ("running", IMG1))
+        self.assertEqual((self.vm(SAME)["status"], self.guests()["hello-same"]["image"]), ("running", IMG1))
 
     def test_a_failed_swap_onto_a_new_image_isnt_held(self):
         self.made()
         self.assertEqual(self.run_it()[0], 0)   # image 2, left for the next use
         self.node(fail=[f"{SAME}|mountpoint -q /srv/data"])
         self.by_name(rc=1)   # the old disk back
-        self.assertEqual(self.vm(SAME)["image"], IMG1)
+        self.assertEqual(self.guests()["hello-same"]["image"], IMG1)
         self.assertNotIn("Held", self.posts[-1][1])
         self.assertNotIn("hello-same", self.holds(), "only a refresh by name swaps it, and that ignores holds")
 
