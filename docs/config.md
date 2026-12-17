@@ -494,8 +494,9 @@ entry below says what to change; read it before you deploy that release.
   - **Fewer first-boot reports.** An Alpine VM's `/etc/udev/rules.d/70-persistent-net.rules`, and on AlmaLinux and
     Rocky Linux cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf`, are now skipped. The
     EL seal writes `/etc/locale.conf` (`LANG=en_US.UTF-8`) when it's missing, so the file is in the baseline and
-    stays audited. It also masks `kdump.service` in every AlmaLinux and Rocky Linux VM image, a component's own kdump
-    included, so first boot doesn't build a kdump initramfs under `/boot`. There's no flag to keep kdump, and
+    stays audited. It also masks `kdump.service` in every AlmaLinux and Rocky Linux VM image, kdump installed by a
+    component included, so first boot doesn't build a kdump initramfs under `/boot`; a component that writes its own
+    `/etc/systemd/system/kdump.service` fails the seal, since that unit can't be masked. There's no flag to keep kdump, and
     `crashkernel=` stays on the kernel command line, so its reserved memory isn't given back.
   - **The `pve-nested` example is now 1.0.1.** Its postfix no longer carries the build instance's name: `main.cf`
     names no `myhostname`, so postfix uses the running guest's hostname, and `/etc/mailname` says `localhost`. A
