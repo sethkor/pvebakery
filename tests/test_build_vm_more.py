@@ -1692,3 +1692,25 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertIn("printf %s 'it'\\''s' > '/etc/x y'", s)
         self.assertIn("chmod '0640' '/etc/x y'", s)
         self.assertIn("chown 'root':'adm' '/etc/x y'", s)
+
+    def test_a_vm_step_runs_under_umask_022_whatever_the_agents(self):
+        """Rocky Linux 10's qemu-guest-agent runs with UMask=0077 (its unit, seen on the first real build,
+        2026-12-17): a CreateFolder's `mkdir -p` made the missing /var/www 0700 and the hello page's DynamicUser got
+        a 404. exec runs every script under umask 022, as a container's pct exec and a root login do."""
+        sent = []
+
+        def agent(step, method, sub, *args):
+            if sub == "exec":
+                sent.append(args[args.index("--input-data") + 1])
+                r = subprocess.run(["bash", "-c", "umask 077\nexec bash"], input=sent[-1], capture_output=True,
+                                   text=True, timeout=30)
+                self.done = {"exited": 1, "exitcode": r.returncode, "out-data": r.stdout, "err-data": r.stderr}
+                return {"pid": 1}
+            return self.done
+        inst = pk.Instance(LOCAL, 9900, "t", print)
+        inst.agent = agent
+        leaf = os.path.join(self.d, "var", "www", "hello")
+        rc, out, err = inst.exec(pk.step_script("CreateFolder", [{"path": leaf, "permissions": "0755"}]), 30)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(os.stat(os.path.dirname(leaf)).st_mode & 0o777, 0o755, "the missing parent 0755")
+        self.assertEqual(inst.exec("umask", 30)[1], "0022\n")
