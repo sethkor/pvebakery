@@ -3,6 +3,7 @@ secdb read as a security index (each origin's fix given to its binary packages),
 and owned check read from apk's installed database, the no-updates step and test hold, the bootstrap that puts bash
 in a build instance, the kernel check, and the family's wiring; the scripts run under bash (sh for the bootstrap) with
 fake tools, never on Alpine itself."""
+import base64
 import dataclasses
 import gzip
 import io
@@ -360,6 +361,40 @@ class Scripts(unittest.TestCase):
                 self.assertEqual(self.run_bash(pk.AGENT_ON, env, "sh")[0], 0)
                 with open(log, encoding="utf-8") as f:
                     self.assertEqual(f.read(), want)
+
+
+class BaselineScript(unittest.TestCase):
+    """integrity.baseline_script() run under bash with BASELINE_PATHS pointed at temporary directories: generic, but
+    here because an Alpine image is the one that lacks a path (Proxmox VE's container template has no /boot; the
+    first real hello-ct-alpine build failed on it, 2026-12-17)."""
+
+    def run_script(self, paths):
+        with mock.patch.object(pk, "BASELINE_PATHS", paths):
+            script = pk.baseline_script()
+        return subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, timeout=30)
+
+    def test_a_path_the_image_lacks_is_left_out(self):
+        """Only the paths that exist are listed: a present path's files and entries are, a missing one's start point
+        isn't (find would fail on it), and the step succeeds."""
+        with tempfile.TemporaryDirectory() as d:
+            etc, missing = os.path.join(d, "etc"), os.path.join(d, "boot")
+            os.mkdir(etc)
+            with open(os.path.join(etc, "a"), "w", encoding="utf-8") as f:
+                f.write("x\n")
+            r = self.run_script((etc, missing))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sums, meta = (gzip.decompress(base64.b64decode(line)) for line in r.stdout.splitlines())
+            self.assertIn(os.path.join(etc, "a").encode(), sums)
+            self.assertIn(etc.encode() + b"\0", meta)
+            self.assertNotIn(missing.encode(), sums + meta)
+
+    def test_no_path_at_all_fails_the_step(self):
+        """None of the paths there: the step fails and says so, rather than find walking its default `.`."""
+        with tempfile.TemporaryDirectory() as d:
+            r = self.run_script((os.path.join(d, "usr"), os.path.join(d, "etc")))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(b"baseline: none of", r.stderr)
+            self.assertEqual(r.stdout, b"")
 
 
 class Wiring(unittest.TestCase):
