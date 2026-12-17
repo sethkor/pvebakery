@@ -263,8 +263,9 @@ launch template changed; here it finds `hello` up to date.
 pvebakery refresh hello
 ```
 
-From here, [examples/](examples/) has four more trees: `hello-ct` (a container), a GitHub Actions runner image,
-labgate's API gateway in a container, and Claude Code's Remote Control server, refreshed only when idle. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
+From here, [examples/](examples/) has five more trees: `hello-ct` (a container), a GitHub Actions runner image,
+labgate's API gateway in a container, Claude Code's Remote Control server, refreshed only when idle, and a throwaway
+nested Proxmox VE test node. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
 and its README says what it shows.
 The timers are on already: from here the daily run builds `hello` when it's due.
 
@@ -322,7 +323,7 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 - [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
 - [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container),
   labgate-gateway (container, its keys from a secret source through a launch hook), claude-remote (VM, two slots
-  with a data volume and an idle check)
+  with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node)
 
 ## Support
 

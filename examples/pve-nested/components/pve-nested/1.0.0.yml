@@ -1,0 +1,277 @@
+# pve-nested: Proxmox VE on Debian 13's genericcloud image, for a throwaway nested test node: somewhere to try an
+# installer, a Proxmox VE feature or an upgrade on a fresh node, away from your real cluster. A single node of its
+# own, not a cluster member. Its nested guests go on an internal bridge, vmbr0, NATed out of the VM's own address.
+#
+# The documented way, Proxmox's wiki "Install Proxmox VE on Debian 13 Trixie": the pve-no-subscription repository as a
+# deb822 .sources file, its keyring checked by sha256 (the recipe's keyringSha256) before apt trusts it, full-upgrade,
+# the Proxmox kernel, a reboot into it, then proxmox-ve with postfix ("Local only"), open-iscsi and chrony, and the
+# Debian kernel and os-prober removed. The enterprise repositories proxmox-ve adds are turned off (without a
+# subscription apt would fail on them); the no-subscription one stays, so the guest can apt-get install.
+#
+# Where it differs from the wiki, and why (each lesson is also a comment at the step that does it):
+# - The Proxmox kernel is installed without Recommends, and grub-pc is pinned out (step Kernel).
+# - /etc/hosts gets the hostname on the DHCP address at every boot, before pve-cluster starts (step Hosts).
+# - The VM's own network is systemd-networkd's, matched by driver, with cloud-init's network config off; ifupdown2's
+#   /etc/network/interfaces is written whole; /run/network is made before `ifup` (step NestedNetwork).
+# - A fresh Proxmox VE identity per guest: no node keys in the image (step FreshIdentity).
+# - pvebanner.service is masked: it rewrites /etc/issue with the address at every boot, which pvebakery's integrity
+#   audit would report as drift.
+#
+# Nested virtualization needs the guest's CPU to show vmx (Intel) or svm (AMD): pvebakery makes every VM with
+# cpu=host, and the node's kvm_intel or kvm_amd module must have nesting on (`cat
+# /sys/module/kvm_intel/parameters/nested` on the node says Y or 1). The test phase logs what it sees and doesn't fail
+# on it: without it, nested VMs need KVM off (slow); containers don't care.
+#
+# The subnet on vmbr0 (198.51.100.0/24 here) is a documentation range as a placeholder: change it in the files vmbr0
+# and pve-nested-vmbr0.conf and in this file's checks to a private /24 your network doesn't use (a new component
+# version). The files come from 1.0.0/ beside this file.
+name: pve-nested
+description: Proxmox VE (no-subscription) on Debian 13, hostname on the DHCP address, NAT bridge vmbr0, fresh identity per guest
+schemaVersion: 1.0
+parameters:
+  - keyringSha256:
+      type: string
+      description: SHA-256 of proxmox-archive-keyring-trixie.gpg, as the Proxmox wiki gives it
+phases:
+  - name: build
+    steps:
+      - name: Hosts
+        action: ExecuteBash
+        inputs:
+          commands:
+            # Proxmox VE needs its hostname on a non-loopback address. The wiki puts it on the node's fixed address;
+            # here the address is DHCP's, so pve-nested-hosts.service writes the line at every boot, after cloud-init
+            # has set the hostname and before pve-cluster starts
+            - cd /tmp/pvebakery-components/pve-nested
+            - install -m 0755 -o root -g root pve-nested-hosts /usr/local/sbin/pve-nested-hosts
+            - install -m 0644 -o root -g root pve-nested-hosts.service /etc/systemd/system/pve-nested-hosts.service
+            - install -d -m 0755 -o root -g root /etc/ssh/sshd_config.d
+            - install -m 0644 -o root -g root 90-pve-nested-root-keys.conf /etc/ssh/sshd_config.d/90-pve-nested-root-keys.conf
+            - systemctl daemon-reload
+            - systemctl enable -q pve-nested-hosts.service
+            # The build instance's own line, which proxmox-ve's install needs later
+            - /usr/local/sbin/pve-nested-hosts
+            - hostname --ip-address > /tmp/pve-nested-ip
+            - if grep -q '^127\.' /tmp/pve-nested-ip; then echo "hostname resolves to loopback" >&2; exit 1; fi
+      - name: Repository
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends ca-certificates curl
+            - w=$(mktemp -d)
+            - trap 'rm -rf "$w"' EXIT
+            - curl -fsSL --proto '=https' -o "$w/keyring.gpg" https://enterprise.proxmox.com/debian/proxmox-archive-keyring-trixie.gpg
+            # The keyring is checked before apt trusts anything it signs
+            - echo '{{ keyringSha256 }}  '"$w/keyring.gpg" | sha256sum -c --quiet
+            - install -m 0644 -o root -g root "$w/keyring.gpg" /usr/share/keyrings/proxmox-archive-keyring.gpg
+            - >-
+              printf '%s\n' 'Types: deb' 'URIs: http://download.proxmox.com/debian/pve' 'Suites: trixie'
+              'Components: pve-no-subscription' 'Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg'
+              > /etc/apt/sources.list.d/pve-install-repo.sources
+      - name: Kernel
+        action: ExecuteBash
+        timeoutSeconds: 3600
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            # The kernel WITHOUT Recommends, and grub-pc pinned out first. A Proxmox kernel recommends grub-pc |
+            # grub-efi-amd64 | ..., so with Recommends apt installs grub-pc beside the cloud image's own boot loader,
+            # grub-cloud-amd64. grub-pc's postinst then asks which disks to install to and, with nobody to answer,
+            # exits 1: the kernel's install fails. grub-cloud-amd64 stays the boot loader; the pin (every alternative,
+            # Pin-Priority -1) stays in the guest, so its own full-upgrade to a newer kernel can't pull one in either
+            - install -m 0644 -o root -g root /tmp/pvebakery-components/pve-nested/90-pve-nested-no-grub-pc.pref /etc/apt/preferences.d/90-pve-nested-no-grub-pc.pref
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - apt-get -o DPkg::Lock::Timeout=600 full-upgrade -y -q
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends proxmox-default-kernel
+      - name: IntoTheProxmoxKernel
+        action: Reboot
+        inputs: {}
+      - name: OnTheProxmoxKernel
+        action: ExecuteBash
+        inputs:
+          commands:
+            - uname -r > /tmp/pve-nested-kernel
+            - if ! grep -q -- '-pve$' /tmp/pve-nested-kernel; then echo "running $(cat /tmp/pve-nested-kernel), not a Proxmox kernel" >&2; exit 1; fi
+      - name: ProxmoxVE
+        action: ExecuteBash
+        timeoutSeconds: 3600
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            # The wiki's "Local only" (mail never leaves the guest), the system name left as it is
+            - echo 'postfix postfix/main_mailer_type select Local only' | debconf-set-selections
+            - echo "postfix postfix/mailname string $(hostname -s)" | debconf-set-selections
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q proxmox-ve postfix open-iscsi chrony
+      - name: EnterpriseReposOff
+        action: ExecuteBash
+        inputs:
+          commands:
+            # proxmox-ve adds the enterprise repositories, which answer 401 without a subscription: every stanza off
+            - >-
+              for f in /etc/apt/sources.list.d/pve-enterprise.sources /etc/apt/sources.list.d/ceph.sources;
+              do if [ -f "$f" ]; then sed -i -e '/^Enabled:/d' -e '/^Types:/a Enabled: no' "$f"; fi; done
+            - for f in /etc/apt/sources.list.d/pve-enterprise.list /etc/apt/sources.list.d/ceph.list; do if [ -f "$f" ]; then sed -i 's/^deb /# deb /' "$f"; fi; done
+      - name: DebianKernelOff
+        action: ExecuteBash
+        timeoutSeconds: 1800
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            # Every Debian kernel (linux-image-*; Proxmox's are proxmox-kernel-*), and os-prober, as the wiki says
+            - dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'linux-image-*' > /tmp/pve-nested-kernels || true
+            - kernels=$(awk '$2 == "installed" {print $1}' /tmp/pve-nested-kernels)
+            - if [ -n "$kernels" ]; then apt-get -o DPkg::Lock::Timeout=600 remove -y -q $kernels; fi
+            - apt-get -o DPkg::Lock::Timeout=600 remove -y -q os-prober
+            - update-grub
+      - name: NestedNetwork
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - cd /tmp/pvebakery-components/pve-nested
+            - install -d -m 0755 -o root -g root /etc/network/interfaces.d /etc/dnsmasq.d /usr/local/share/pve-nested /etc/systemd/system/dnsmasq.service.d
+            - install -m 0644 -o root -g root vmbr0 /etc/network/interfaces.d/vmbr0
+            # /etc/network/interfaces written WHOLE (loopback and the source line for interfaces.d), not edited.
+            # Installing proxmox-ve rewrites it into interfaces.new, which pvenetcommit.service moves over it at the
+            # next boot, and that copy has no source line, so vmbr0 would never come up. interfaces.new goes too, so
+            # pvenetcommit has nothing to put back
+            - rm -f /etc/network/interfaces.new
+            - install -m 0644 -o root -g root interfaces /etc/network/interfaces
+            # The VM's own address: systemd-networkd's file matching Driver=virtio_net, cloud-init's network config
+            # off and its netplan file gone. NOT a match on eth0: on the cloud image that name came from netplan's
+            # set-name, so with cloud-init's network off the NIC keeps its predictable name (ens18 or similar) and an
+            # eth0 match leaves the guest with no IPv4 address. Read at the next boot: the build's own lease stays
+            - install -d -m 0755 -o root -g root /etc/systemd/network /etc/cloud/cloud.cfg.d
+            - install -m 0644 -o root -g root 10-pve-nested-uplink.network /etc/systemd/network/10-pve-nested-uplink.network
+            - install -m 0644 -o root -g root 99-pve-nested-network.cfg /etc/cloud/cloud.cfg.d/99-pve-nested-network.cfg
+            - rm -f /etc/netplan/50-cloud-init.yaml /etc/network/interfaces.d/50-cloud-init
+            - install -m 0644 -o root -g root 90-pve-nested-forward.conf /etc/sysctl.d/90-pve-nested-forward.conf
+            - install -m 0644 -o root -g root pve-nested-vmbr0.conf /etc/dnsmasq.d/pve-nested-vmbr0.conf
+            - install -m 0644 -o root -g root pve-nested-dnsmasq.conf /etc/systemd/system/dnsmasq.service.d/pve-nested.conf
+            - systemctl daemon-reload
+            # vmbr0 up now, so dnsmasq starts cleanly when it's installed (it binds only to vmbr0).
+            # /run/network FIRST: ifupdown2 takes its lock on /run/network/.lock and, when the directory is missing,
+            # reports "Another instance of this program is already running" (exit 89) though nothing else runs. The
+            # cloud image has no ifupdown, /run is a tmpfs, and only networking.service's start-networking makes the
+            # directory, which hasn't run since ifupdown2 was installed (no reboot yet). Then the lock is waited for
+            # and exit 89 retried, in case something really does hold it
+            - install -d -m 0755 -o root -g root /run/network
+            - >-
+              rc=89; for i in 1 2 3 4 5 6; do
+              flock -w 30 /run/network/.lock true || true;
+              rc=0; ifup vmbr0 || rc=$?;
+              if [ "$rc" -ne 89 ]; then break; fi;
+              sleep 5; done
+            - >-
+              if [ "$rc" -eq 89 ]; then echo "ifup vmbr0: ifupdown2's lock (/run/network/.lock) not taken in 6 tries" >&2;
+              exit 1; fi
+            - if [ "$rc" -ne 0 ]; then echo "ifup vmbr0 exited $rc" >&2; exit "$rc"; fi
+            - ip -4 -o addr show dev vmbr0 > /tmp/pve-nested-br
+            - if ! grep -q 'inet 198\.51\.100\.1/24' /tmp/pve-nested-br; then echo "vmbr0 up without its address" >&2; exit 1; fi
+            - sysctl -q -p /etc/sysctl.d/90-pve-nested-forward.conf
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends dnsmasq
+            - install -m 0644 -o root -g root storage.cfg /usr/local/share/pve-nested/storage.cfg
+            - install -m 0644 -o root -g root pve-nested-storage.service /etc/systemd/system/pve-nested-storage.service
+            - systemctl daemon-reload
+            # networking.service brings vmbr0 up at boot (the ifupdown2 package enables it; enabled again as a guard)
+            - systemctl enable -q pve-nested-storage.service dnsmasq.service networking.service systemd-networkd.service
+            - systemctl mask -q pvebanner.service
+      - name: FreshIdentity
+        action: ExecuteBash
+        inputs:
+          commands:
+            # A fresh Proxmox VE identity per guest. Installing proxmox-ve made the build instance a node: its cluster
+            # database (/var/lib/pve-cluster/config.db, with the root CA's and the node's keys, the authkey and the
+            # build's node name) and root's SSH key pair. Deleted here, so no guest shares them: each guest's first
+            # boot makes its own (pmxcfs starts an empty database, and pveproxy's `pvecm updatecerts` makes the CA,
+            # authkey, node directory, certificate and root's key for the guest's own name). pvebakery's seal does
+            # the rest (machine-id, SSH host keys, cloud-init's state). Everything that writes to /etc/pve stops
+            # first, so nothing lands on the disk under the mountpoint once pmxcfs is gone
+            - >-
+              systemctl stop pveproxy.service spiceproxy.service pvedaemon.service pvestatd.service pvescheduler.service
+              pve-ha-lrm.service pve-ha-crm.service pve-firewall.service pve-cluster.service
+            - rm -f /var/lib/pve-cluster/config.db /var/lib/pve-cluster/config.db-wal /var/lib/pve-cluster/config.db-shm
+            - rm -f /root/.ssh/id_rsa /root/.ssh/id_rsa.pub /root/.ssh/id_ed25519 /root/.ssh/id_ed25519.pub
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        timeoutSeconds: 600
+        inputs:
+          commands:
+            - >-
+              grep -qx 'Components: pve-no-subscription' /etc/apt/sources.list.d/pve-install-repo.sources
+            - for p in proxmox-ve postfix open-iscsi chrony dnsmasq ifupdown2 iptables qemu-guest-agent grub-cloud-amd64; do test "$(dpkg-query -W -f '${db:Status-Status}' "$p")" = installed; done
+            - dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'proxmox-kernel-*' > /tmp/pve-nested-pk
+            - grep -q '^proxmox-kernel-.* installed$' /tmp/pve-nested-pk
+            # No Debian kernel, no os-prober, and none of the grub packages the pin keeps out
+            - dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'linux-image-*' 'os-prober' 'grub-pc' 'grub-efi-amd64' 'grub-efi-ia32' 'grub-efi-arm64' > /tmp/pve-nested-gone 2>/dev/null || true
+            - if grep -q ' installed$' /tmp/pve-nested-gone; then echo "still installed:" >&2; grep ' installed$' /tmp/pve-nested-gone >&2; exit 1; fi
+            # The sources parse and every enabled one answers (no enterprise 401), with apt's signature checks
+            - apt-get -o DPkg::Lock::Timeout=600 update -q > /tmp/pve-nested-update 2>&1 || { cat /tmp/pve-nested-update >&2; exit 1; }
+            - test -s /etc/apt/preferences.d/90-pve-nested-no-grub-pc.pref
+            - for u in pve-nested-hosts pve-nested-storage dnsmasq networking systemd-networkd; do systemctl is-enabled -q "$u.service"; done
+            - grep -qx 'source /etc/network/interfaces.d/\*' /etc/network/interfaces
+            - test ! -e /etc/network/interfaces.new
+            # The uplink is networkd's alone: no eth or en stanza for ifupdown2
+            - if grep -Eq '^[[:space:]]*(auto|allow-[a-z]+|iface)[[:space:]]+(eth|en)' /etc/network/interfaces; then echo "an uplink stanza in /etc/network/interfaces" >&2; exit 1; fi
+            - grep -qx 'Driver=virtio_net' /etc/systemd/network/10-pve-nested-uplink.network
+            - >-
+              grep -qx '  config: disabled' /etc/cloud/cloud.cfg.d/99-pve-nested-network.cfg
+            - test ! -e /etc/netplan/50-cloud-init.yaml
+            - systemctl show -p Environment dnsmasq.service > /tmp/pve-nested-dnsmasq-env
+            - grep -q 'IGNORE_RESOLVCONF=yes' /tmp/pve-nested-dnsmasq-env
+            - test "$(systemctl is-enabled pvebanner.service || true)" = masked
+            # No node identity in the image. pmxcfs is down (no reboot since FreshIdentity), so this is the root
+            # disk's own /etc/pve: empty
+            - test ! -e /var/lib/pve-cluster/config.db
+            - test -z "$(ls -A /etc/pve)"
+            - test ! -e /root/.ssh/id_rsa
+  - name: test
+    steps:
+      - name: ANodeOfItsOwn
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - uname -r > /tmp/k
+            - grep -q -- '-pve$' /tmp/k
+            # The uplink's DHCP lease, from the image's networkd file: the default route's source address on a link
+            # other than vmbr0, waited for as pve-nested-hosts does
+            - i=0; until ip -4 -o route get 192.0.2.1 2>/dev/null | grep -Ev ' dev vmbr0 ' | grep -q ' src '; do i=$((i + 1)); if [ "$i" -ge 60 ]; then echo "no IPv4 default route on the uplink after 60 s" >&2; ip -o addr >&2; exit 1; fi; sleep 1; done
+            - hostname --ip-address > /tmp/ip
+            - if grep -q '^127\.' /tmp/ip; then echo "hostname resolves to loopback" >&2; exit 1; fi
+            # One unit at a time: is-active with several succeeds if any one is active
+            - for u in pve-cluster pvedaemon pveproxy dnsmasq; do i=0; until systemctl is-active -q "$u.service"; do i=$((i + 1)); if [ "$i" -ge 24 ]; then systemctl --no-pager status "$u.service" >&2 || true; exit 1; fi; sleep 5; done; done
+            - pvesh get /version --output-format json > /tmp/v
+            - grep -q '"version"' /tmp/v
+            # A fresh database: only this instance's own node, with its own certificate, and the storage it was given
+            - ls /etc/pve/nodes > /tmp/nodes
+            - test "$(cat /tmp/nodes)" = "$(hostname -s)"
+            - test -s /etc/pve/local/pve-ssl.pem
+            - test -s /etc/pve/priv/authkey.key
+            - pvesh get /storage/nested --output-format json > /tmp/s
+            - grep -q 'rootdir' /tmp/s
+            # vmbr0 up on its address, with the NAT rule
+            - ip -4 -o addr show dev vmbr0 > /tmp/br
+            - grep -q 'inet 198\.51\.100\.1/24' /tmp/br
+            - iptables -t nat -S POSTROUTING > /tmp/nat
+            - grep -q -- '-s 198.51.100.0/24 ! -d 198.51.100.0/24 -j MASQUERADE' /tmp/nat
+            - test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1
+            # dnsmasq's upstreams from /etc/resolv.conf, not resolvconf's file (pve-nested-dnsmasq.conf), and it found
+            # one to forward to (its start-up "using nameserver" line)
+            - tr '\0' ' ' < "/proc/$(cat /run/dnsmasq/dnsmasq.pid)/cmdline" > /tmp/dm
+            - if grep -q '/run/dnsmasq/resolv\.conf' /tmp/dm; then echo "dnsmasq reads /run/dnsmasq/resolv.conf" >&2; exit 1; fi
+            - journalctl -b -q --no-pager -u dnsmasq.service > /tmp/dmlog
+            - if ! grep -q 'using nameserver' /tmp/dmlog; then echo "dnsmasq has no upstream nameserver" >&2; tail -n 5 /tmp/dmlog >&2; exit 1; fi
+      - name: NestedVirtualization
+        action: ExecuteBash
+        inputs:
+          commands:
+            # Logged, never failed on (the header says why)
+            - n=$(grep -c 'vmx\|svm' /proc/cpuinfo || true)
+            - if [ -e /dev/kvm ]; then kvm=present; else kvm=absent; fi
+            - echo "nested virtualization - CPUs with vmx or svm - ${n:-0}, /dev/kvm ${kvm}"

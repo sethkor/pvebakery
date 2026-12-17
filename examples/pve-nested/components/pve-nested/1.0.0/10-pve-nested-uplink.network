@@ -1,0 +1,18 @@
+# pve-nested: the VM's own address, DHCP on its uplink (its one virtio NIC), from systemd-networkd directly. The
+# component turns cloud-init's network config off (99-pve-nested-network.cfg), so netplan writes nothing.
+#
+# Matched by driver, not by name. Don't match eth0: on a cloud image that name comes from netplan's `set-name`
+# (cloud-init's network config renames the NIC), so with that config off the NIC keeps its predictable name (ens18
+# or similar) and a [Match] on eth0 matches nothing: the guest boots with no IPv4 address. Driver=virtio_net matches
+# the VM's NIC whatever its name, and none of the nested guests' links on this host (vmbr0 is a bridge, a VM's tap
+# is tun, a container's veth is veth), so networkd never touches those. vmbr0 is ifupdown2's (interfaces.d/vmbr0).
+[Match]
+Driver=virtio_net
+
+[Network]
+DHCP=ipv4
+
+[DHCPv4]
+# The NIC's MAC as the DHCP client id, not a DUID made from the machine-id: every refresh gives the guest a new
+# machine-id, and a fixed MAC (the launch template's) then keeps the same lease, so the address stays the same
+ClientIdentifier=mac
