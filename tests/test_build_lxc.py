@@ -162,6 +162,15 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertTrue(any(pk.FAMILIES["rpm"].upgrade in sc for sc in build), "dnf upgrade, not apt's")
         self.assertTrue(any("dnf install -y -q python3" in sc for sc in build), "component 1.1.0's dnf branch")
         self.assertTrue(any(pk.no_updates("rocky-10-standard", {}) in sc for sc in build))
+        # The units the build enabled are pinned in a preset of ours, or the created container's first boot (a full
+        # preset-all: pct create deletes the machine-id) disables them under EL's `disable *`
+        seal = [sc for sc in build if "/etc/machine-id" in sc]
+        self.assertEqual(len(seal), 1, "one container seal")
+        self.assertEqual(pk.seal_preset(), f"50-{pk.UNIT_PREFIX}-enabled.preset")
+        self.assertIn(f"p=/etc/systemd/system-preset/{pk.seal_preset()}\n", seal[0])
+        self.assertNotIn("@PRESET@", seal[0])
+        self.assertLess(seal[0].index("system-preset"), seal[0].index(": > /etc/machine-id"))
+        self.assertFalse(any("system-preset" in sc for sc in tst))
         self.assertEqual(sum(pk.UPDATEINFO_SCAN in sc for sc in tst), 1, "scanned in the test container")
         self.assertFalse(any("oscap" in sc or "debsecan" in sc for sc in tst + build))
         with open(os.path.join(self.d, "lib", "images", "hello-ct-rocky", "1.0.0-1.json"), encoding="utf-8") as fh:
@@ -217,6 +226,41 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertIn("/etc/network/interfaces", m["baseline"]["skip"])
         self.assertEqual(self.state()["hello-ct-alpine"]["sources"]["alpine-3.24-standard"], "20261105")
         self.assertEqual(self.node()["cts"], {}, "both destroyed")
+
+    def test_the_rpm_container_seal_pins_enabled_units_and_instances_in_a_preset(self):
+        """PRESET_ENABLED under bash, its /etc/systemd a temporary directory and systemctl a fake: a template's
+        enabled instances (wants and requires links) one line per template, first, in first-seen order; then each
+        unit list-unit-files calls enabled. A failing systemctl fails the step, leaving no preset written."""
+        etc = os.path.join(self.d, "etc-systemd")
+        wants = os.path.join(etc, "system", "multi-user.target.wants")
+        reqs = os.path.join(etc, "system", "network.target.requires")
+        os.makedirs(wants)
+        os.makedirs(reqs)
+        for d, n in ((wants, "wg-quick@wg0.service"), (wants, "openvpn-server@a.b.service"),
+                     (reqs, "wg-quick@wg1.service"), (wants, "hello.service"), (wants, "getty@.service")):
+            os.symlink("/usr/lib/systemd/system/x", os.path.join(d, n))
+        bindir = os.path.join(self.d, "fakebin")
+        os.makedirs(bindir)
+        fake = os.path.join(bindir, "systemctl")
+        env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+        script = pk.PRESET_ENABLED.replace("/etc/systemd", etc).replace("@PRESET@", "50-x-enabled.preset")
+        preset = os.path.join(etc, "system-preset", "50-x-enabled.preset")
+
+        def run(systemctl):
+            with open(fake, "w", encoding="utf-8") as f:
+                f.write(systemctl)
+            os.chmod(fake, 0o755)
+            return subprocess.run(["bash", "-c", "set -eu\n" + script], capture_output=True, text=True,
+                                  timeout=30, env=env).returncode
+        listed = "printf 'hello.service enabled enabled\\ncrond.service enabled enabled\\n'"
+        self.assertEqual(run(f"#!/bin/sh\n{listed}\n"), 0)
+        with open(preset, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "enable openvpn-server@.service a.b\n"
+                                       "enable wg-quick@.service wg0 wg1\n"
+                                       "enable hello.service\nenable crond.service\n")
+        os.remove(preset)
+        self.assertNotEqual(run("#!/bin/sh\nexit 1\n"), 0)
+        self.assertFalse(os.path.exists(preset))
 
     def test_keep_auto_updates_holds_apts_timers_in_the_test_container(self):
         """keepAutoUpdates: true: the test container boots with apt's timers live, so they're held once it's up and
