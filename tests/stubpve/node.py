@@ -724,8 +724,8 @@ elif me == "pvesh":
         out({"status": vms[path.split("/")[4]]["status"]})
     elif "/agent/exec" in path and refuse(path.split("/")[4], "guest-" + path.rsplit("/", 1)[1]):
         pass
-    elif a[0] == "create" and path.endswith("/agent/exec") and ("--input-data" not in a
-                                                                or a[a.index("--command") + 1] == "sh"):
+    elif a[0] == "create" and path.endswith("/agent/exec") and (
+            "--input-data" not in a or "--command" in a and a[a.index("--command") + 1] == "sh"):
         # wait_agent's probes: `true` (listed in "probes"), and CLOUD_INIT_DONE through sh ("cloud_init_probes")
         v = path.split("/")[4]
         ci = "--input-data" in a
