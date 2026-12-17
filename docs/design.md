@@ -154,8 +154,8 @@ only thing pvebakery ever destroys without a launch template naming it.
 agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
 finished (its package stage can upgrade the agent, and EL's agent package restarts the agent then, stopping whatever
 it runs), `apt full-upgrade` (`dnf upgrade` on an rpm parent, which upgrades the agent last, on its own and without
-its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with until it next boots, after
-the step, and the image boots the new one), each component's `build` and
+its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with until the
+kernel restart after the step, when there is one, and the image boots the new one), each component's `build` and
 `validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
 integrity baseline (below), and an export of the zvol to qcow2.
 
