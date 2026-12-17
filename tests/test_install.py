@@ -668,9 +668,6 @@ class Install(unittest.TestCase):
 
     # --uninstall: pvebakery's own files on this node; never the site config, the tree, the state or the storage
 
-    def sbin(self, *p):
-        return os.path.join(self.root, "usr", "local", "sbin", *p)
-
     def units_dir(self):
         return os.path.join(self.root, "etc", "systemd", "system")
 
