@@ -388,10 +388,14 @@ def baseline_script():
     audit's own matching rule, not find's -path (whose `*` matches `/`)."""
     paths = " ".join(BASELINE_PATHS)
     return ("set -euo pipefail\n"   # a find or sha256sum failing partway fails the step: never a partial baseline
+            # Only the paths the image has: Proxmox VE's Alpine container template has no /boot (first real build,
+            # 2026-12-17), and find fails on a missing start point. The header still names every path, so an audit
+            # reads one the image lacks as empty: anything there later is new.
+            f"paths=(); for p in {paths}; do if [[ -e $p || -L $p ]]; then paths+=(\"$p\"); fi; done\n"
             # No -xdev: the audit's libguestfs mounts every filesystem in the guest's fstab, the EFI system partition
             # at /boot/efi included, so the baseline covers the same files (and the ESP, a classic place to hide).
-            f"sums=$(find {paths} -type f -print0 | sort -z | xargs -0 -r sha256sum | gzip -9 | base64 -w0)\n"
-            f"meta=$(find {paths} -printf '%y %m %U %G\\0%p\\0%l\\0' | gzip -9 | base64 -w0)\n"
+            'sums=$(find "${paths[@]}" -type f -print0 | sort -z | xargs -0 -r sha256sum | gzip -9 | base64 -w0)\n'
+            'meta=$(find "${paths[@]}" -printf \'%y %m %U %G\\0%p\\0%l\\0\' | gzip -9 | base64 -w0)\n'
             'printf \'%s\\n%s\\n\' "$sums" "$meta"\n')
 
 

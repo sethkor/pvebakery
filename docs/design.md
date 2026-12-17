@@ -323,7 +323,9 @@ understand is recorded as unknown, never as zero vulnerabilities, and the build 
 
 **Integrity baseline:** recorded on the build instance after the seal, before the export, so it describes exactly the
 system the image holds: sha256 and metadata of every file under `/usr`, `/etc`, `/boot` and `/opt`, minus a fixed
-skip list of what a first boot or a launch rewrites, and the recipe's own `baselineSkip` patterns. pvebakery records
+skip list of what a first boot or a launch rewrites, and the recipe's own `baselineSkip` patterns. A path the image
+doesn't have (Proxmox VE's Alpine container template has no `/boot`) is left out of the lists but still named in the
+baseline's `# paths:` line, so an audit reads it as empty. pvebakery records
 the baseline; comparing a running guest with it is an audit you run yourself. The lists come back through a file in
 the instance's `/run` (0600, removed afterwards), read in chunks of `AGENT_OUTPUT_CHUNK` (384 KiB, 512 KiB as base64)
 and checked against the file's size and sha256 (`instance.Instance.exec_large`): Proxmox VE 9 times out a single

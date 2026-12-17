@@ -3,6 +3,7 @@ secdb read as a security index (each origin's fix given to its binary packages),
 and owned check read from apk's installed database, the no-updates step and test hold, the bootstrap that puts bash
 in a build instance, the kernel check, and the family's wiring; the scripts run under bash (sh for the bootstrap) with
 fake tools, never on Alpine itself."""
+import base64
 import dataclasses
 import gzip
 import io
@@ -363,6 +364,24 @@ class Scripts(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
+    def test_the_baseline_skips_a_path_the_image_lacks(self):
+        """baseline_script() lists only the BASELINE_PATHS that exist: Proxmox VE's Alpine container template has
+        no /boot, and find fails on a missing start point (the first real hello-ct-alpine build, 2026-12-17). A
+        present path's files are still listed, and the step still succeeds."""
+        with tempfile.TemporaryDirectory() as d:
+            etc, missing = os.path.join(d, "etc"), os.path.join(d, "boot")
+            os.mkdir(etc)
+            with open(os.path.join(etc, "a"), "w", encoding="utf-8") as f:
+                f.write("x\n")
+            with mock.patch.object(pk, "BASELINE_PATHS", (etc, missing)):
+                script = pk.baseline_script()
+            r = subprocess.run([shutil.which("bash"), "-c", script], capture_output=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            sums, meta = (gzip.decompress(base64.b64decode(line)) for line in r.stdout.splitlines())
+            self.assertIn(os.path.join(etc, "a").encode(), sums)
+            self.assertIn(etc.encode() + b"\0", meta)
+            self.assertNotIn(missing.encode(), sums + meta)
+
     def test_the_apk_familys_profile(self):
         """FAMILIES["apk"]: Alpine's upgrade, seals, package list, owned check, no-updates step and test hold, the
         kernel check with no old-kernels step (apk keeps one kernel), and the bootstrap only it has; every script
