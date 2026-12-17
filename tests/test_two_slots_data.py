@@ -1,18 +1,21 @@
 """A two-slots template's data volume on the stub cluster: a blank one at the first launch, handed from the old slot to
-the new one at each refresh, put back when the new slot fails with it or the move fails, never started on either slot
-when it can't be found, a handover cut off and put back by the next run (the old slot still running: not launched
-again), a volume on both slots refused, a slot holding a volume as unusedN never destroyed, and the volume's slot moved
-by HA to another node (the new slot made beside it; the image missing there costs no rollback slot). Run:
-tests/run.sh tests/test_two_slots_data.py
+the new one at each refresh, put back when the new slot fails with it or the move fails (or the old slot fails its
+check too, or systemd stops the run), never started on either slot when it can't be found, a handover cut off and
+put back by the next run (the old slot's launch command run again exactly when the marker says it hasn't run), one
+that finished but wasn't recorded kept, the old slot asked again whether it's idle, a volume on both slots refused, a
+slot holding any other volume never destroyed, and the volume's slot moved by HA to another node (the new slot made
+beside it; the image missing there costs no rollback slot). Run: tests/run.sh tests/test_two_slots_data.py
 
 hello's slots are VMs 9001/9002 on node2 (RefreshBase); this node is node1."""
 import io
+import signal
 from contextlib import redirect_stdout
 
 import bakery
 from bakery import OTHER, pk
 
 MOUNT = "mountpoint -q /srv/data"
+LAUNCH = "touch /run/hello-launched"
 IMG1, IMG2, IMG3 = (f"img-hello-1.0.0-{n}.qcow2" for n in (1, 2, 3))
 
 
@@ -30,6 +33,18 @@ class TwoSlotsData(bakery.RefreshBase):
 
     def alerts(self):
         return [t for a, t in self.posts if a]
+
+    def resume(self, fails=1):
+        """refresh_all with the template disabled (a marker is settled whatever `enabled` says): its output."""
+        self.tree["launch-templates"]["hello"]["enabled"] = False
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), fails, out.getvalue())
+        return out.getvalue()
+
+    def launched(self, v, since=0):
+        """The launch command's runs in VM <v> from script <since> on."""
+        return [sc for n, sc in self.node()["scripts"][since:] if n == f"hello-{v}" and LAUNCH in sc]
 
     def test_a_first_launch_gets_a_blank_volume_and_each_refresh_hands_it_over(self):
         self.assertEqual(self.run_it()[0], 0)
@@ -122,10 +137,9 @@ class TwoSlotsData(bakery.RefreshBase):
         st["hello"] = {"active": 9001, "image": IMG1, "at": "2026-10-16T01:00Z", "previous": None,
                        "handover": {"from": 9001, "to": 9002, "image": IMG2, "at": "2026-10-16T01:00Z"}}
         pk.write_json(pk.guests_path(), st)
-        self.tree["launch-templates"]["hello"]["enabled"] = False   # put back whatever enabled says
-        out = io.StringIO()
-        with redirect_stdout(out):
-            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 1, out.getvalue())
+        self.node(fail=[f"9002|{MOUNT}"])   # the new slot fails its whole check there: not kept
+        out = self.resume()
+        self.assertIn("hello: VM 9002 holds the data volume but isn't kept", out)
         self.assertTrue(self.data(9001))
         self.assertIsNone(self.data(9002))
         self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
@@ -159,6 +173,8 @@ class TwoSlotsData(bakery.RefreshBase):
         before = len(self.calls())
         self.run_it()
         self.assertIn("VM 9001 holds local-zfs:vm-9001-disk-9 besides its root disk", self.alerts()[-1])
+        self.assertIn("VM 9002 already holds the guest's data volume as scsi1", self.alerts()[-1],
+                      "worded for the case")
         self.assertNotRegex(self.calls()[before:], r"delete /nodes/\S+/qemu/9001 ", "not destroyed")
         self.assertEqual(self.vm(9001)["cfg"]["unused0"], "local-zfs:vm-9001-disk-9")
         self.assertEqual((self.vm(9002)["status"], self.guests()["hello"]["active"]), ("running", 9002))
@@ -177,13 +193,220 @@ class TwoSlotsData(bakery.RefreshBase):
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 1, out.getvalue())
-        self.assertIn("hello-9002: still running with its data volume; its launch command not run again", out.getvalue())
+        self.assertIn("hello-9002: still running with its data volume; its launch command not run again",
+                      out.getvalue())
         scripts = [sc for n, sc in self.node()["scripts"][before:] if n == "hello-9002"]
         self.assertFalse([sc for sc in scripts if "touch /run/hello-launched" in sc], "the launch command not again")
         self.assertTrue([sc for sc in scripts if MOUNT in sc], "the whole health check still runs")
         self.assertEqual((self.vm(9002)["status"], self.vm(9001)["status"]), ("running", "stopped"))
         self.assertEqual(self.node().get("moves"), ["9001 scsi1 -> 9002 scsi1"], "the volume never moved")
         self.assertNotIn("handover", self.guests()["hello"])
+
+    def handed_twice(self, **marker):
+        """Two runs (9002 has the volume and runs, with the launch command), then guests.json as a run cut off (or one
+        that couldn't record) left it: still naming 9001 on image 1, with a handover marker onto image 2 holding
+        <marker> too. Returns the row the second run recorded and the scripts run so far."""
+        self.tree["launch-templates"]["hello"]["launchCommand"] = LAUNCH
+        self.run_it()
+        self.run_it()
+        st = self.guests()
+        row = st["hello"]
+        st["hello"] = {"active": 9001, "image": IMG1, "at": "2026-10-16T01:00Z", "previous": None,
+                       "handover": dict({"from": 9001, "to": 9002, "image": IMG2, "at": "2026-10-16T01:00Z"}, **marker)}
+        pk.write_json(pk.guests_path(), st)
+        return row, len(self.node()["scripts"])
+
+    def test_a_handover_done_but_not_recorded_is_kept(self):
+        # https://github.com/sethkor/pvebakery/issues/106: guests.json not writable after a handover that worked left
+        # the marker; the next run must not move the volume back off a healthy slot
+        row, before = self.handed_twice(launched=9002)
+        st = self.guests()
+        st["hello"]["handover"]["row"] = row
+        pk.write_json(pk.guests_path(), st)
+        self.resume(fails=0)
+        self.assertEqual(self.guests()["hello"], row, "recorded as the run that did it would have")
+        self.assertEqual(self.node()["moves"], ["9001 scsi1 -> 9002 scsi1"], "the volume never moved back")
+        self.assertEqual((self.vm(9002)["status"], self.vm(9001)["status"]), ("running", "stopped"))
+        self.assertFalse(self.launched(9002, before), "its launch command ran in this boot: not again")
+        self.assertTrue([sc for n, sc in self.node()["scripts"][before:] if n == "hello-9002" and MOUNT in sc])
+        self.assertIn("finished but wasn't recorded: VM 9002 runs it with the data volume", self.posts[-1][1])
+        self.assertFalse(self.posts[-1][0], "a ✅, not an alert")
+
+    def test_a_kept_handover_started_without_its_launch_recorded_runs_the_launch_command(self):
+        _, before = self.handed_twice(started=9002)   # cut off before its launch command; no row in the marker
+        self.resume(fails=0)
+        self.assertTrue(self.launched(9002, before))
+        row = self.guests()["hello"]
+        self.assertEqual((row["active"], row["image"], row["previous"]), (9002, IMG2, {"vmid": 9001, "image": IMG1}))
+        self.assertNotIn("handover", row)
+
+    def test_a_kept_handover_the_marker_cant_speak_for_isnt_launched_again(self):
+        _, before = self.handed_twice()   # an older marker, or notes that couldn't be written
+        self.resume(fails=0)
+        self.assertFalse(self.launched(9002, before), "never twice on the live guest")
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+
+    def test_a_new_slot_marked_failed_is_never_kept(self):
+        # A put-back that failed before it stopped the new slot leaves it running with the volume: a check that passes
+        # now doesn't make it the handover that worked
+        self.handed_twice(failed=9002, launched=9002)
+        out = self.resume()
+        self.assertNotIn("isn't kept", out, "not even checked")
+        self.assertTrue(self.data(9001))
+        self.assertIsNone(self.data(9002))
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
+
+    def test_a_put_back_cut_off_before_the_launch_command_runs_it(self):
+        # https://github.com/sethkor/pvebakery/issues/106: the marker says a put-back started 9002 and its launch
+        # command never ran (killed, or HA started it again after a reboot): found running, it gets it now
+        self.tree["launch-templates"]["hello"]["launchCommand"] = LAUNCH
+        self.run_it()
+        self.run_it()
+        st = self.guests()
+        st["hello"] = dict(st["hello"], handover={"from": 9002, "to": 9001, "image": IMG3, "at": "2026-10-16T01:00Z",
+                                                  "started": 9002})
+        pk.write_json(pk.guests_path(), st)
+        before = len(self.node()["scripts"])
+        out = self.resume()
+        self.assertNotIn("its launch command not run again", out)
+        self.assertTrue(self.launched(9002, before))
+        self.assertNotIn("handover", self.guests()["hello"])
+
+    def test_an_old_slot_failing_its_check_in_the_put_back_keeps_the_marker(self):
+        self.tree["launch-templates"]["hello"]["launchCommand"] = LAUNCH
+        self.run_it()
+        self.node(fail=[f"9002|{MOUNT}", f"9001|{MOUNT}"])   # the new slot fails with the volume, the old one too
+        self.run_it()
+        alert = self.alerts()[-1]
+        self.assertIn("(restore)", alert)
+        self.assertIn("putting it back failed too", alert)
+        self.assertTrue(self.data(9001), "moved back")
+        self.assertIsNone(self.data(9002))
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"),
+                         "left as far as it got, never in use twice")
+        marker = self.guests()["hello"]["handover"]
+        self.assertEqual((marker.get("started"), marker.get("launched")), (9001, 9001), "its launch command recorded")
+        self.node(fail=[])
+        before = len(self.node()["scripts"])
+        out = self.resume()   # the next run's put-back: the old slot runs, its launch command already ran
+        self.assertIn("hello-9001: still running with its data volume; its launch command not run again", out)
+        self.assertFalse(self.launched(9001, before))
+        self.assertNotIn("handover", self.guests()["hello"])
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+
+    def test_a_stop_mid_handover_puts_the_volume_back_and_ends_the_run(self):
+        self.run_it()
+        self.run_it()   # 9002 has the volume
+        self.tree["launch-templates"]["hello"]["pin"] = IMG1   # the next refresh hands it to 9001
+        self.node(sigterm_on=MOUNT)   # 9001's whole check, after the move: systemd stops the run there
+        previous = signal.signal(signal.SIGTERM, pk.stopped)
+        try:
+            with redirect_stdout(io.StringIO()), self.assertRaises(pk.BuildFailed) as cm:
+                pk.refresh_all(self.tree, bakery.NOW)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.node(sigterm_on="")
+        self.assertEqual(cm.exception.stage, "stopped")
+        self.assertEqual(self.node()["moves"][-2:], ["9002 scsi1 -> 9001 scsi1", "9001 scsi1 -> 9002 scsi1"],
+                         "moved, then put back despite the stop")
+        self.assertTrue(self.data(9002))
+        self.assertEqual((self.vm(9002)["status"], self.vm(9001)["status"]), ("running", "stopped"))
+        self.assertNotIn("handover", self.guests()["hello"], "put back: the marker cleared")
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+        self.assertIn("guest refresh stopped at hello", self.posts[-1][1])
+
+    def test_the_old_slot_busy_when_asked_again_isnt_stopped(self):
+        # https://github.com/sethkor/pvebakery/issues/106: the gate asked before the new slot was made; a session
+        # started since is seen just before the handover would stop the old slot
+        self.tree["launch-templates"]["hello"]["idleCheck"] = {"command": "/usr/local/bin/idle-probe"}
+        self.run_it()   # 9001, a blank volume
+        real, asked = pk.idle_probe, []
+
+        def probe(lt, vmid, lxc, log):
+            asked.append(vmid)
+            return (False, "a session started", True) if asked.count(9001) > 1 else real(lt, vmid, lxc, log)
+        self.patch("idle_probe", probe)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(asked.count(9001), 2, "asked again")
+        self.assertIn("hello: not refreshed now: VM 9001 isn't idle (a session started)", out)
+        self.assertEqual(self.node().get("moves", []), [], "the volume never moved")
+        self.assertTrue(self.data(9001))
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"),
+                         "the new slot kept for a look")
+        self.assertNotIn("qemu/9001/status/shutdown", self.calls())
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        self.assertNotIn("handover", self.guests()["hello"])
+
+    def test_an_unused_volume_with_no_slot_holding_one_is_refused(self):
+        # https://github.com/sethkor/pvebakery/issues/106: the active slot's volume detached (unused0): no new, blank
+        # volume for the new slot
+        self.run_it()
+        st = self.node()
+        cfg = st["vms"]["9001"]["cfg"]
+        cfg["unused0"] = cfg.pop("scsi1").split(",", 1)[0]
+        self.node(st)
+        before = len(self.calls())
+        self.run_it()
+        self.assertIn(f"no slot holds a data volume as scsi1, but VM 9001 holds {cfg['unused0']} as unused0",
+                      self.alerts()[-1])
+        self.assertIsNone(self.vm(9002), "nothing made")
+        self.assertNotIn("qemu/9001/status/shutdown", self.calls()[before:])
+        alert = self.alerts()[-1]
+        self.assertIn("`qm disk move 9001 unused0 --target-vmid <vmid> --target-disk scsi1`", alert, "a reassign")
+        self.assertIn(f"`qm set 9001 --scsi1 {cfg['unused0']}`", alert, "qm set only on the VM it's named for")
+        self.assertIn("never `qm set` a volume onto a VMID its name", alert)
+
+    def test_a_volume_on_the_idle_slot_with_none_held_gets_safe_advice(self):
+        # Never advise attaching a volume to a VMID its name doesn't name: that slot's destroy would delete it
+        self.run_it()
+        self.run_it()   # 9002 holds the volume; 9001 is the idle slot
+        st = self.node()
+        st["vms"]["9001"]["cfg"]["virtio1"] = "local-zfs:vm-9001-disk-7,size=1G"
+        del st["vms"]["9002"]["cfg"]["scsi1"]   # neither holds one as scsi1 now
+        self.node(st)
+        self.run_it()
+        alert = self.alerts()[-1]
+        self.assertIn("VM 9001 holds local-zfs:vm-9001-disk-7 besides its root disk; not destroying it", alert)
+        self.assertIn("`qm disk move 9001 <disk> --target-vmid <vmid> --target-disk scsi1`", alert)
+        self.assertIn("never `qm set` a volume onto a VMID its name", alert)
+        self.assertNotIn("qm set <vmid> --scsi1", alert, "no attach onto any slot by its VMID alone")
+        self.assertEqual(self.vm(9001)["cfg"]["virtio1"], "local-zfs:vm-9001-disk-7,size=1G")
+
+    def test_a_disk_on_another_bus_without_a_data_volume_is_never_destroyed(self):
+        lt = self.tree["launch-templates"]["hello"]
+        del lt["dataVolume"]
+        lt["healthCheck"] = {"baked": "systemctl is-active -q hello.service"}
+        self.run_it()
+        self.run_it()   # 9002 runs, 9001 is the rollback slot
+        st = self.node()
+        st["vms"]["9001"]["cfg"]["virtio1"] = "local-zfs:vm-9001-disk-7,size=1G"   # added by hand
+        self.node(st)
+        before = len(self.calls())
+        self.run_it()
+        self.assertIn("VM 9001 holds local-zfs:vm-9001-disk-7 besides its root disk; not destroying it, nothing "
+                      "changed: the template has no dataVolume", self.alerts()[-1])
+        self.assertNotRegex(self.calls()[before:], r"delete /nodes/\S+/qemu/9001 ")
+
+    def test_held_after_a_replica_drop_timed_out_gets_its_replication_back(self):
+        # https://github.com/sethkor/pvebakery/issues/106: the job still being removed counted as there when the old
+        # slot's replication was set up again; once it's gone, the held template's run makes it again
+        self.run_it()
+        self.node(repl_lazy=True, repl_stuck=True)
+        self.patch("REPLICA_DROP_POLL", 0)
+        self.patch("REPLICA_DROP_WAIT", 0)
+        self.run_it()
+        self.assertEqual(self.holds()["hello"]["step"], "handover")
+        st = self.node()
+        st["repl"] = [j for j in st["repl"] if not j.get("remove_job")]   # the target back: pvesr finished them
+        st["repl_stuck"] = False
+        self.node(st)
+        self.assertFalse([j for j in st["repl"] if j["id"].startswith("9001-")])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 0)
+        self.assertIn("hello", self.holds(), "still held")
+        self.assertTrue([j for j in self.node()["repl"] if j["id"].startswith("9001-") and j["target"] == bakery.LOCAL],
+                        self.node()["repl"])
 
     def moved_holder(self):
         """Two runs, then 9002, which holds the volume, moved by HA to node3 (its replication jobs following)."""
@@ -225,6 +448,36 @@ class TwoSlotsData(bakery.RefreshBase):
 
 
 class TwoSlotsDataSchema(bakery.TreeCase):
+
+    def test_every_disk_but_the_root_and_cloud_init_counts(self):
+        cfg = {"scsi0": "local-zfs:vm-1-disk-0,size=4G", "ide2": "local-zfs:vm-1-cloudinit,media=cdrom",
+               "ide0": "local:iso/x.iso,media=cdrom", "sata0": "local-zfs:vm-1-disk-2",
+               "scsi1": "local-zfs:vm-1-disk-6",
+               "virtio1": "local-zfs:vm-1-disk-1", "efidisk0": "local-zfs:vm-1-disk-3,efitype=4m",
+               "tpmstate0": "local-zfs:vm-1-disk-4,version=v2.0", "unused0": "local-zfs:vm-1-disk-5",
+               "net0": "virtio=00:00:5E:00:53:01,bridge=vmbr0", "scsihw": "virtio-scsi-single", "boot": "order=scsi0"}
+        self.assertEqual(pk.data_disks(cfg), [f"local-zfs:vm-1-disk-{n}" for n in (3, 2, 6, 4, 5, 1)])
+
+    def test_attach_advice_never_attaches_to_a_vmid_the_name_doesnt_name(self):
+        own = pk.attach_advice(9001, "unused0", "local-zfs:vm-9001-disk-5")
+        self.assertIn("`qm set 9001 --scsi1 local-zfs:vm-9001-disk-5`", own)
+        other = pk.attach_advice(9001, "unused0", "local-zfs:vm-9002-disk-5")   # named for the other slot
+        self.assertNotIn("qm set 9001", other)
+        self.assertIn("`qm disk move 9001 unused0 --target-vmid <vmid> --target-disk scsi1`", other)
+
+    def test_a_data_put_back_has_its_own_bound_under_the_units_stop_limit(self):
+        # https://github.com/sethkor/pvebakery/issues/106: the new slot's shutdown, its replica drop, the move, the
+        # old slot's start and agent, the mount and launch command, and the whole health check
+        need = (pk.SHUTDOWN_TIMEOUT + 60 + pk.REPLICA_DROP_WAIT + 600 + pk.AGENT_WAIT + 120 + 120
+                + pk.HEALTH_TRIES * (60 + pk.HEALTH_WAIT))
+        self.assertGreaterEqual(pk.DATA_PUT_BACK_WORST, need)
+        self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.DATA_PUT_BACK_WORST)
+        self.assertGreaterEqual(pk.STOP_LIMIT, pk.PUT_BACK_WORST)
+
+    def test_a_data_volume_changes_the_rotation_default(self):
+        self.assertEqual(pk.rotation_mode({"refresh": "two-slots", "dataVolume": {"sizeGiB": 1}}), "notify")
+        self.assertEqual(pk.rotation_mode({"refresh": "two-slots", "dataVolume": {"sizeGiB": 1},
+                                           "secretRotation": "auto"}), "auto")
 
     def test_two_slots_takes_one_with_a_baked_check(self):
         self.edit("launch-templates/hello.yml", lambda d: d.update(dataVolume={"sizeGiB": 2, "mountPoint": "/srv/x"}))

@@ -197,6 +197,24 @@ def first_creation_failed(e, what):
                        "the next refresh makes it again")
 
 
+def held_advice(lt, idle, src):
+    """What to do with a volume two-slots template <lt>'s idle slot <idle> holds besides its root disk, by case:
+    <src> is the slot holding the data volume as scsi1, if any. Never advice that attaches a volume to a VMID its name
+    doesn't name (twoslots.NEVER_ATTACH)."""
+    if not lt.get("dataVolume"):
+        return ("the template has no dataVolume, so neither slot uses one: move it to another guest or remove it by "
+                "hand (root)")
+    if src is not None:
+        return (f"VM {src} already holds the guest's data volume as scsi1, so this is another one (attaching it to "
+                f"VM {src} as scsi1 would detach the guest's): move it to another guest or remove it by hand (root)")
+    return ("no slot holds a data volume as scsi1: if this is the guest's data (root), reassign it to the slot that "
+            f"should run it: `qm disk move {idle} <disk> --target-vmid <vmid> --target-disk scsi1` (Proxmox moves the "
+            "config line and renames it to that slot's; never a second `qm set` line for a volume still attached), then "
+            f"`{config.hint('refresh', name=lt['name'])}` takes that slot as the active one and hands the volume over "
+            f"(this refusal holds the template); {twoslots.NEVER_ATTACH}. If it isn't the guest's data, remove it by "
+            "hand (root)")
+
+
 def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
     launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
@@ -346,10 +364,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         running = [v for v in present if slots[v].status() == "running"]
         src = twoslots.data_holder(slots, present) if lt.get("dataVolume") else None
         active = src or (cur.get("active") if cur.get("active") in running else (running[0] if running else None))
-        for v in running:
-            if v != active:
-                slots[v].retire()
         idle = b if active == a else a
+        # Every refusal below before the first change (a stray running slot's retire, the idle slot's destroy), so
+        # each one leaves both slots as they were.
         # The new slot is made beside the data volume it's to take over, on whichever node HA has moved it to: that
         # node's copy of the image is checked before the idle slot's destroy, so an image not there yet (or a bad
         # copy) costs no rollback slot.
@@ -359,15 +376,16 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on "
                                            f"{made_on}, where VM {src} and its data volume are now, yet")
             check_image(made_on, image)
+        cfg = slots[idle].config() if idle in present else None
+        held = twoslots.data_disks(cfg) if cfg else []
+        if held:   # never destroy a volume a slot holds besides its root disk, attached or left unusedN
+            raise instance.BuildFailed("refresh", "data volume", f"VM {idle} holds {', '.join(held)} besides its root "
+                                       f"disk; not destroying it, nothing changed: {held_advice(lt, idle, src)}")
+        for v in running:
+            if v != active:
+                slots[v].retire()
         if idle in present:
             old = slots[idle]
-            cfg = old.config()
-            held = twoslots.data_disks(cfg)
-            if held:   # data_holder found no scsi1 there: never destroy a data volume, attached or left unusedN
-                raise instance.BuildFailed("refresh", "data volume", f"VM {idle} holds {', '.join(held)} besides its "
-                                           "root disk (a data volume, or one a reassign cut off left as unusedN); not "
-                                           "destroying it: attach it to the guest's slot as scsi1 or remove it by "
-                                           "hand (root)")
             if cfg.get("scsi0"):   # a leftover whose import failed has none: nothing to export, destroyed as before
                 m = guest.NOTE_IMAGE.search(str(cfg.get("description", "")))   # host-side: the image it was made from
                 export_journal(old, cfg["scsi0"].split(",", 1)[0], m.group(1) if m else None, "its destroy", log)
@@ -388,9 +406,17 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             g.prepare(data=src is None)
             if src is None:
                 g.activate()
+            # With a volume to take over, the slot that holds it is asked again whether it's idle: minutes have
+            # passed since the gate above (the new slot's create, boot and baked check), and a session started in
+            # them would be cut off when the handover stops it. Before the keys are read back, so a busy one
+            # leaves nothing to put back. What's left of the gap: the key's handover with readBack (up to
+            # guest.HANDOVER_WAIT) and the replica drop (up to guest.REPLICA_DROP_WAIT); seconds without either wait.
+            busy = src is not None and not idlecheck.idle_gate(lt, name, cur, image, False, now, log, by_name=force,
+                                                               skip=skip_idle, rotation=rotating, vmids=[src])
             # Last, once nothing else can fail: its keys back into SECRETS_DIR. A failure before this leaves the old
             # slot's key, and the old slot, in place.
-            log.read_back.extend(g.read_back())
+            if not busy:
+                log.read_back.extend(g.read_back())
         except Exception as e:
             try:
                 if g.exists():
@@ -400,11 +426,26 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             if active is None:   # no slot ran before this one
                 raise first_creation_failed(e, f"VM {idle}") from None
             raise
+        if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
+            try:
+                g.retire()
+            except instance.BuildFailed as e:
+                if e.stage == "stopped":
+                    raise
+                log.line(f"{name}: VM {idle} not stopped ({e.detail}); the next refresh destroys it")
+            except Exception as e:
+                log.line(f"{name}: VM {idle} not stopped ({type(e).__name__}); the next refresh destroys it")
+            return None
         # A key read back with a slot running: the after-readback hook runs now so its readers take the new key, and
         # the old slot stopped only once the new one has used it. A handover that
         # fails puts the old key back and keeps the old slot active (BuildFailed, held).
         handed = twoslots.handover(lt, g, name, image, active, log) if active and lt.get("readBack") else None
-        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log)
+        # The row this refresh records, made before the handover so its marker can carry it: a run that finishes the
+        # handover but can't record it (guests.json not writable, a SIGKILL) is then recorded by the next one.
+        row = {"active": idle, "image": image, "at": times.stamp(now),
+               "previous": {"vmid": active, "image": cur.get("image")} if active else None,
+               **secretprints.secret_record(lt, values, log)}
+        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log, row)
                  if src is not None else None)
         if moved is not None:
             try:   # in HA and replicated now it has the volume (replication sends it in full once)
@@ -414,16 +455,15 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 log.line(f"{name}: VM {idle} not in HA/replication yet ({type(e).__name__}); the next run tries")
         # The new slot is active from here (its key may already be read back): record it first, so a retire that
         # fails can't leave the state naming the old slot, and say exactly what happened.
-        state[name] = {"active": idle, "image": image, "at": times.stamp(now),
-                       "previous": {"vmid": active, "image": cur.get("image")} if active else None,
-                       **secretprints.secret_record(lt, values, log)}
+        state[name] = row
         try:
             common.write_json(guest.guests_path(), state)
         except OSError as e:   # /etc/pve/priv read-only without quorum: say which slot really runs
             raise instance.BuildFailed("refresh", "state", f"VM {idle} runs {image} and is active, but guests.json still "
                               f"names the old slot ({type(e).__name__}: {e})"
-                              + (f"; its data volume handover's marker stays, so the next run moves the volume back "
-                                 f"to VM {active}" if moved is not None
+                              + (f"; its data volume handover's marker stays, so the next run keeps VM {idle} if it "
+                                 "still holds the volume and passes its health check, or else moves the volume back "
+                                 f"to VM {src}" if moved is not None
                                  else f"; VM {active} wasn't retired and still runs" if active else "")) from None
         if active:
             try:
@@ -863,6 +903,30 @@ def hold_warning(name, h, now, log):
                f"launch template changes. `{config.hint('refresh', name=name)}` tries it now", log)
 
 
+def held_upkeep(name, lt, log):
+    """A held two-slots template with a dataVolume: its active slot's missing replication jobs made again. A handover
+    whose replica drop timed out (a target offline) sets the old slot's jobs up again at once, but a job still waiting
+    for its removal then counts as there, so that target gets none once the removal finishes; and while the template is
+    held, the up-to-date pass that would add it doesn't run. Best effort: a log line."""
+    if lt["refresh"] != "two-slots" or not lt.get("dataVolume") or not lt.get("replicate"):
+        return
+    try:
+        active = (common.load_json(guest.guests_path()).get(name) or {}).get("active")
+        where = guest_node(active) if active else None
+        if not where:
+            return
+        g = guest.Guest(lt, active, log)
+        g.node = where
+        if g.ours() and g.status() == "running":
+            g.replicate(True)
+    except instance.BuildFailed as e:
+        if e.stage == "stopped":
+            raise
+        log.line(f"refresh {name}: held; VM {active}'s replication not checked ({e.detail})")
+    except Exception as e:
+        log.line(f"refresh {name}: held; its active slot's replication not checked ({type(e).__name__})")
+
+
 def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=False):
     # Warm pools after every other guest: a pool follows its dispatcher's active slot and key, so it comes after a
     # refresh of the dispatcher in the same run.
@@ -890,6 +954,7 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=Fal
         h = None if force else held(tree, name, lt)
         if h:
             hold_warning(name, h, now, log)
+            held_upkeep(name, lt, log)
             continue
         fails += refresh_one(tree, name, lt, now, log, force, rotate, skip_idle)
     # A run that began before a window opened and is still going when it does: the scheduled run's start joined it
@@ -903,6 +968,7 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=Fal
             h = held(tree, name, lt)
             if h:
                 hold_warning(name, h, at, log)
+                held_upkeep(name, lt, log)
                 continue
             fails += refresh_one(tree, name, lt, at, log, rotate=rotate)
         else:

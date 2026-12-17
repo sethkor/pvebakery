@@ -190,8 +190,11 @@ def baseline_text(names):
 
 def rotation_mode(lt):
     """<lt>'s secretRotation: as set, else auto for two-slots (cattle: a new slot, no downtime) and notify for
-    same-identity (pets: a swap with downtime, so rotated deliberately)."""
-    return lt.get("secretRotation") or ("auto" if lt["refresh"] == "two-slots" else "notify")
+    same-identity (pets: a swap with downtime, so rotated deliberately). A two-slots template with a dataVolume is
+    notify too: its handover stops the guest for a minute or two while the volume moves."""
+    if lt.get("secretRotation"):
+        return lt["secretRotation"]
+    return "auto" if lt["refresh"] == "two-slots" and not lt.get("dataVolume") else "notify"
 
 
 def rotation_digest(fingerprints):

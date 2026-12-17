@@ -42,7 +42,8 @@ Anthropic's API reachable, and the server running and not restarting once you've
 plus the new slot's boot without the server; a
 session that was cut off can be resumed from your device, since its transcript is on the volume.
 
-That happens only when `claude-remote-idle` (the `idleCheck`) exits 0: no session processes under the server, and
+That happens only when `claude-remote-idle` (the `idleCheck`) exits 0, asked before the new slot is made and again once
+it's up, before the old slot stops (up to a few minutes before): no session processes under the server, and
 nothing under `~/.claude/projects` or `~/.claude/child-logs` written in the last 60 minutes. Remote Control has no
 documented status interface, so that's what idle means here. Busy, the refresh waits for the next night's window;
 after 7 nights a warning says so, and it is never forced. `pvebakery refresh --force claude-remote` refreshes it now,

@@ -422,7 +422,8 @@ ours or isn't running isn't swapped for it.
 up-to-date guest's secrets once its up-to-date pass is done (`secretprints.rotation_check`), at most once every 20
 hours (`secrets_checked` in its row), and never in a build's refreshes. The template's `secretRotation` decides:
 `auto` (two-slots' default, cattle) swaps it onto the same image through the same path as a refresh by name, `notify`
-(same-identity's default, pets) posts a ⚠️ a day, `manual` never reads a source. A row with no record or another
+(same-identity's default, pets, and a two-slots template's with a `dataVolume`, whose swap stops it a minute or two)
+posts a ⚠️ a day, `manual` never reads a source. A row with no record or another
 key's gets a baseline, with one notice for the run, so an upgrade or a lost key is never a mass swap. A rotation swap
 is onto the image the guest runs, so `held()` can't hold it: one that fails its checks records the digest of the
 fingerprints it tried in the guest's `holds.json` entry (`rotation`, with no `template`, so `held()` never takes it
@@ -479,8 +480,9 @@ How a refresh fails:
   hook script changes, or you run `pvebakery refresh <name>`.
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
   next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running, and
-  one cut off while handing its data volume over has a marker too: the next run puts the volume back on the old slot
-  first ([tree.md](tree.md#a-two-slots-data-volume)).
+  one cut off while handing its data volume over has a marker too: the next run keeps the volume on the new slot if
+  it has it and passes its whole health check there, or else puts it back on the old slot, first
+  ([tree.md](tree.md#a-two-slots-data-volume)).
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret.
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
@@ -488,8 +490,11 @@ How a refresh fails:
   offline, the image not cached there), before any of a strategy's own (a same-identity VM's image check on the
   node it's on, say), which can then still refuse a refresh counted as busy. Exit 0: the refresh
   goes ahead. Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next
-  window tries again. Each window it waits is counted in `idle.json` beside `holds.json` (two runs under 12 hours apart
-  are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a ⚠️ a day says so, and
+  window tries again. A two-slots guest with a `dataVolume` is asked again just before its handover stops the old
+  slot; busy then, the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot
+  is kept stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json`
+  (two runs under 12 hours apart are one window: the daily timer runs twice a night); from `maxSkips` windows on
+  (default 7) a ⚠️ a day says so, and
   it's still never forced, because cutting off whatever the guest was doing is the operator's call:
   `pvebakery refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and
   counts nothing. The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a
