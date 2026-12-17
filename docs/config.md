@@ -481,6 +481,30 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.4.2** (fixes): nothing to change in the site config or the tree, unless a `two-slots` template with a
+  `dataVolume` should keep rotating its secrets by itself: set `secretRotation: auto` on it
+  ([Secret rotation](#secret-rotation)). The upgrade's `install.sh` rewrites the units.
+  - **Two-slots templates with a `dataVolume` default to `secretRotation: notify`**, as `same-identity` does, not
+    `auto`: their handover stops the guest for a minute or two while the volume moves, so a changed secret is no longer
+    applied by itself. The scheduled run posts a ⚠️ a day and `pvebakery refresh <name>` applies it; set
+    `secretRotation: auto` on the template to keep the old behaviour. The daily template-drift warning for such a guest
+    says a refresh means a minute or two down, not "no downtime".
+  - **The build and refresh units' `TimeoutStopSec` grows from 40 to 61 minutes**, so a data volume put-back is never
+    killed half done; another node therefore treats a stopped job's run record as stale 21 minutes later.
+  - **A two-slots refresh refuses, changing nothing, when no slot holds `scsi1` but one holds an `unusedN` volume**, and
+    a slot holding a disk on any bus is never destroyed.
+  - **On AlmaLinux, the build's `dnf upgrade` upgrades `qemu-guest-agent` last**, on its own and without its
+    scriptlets, so its restart can't stop the build; the image still gets the newest agent. Build and test instances
+    wait for cloud-init's first boot to finish before their first step: one that outlasts the 900 s agent wait fails
+    the build at `boot` with `cloud-init still running`.
+  - **The idle check's log names both causes for exits 124 and 137**: 124 is the guest-side `timeout`'s stop after
+    100 s or the check's own 124; 137 is a SIGKILL after it ignored the stop, or one from elsewhere. v0.4.1 logged "no
+    answer in 100 s" for 124. A guest is still busy either way.
+  - **A passing health check's last stderr line is logged** ("health check passed, and said: …"), for every guest:
+    don't print a secret on a health check's stderr.
+  - **examples/claude-remote: `claude-remote-check` passes, and says why, when Anthropic's API doesn't answer or
+    `claude auth status` says nobody is logged in**; either used to fail the new slot and the put-back's check at every
+    run. Copy the new script if your tree is based on the example.
 - **v0.4.1** (fixes): nothing to change in the site config or the tree.
   - **An AlmaLinux VM image keeps only the kernel it boots.** When the build's upgrade installs a newer kernel, the
     build instance restarts into it (unless it already runs it) and the parent's kernel packages are removed, so the
