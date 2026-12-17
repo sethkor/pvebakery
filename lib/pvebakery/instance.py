@@ -578,8 +578,8 @@ apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-up
 # install and a removal, %systemd_postun_with_restart only marks the unit for that restart), and the agent has no
 # versioned dependency to hold the rest back. noscripts covers its whole transaction, so one that also installs a
 # package new to the image (whose own scriptlets would be skipped too) fails the step, naming it. The build instance
-# goes on with the agent it started with; the image boots the new one (the test instance, and every guest). No agent
-# installed (a container): nothing to upgrade.
+# goes on with the agent it started with until it next boots (a kernel upgrade's reboot, after this step); the image
+# boots the new one (the test instance, and every guest). No agent installed (a container): nothing to upgrade.
 UPGRADE_DNF = """set -eu
 cloud-init status --wait >/dev/null 2>&1 || true
 dnf -y upgrade --refresh -x qemu-guest-agent
