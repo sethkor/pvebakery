@@ -259,9 +259,9 @@ registration), so a secret that can't be read never skips that work. What it doe
 - **What a rotation costs.** A two-slots rotation destroys the idle slot, the rollback to the previous image: after
   it, the rollback is the same image with the old values. With `readBack` it runs the handover and
   `hooks.after_readback`, as any refresh does; with a `dataVolume` it hands the volume over, so the guest is down for
-  its shutdown, about a second's move, and its boot and health check, as at a refresh, which is why such a template
-  defaults to `notify`. A same-identity rotation drops the older root disks it had kept. Any template drift the guest
-  has is applied with it, as a refresh by name would.
+  the two slots' shutdowns, a few seconds' move, and the new slot's boot and health check, as at a refresh, which is
+  why such a template defaults to `notify`. A same-identity rotation drops the older root disks it had kept. Any
+  template drift the guest has is applied with it, as a refresh by name would.
 
 Make the old and new values overlap: between rotating in the manager and the guest's swap, the guest holds the old
 value, for up to a day with `auto`, and until you refresh it with `notify` or `manual`. Revoke the old one only once

@@ -244,7 +244,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 | `refresh` | Guest | Example |
 |---|---|---|
-| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime, except with a `dataVolume` (which moves to the new slot): down for the old slot's shutdown and the new one's boot and health check, plus about a second for the move; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
+| `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime, except with a `dataVolume` (which moves to the new slot): down for the old slot's shutdown and the new one's boot and health check, plus a few seconds for the move; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml) |
 | `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
@@ -349,13 +349,15 @@ plain two-slots can't. A refresh:
    `command`). Then it becomes active: started at boot, in HA, and replicated, which sends the volume in full once to
    each other node. The old slot stays stopped, with its root disk and no volume, for rollback until the next refresh.
 
-The guest is down from step 4 to step 6: the old slot's shutdown, the move and the new slot's boot and health check.
-The move itself takes about a second (measured below), so the guest's own shutdown and boot set the downtime. The
-bounds are the shutdown (up to 5 minutes), the move, and the boot and health check's tries; a failure then adds a
-put-back, another boot and check. The new slot boots twice without the volume mounted: for the baked check, and after
-the move (its fstab line is written then, by the mount after boot), so `RequiresMountsFor=` alone doesn't hold a
-service back. A service that uses the volume starts from the launch command, which runs once it's mounted, or has
-`ConditionPathIsMountPoint=` the mount point so a boot without it skips it.
+The guest is down from step 4 to step 6: the old slot's shutdown, the new slot's (it booted for its baked check), the
+move and the new slot's boot and health check. The reassign itself took 1.2 seconds by hand (measured below); in a
+refresh the move step can take up to about 5 seconds more, as pvebakery checks a task Proxmox hands back every 5
+seconds (`TASK_POLL`). So the guest's two shutdowns and its boot set the downtime. The bounds are the shutdown (up to
+5 minutes), the move, and the boot and health check's tries; a failure then adds a put-back, another boot and check.
+The new slot boots twice without the volume mounted: for the baked check, and after the move (its fstab line is
+written then, by the mount after boot), so `RequiresMountsFor=` alone doesn't hold a service back. A service that uses
+the volume starts from the launch command, which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount
+point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
@@ -419,8 +421,8 @@ for the new VM's job:
   sends every volume in full at its first run, as for any new job, so the refresh's order is the simpler case.
   Removing that job deleted both its volumes on the target.
 
-A guest with an OS adds its shutdown, boot and health check to that downtime. Not checked on a real node: a
-reassign that fails half-way.
+A refresh adds the two slots' shutdowns, the new slot's boot and health check, and up to 5 seconds' polling of the
+move. Not checked on a real node: a reassign that fails half-way.
 
 ### warm-pool
 
