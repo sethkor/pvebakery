@@ -218,8 +218,14 @@ Debian and Alpine, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubu
 `eth0.nmconnection` and `/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux;
 `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or Rocky Linux VM's baseline skips what its cloud-init and
 NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`), an Alpine
-VM's what its cloud-init and udhcpc write (`/etc/network/interfaces`, `/etc/resolv.conf`;
-`integrity.BASELINE_SKIP_VM_DISTRO`).
+VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's
+`/etc/udev/rules.d/70-persistent-net.rules`, one rule pinning `eth0` to the guest's own MAC;
+`integrity.BASELINE_SKIP_VM_DISTRO`). That udev file is skipped by path, not checked by content, so an audit doesn't
+see a rule added to it. An Alpine VM's `/etc/inittab` isn't skipped, though an audit reports it changed in every
+guest: Alpine's initramfs rewrites its serial getty line at every boot from the kernel command line
+(`autodetect_serial`), such as `ttyS0::respawn:/sbin/getty -L 0 ttyS0 vt100` for a guest with a serial port. That
+line is expected; any other change to the file isn't, and the file runs commands as root at boot, so it stays
+audited.
 
 **SELinux** (an AlmaLinux or Rocky Linux VM; Proxmox containers run none): the build instance's user data empties the
 guest agent's
