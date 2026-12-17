@@ -1,0 +1,21 @@
+# The pve-nested image: Debian 13's genericcloud image and component pve-nested, Proxmox VE (no-subscription) for a
+# throwaway nested test node. The keyring's SHA-256 is the one Proxmox's wiki gives ("Install Proxmox VE on Debian 13
+# Trixie"): check it there, and if the wiki's changes, make a new recipe version with the new value. 16 GiB: Proxmox
+# VE itself takes about 4 GiB; kept small because a build needs 10 GiB plus twice this free on its node, and the
+# launch template grows the guest's disk to 32 GiB for the nested guests.
+#
+# No baselineSkip: Proxmox VE's own writes are under /var (not audited) and /etc/pve (a FUSE mount, an empty
+# directory on the disk the audit reads), and the component masks pvebanner, which would rewrite /etc/issue at every
+# boot. What you install in the guest while testing is drift, which the integrity audit reports: expected on a test
+# node.
+name: pve-nested
+version: 1.0.0
+description: Debian 13 VM with Proxmox VE (no-subscription), a throwaway nested test node
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: pve-nested
+    version: 1.0.0
+    parameters:
+      keyringSha256: 136673be77aba35dcce385b28737689ad64fd785a797e57897589aed08db6e45
+rootDiskGiB: 16

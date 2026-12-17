@@ -1,0 +1,18 @@
+# pve-nested: a fresh guest's cluster database has no storage.cfg (the build deletes its own, for a fresh identity:
+# the component's FreshIdentity step), so write one before pvedaemon reads it: `nested`, /var/lib/pve-nested, for
+# containers' and VMs' disks (there's no LVM thin pool on this install). Proxmox VE adds its own default directory
+# storage for templates and ISOs beside it.
+[Unit]
+Description=Write Proxmox VE's storage.cfg (nested, for guests' disks) on a fresh node
+After=pve-cluster.service
+Requires=pve-cluster.service
+Before=pvedaemon.service pveproxy.service pvestatd.service
+ConditionPathExists=!/etc/pve/storage.cfg
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/cp /usr/local/share/pve-nested/storage.cfg /etc/pve/storage.cfg
+
+[Install]
+WantedBy=multi-user.target
