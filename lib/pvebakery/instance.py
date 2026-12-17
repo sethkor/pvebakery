@@ -711,8 +711,9 @@ fi
 # doesn't have (Rocky Linux 10, first real build, 2026-12-17). Skipping it would blind an audit to a file that boots,
 # so the unit is disabled and masked instead, as NO_UPDATES_DNF does dnf's timers: masked, so nothing enables it again
 # (a masked unit is never preset), and a parent without kdump gets the mask too (systemctl masks a unit that isn't
-# there), so a component installing kdump later leaves it off. A unit file of the site's own in /etc can't be masked,
-# which fails the seal, as NO_UPDATES_DNF's mask does. The kernel command line's crashkernel= stays, so the memory it
+# there), so kdump installed in a guest later stays off. It runs after the components, so a recipe can't keep kdump
+# (no flag for it yet). A unit file of a component's own at /etc/systemd/system/kdump.service can't be masked, which
+# fails the seal, as NO_UPDATES_DNF's mask does. The kernel command line's crashkernel= stays, so the memory it
 # reserves isn't given back (https://github.com/sethkor/pvebakery/issues/168).
 MASK_KDUMP = """systemctl disable --now kdump.service 2>/dev/null || true
 systemctl mask kdump.service
