@@ -724,17 +724,26 @@ elif me == "pvesh":
         out({"status": vms[path.split("/")[4]]["status"]})
     elif "/agent/exec" in path and refuse(path.split("/")[4], "guest-" + path.rsplit("/", 1)[1]):
         pass
-    elif a[0] == "create" and path.endswith("/agent/exec") and "--input-data" not in a:   # wait_agent's `true`
+    elif a[0] == "create" and path.endswith("/agent/exec") and ("--input-data" not in a
+                                                                or a[a.index("--command") + 1] == "sh"):
+        # wait_agent's probes: `true` (listed in "probes"), and CLOUD_INIT_DONE through sh ("cloud_init_probes")
         v = path.split("/")[4]
-        # "exec_down": {vmid: n}: the agent answers a ping but its next n guest-execs fail, as while it restarts
+        ci = "--input-data" in a
+        st.setdefault("cloud_init_probes" if ci else "probes", []).append(v)
+        # "exec_down": {vmid: n}: the agent answers a ping but its next n guest-execs fail, as while it restarts.
+        # "cloud_init": {vmid: [answer, ...]}: the next cloud-init probes' answers in turn, "running" (it exits 1:
+        # still running at the probe's timeout) or "restart" (the agent restarted under it: gone); then finished.
         down = st.get("exec_down", {})
-        st.setdefault("probes", []).append(v)
-        if down.get(v):
-            down[v] -= 1
+        said = st.get("cloud_init", {}).get(v, []) if ci else []
+        answer = said.pop(0) if said else None
+        if down.get(v) or answer == "restart":
+            if down.get(v):
+                down[v] -= 1
             save()
             print("QEMU guest agent is not running", file=sys.stderr)
             sys.exit(255)
-        st.setdefault("execs", []).append({"exited": 1, "exitcode": 0, "out-data": "", "err-data": ""})
+        st.setdefault("execs", []).append({"exited": 1, "exitcode": 1 if answer == "running" else 0, "out-data": "",
+                                           "err-data": ""})
         out({"pid": len(st["execs"]) - 1})
         save()
     elif a[0] == "create" and path.endswith("/agent/exec"):
