@@ -70,7 +70,7 @@ Run it in your tree's CI; the commands that build or refresh run it first and st
 A source is somewhere a version is resolved from:
 
 - **parents** (built in): for VMs, Debian 13's cloud image, from its index with `SHA512SUMS` over HTTPS (Debian signs
-  none), Ubuntu 24.04 LTS's (`ubuntu-24.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over
+  none), Ubuntu 24.04 LTS's and 26.04 LTS's (`ubuntu-24.04-server-cloudimg`, `ubuntu-26.04-server-cloudimg`), from `cloud-images.ubuntu.com` with `SHA256SUMS` over
   HTTPS and its signature `SHA256SUMS.gpg` checked, cached as
   a `.qcow2` named for its build (Ubuntu names the same qcow2 `.img` in every build's folder, and Proxmox's import
   storage takes its format from the extension), and AlmaLinux 10's GenericCloud image
@@ -79,7 +79,7 @@ A source is somewhere a version is resolved from:
   checked; a signed checksum file is used only once `sqv` has checked its signature by the key the parent pins (its
   fingerprint in the descriptor, the key in `lib/pvebakery/keys/`), and one that doesn't verify fails the parent,
   keeping what's cached ([threat model](threat-model.md)); for containers, Proxmox VE's
-  `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
+  `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard` and `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
   tarball) templates, from the node's own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
@@ -98,9 +98,10 @@ A source is somewhere a version is resolved from:
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). The snapd purge and a container's
   ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an rpm image. Each build's check
   of the cached parent uses its upstream's algorithm (sha512 or sha256);
-- **security index** (built in, one per parent's distribution): the security archive's package index, so a fix to a
-  package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents, Ubuntu's
-  (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents, and AlmaLinux's
+- **security index** (built in, one per parent's distribution release): the security archive's package index, so a
+  fix to a package in an image makes its pipeline due: Debian's (`trixie-security` `main`) for both Debian parents,
+  Ubuntu's (`main` and `universe`, read as one index: `noble-security` for both Ubuntu 24.04 parents, and
+  `resolute-security`, the index `ubuntu-resolute-security`, for both 26.04 ones), and AlmaLinux's
   (`almalinux-security`) for both AlmaLinux parents: BaseOS's and AppStream's `updateinfo`, the advisories dnf itself
   reads, each found through its repository's `repomd.xml` and checked against the sha256 it gives, its security
   advisories' packages read as one index. Each
@@ -253,7 +254,7 @@ templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent'
 own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both AlmaLinux
 parents, the same `oscap` evaluation as Ubuntu's below with AlmaLinux's ALSA OVAL
 (`security.almalinux.org`, one definition per advisory, every fix free, its CVEs' impact read as Ubuntu's priorities:
-Important as high); for both Ubuntu parents,
+Important as high); for the Ubuntu parents (each release's own USN file, by the image's codename),
 OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
 that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
 `security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
@@ -601,8 +602,8 @@ from the plugin's documentation and pvebakery's code:
 **Where Packer is the better choice:**
 
 - **More than Proxmox VE.** Packer builds "identical machine images for multiple platforms from a single source
-  configuration", through a plugin per platform. pvebakery builds for one Proxmox VE cluster, from Debian 13 or Ubuntu
-  24.04 LTS, amd64 only.
+  configuration", through a plugin per platform. pvebakery builds for one Proxmox VE cluster, from Debian 13, Ubuntu
+  24.04 or 26.04 LTS, or AlmaLinux 10, amd64 only.
 - **Maturity and ecosystem.** Packer is long established and widely used, with many plugins and provisioners and
   a large community. pvebakery is new and early.
 - **Where it runs.** Packer runs from any machine that reaches the Proxmox API, as a Proxmox user or API token

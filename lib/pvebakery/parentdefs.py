@@ -43,8 +43,13 @@ SECURITY = {s.name: s for s in (
     SecurityIndex(name="debian-security", family="deb", title="Debian's security index",
                   urls=("https://deb.debian.org/debian-security/dists/trixie-security/main/binary-amd64/Packages.xz",)),
     # main and universe: the cloud image's packages come from both, and universe's fixes are published here too
-    SecurityIndex(name="ubuntu-security", family="deb", title="Ubuntu's security index",
+    SecurityIndex(name="ubuntu-security", family="deb", title="Ubuntu 24.04's security index",
                   urls=tuple(f"https://security.ubuntu.com/ubuntu/dists/noble-security/{c}/binary-amd64/Packages.xz"
+                             for c in ("main", "universe"))),
+    # One per Ubuntu release (each release's own -security pocket), so a 26.04 image is never due for a 24.04 fix.
+    # resolute-security: main 4313 packages, universe 2927 (checked 2026-12-17)
+    SecurityIndex(name="ubuntu-resolute-security", family="deb", title="Ubuntu 26.04's security index",
+                  urls=tuple(f"https://security.ubuntu.com/ubuntu/dists/resolute-security/{c}/binary-amd64/Packages.xz"
                              for c in ("main", "universe"))),
     # BaseOS and AppStream: the cloud image's packages come from both. Each repository's updateinfo (the advisories
     # dnf itself reads), its security ones only; the same metadata the build's dnf sees, where Alma's OVAL can lag it
@@ -178,6 +183,25 @@ BUILTIN = {p.name: p for p in (
            package="ubuntu-24.04-standard",
            checksum="sha512", file_re=re.compile(r"ubuntu-24\.04-standard_(24\.04-\d+(?:\.\d+)?)_amd64\.tar\.zst"),
            security="ubuntu-security", scanner="ubuntu-oval"),
+    # Ubuntu 26.04 LTS (resolute), as 24.04's: the same layout of release-YYYYMMDD folders (release-20261212 the
+    # newest, checked 2026-12-17), each holding ubuntu-26.04-server-cloudimg-amd64.img, SHA256SUMS and
+    # SHA256SUMS.gpg, signed by the same Canonical key (sqv named it, checked 2026-12-17). The image ships snapd
+    # (2.78, release-20261212's manifest), with no other package depending on it in resolute's main
+    Parent(name="ubuntu-26.04-server-cloudimg", kind="vm", family="deb", distro="ubuntu", source="cloud-index",
+           index="https://cloud-images.ubuntu.com/releases/resolute/", folder="release-{build}",
+           build_re=r"\d{8}(?:\.\d+)?", remote="ubuntu-26.04-server-cloudimg-amd64.img",
+           file="ubuntu-26.04-server-cloudimg-amd64-{build}.qcow2", sums="SHA256SUMS", checksum="sha256",
+           signature="SHA256SUMS.gpg", signer="D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81",
+           keyring="ubuntu-cloud-images.gpg",
+           file_re=re.compile(r"ubuntu-26\.04-server-cloudimg-amd64-(\d{8}(?:\.\d+)?)\.qcow2"),
+           security="ubuntu-resolute-security", scanner="ubuntu-oval", snapd=True),
+    # Proxmox's Ubuntu 26.04 template, from the same signed index (26.04-1, checked 2026-12-17; the index also lists
+    # ubuntu-26.10-standard, another package). No snapd, cloud-init or unattended-upgrades in it (its file list,
+    # checked 2026-12-17)
+    Parent(name="ubuntu-26.04-standard", kind="lxc", family="deb", distro="ubuntu", source="pve-template",
+           package="ubuntu-26.04-standard",
+           checksum="sha512", file_re=re.compile(r"ubuntu-26\.04-standard_(26\.04-\d+(?:\.\d+)?)_amd64\.tar\.zst"),
+           security="ubuntu-resolute-security", scanner="ubuntu-oval"),
     # AlmaLinux's GenericCloud image (cloud-init; default user almalinux), a flat listing with one CHECKSUM (sha256)
     # for every file in it. The build is <minor release>-<date>.<n> (10.3-20261207.0); the -latest alias and the ext4
     # variant never match build_re

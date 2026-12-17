@@ -69,7 +69,7 @@ If you know EC2 Image Builder, you know pvebakery. The terms map one to one wher
 |---|---|---|
 | Component (AWSTOE document) | `components/<name>/<x.y.z>.yml` | Steps in AWSTOE format: phases `build`, `validate`, `test`; actions `ExecuteBash`, `CreateFile`, `CreateFolder`, `SetFilePermissions`, `Reboot`; `{{ param }}` placeholders. An optional sibling directory holds files to upload, as S3 would |
 | Image recipe | `recipes/<name>/<x.y.z>.yml` | `kind: vm` or `lxc`, a parent image, ordered components with parameters, root disk size |
-| Base image | Parent | A Debian 13, Ubuntu 24.04 or AlmaLinux 10 cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
+| Base image | Parent | A Debian 13, Ubuntu 24.04, Ubuntu 26.04 or AlmaLinux 10 cloud image (VMs) or Proxmox VE template (containers), downloaded and verified against its published checksums (signed ones checked against the distribution's pinned key) |
 | Infrastructure configuration | `infrastructure/<name>.yml` | Where and how a build runs: the build node, cores and memory, a VMID range, the network |
 | Distribution configuration | `distribution/<name>.yml` | How many versions to keep. Every image goes to every online node: nodes are the regions |
 | Image pipeline | `pipelines/<name>.yml` | A recipe version, its infrastructure and distribution, and when the daily run starts it |
@@ -94,11 +94,12 @@ tree: [docs/tree.md](docs/tree.md).
   sets up Proxmox storage replication only for guests whose launch template says `replicate: true` (which `ha: true`
   needs). Such a guest is copied to every other online node, so then every node needs the same `disk` storage, even
   one that runs no replicated guest; with no such guests, pvebakery sets up no replication.
-- **Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents, amd64 only.** Images are built from Debian 13 (the cloud image
-  for VMs, the Proxmox VE standard template for containers), Ubuntu 24.04 LTS (the same two: its cloud image and
-  Proxmox VE's Ubuntu 24.04 standard template) or AlmaLinux 10 (its GenericCloud image and Proxmox VE's
-  `almalinux-10-default` template). Each parent names its security index and its CVE scanner: for both Debian parents
-  these are Debian's (the `trixie-security` index and `debsecan`); both Ubuntu parents use Ubuntu's (`noble-security`,
+- **Debian 13, Ubuntu 24.04, Ubuntu 26.04 and AlmaLinux 10 parents, amd64 only.** Images are built from Debian 13
+  (the cloud image for VMs, the Proxmox VE standard template for containers), Ubuntu 24.04 LTS or 26.04 LTS (the same
+  two for each: its cloud image and Proxmox VE's Ubuntu standard template) or AlmaLinux 10 (its GenericCloud image
+  and Proxmox VE's `almalinux-10-default` template). Each parent names its security index and its CVE scanner: for
+  both Debian parents these are Debian's (the `trixie-security` index and `debsecan`); the Ubuntu parents use
+  Ubuntu's (each release's own: `noble-security` for 24.04, `resolute-security` for 26.04,
   and Canonical's security notices evaluated with OpenSCAP's `oscap`, which needs test instances of at least 2048 MiB: `check` refuses less for a VM and warns for a container); both AlmaLinux parents use AlmaLinux's (BaseOS's and AppStream's advisories, and its ALSA OVAL with `oscap`).
 - **Root SSH between nodes**, as a standard Proxmox VE cluster sets up, with host keys pinned by the cluster's
   `ssh_known_hosts`: images are copied to every node over it.
@@ -316,7 +317,7 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents the requirements name; last
 checked on a real cluster on 2026-12-17, with pvebakery 0.4.0 (Debian 13 and AlmaLinux 10, VM and container; Ubuntu
-24.04 last with 0.2.0). The test suite runs every command against a stand-in for Proxmox VE
+24.04 last with 0.2.0). The Ubuntu 26.04 parents haven't been built on a real cluster yet. The test suite runs every command against a stand-in for Proxmox VE
 (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue saying whether it worked helps others.
 
 ## AI assistance

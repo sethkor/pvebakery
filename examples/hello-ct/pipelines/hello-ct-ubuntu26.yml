@@ -1,0 +1,15 @@
+# The container recipe on Ubuntu 26.04, otherwise as pipelines/hello-ct.yml; Ubuntu 26.04's security fixes make it
+# due. Disabled: set enabled: true to build it too (no launch template uses it: launch one by copying
+# launch-templates/hello-ct.yml with recipe: hello-ct-ubuntu26 and another VMID). Its recipe's parent, the Ubuntu
+# 26.04 template, is cached on every node all the same, as every recipe's is: delete recipes/hello-ct-ubuntu26/ and
+# this file if you don't want it.
+name: hello-ct-ubuntu26
+description: The container example on Ubuntu 26.04
+recipe: hello-ct-ubuntu26/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+testSecrets: [hello-ct-test-secret]
+enabled: false

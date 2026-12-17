@@ -85,14 +85,14 @@ the archive must be at most 1 MiB as base64.
 | `version` | yes | `x.y.z`, as its file name |
 | `description` | no | Free text |
 | `kind` | yes | `vm` or `lxc` (an unprivileged container) |
-| `parent` | yes | `debian-13-genericcloud` (Debian 13), `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS) or `almalinux-10-genericcloud` (AlmaLinux 10) for `kind: vm`, `debian-13-standard` (Debian 13), `ubuntu-24.04-standard` (Ubuntu 24.04 LTS) or `almalinux-10-standard` (AlmaLinux 10) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
+| `parent` | yes | `debian-13-genericcloud` (Debian 13), `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS), `ubuntu-26.04-server-cloudimg` (Ubuntu 26.04 LTS) or `almalinux-10-genericcloud` (AlmaLinux 10) for `kind: vm`, `debian-13-standard` (Debian 13), `ubuntu-24.04-standard` (Ubuntu 24.04 LTS), `ubuntu-26.04-standard` (Ubuntu 26.04 LTS) or `almalinux-10-standard` (AlmaLinux 10) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
 | `components` | yes | A non-empty list, run in order |
 | `components[].name` | yes | A component's name |
 | `components[].version` | yes | One of its versions; the file must exist |
 | `components[].parameters` | no | A mapping `{<param>: <value>}`. Each key must be a parameter the component declares. A value is a string (quote numbers: `port: "8080"`) or `{resolve: …}` (below) |
 | `rootDiskGiB` | yes | A positive integer: the root disk of the build and test instances and the image. A guest's root disk is this or its launch template's `rootDiskGiB`, whichever is larger. A build needs 10 GiB plus twice this free on its build node, and 10 GiB plus this on the runner when that's another node |
 | `baselineSkip` | no | A list of file patterns the integrity baseline leaves out (below) |
-| `keepSnapd` | no | `true` or `false` (default). Only for a parent whose images ship snapd (`ubuntu-24.04-server-cloudimg`); `check` refuses it on any other. Below |
+| `keepSnapd` | no | `true` or `false` (default). Only for a parent whose images ship snapd (`ubuntu-24.04-server-cloudimg`, `ubuntu-26.04-server-cloudimg`); `check` refuses it on any other. Below |
 | `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
 
 **Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
