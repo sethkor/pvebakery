@@ -522,7 +522,8 @@ refresh. A change to the script ends a hold. `check` only checks that a named ho
 of code: what it writes there named like code is reported by every audit, and code anywhere a skip matches goes
 unaudited. A hook pushes data; code belongs in the image
 ([baselineSkip](#recipes)). See
-[tests/fixtures/tree/launch-hooks/hello-hook.sh](../tests/fixtures/tree/launch-hooks/hello-hook.sh).
+[tests/fixtures/tree/launch-hooks/hello-hook.sh](../tests/fixtures/tree/launch-hooks/hello-hook.sh), and for a real
+one, [examples/labgate-gateway](../examples/labgate-gateway/), whose hook imports device keys from a secret source.
 
 ## Cross-references `check` enforces
 
