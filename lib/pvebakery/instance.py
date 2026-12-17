@@ -19,8 +19,9 @@ from pvebakery import common, config, pve
 # ---- building and testing a VM image ----------------------------------------------------------------------
 # The build and test instances' cloud-init user data (SNIPPET), written to the build node's storage before each VM
 # build (pipeline.build): only the guest agent, which pvebakery drives them through. No keys or passwords: nobody
-# logs in. The cloud image's default user (debian, ubuntu, almalinux) still exists (cloud-init makes it, locked, with
-# no credentials); launch templates add whatever access a guest gets. The build instance becomes the image, so what
+# logs in. The cloud image's default user (debian, ubuntu, almalinux; Rocky Linux's cloud-user or rocky, not checked
+# on a booted image yet) still exists (cloud-init makes it, locked, with no credentials); launch templates add
+# whatever access a guest gets. The build instance becomes the image, so what
 # cloud-init sets here stays in it: `ssh_pwauth: false` leaves sshd's PasswordAuthentication no in every VM image.
 # One file for every parent (a node's builds share it), so what only an EL parent needs is a no-op elsewhere
 # (EL_AGENT): its agent package ships an allow-list (FILTER_RPC_ARGS in /etc/sysconfig/qemu-ga) without guest-exec,
@@ -280,8 +281,8 @@ class Instance:
             if time.monotonic() > end:
                 raise BuildFailed("boot", self.name, f"{why} after {AGENT_WAIT} s" + (
                     "" if why.startswith("cloud-init") else
-                    " (on AlmaLinux, a failed load of its SELinux module leaves guest-exec refused: the instance's "
-                    "console, `qm terminal`, shows pvebakery's message)"))
+                    " (on AlmaLinux or Rocky Linux, a failed load of its SELinux module leaves guest-exec refused: "
+                    "the instance's console, `qm terminal`, shows pvebakery's message)"))
             time.sleep(5)
         self.log.line(f"{self.name}: guest agent up")
 
@@ -560,26 +561,32 @@ journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync
 """
-# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock;
-# wait for both rather than fail on a lock, since a failed build isn't retried with the same inputs.
+# First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock; wait
+# for both rather than fail on a lock, since a failed build isn't retried with the same inputs. Debian's agent package
+# restarts the agent on an upgrade (debhelper's default; Ubuntu's is built from the same packaging), which would stop
+# this step with it, as EL's does (UPGRADE_DNF). It isn't held back here: cloud-init's package stage has just installed
+# the newest agent (package_update, then packages, whose apt-get install upgrades one the parent had), so this upgrade
+# finds a newer one only when a release lands in the minutes between. The build then fails at this step and alerts, as a
+# failed build does (docs/design.md, "A failed build"); the image is never made from it.
 UPGRADE = """set -eu
 export DEBIAN_FRONTEND=noninteractive
 cloud-init status --wait >/dev/null || true
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
 """
-# The rpm family's (dnf and rpm: AlmaLinux). dnf waits for another dnf's lock by itself (dnf-makecache.timer's, at
-# first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the repositories' metadata now,
-# not a cache the parent image was made with. A changed config file a package ships is written beside the site's as
-# .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a container: its wait is skipped.
+# The rpm family's (dnf and rpm: AlmaLinux, Rocky Linux). dnf waits for another dnf's lock by itself
+# (dnf-makecache.timer's, at first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the
+# repositories' metadata now, not a cache the parent image was made with. A changed config file a package ships is
+# written beside the site's as .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a
+# container: its wait is skipped.
 # The guest agent this step runs under is upgraded last, on its own, without its scriptlets: upgraded with them, its
 # package would restart the agent at the end of the transaction (EL_AGENT's comment), stopping this step with it.
 # On an upgrade those scriptlets do nothing else (qemu-kvm.spec: %systemd_post and %systemd_preun act only on a first
 # install and a removal, %systemd_postun_with_restart only marks the unit for that restart), and the agent has no
 # versioned dependency to hold the rest back. noscripts covers its whole transaction, so one that also installs a
 # package new to the image (whose own scriptlets would be skipped too) fails the step, naming it. The build instance
-# goes on with the agent it started with; the image boots the new one (the test instance, and every guest). No agent
-# installed (a container): nothing to upgrade.
+# goes on with the agent it started with until it next boots (a kernel upgrade's reboot, after this step); the image
+# boots the new one (the test instance, and every guest). No agent installed (a container): nothing to upgrade.
 UPGRADE_DNF = """set -eu
 cloud-init status --wait >/dev/null 2>&1 || true
 dnf -y upgrade --refresh -x qemu-guest-agent

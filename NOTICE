@@ -5,6 +5,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 It contains no third-party code. pvebakery runs on Python 3's standard library and PyYAML (MIT licence), which it
 doesn't bundle: it is installed from Debian's python3-yaml package. The tools it drives on a node (qm, pct, pvesh,
 zfs, sqv, the QEMU guest agent, debsecan) come with Proxmox VE and Debian and are not part of this product.
-It ships two third-party OpenPGP public keys in lib/pvebakery/keys/ (binary keyrings), used only to
+It ships three third-party OpenPGP public keys in lib/pvebakery/keys/ (binary keyrings), used only to
 check the signatures on parent images' checksum files: Canonical's Ubuntu cloud image signing key
-(ubuntu-cloud-images.gpg) and AlmaLinux OS 10's signing key (almalinux-10.gpg).
+(ubuntu-cloud-images.gpg), AlmaLinux OS 10's signing key (almalinux-10.gpg) and Rocky Linux 10's release key
+(rocky-10.gpg).

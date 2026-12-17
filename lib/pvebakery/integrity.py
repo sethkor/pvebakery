@@ -8,6 +8,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import re
 import shlex
 import socket
@@ -65,18 +66,24 @@ BASELINE_SKIP_LXC = ("/etc/timezone", "/etc/resolv.conf", "/etc/ssh/sshd_config.
 # later) systemd-networkd's, one file per interface named for it, and a container here has only eth0 (checked
 # against pve-container's Setup/Base.pm and Ubuntu.pm, 2026-12-11); on AlmaLinux 10, NetworkManager's keyfile for
 # eth0, and the HOSTNAME line in /etc/sysconfig/network, rewritten when that file is there (Setup/CentOS.pm, which
-# Proxmox uses for AlmaLinux: from release 10 a keyfile, no network-scripts; checked 2026-12-16); a distribution not
+# Proxmox uses for AlmaLinux: from release 10 a keyfile, no network-scripts; checked 2026-12-16), and the same on Rocky
+# Linux 10 (Setup.pm maps rocky to the same CentOS.pm, checked 2026-12-17); a distribution not
 # here adds none. Its systemd preset (00-pve.preset) and console getty link are the same at every start, so they're no
 # drift and not skipped.
 BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/etc/systemd/network/eth0.network",),
                          "almalinux": ("/etc/NetworkManager/system-connections/eth0.nmconnection",
-                                       "/etc/sysconfig/network")}
+                                       "/etc/sysconfig/network"),
+                         "rocky": ("/etc/NetworkManager/system-connections/eth0.nmconnection",
+                                   "/etc/sysconfig/network")}
 # A VM's, beyond BASELINE_SKIP, by distribution: what its cloud-init writes at a guest's first boot that Debian's and
 # Ubuntu's don't. On AlmaLinux, cloud-init renders the network as NetworkManager keyfiles, one per interface named
 # for it (cloud-init-<interface>.nmconnection, matched by MAC), and NetworkManager writes /etc/resolv.conf itself, a
-# file, not systemd-resolved's link. Measured on no guest yet: the first real build checks it.
+# file, not systemd-resolved's link. Rocky Linux 10's cloud image is assumed the same (the same EL10 cloud-init and
+# NetworkManager). Measured on no Rocky guest yet: the first real build checks it.
 BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
-                                         "/etc/resolv.conf")}
+                                         "/etc/resolv.conf"),
+                           "rocky": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
+                                     "/etc/resolv.conf")}
 # A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
 # certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
 # Ubuntu's too: snakeoil_fixup) deletes the key and installs a first-boot unit that makes a new pair, named for the
@@ -552,7 +559,7 @@ if dpkg-query -W -f '${Status}' snapd 2>/dev/null | grep -qx 'install ok install
   rm -f /etc/systemd/system/cloud-final.service.wants/snapd.seeded.service   # cloud-final's want of it, if left
 fi
 """
-NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU, "almalinux": ""}
+NO_UPDATES_DISTRO = {"debian": "", "ubuntu": NO_UPDATES_UBUNTU, "almalinux": "", "rocky": ""}
 
 
 KEEP_AUTO_UPDATES = "set -eu\necho 'automatic updates kept as the parent has them (keepAutoUpdates: true)'\n"
@@ -591,7 +598,7 @@ echo "apt's timers stopped and masked in the test instance; the image keeps them
 """
 
 
-# ---- the rpm family: dnf and rpm (AlmaLinux) --------------------------------------------------------------------
+# ---- the rpm family: dnf and rpm (AlmaLinux, Rocky Linux) ------------------------------------------------------------
 # What the deb family's pieces above do, for an rpm image: its version order, its security index, the seen check,
 # the owned check, its package list, its no-updates step and its test hold. FAMILIES below names them.
 
@@ -880,7 +887,8 @@ def no_updates(parent, recipe):
 class Family:
     """One package family's profile: what a build runs and reads that depends on the package manager, not on the
     distribution (that's parentdefs.Parent.distro, and the tables keyed by it here). A parent, its security index and
-    its CVE scanner each name one (parentdefs): deb (apt and dpkg: Debian, Ubuntu) and rpm (dnf and rpm: AlmaLinux).
+    its CVE scanner each name one (parentdefs): deb (apt and dpkg: Debian, Ubuntu) and rpm (dnf and rpm: AlmaLinux,
+    Rocky Linux).
     Still deb-only outside it, and run only where they apply: the snapd purge (PURGE_SNAPD, for a parent with snapd), a
     container's ssl-cert purge and snakeoil strip (purge_ssl_cert, strip_snakeoil: each exits 0 with no dpkg-query
     answer, as on an rpm image), and the build log's step names (build-upgrade, test-hold-apt).
@@ -1334,13 +1342,67 @@ def parse_oval(out):
             "remote": sum(av == "N" for _, av in free.values()), "pro": len(pro)}
 
 
+# rocky-updateinfo: for a release with no OVAL (Rocky Linux 10's, checked 2026-12-17), the test instance's own dnf
+# lists the security advisories its installed packages lack, from its repositories' updateinfo (the same advisories
+# the security index reads), one line per CVE (scans/updateinfo-scan.sh). dnf checks the repositories' metadata
+# against their repomd.xml as it always does; the instance is thrown away. Counted as the OVAL scans count: distinct
+# CVEs, high those of an Important or Critical advisory. updateinfo carries no CVSS vector, so `remote` is null (can't
+# tell), never 0; and an advisory listing no CVE has no CVE line, so isn't counted.
+SCANS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scans")   # the scans kept as .sh files
+
+
+def scan_script(name):
+    """A scan's script, <name> a file in SCANS: ASCII, as the guest agent takes nothing else (UnicodeDecodeError)."""
+    with open(os.path.join(SCANS, name), encoding="ascii") as f:
+        return f.read()
+
+
+UPDATEINFO_SCAN = scan_script("updateinfo-scan.sh")
+UPDATEINFO_HEADER = re.compile(r"updateinfo (\d+)")
+# dnf 4's `updateinfo list --with-cve` line (Rocky Linux 10's dnf is 4.20, checked 2026-12-17): a reference id, the
+# advisory's label (its severity, or Unknown, then /Sec.), the package's NEVRA; columns padded with spaces. dnf skips
+# only bugzilla references there, so each advisory also lists its own (RLSA-...), its vendor's (RHSA-...) and its
+# licence's (`other`: CC-BY-4.0, every Rocky advisory, checked 2026-12-17): only the CVE ids are counted
+UPDATEINFO_LINE = re.compile(r"(\S+) +(Critical|Important|Moderate|Low|Unknown)/Sec\. +(\S+)")
+UPDATEINFO_CVE = re.compile(r"CVE-\d{4}-\d+")
+UPDATEINFO_MIN = 100   # a release's repositories list hundreds of security advisories: fewer means dnf read none
+
+
+def parse_updateinfo_scan(out):
+    """UPDATEINFO_SCAN's output as counts, {fixable, high, remote}: fixable the distinct CVEs of the security
+    advisories the image lacks (dnf's lines for their other references, RLSA, RHSA and the like, read but not
+    counted), high those of any Important or Critical one, remote None (updateinfo has no CVSS
+    vector: unknown, not 0). ValueError on anything else (no header or end, a line that isn't dnf's, fewer advisory
+    lines known than UPDATEINFO_MIN), so output in another format, or a dnf that read no updateinfo, is never counted
+    as zero."""
+    lines = [x.strip() for x in out.splitlines() if x.strip()]
+    if len(lines) < 2:
+        raise ValueError("no updateinfo summary")
+    head = UPDATEINFO_HEADER.fullmatch(lines[0])
+    if not head or lines[-1] != "end":
+        raise ValueError(f"not an updateinfo summary: {lines[0][:200]!r} ... {lines[-1][:200]!r}")
+    if int(head.group(1)) < UPDATEINFO_MIN:
+        raise ValueError(f"only {head.group(1)} security advisory lines known (fewer than {UPDATEINFO_MIN}): "
+                         f"dnf read no updateinfo")
+    cves = {}
+    for x in lines[1:-1]:
+        m = UPDATEINFO_LINE.fullmatch(x)
+        if not m:
+            raise ValueError(f"not a dnf updateinfo line: {x[:200]}")
+        if UPDATEINFO_CVE.fullmatch(m.group(1)):   # the advisory's other references: not CVEs
+            cves[m.group(1)] = cves.get(m.group(1), False) or m.group(2) in ("Important", "Critical")
+    return {"fixable": len(cves), "high": sum(cves.values()), "remote": None}
+
+
 # Each scanner's implementation, by its name in parentdefs.SCANNERS: (script, parser, the manifest's `scanner`). A
-# parser returns {fixable, high, remote} (and may add counts of its own: ubuntu-oval's pro) and raises ValueError on
+# parser returns {fixable, high, remote} (remote None where it can't tell: rocky-updateinfo's; and may add counts
+# of its own: ubuntu-oval's pro) and raises ValueError on
 # output it doesn't understand: cve_scan catches only that (recorded as unparsed), so any other exception would fail
 # the build.
 CVE_SCANS = {"debsecan": (CVE_SCAN, parse_debsecan, "debsecan --only-fixed"),
              "ubuntu-oval": (OVAL_SCAN, parse_oval, "oscap oval eval, Canonical USN OVAL"),
-             "almalinux-oval": (ALMA_OVAL_SCAN, parse_oval, "oscap oval eval, AlmaLinux ALSA OVAL")}
+             "almalinux-oval": (ALMA_OVAL_SCAN, parse_oval, "oscap oval eval, AlmaLinux ALSA OVAL"),
+             "rocky-updateinfo": (UPDATEINFO_SCAN, parse_updateinfo_scan, "dnf updateinfo, Rocky Linux advisories")}
 
 # What `unknown` records, and how a notification says it. A manifest from before `unknown` has only `error`.
 UNKNOWN = {"no-scanner": "no scanner for its parent", "failed": "scan didn't run",

@@ -69,7 +69,8 @@ On each node it installs, `install.sh`:
 
 1. Checks this is a Proxmox VE node with Python 3.11 or later, and installs Debian's `python3-yaml` if it's missing.
    That's pvebakery's only dependency beyond Proxmox VE itself. It also installs `sqv` if it's missing (Proxmox VE 9
-   has it: apt and `pveam` use it); pvebakery checks the Ubuntu and AlmaLinux parents' signed checksum files with it.
+   has it: apt and `pveam` use it); pvebakery checks the Ubuntu, AlmaLinux and Rocky Linux parents' signed checksum
+   files with it.
 2. Puts the release in `/usr/local/lib/pvebakery/<version>`, points `/usr/local/lib/pvebakery/current` at it, and
    points `/usr/local/sbin/pvebakery` at `current/bin/pvebakery`.
 3. Writes the systemd units into `/etc/systemd/system`: `pvebakery@<pipeline>.service`,

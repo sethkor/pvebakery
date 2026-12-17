@@ -76,11 +76,15 @@ A source is somewhere a version is resolved from:
   storage takes its format from the extension), and AlmaLinux 10's GenericCloud image
   (`almalinux-10-genericcloud`), from `repo.almalinux.org`'s flat listing (every build's file side by side, its `-latest`
   alias and `ext4` variant never taken) with the one `CHECKSUM` (sha256) over HTTPS and its signature `CHECKSUM.asc`
-  checked; a signed checksum file is used only once `sqv` has checked its signature by the key the parent pins (its
+  checked, and Rocky Linux 10's GenericCloud Base image (`rocky-10-genericcloud`), from `dl.rockylinux.org`'s flat
+  listing the same way (its LVM variant and `.latest` aliases never taken), its one `CHECKSUM` in BSD style
+  (`SHA256 (<file>) = <digest>`) and signed as `CHECKSUM.asc`; a signed checksum file is used only once `sqv` has
+  checked its signature by the key the parent pins (its
   fingerprint in the descriptor, the key in `lib/pvebakery/keys/`), and one that doesn't verify fails the parent,
   keeping what's cached ([threat model](threat-model.md)); for containers, Proxmox VE's
-  `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard` and `almalinux-10-default` (the parent
-  `almalinux-10-standard`, an xz tarball) templates, from the node's own template index, which `pveam update` fetches and checks
+  `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard`, `almalinux-10-default` (the parent
+  `almalinux-10-standard`, an xz tarball) and `rockylinux-10-default` (the parent `rocky-10-standard`, an xz tarball
+  too) templates, from the node's own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
   file names, checksum algorithm and, if it's signed, its signature file and pinned key, its security index, its CVE
@@ -89,7 +93,8 @@ A source is somewhere a version is resolved from:
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
-  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh` (the guest agent last,
+  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's and Rocky Linux's: `dnf upgrade --refresh` (the guest agent
+  last,
   [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
   `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below), and, in a VM, one
@@ -104,7 +109,8 @@ A source is somewhere a version is resolved from:
   `resolute-security`, the index `ubuntu-resolute-security`, for both 26.04 ones), and AlmaLinux's
   (`almalinux-security`) for both AlmaLinux parents: BaseOS's and AppStream's `updateinfo`, the advisories dnf itself
   reads, each found through its repository's `repomd.xml` and checked against the sha256 it gives, its security
-  advisories' packages read as one index. Each
+  advisories' packages read as one index; Rocky Linux's (`rocky-security`, from `dl.rockylinux.org`) the same way for
+  both Rocky Linux parents. Each
   pipeline is matched only against its own parent's index. The daily run reads the indexes its enabled pipelines'
   parents use, and records and alerts on each under its own name, as it does sources; one no enabled pipeline uses
   isn't read;
@@ -155,8 +161,8 @@ only thing pvebakery ever destroys without a launch template naming it.
 agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
 finished (its package stage can upgrade the agent, and EL's agent package restarts the agent then, stopping whatever
 it runs), `apt full-upgrade` (`dnf upgrade` on an rpm parent, which upgrades the agent last, on its own and without
-its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with, and the
-image boots the new one), each component's `build` and
+its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with until the
+kernel restart after the step, when there is one, and the image boots the new one), each component's `build` and
 `validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
 integrity baseline (below), and an export of the zvol to qcow2.
 
@@ -177,11 +183,13 @@ would remove any other package fails the build instead of removing it.
 export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
 from the container's config at every start, the network file its distribution's (`/etc/network/interfaces` on
 Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's `eth0.nmconnection` and
-`/etc/sysconfig/network`'s hostname on AlmaLinux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux VM's baseline
-skips what its cloud-init and NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`,
+`/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or
+Rocky Linux VM's baseline skips what its cloud-init and NetworkManager write at a guest's first boot
+(`cloud-init-<interface>.nmconnection`,
 `/etc/resolv.conf`; `integrity.BASELINE_SKIP_VM_DISTRO`).
 
-**SELinux** (an AlmaLinux VM; Proxmox containers run none): the build instance's user data empties the guest agent's
+**SELinux** (an AlmaLinux or Rocky Linux VM; Proxmox containers run none): the build instance's user data empties the
+guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
 system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
@@ -254,7 +262,12 @@ templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent'
 own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both AlmaLinux
 parents, the same `oscap` evaluation as Ubuntu's below with AlmaLinux's ALSA OVAL
 (`security.almalinux.org`, one definition per advisory, every fix free, its CVEs' impact read as Ubuntu's priorities:
-Important as high); for the Ubuntu parents (each release's own USN file, by the image's codename),
+Important as high); for both Rocky Linux parents, which have no OVAL for release 10, the test instance's own
+`dnf updateinfo list --security --with-cve` (`scans/updateinfo-scan.sh`): the CVEs of the security advisories its
+installed packages lack, from the same `updateinfo` the security index reads, high those of an Important or Critical
+advisory, and `remote` recorded as unknown (null: `updateinfo` has no CVSS vector); fewer than 100 security advisory
+lines known means dnf read no `updateinfo`, recorded as unknown, never as zero; for the Ubuntu parents (each
+release's own USN file, by the image's codename),
 OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
 that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
 `security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
@@ -317,7 +330,8 @@ go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The ma
 own sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
 it was checked against, and for a parent whose upstream publishes another algorithm the file is hashed once more, so
 the field keeps its name and meaning. Its `cves` is either the counts, `{fixable, high, remote, scanner}`
-(`scanner` a free string naming the scanner as run; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
+(`scanner` a free string naming the scanner as run; `remote` null where the scanner can't tell, Rocky Linux's
+`dnf updateinfo`; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
 whose fixes are all in Ubuntu Pro, which `fixable` leaves out: an image without a Pro subscription can't take them;
 the split is per notice, so a notice with any free fix counts all its CVEs as fixable), or, when the scan couldn't
 tell, `{error, unknown, scanner}`:
@@ -587,7 +601,7 @@ from the plugin's documentation and pvebakery's code:
 
 | | Packer (`proxmox-iso`, `proxmox-clone`) | pvebakery |
 |---|---|---|
-| Build | A VM from an ISO or a template, provisioners (shell, file, or a configuration-management tool), then a template | A VM or container from a Debian 13, Ubuntu 24.04 or 26.04, or AlmaLinux 10 parent, hashed against its index at every build; `apt full-upgrade`, each component's `build` and `validate` phases, a seal, an integrity baseline of the sealed system, then an export to a file |
+| Build | A VM from an ISO or a template, provisioners (shell, file, or a configuration-management tool), then a template | A VM or container from a Debian 13, Ubuntu 24.04 or 26.04, AlmaLinux 10 or Rocky Linux 10 parent, hashed against its index at every build; `apt full-upgrade`, each component's `build` and `validate` phases, a seal, an integrity baseline of the sealed system, then an export to a file |
 | Test | Whatever you run as provisioners, inside the build VM | A fresh instance from the *exported* file, not the build instance: each component's `test` phase and the launch templates' `baked` health checks must pass before the image is published; a CVE scan (the parent's scanner: `debsecan` for Debian, `oscap` with Canonical's OVAL for Ubuntu) is recorded, as unknown when it can't tell |
 | Containers | No LXC builder; VMs only | `kind: lxc` recipes, built with `pct` and exported as `.tar.zst` |
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
@@ -603,7 +617,7 @@ from the plugin's documentation and pvebakery's code:
 
 - **More than Proxmox VE.** Packer builds "identical machine images for multiple platforms from a single source
   configuration", through a plugin per platform. pvebakery builds for one Proxmox VE cluster, from Debian 13, Ubuntu
-  24.04 or 26.04 LTS, or AlmaLinux 10, amd64 only.
+  24.04 or 26.04 LTS, AlmaLinux 10 or Rocky Linux 10, amd64 only.
 - **Maturity and ecosystem.** Packer is long established and widely used, with many plugins and provisioners and
   a large community. pvebakery is new and early.
 - **Where it runs.** Packer runs from any machine that reaches the Proxmox API, as a Proxmox user or API token

@@ -84,7 +84,8 @@ if [[ -z $root ]]; then
     echo "install.sh: installing python3-yaml"
     apt-get install -y -q python3-yaml
   fi
-  # sqv checks the Ubuntu and AlmaLinux parents' signed checksum files; Proxmox VE 9 has it (apt and pveam use it)
+  # sqv checks the Ubuntu, AlmaLinux and Rocky Linux parents' signed checksum files; Proxmox VE 9 has it (apt and pveam
+  # use it)
   if [[ ! -x /usr/bin/sqv ]]; then
     echo "install.sh: installing sqv"
     apt-get install -y -q sqv

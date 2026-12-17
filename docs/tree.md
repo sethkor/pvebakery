@@ -85,7 +85,7 @@ the archive must be at most 1 MiB as base64.
 | `version` | yes | `x.y.z`, as its file name |
 | `description` | no | Free text |
 | `kind` | yes | `vm` or `lxc` (an unprivileged container) |
-| `parent` | yes | `debian-13-genericcloud` (Debian 13), `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS), `ubuntu-26.04-server-cloudimg` (Ubuntu 26.04 LTS) or `almalinux-10-genericcloud` (AlmaLinux 10) for `kind: vm`, `debian-13-standard` (Debian 13), `ubuntu-24.04-standard` (Ubuntu 24.04 LTS), `ubuntu-26.04-standard` (Ubuntu 26.04 LTS) or `almalinux-10-standard` (AlmaLinux 10) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
+| `parent` | yes | `debian-13-genericcloud` (Debian 13), `ubuntu-24.04-server-cloudimg` (Ubuntu 24.04 LTS), `ubuntu-26.04-server-cloudimg` (Ubuntu 26.04 LTS), `almalinux-10-genericcloud` (AlmaLinux 10) or `rocky-10-genericcloud` (Rocky Linux 10) for `kind: vm`, `debian-13-standard` (Debian 13), `ubuntu-24.04-standard` (Ubuntu 24.04 LTS), `ubuntu-26.04-standard` (Ubuntu 26.04 LTS), `almalinux-10-standard` (AlmaLinux 10) or `rocky-10-standard` (Rocky Linux 10) for `kind: lxc`. pvebakery downloads and verifies the parent itself |
 | `components` | yes | A non-empty list, run in order |
 | `components[].name` | yes | A component's name |
 | `components[].version` | yes | One of its versions; the file must exist |
@@ -146,8 +146,9 @@ included; holding its refreshes (`snap refresh --hold`) is then the recipe's own
 
 **`keepAutoUpdates`.** pvebakery's model is rebuild, not patch: a security fix reaches a guest as a new image and a
 refresh, so the build takes out everything that would update a guest by itself (unattended-upgrades, apt's timers
-and, on Ubuntu, its fetchers and new-release prompt; on AlmaLinux, dnf-automatic's and dnf-makecache's timers, and
-PackageKit's offline update, `packagekit-offline-update.service`, which applies a prepared update at a reboot;
+and, on Ubuntu, its fetchers and new-release prompt; on AlmaLinux and Rocky Linux, dnf-automatic's and
+dnf-makecache's timers, and PackageKit's offline update, `packagekit-offline-update.service`, which applies a prepared
+update at a reboot;
 [design](design.md)). Set `keepAutoUpdates: true` to keep them
 as the parent has them instead. That keeps only what the parent ships: the Ubuntu cloud image and Debian's genericcloud
 image both have unattended-upgrades, enabled, so their guests install security updates by themselves; Proxmox's
