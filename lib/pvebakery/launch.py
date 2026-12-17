@@ -199,16 +199,20 @@ def first_creation_failed(e, what):
 
 def held_advice(lt, idle, src):
     """What to do with a volume two-slots template <lt>'s idle slot <idle> holds besides its root disk, by case:
-    <src> is the slot holding the data volume as scsi1, if any."""
+    <src> is the slot holding the data volume as scsi1, if any. Never advice that attaches a volume to a VMID its name
+    doesn't name (twoslots.NEVER_ATTACH)."""
     if not lt.get("dataVolume"):
         return ("the template has no dataVolume, so neither slot uses one: move it to another guest or remove it by "
                 "hand (root)")
     if src is not None:
         return (f"VM {src} already holds the guest's data volume as scsi1, so this is another one (attaching it to "
                 f"VM {src} as scsi1 would detach the guest's): move it to another guest or remove it by hand (root)")
-    return ("no slot holds a data volume as scsi1: if this is the guest's data, make it the scsi1 of the slot that "
-            "should hold it (root: `qm set <vmid> --scsi1 <volume>`; that slot is then taken as the active one and its "
-            "volume handed over), otherwise remove it by hand (root)")
+    return ("no slot holds a data volume as scsi1: if this is the guest's data (root), reassign it to the slot that "
+            f"should run it: `qm disk move {idle} <disk> --target-vmid <vmid> --target-disk scsi1` (Proxmox renames it "
+            f"to that slot's; on VM {idle} itself, if the name is its own, `qm set {idle} --scsi1 <volume>`), then "
+            f"`{config.hint('refresh', name=lt['name'])}` takes that slot as the active one and hands the volume over "
+            f"(this refusal holds the template); {twoslots.NEVER_ATTACH}. If it isn't the guest's data, remove it by "
+            "hand (root)")
 
 
 def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):

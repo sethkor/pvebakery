@@ -352,6 +352,26 @@ class TwoSlotsData(bakery.RefreshBase):
                       self.alerts()[-1])
         self.assertIsNone(self.vm(9002), "nothing made")
         self.assertNotIn("qemu/9001/status/shutdown", self.calls()[before:])
+        alert = self.alerts()[-1]
+        self.assertIn("`qm disk move 9001 unused0 --target-vmid <vmid> --target-disk scsi1`", alert, "a reassign")
+        self.assertIn(f"`qm set 9001 --scsi1 {cfg['unused0']}`", alert, "qm set only on the VM it's named for")
+        self.assertIn("never `qm set` a volume onto a VMID its name", alert)
+
+    def test_a_volume_on_the_idle_slot_with_none_held_gets_safe_advice(self):
+        # Never advise attaching a volume to a VMID its name doesn't name: that slot's destroy would delete it
+        self.run_it()
+        self.run_it()   # 9002 holds the volume; 9001 is the idle slot
+        st = self.node()
+        st["vms"]["9001"]["cfg"]["virtio1"] = "local-zfs:vm-9001-disk-7,size=1G"
+        del st["vms"]["9002"]["cfg"]["scsi1"]   # neither holds one as scsi1 now
+        self.node(st)
+        self.run_it()
+        alert = self.alerts()[-1]
+        self.assertIn("VM 9001 holds local-zfs:vm-9001-disk-7 besides its root disk; not destroying it", alert)
+        self.assertIn("`qm disk move 9001 <disk> --target-vmid <vmid> --target-disk scsi1`", alert)
+        self.assertIn("never `qm set` a volume onto a VMID its name", alert)
+        self.assertNotIn("qm set <vmid> --scsi1", alert, "no attach onto any slot by its VMID alone")
+        self.assertEqual(self.vm(9001)["cfg"]["virtio1"], "local-zfs:vm-9001-disk-7,size=1G")
 
     def test_a_disk_on_another_bus_without_a_data_volume_is_never_destroyed(self):
         lt = self.tree["launch-templates"]["hello"]
@@ -437,6 +457,13 @@ class TwoSlotsDataSchema(bakery.TreeCase):
                "tpmstate0": "local-zfs:vm-1-disk-4,version=v2.0", "unused0": "local-zfs:vm-1-disk-5",
                "net0": "virtio=00:00:5E:00:53:01,bridge=vmbr0", "scsihw": "virtio-scsi-single", "boot": "order=scsi0"}
         self.assertEqual(pk.data_disks(cfg), [f"local-zfs:vm-1-disk-{n}" for n in (3, 2, 6, 4, 5, 1)])
+
+    def test_attach_advice_never_attaches_to_a_vmid_the_name_doesnt_name(self):
+        own = pk.attach_advice(9001, "unused0", "local-zfs:vm-9001-disk-5")
+        self.assertIn("`qm set 9001 --scsi1 local-zfs:vm-9001-disk-5`", own)
+        other = pk.attach_advice(9001, "unused0", "local-zfs:vm-9002-disk-5")   # named for the other slot
+        self.assertNotIn("qm set 9001", other)
+        self.assertIn("`qm disk move 9001 unused0 --target-vmid <vmid> --target-disk scsi1`", other)
 
     def test_a_data_put_back_has_its_own_bound_under_the_units_stop_limit(self):
         # https://github.com/sethkor/pvebakery/issues/106: the new slot's shutdown, its replica drop, the move, the

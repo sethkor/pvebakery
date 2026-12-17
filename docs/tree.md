@@ -370,16 +370,22 @@ the active slot, the handover done (a ✅). Otherwise the volume goes back the s
 again. A put-back that systemd stops is given the units' stop limit (`TimeoutStopSec`, sized for the longest put-back)
 to finish, with SIGTERM ignored; a SIGKILL anyway (a node reboot)
 inside the move itself can leave the volume renamed but in neither config. Then (root): `pvesm list <storage>` shows
-it as `vm-<vmid>-disk-N` of one slot; `qm rescan --vmid <vmid>` adds it to that slot as `unusedN`, and `qm set <vmid>
---scsi1 <volume>` attaches it, on the slot it should run on (the old one, unless you've checked the new one); then
-the next run's put-back or check finds it. Throughout, the slot holding the volume is the active
-one, running or not, and is never destroyed; both slots holding one is refused, touching neither, and so is neither
+it as `vm-<vmid>-disk-N`, named for one slot; `qm rescan --vmid <vmid>` adds it to that slot as `unusedN`, and `qm set
+<vmid> --scsi1 <volume>` attaches it to that same slot, the one its name names; the next run's resume then keeps it
+there or moves it back to the old slot. To put it on the other slot yourself, reassign it (`qm disk move <vmid>
+<disk> --target-vmid <other> --target-disk scsi1`), which renames it to its new owner. **Never `qm set` a volume onto
+a VMID its name doesn't name:** Proxmox deletes every disk named for a VM with that VM, so a later destroy of that
+slot (a refresh destroys the idle slot) would take the guest's data. Unsure: stop, and destroy neither slot.
+Throughout, the slot holding the volume is the active one, running or not, and is never destroyed; both slots holding
+one is refused, touching neither, and so is neither
 holding one while a slot holds an `unusedN` (the guest's data may be that one, so no new, blank volume is made). Nor
 is a slot destroyed that holds any other volume besides its root disk (`scsi0`) and cloud-init drive (`ide2`), on any
 bus (`scsiN`, `virtioN`, `sataN`, `ideN`, `efidisk0`, `tpmstate0`) or as `unusedN` (one a reassign cut off left
 behind, or a disk added by hand; a CD-ROM isn't counted), on any two-slots template, with a `dataVolume` or not: the
 refresh fails naming it, before anything changed, and says what to do for its case (the template has no
-`dataVolume`; the other slot already holds the guest's volume; neither does).
+`dataVolume`; the other slot already holds the guest's volume; neither does), with the same rule: reassign with `qm
+disk move`, never `qm set` onto a VMID the volume isn't named for. The refusal holds the template, so once it's
+settled, `pvebakery refresh <name>` tries again.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.

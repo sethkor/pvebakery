@@ -172,6 +172,22 @@ def data_disks(cfg):
             if v and DISK_KEY.fullmatch(k) and k not in ("scsi0", "ide2") and "media=cdrom" not in str(v)]
 
 
+NEVER_ATTACH = ("never `qm set` a volume onto a VMID its name (`vm-<vmid>-disk-N`) doesn't name: Proxmox deletes "
+                "every disk named for a VM with that VM, so a later destroy of that slot would take the guest's data. "
+                "Unsure: stop, and destroy neither slot")
+
+
+def attach_advice(holder, key, vol):
+    """By-hand advice (root) for making volume <vol>, which VM <holder>'s config holds as <key>, a slot's scsi1,
+    without ever attaching it to a VMID its name doesn't name: a reassign (`qm disk move` with --target-vmid renames
+    it to its new owner), or `qm set` on the VM it's named for only."""
+    m = re.search(r"(?:^|[:/])vm-(\d+)-", vol)
+    same = (f"; to keep it on VM {holder}, whose name it has: `qm set {holder} --scsi1 {vol}`"
+            if m and m.group(1) == str(holder) else "")
+    return (f"to make it the scsi1 of the other slot, reassign it: `qm disk move {holder} {key} --target-vmid <vmid> "
+            f"--target-disk scsi1` (Proxmox renames it to that slot's){same}; {NEVER_ATTACH}")
+
+
 def data_holder(slots, present):
     """The slot (VMID) of <present> that holds the data volume (scsi1), or None. Both holding one is refused:
     something made or moved one by hand, and pvebakery can't tell which is the guest's data. So is neither holding one
@@ -191,9 +207,10 @@ def data_holder(slots, present):
         v, k, vol = loose[0]
         raise instance.BuildFailed("refresh", "data volume", f"no slot holds a data volume as scsi1, but VM {v} holds "
                                    f"{vol} as {k} (a reassign cut off, or detached by hand); nothing changed, so no "
-                                   "new, blank volume is made beside it. If it's the guest's data, make it that "
-                                   f"slot's scsi1 (root: `qm set {v} --scsi1 {vol}`) and the next refresh hands it "
-                                   "over; if not, remove it by hand (root)")
+                                   "new, blank volume is made beside it. If it's the guest's data (root): "
+                                   f"{attach_advice(v, k, vol)}. Then "
+                                   f"`{config.hint('refresh', name=slots[v].lt['name'])}` hands it over (this "
+                                   "refusal holds the template). If it isn't, remove it by hand")
     return None
 
 
@@ -284,10 +301,12 @@ def put_data_back(old, new, log, h=None, note=None):
         raise instance.BuildFailed("refresh", "restore", f"the data volume is on neither or both of VM {old.vmid} "
                                    f"and VM {new.vmid} (or their configs can't be read): VM {old.vmid} not started, "
                                    f"VM {new.vmid} stopped. Find the volume by hand before anything else (root: "
-                                   "`qm config` on both; one in no config, or an unusedN, shows in `pvesm list`: "
-                                   "attach it to one slot as scsi1, `qm set <vmid> --scsi1 <volume>`); never delete "
-                                   "the marker before it's that slot's scsi1, since a refresh would then destroy what "
-                                   "it takes for an empty slot. The next run tries the put-back again")
+                                   "`qm config` on both; one in no config shows in `pvesm list` as vm-<vmid>-disk-N: "
+                                   "`qm rescan --vmid <that vmid>` adds it there as unusedN, then `qm set <that vmid> "
+                                   f"--scsi1 <volume>` on the VM it's named for, or `qm disk move` it to the other; "
+                                   f"{NEVER_ATTACH}); never delete the marker before it's a slot's scsi1, since a "
+                                   "refresh would then destroy what it takes for an empty slot. The next run tries the "
+                                   "put-back again")
     # The order is safe whether or not <new> has replication jobs by now (it gets them only from activate(), after a
     # handover that worked, so a resume can meet them): retire() takes it out of HA first (so nothing starts it again
     # beside the old one), stops it and deletes its jobs; drop_replicas() then waits until they're gone, with the
