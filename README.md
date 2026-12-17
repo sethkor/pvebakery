@@ -335,9 +335,10 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Tested with
 
-Proxmox VE 9.3 (9.3.1) on ZFS, with the Debian 13, Ubuntu 24.04 and AlmaLinux 10 parents (the Ubuntu 26.04, Rocky
-Linux 10 and Alpine ones not yet built on a real cluster); last checked on a real cluster on 2026-12-17, with pvebakery 0.4.0
-(Debian 13 and AlmaLinux 10, VM and container; Ubuntu 24.04 last with 0.2.0). The test suite runs every command
+Proxmox VE 9.3 (9.3.1) on ZFS, with every parent: Debian 13 and AlmaLinux 10 (VM and container) last checked on a
+real cluster on 2026-12-17 with pvebakery 0.4.0, Ubuntu 24.04 last with 0.2.0; Ubuntu 26.04, Rocky Linux 10 and
+Alpine (VM and container) first built on a real cluster on 2026-12-17, from main after 0.4.2 (the examples' READMEs
+give what was measured, and the fixes those builds needed). The test suite runs every command
 against a stand-in for Proxmox VE (`tests/stubpve`) in Debian 12 and 13. If you run it on another setup, an issue
 saying whether it worked helps others.
 
