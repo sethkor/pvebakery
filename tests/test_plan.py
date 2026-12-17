@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,14 +34,17 @@ def signed_fixture(name):
 class SignedSums(unittest.TestCase):
     """A cloud parent's checksum file is used only once sqv has checked its signature by the pinned key: the real
     published files as fixtures (Ubuntu's release-20261213 SHA256SUMS and AlmaLinux 10's CHECKSUM, fetched
-    2026-12-16; each signature dearmored, as the site-data scan takes an armor line for key material), real sqv
-    (/usr/bin/sqv, Debian's package sqv: run.sh refuses to run without it)."""
+    2026-12-16; Rocky Linux 10's CHECKSUM, fetched 2026-12-17; each signature dearmored, as the site-data scan takes
+    an armor line for key material), real sqv (/usr/bin/sqv, Debian's package sqv: run.sh refuses to run without
+    it)."""
     UBUNTU = ("ubuntu-24.04-server-cloudimg", "ubuntu-release-20261213-SHA256SUMS")
     ALMA = ("almalinux-10-genericcloud", "almalinux-10-CHECKSUM")
+    ROCKY = ("rocky-10-genericcloud", "rocky-10-CHECKSUM")
 
     def test_every_signed_parents_keyring_is_its_pinned_key_alone(self):
         signed = {p.name for p in pk.BUILTIN.values() if p.signature}
-        self.assertEqual(signed, {"ubuntu-24.04-server-cloudimg", "almalinux-10-genericcloud"})
+        self.assertEqual(signed, {"ubuntu-24.04-server-cloudimg", "almalinux-10-genericcloud",
+                                  "rocky-10-genericcloud"})
         self.assertFalse(pk.BUILTIN["debian-13-genericcloud"].signature, "Debian signs no SHA512SUMS")
         for name in signed:
             p = pk.BUILTIN[name]
@@ -52,7 +56,7 @@ class SignedSums(unittest.TestCase):
                 self.assertFalse(p.signature or p.signer or p.keyring, p.name)
 
     def test_the_published_signatures_verify(self):
-        for parent, sums in (self.UBUNTU, self.ALMA):
+        for parent, sums in (self.UBUNTU, self.ALMA, self.ROCKY):
             pk.verify_signed(pk.BUILTIN[parent], signed_fixture(sums), signed_fixture(sums + ".sig"))
 
     def test_an_armored_signature_verifies_too(self):
@@ -66,7 +70,7 @@ class SignedSums(unittest.TestCase):
         pk.verify_signed(p, signed_fixture(sums), armored.encode())
 
     def test_a_changed_checksum_file_doesnt_verify(self):
-        for parent, sums in (self.UBUNTU, self.ALMA):
+        for parent, sums in (self.UBUNTU, self.ALMA, self.ROCKY):
             data = signed_fixture(sums)
             bad = data.replace(data[:1], b"0" if data[:1] != b"0" else b"1", 1)
             with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
@@ -79,6 +83,24 @@ class SignedSums(unittest.TestCase):
         _, sums = self.UBUNTU
         with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
             pk.verify_signed(wrong, signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_rockys_signature_isnt_almalinuxs(self):
+        """Rocky Linux's CHECKSUM against AlmaLinux's key: refused, as two EL10 rebuilds' keys must never stand in for
+        each other."""
+        alma = pk.BUILTIN[self.ALMA[0]]
+        wrong = dataclasses.replace(pk.BUILTIN[self.ROCKY[0]], signer=alma.signer, keyring=alma.keyring)
+        _, sums = self.ROCKY
+        with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
+            pk.verify_signed(wrong, signed_fixture(sums), signed_fixture(sums + ".sig"))
+
+    def test_rockys_published_checksum_gives_its_images_digest(self):
+        """The verified file parses: its BSD-style line for the Base image, not the LVM variant's or the alias's."""
+        _, sums = self.ROCKY
+        text = signed_fixture(sums).decode()
+        self.assertEqual(pk.parse_sums(text, "Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2", "sha256"),
+                         "68eae06d402c8b19e7dca06e85bdc43a3476089afa3ee20d93d0d43cf9871e9e")
+        self.assertEqual(pk.parse_sums(text, "Rocky-10-GenericCloud-LVM-10.3-20261112.0.x86_64.qcow2", "sha256"),
+                         "6a0f68c4b86d7bb6767fc8ad91701a85e985531cdfd39892da2b3d5914f76b3e")
 
     def test_a_keyring_that_isnt_the_pinned_key_is_refused_before_sqv(self):
         p = dataclasses.replace(pk.BUILTIN[self.UBUNTU[0]], keyring=pk.BUILTIN[self.ALMA[0]].keyring)
@@ -175,6 +197,21 @@ class Sources(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no sha256"):
             pk.parse_sums(f"{'c' * 128}  {f}\n", f, "sha256")
 
+    def test_bsd_style_sums(self):
+        """BSD's `<ALGO> (<file>) = <digest>` (sha256sum --tag; Rocky Linux's CHECKSUM, `# <file>: <n> bytes` comments
+        between): only <algo>'s line for exactly that file, its digest the right length; GNU lines still read."""
+        f = "Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2"
+        sums = (f"# {f}.CHECKSUM: 12 bytes\nSHA256 ({f}.CHECKSUM) = {'a' * 64}\n# {f}: 568000512 bytes\n"
+                f"SHA512 ({f}) = {'c' * 128}\nSHA256 ({f}) = {'b' * 64}\n{'d' * 64}  other.qcow2\n")
+        self.assertEqual(pk.parse_sums(sums, f, "sha256"), "b" * 64)
+        self.assertEqual(pk.parse_sums(sums, f, "sha512"), "c" * 128)
+        self.assertEqual(pk.parse_sums(sums, "other.qcow2", "sha256"), "d" * 64, "a GNU line beside them")
+        for bad in (f"SHA256 ({f}) = {'b' * 63}\n", f"SHA256 ({f}) = {'B' * 64}\n", f"MD5 ({f}) = {'b' * 64}\n",
+                    f"SHA256 (x{f}) = {'b' * 64}\n", f"SHA256 ({f}.x) = {'b' * 64}\n", f"# SHA256 ({f}) = {'b' * 64}\n",
+                    f"sha256 ({f}) = {'b' * 64}\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "no sha256"):
+                pk.parse_sums(bad, f, "sha256")
+
     def test_ubuntu_cloud_parent_from_its_descriptor(self):
         """Ubuntu's: release-<build> folders (a .N point release the newer, never release/), the same .img in each,
         SHA256SUMS with sha256sum's binary-mode *; cached as a .qcow2 named for its build."""
@@ -223,7 +260,8 @@ class Sources(unittest.TestCase):
     def test_parent_files_and_kinds_come_from_the_descriptors(self):
         self.assertEqual(pk.PARENTS, {"debian-13-genericcloud": "vm", "debian-13-standard": "lxc",
                                       "ubuntu-24.04-server-cloudimg": "vm", "ubuntu-24.04-standard": "lxc",
-                                      "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc"})
+                                      "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc",
+                                      "rocky-10-genericcloud": "vm", "rocky-10-standard": "lxc"})
         self.assertEqual(pk.parent_of_file("debian-13-genericcloud-amd64-20261015-2632.qcow2").name,
                          "debian-13-genericcloud")
         self.assertEqual(pk.parent_of_file("debian-13-standard_13.10-1_amd64.tar.zst").name, "debian-13-standard")
@@ -919,6 +957,72 @@ class Sources(unittest.TestCase):
         r = subprocess.run(["bash", "-n"], input=s, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    UPDATEINFO_OUT = ("updateinfo 812\n"
+                      "CVE-2026-11   Important/Sec. openssl-libs-1:3.5.1-4.el10_1.x86_64\n"
+                      "CVE-2026-11   Moderate/Sec.  openssl-1:3.5.1-4.el10_1.x86_64\n"
+                      "CVE-2026-12   Moderate/Sec.  curl-8.12.1-2.el10_1.x86_64\n"
+                      "CVE-2026-13   Critical/Sec.  kernel-6.12.0-124.8.1.el10_1.x86_64\n"
+                      "CVE-2026-14   Unknown/Sec.   glibc-2.39-58.el10_1.x86_64\n"
+                      "end\n")
+
+    def test_updateinfo_scan_counts_or_refuses(self):
+        """rocky-updateinfo's output: distinct CVEs, high those of any Important or Critical advisory, remote None
+        (updateinfo has no CVSS vector: unknown, never 0). Anything else, or fewer advisory lines known than
+        UPDATEINFO_MIN (dnf read no updateinfo), is refused, never counted as a clean image."""
+        self.assertEqual(pk.parse_updateinfo_scan(self.UPDATEINFO_OUT), {"fixable": 4, "high": 2, "remote": None})
+        self.assertEqual(pk.parse_updateinfo_scan("updateinfo 812\nend\n"), {"fixable": 0, "high": 0, "remote": None},
+                         "nothing lacking: a real zero, the advisories having been read")
+        for bad, why in (("", "no updateinfo summary"), ("end\n", "no updateinfo summary"),
+                         ("updateinfo 812\nCVE-2026-1 Important/Sec. x-1-1.x86_64\n", "not an updateinfo summary"),
+                         ("updateinfo 99\nend\n", "fewer than 100"),
+                         ("updateinfo 812\nRLSA-2026:1 Important/Sec. x-1-1.x86_64\nend\n",
+                          "not a dnf updateinfo line"),
+                         ("updateinfo 812\nCVE-2026-1 Important/Sec.\nend\n", "not a dnf updateinfo line"),
+                         ("updateinfo 812\nCVE-2026-1 bugfix x-1-1.x86_64\nend\n", "not a dnf updateinfo line"),
+                         ("Error: Failed to download metadata\nend\n", "not an updateinfo summary")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, why):
+                pk.parse_updateinfo_scan(bad)
+        self.assertEqual(pk.CVE_SCANS["rocky-updateinfo"][:2], (pk.UPDATEINFO_SCAN, pk.parse_updateinfo_scan))
+        self.assertTrue(pk.UPDATEINFO_SCAN.isascii(), "the guest agent takes only ASCII")
+        self.assertEqual(pk.cve_text(pk.parse_updateinfo_scan(self.UPDATEINFO_OUT)), "4 CVEs with a fix (2 high)")
+
+    def run_updateinfo_scan(self, dnf):
+        """UPDATEINFO_SCAN under bash, a fake dnf (<dnf>, a bash script body) and cloud-init first on PATH:
+        (exit code, stdout, stderr, the dnf command lines it ran)."""
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "dnf.log")
+            for name, body in (("dnf", f'echo "$*" >> {shlex.quote(log)}\n{dnf}'), ("cloud-init", "exit 0")):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(f"#!/bin/bash\n{body}\n")
+                os.chmod(os.path.join(d, name), 0o755)
+            r = subprocess.run(["bash"], input=pk.UPDATEINFO_SCAN, capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "PATH": f"{d}:{os.environ['PATH']}"})
+            with open(log, encoding="utf-8") if os.path.exists(log) else io.StringIO() as f:
+                return r.returncode, r.stdout, r.stderr, f.read().splitlines()
+
+    def test_the_updateinfo_scan_script(self):
+        """It refreshes the metadata, counts every security advisory line known, then lists the lacking ones' CVEs; a
+        dnf that fails fails the scan (recorded as unknown), never an empty, clean-looking list."""
+        known = "".join(f"RLSA-2026:{i} Important/Sec. p{i}-1-1.el10.x86_64\n" for i in range(812))
+        lacking = "".join(x + "\n" for x in self.UPDATEINFO_OUT.splitlines()[1:-1])
+        dnf = (f'case "$*" in *--all*) printf %s {shlex.quote(known)};; '
+               f'*--with-cve*) printf %s {shlex.quote(lacking)};; *) exit 9;; esac')
+        code, out, err, calls = self.run_updateinfo_scan(dnf)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, self.UPDATEINFO_OUT)
+        self.assertEqual(calls, ["-q --refresh updateinfo list --all --security",
+                                 "-q updateinfo list --security --with-cve"])
+        self.assertEqual(pk.parse_updateinfo_scan(out)["fixable"], 4)
+        code, out, _, _ = self.run_updateinfo_scan('case "$*" in *--all*) echo "Error: no metadata" >&2; exit 1;; esac')
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("end", out)
+        code, out, _, _ = self.run_updateinfo_scan('case "$*" in *--with-cve*) exit 1;; esac')
+        self.assertNotEqual(code, 0, "the lacking list failing fails the scan")
+        code, out, _, _ = self.run_updateinfo_scan("exit 0")   # dnf read no updateinfo: exit 0, nothing listed
+        self.assertEqual((code, out), (0, "updateinfo 0\nend\n"))
+        with self.assertRaisesRegex(ValueError, "fewer than 100"):
+            pk.parse_updateinfo_scan(out)
+
     def test_cve_text_never_shows_unknown_as_zero(self):
         zero = {"fixable": 0, "high": 0, "remote": 0, "scanner": "x"}
         self.assertEqual(pk.cve_text(zero), "0 CVEs with a fix (0 high)")
@@ -1121,6 +1225,67 @@ class Sources(unittest.TestCase):
             self.assertFalse(pk.match_skip(path, vm + ct), path)
         self.assertEqual(pk.baseline_skip({"parent": "debian-13-genericcloud"}, True), pk.BASELINE_SKIP,
                          "Debian's VM skips unchanged")
+
+    def test_rocky_cloud_parent_from_a_flat_listing(self):
+        """Rocky Linux's: every build's files side by side in one directory, the GenericCloud Base image the parent
+        (never its LVM variant, a .latest alias, another image or a file's own .CHECKSUM), the one CHECKSUM (sha256,
+        BSD style) beside them, verified before it's read; cached under its own name."""
+        p = pk.BUILTIN["rocky-10-genericcloud"]
+        names = ("Rocky-10-GenericCloud-Base-10.2-20260525.0.x86_64.qcow2",
+                 "Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2",
+                 "Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2.CHECKSUM",
+                 "Rocky-10-GenericCloud-LVM-10.4-20270101.0.x86_64.qcow2",
+                 "Rocky-10-GenericCloud-Base.latest.x86_64.qcow2", "Rocky-10-GenericCloud.latest.x86_64.qcow2",
+                 "Rocky-10-EC2-Base-10.4-20270101.0.x86_64.qcow2", "CHECKSUM", "CHECKSUM.asc")
+        index = '<a href="../">../</a>' + "".join(f'<a href="{n}">{n}</a>' for n in names)
+        self.assertEqual(pk.parse_cloud_index(index, p.build_re, p.folder, p.file), "10.3-20261112.0")
+        with self.assertRaisesRegex(ValueError, "no build files"):
+            pk.parse_cloud_index('<a href="Rocky-10-GenericCloud-Base.latest.x86_64.qcow2">x</a>', p.build_re, "",
+                                 p.file)
+        f = names[1]
+        sums = "".join(f"# {n}: 1 bytes\nSHA256 ({n}) = {c * 64}\n" for c, n in zip("abcdef", names[:7]))
+        pages = {p.index: index, f"{p.index}CHECKSUM": sums, f"{p.index}CHECKSUM.asc": "sig"}
+        checked = []
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch", pages.__getitem__), \
+                mock.patch.object(pk, "fetch_raw", lambda u: pages[u].encode()), \
+                mock.patch.object(pk, "verify_signed", lambda *a: checked.append(a)):   # SignedSums checks it
+            got = pk.resolve("rocky-10-genericcloud")
+        self.assertEqual(checked, [(p, sums.encode(), b"sig")])
+        self.assertEqual(got, {"version": "10.3-20261112.0", "file": f, "url": p.index + f, "sha256": "b" * 64})
+        self.assertEqual(pk.parent_of_file(f).name, p.name)
+        for name in names[2:]:
+            self.assertIsNone(pk.parent_of_file(name), name)
+        self.assertEqual((p.kind, p.family, p.distro, p.security, p.scanner, p.snapd),
+                         ("vm", "rpm", "rocky", "rocky-security", "rocky-updateinfo", False))
+        self.assertEqual(pk.no_updates(p.name, {}), pk.NO_UPDATES_DNF, "dnf's timers; no snapd")
+
+    def test_the_rocky_template_from_the_same_index(self):
+        """Proxmox's Rocky Linux 10 template (rockylinux-10-default, as aplinfo-pve-9.dat lists it, checked
+        2026-12-17): an xz tarball, its version a date; the parent's name is rocky-10-standard."""
+        sha = "8" * 128
+        rows = [{"package": "rockylinux-10-default", "version": "20251001", "sha512sum": sha,
+                 "location": "system/rockylinux-10-default_20251001_amd64.tar.xz"},
+                {"package": "rockylinux-9-default", "version": "20240912", "sha512sum": "9" * 128,
+                 "location": "system/rockylinux-9-default_20240912_amd64.tar.xz"}]
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "pvesh_json", lambda *a: rows):
+            got = pk.resolve("rocky-10-standard")
+        self.assertEqual(got, {"version": "20251001", "file": "rockylinux-10-default_20251001_amd64.tar.xz",
+                               "sha512": sha})
+        p = pk.BUILTIN["rocky-10-standard"]
+        self.assertEqual(pk.parent_of_file(got["file"]).name, p.name)
+        self.assertIsNone(pk.parent_of_file("rockylinux-9-default_20240912_amd64.tar.xz"))
+        self.assertEqual((p.kind, p.family, p.distro, p.security, p.scanner),
+                         ("lxc", "rpm", "rocky", "rocky-security", "rocky-updateinfo"))
+        self.assertEqual(pk.no_updates(p.name, {}), pk.NO_UPDATES_DNF)
+
+    def test_rocky_baseline_skips_are_almalinuxs(self):
+        """The same EL10 NetworkManager and Proxmox CentOS.pm files as AlmaLinux's, for a container and a VM."""
+        ct = pk.baseline_skip({"parent": "rocky-10-standard"}, False)
+        self.assertEqual(ct, pk.baseline_skip({"parent": "almalinux-10-standard"}, False))
+        self.assertIn("/etc/sysconfig/network", ct)
+        vm = pk.baseline_skip({"parent": "rocky-10-genericcloud"}, True)
+        self.assertEqual(vm, pk.BASELINE_SKIP + pk.BASELINE_SKIP_VM_DISTRO["rocky"])
+        self.assertTrue(pk.match_skip("/etc/NetworkManager/system-connections/cloud-init-eth0.nmconnection", vm))
 
     def test_resolved_versions_are_debian_version_characters_only(self):
         self.assertEqual(pk.safe_version("2.1.292-1"), "2.1.292-1")

@@ -287,17 +287,20 @@ class Cache(unittest.TestCase):
         self.assertEqual(glob.glob(self.record + ".bad-*"), [], "the file stays where it is")
 
     def test_the_cache_command_caches_every_parent(self):
-        """`pvebakery cache` on the runner: every parent of the tree's recipes, VM and LXC, into --parents; the Ubuntu
-        and AlmaLinux ones too, though no enabled pipeline uses their recipes."""
+        """`pvebakery cache` on the runner: every parent of the tree's recipes, VM and LXC, into --parents; the Ubuntu,
+        AlmaLinux and Rocky Linux ones too, though no enabled pipeline uses their recipes."""
         ubuntu = dict(SOURCES["ubuntu-24.04-server-cloudimg"])
         ubuntu_ct = dict(SOURCES["ubuntu-24.04-standard"])
         alma = dict(SOURCES["almalinux-10-genericcloud"])
         alma_ct = dict(SOURCES["almalinux-10-standard"])
+        rocky = dict(SOURCES["rocky-10-genericcloud"])
+        rocky_ct = dict(SOURCES["rocky-10-standard"])
         bakery.patch(self, "resolve", lambda s: {"debian-13-genericcloud": VM_SRC, "debian-13-standard": LXC_SRC,
                                                  "ubuntu-24.04-server-cloudimg": ubuntu,
                                                  "ubuntu-24.04-standard": ubuntu_ct,
                                                  "almalinux-10-genericcloud": alma,
-                                                 "almalinux-10-standard": alma_ct}[s])
+                                                 "almalinux-10-standard": alma_ct,
+                                                 "rocky-10-genericcloud": rocky, "rocky-10-standard": rocky_ct}[s])
         bakery.patch(self, "TREE", pk.TREE)   # main() sets it from --root
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), mock.patch.object(sys, "stderr", err):
@@ -305,10 +308,14 @@ class Cache(unittest.TestCase):
         self.assertEqual(rc, 0, out.getvalue() + err.getvalue())
         self.assertEqual(sorted(self.rec()), ["almalinux-10-genericcloud", "almalinux-10-standard",
                                               "debian-13-genericcloud", "debian-13-standard",
+                                              "rocky-10-genericcloud", "rocky-10-standard",
                                               "ubuntu-24.04-server-cloudimg", "ubuntu-24.04-standard"])
         self.assertIn("--template ubuntu-24.04-standard_24.04-2_amd64.tar.zst", self.calls(), "through pveam's index")
         self.assertIn(f"--template {alma_ct['file']}", self.calls(), "AlmaLinux's template through pveam's index too")
         self.assertIn(f"--filename {alma['file']} --url {alma['url']} --checksum {alma['sha256']} "
+                      "--checksum-algorithm sha256", self.calls())
+        self.assertIn(f"--template {rocky_ct['file']}", self.calls(), "Rocky Linux's template through pveam's index")
+        self.assertIn(f"--filename {rocky['file']} --url {rocky['url']} --checksum {rocky['sha256']} "
                       "--checksum-algorithm sha256", self.calls())
         self.assertIn(f"--filename {ubuntu['file']} --url {ubuntu['url']} --checksum {ubuntu['sha256']} "
                       "--checksum-algorithm sha256", self.calls(), "cached as .qcow2, fetched as the .img")

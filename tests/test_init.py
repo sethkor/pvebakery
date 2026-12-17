@@ -92,6 +92,7 @@ class Init(unittest.TestCase):
         self.assertIn(f"\nnode: {NODE}\n", self.read(self.tree, "launch-templates", "hello-same.yml"))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ubuntu")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-almalinux")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-rocky")))
         self.assertIn("ok: ", out)
 
     def test_as_shipped_keeps_hello_cts_other_component_version(self):
@@ -99,6 +100,7 @@ class Init(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertTrue(os.path.isfile(os.path.join(self.tree, "components", "hello-ct", "1.1.0.yml")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-almalinux")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-rocky")))
         self.assertIn("ok: ", out)
 
     def test_every_example_gets_this_node(self):
@@ -168,6 +170,7 @@ class Init(unittest.TestCase):
             self.assertIn(f"would run: pvebakery {step}", out)
         self.assertIn("without recipes/hello-ubuntu", out)
         self.assertIn("recipes/hello-almalinux", out)
+        self.assertIn("recipes/hello-rocky", out)
         self.assertIn(f"node1 set to {NODE} in launch-templates/hello.yml", out)
         self.assertEqual(sorted(os.listdir(self.d)), [], "nothing written")
 

@@ -76,11 +76,15 @@ A source is somewhere a version is resolved from:
   storage takes its format from the extension), and AlmaLinux 10's GenericCloud image
   (`almalinux-10-genericcloud`), from `repo.almalinux.org`'s flat listing (every build's file side by side, its `-latest`
   alias and `ext4` variant never taken) with the one `CHECKSUM` (sha256) over HTTPS and its signature `CHECKSUM.asc`
-  checked; a signed checksum file is used only once `sqv` has checked its signature by the key the parent pins (its
+  checked, and Rocky Linux 10's GenericCloud Base image (`rocky-10-genericcloud`), from `dl.rockylinux.org`'s flat
+  listing the same way (its LVM variant and `.latest` aliases never taken), its one `CHECKSUM` in BSD style
+  (`SHA256 (<file>) = <digest>`) and signed as `CHECKSUM.asc`; a signed checksum file is used only once `sqv` has
+  checked its signature by the key the parent pins (its
   fingerprint in the descriptor, the key in `lib/pvebakery/keys/`), and one that doesn't verify fails the parent,
   keeping what's cached ([threat model](threat-model.md)); for containers, Proxmox VE's
-  `debian-13-standard`, `ubuntu-24.04-standard` and `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
-  tarball) templates, from the node's own template index, which `pveam update` fetches and checks
+  `debian-13-standard`, `ubuntu-24.04-standard`, `almalinux-10-default` (the parent `almalinux-10-standard`, an xz
+  tarball) and `rockylinux-10-default` (the parent `rocky-10-standard`, an xz tarball too) templates, from the node's
+  own template index, which `pveam update` fetches and checks
   Proxmox's signature on. Each parent is one
   descriptor in `lib/pvebakery/parentdefs.py` (its recipe kind, its distribution, where its builds are listed, its
   file names, checksum algorithm and, if it's signed, its signature file and pinned key, its security index, its CVE
@@ -89,7 +93,8 @@ A source is somewhere a version is resolved from:
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
-  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's: `dnf upgrade --refresh` (the guest agent last,
+  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's and Rocky Linux's: `dnf upgrade --refresh` (the guest agent
+  last,
   [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
   `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below), and, in a VM, one
@@ -103,7 +108,8 @@ A source is somewhere a version is resolved from:
   (`noble-security` `main` and `universe`, read as one index) for both Ubuntu parents, and AlmaLinux's
   (`almalinux-security`) for both AlmaLinux parents: BaseOS's and AppStream's `updateinfo`, the advisories dnf itself
   reads, each found through its repository's `repomd.xml` and checked against the sha256 it gives, its security
-  advisories' packages read as one index. Each
+  advisories' packages read as one index; Rocky Linux's (`rocky-security`, from `dl.rockylinux.org`) the same way for
+  both Rocky Linux parents. Each
   pipeline is matched only against its own parent's index. The daily run reads the indexes its enabled pipelines'
   parents use, and records and alerts on each under its own name, as it does sources; one no enabled pipeline uses
   isn't read;
@@ -176,11 +182,13 @@ would remove any other package fails the build instead of removing it.
 export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
 from the container's config at every start, the network file its distribution's (`/etc/network/interfaces` on
 Debian, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's `eth0.nmconnection` and
-`/etc/sysconfig/network`'s hostname on AlmaLinux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux VM's baseline
-skips what its cloud-init and NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`,
+`/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux; `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or
+Rocky Linux VM's baseline skips what its cloud-init and NetworkManager write at a guest's first boot
+(`cloud-init-<interface>.nmconnection`,
 `/etc/resolv.conf`; `integrity.BASELINE_SKIP_VM_DISTRO`).
 
-**SELinux** (an AlmaLinux VM; Proxmox containers run none): the build instance's user data empties the guest agent's
+**SELinux** (an AlmaLinux or Rocky Linux VM; Proxmox containers run none): the build instance's user data empties the
+guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
 system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
@@ -253,7 +261,11 @@ templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent'
 own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both AlmaLinux
 parents, the same `oscap` evaluation as Ubuntu's below with AlmaLinux's ALSA OVAL
 (`security.almalinux.org`, one definition per advisory, every fix free, its CVEs' impact read as Ubuntu's priorities:
-Important as high); for both Ubuntu parents,
+Important as high); for both Rocky Linux parents, which have no OVAL for release 10, the test instance's own
+`dnf updateinfo list --security --with-cve` (`scans/updateinfo-scan.sh`): the CVEs of the security advisories its
+installed packages lack, from the same `updateinfo` the security index reads, high those of an Important or Critical
+advisory, and `remote` recorded as unknown (null: `updateinfo` has no CVSS vector); fewer than 100 security advisory
+lines known means dnf read no `updateinfo`, recorded as unknown, never as zero; for both Ubuntu parents,
 OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
 that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
 `security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
@@ -316,7 +328,8 @@ go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The ma
 own sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
 it was checked against, and for a parent whose upstream publishes another algorithm the file is hashed once more, so
 the field keeps its name and meaning. Its `cves` is either the counts, `{fixable, high, remote, scanner}`
-(`scanner` a free string naming the scanner as run; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
+(`scanner` a free string naming the scanner as run; `remote` null where the scanner can't tell, Rocky Linux's
+`dnf updateinfo`; Ubuntu's OVAL scan adds `pro`, the further CVEs of notices
 whose fixes are all in Ubuntu Pro, which `fixable` leaves out: an image without a Pro subscription can't take them;
 the split is per notice, so a notice with any free fix counts all its CVEs as fixable), or, when the scan couldn't
 tell, `{error, unknown, scanner}`:

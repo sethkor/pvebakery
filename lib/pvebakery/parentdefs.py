@@ -28,7 +28,8 @@ class SecurityIndex:
               advisories); a parent's family must match it
     urls      the index itself, one url per archive component, read as one index, a package's newest version across
               them winning: deb, an xz-compressed Packages file each (Debian's main; Ubuntu's main and universe); rpm,
-              each repository's repomd.xml (AlmaLinux's BaseOS and AppStream), whose updateinfo it names and checks
+              each repository's repomd.xml (AlmaLinux's and Rocky Linux's BaseOS and AppStream), whose updateinfo
+              it names and checks
     title     how an alert names it
     minimum   fewer packages than this parsed from any one of its urls is a format change, not "no fixes": refused
     """
@@ -50,6 +51,11 @@ SECURITY = {s.name: s for s in (
     # dnf itself reads), its security ones only; the same metadata the build's dnf sees, where Alma's OVAL can lag it
     SecurityIndex(name="almalinux-security", family="rpm", title="AlmaLinux's security advisories",
                   urls=tuple(f"https://repo.almalinux.org/almalinux/10/{r}/x86_64/os/repodata/repomd.xml"
+                             for r in ("BaseOS", "AppStream"))),
+    # Rocky Linux's, the same way: BaseOS's and AppStream's updateinfo, each a security advisory (RLSA) per entry with
+    # its severity and CVEs (checked 2026-12-17)
+    SecurityIndex(name="rocky-security", family="rpm", title="Rocky Linux's security advisories",
+                  urls=tuple(f"https://dl.rockylinux.org/pub/rocky/10/{r}/x86_64/os/repodata/repomd.xml"
                              for r in ("BaseOS", "AppStream"))),
 )}
 
@@ -83,6 +89,10 @@ SCANNERS = {s.name: s for s in (
     # USN file's size (16 MB against Noble's, checked 2026-12-16), so no memory minimum until a build measures one
     CveScanner(name="almalinux-oval", family="rpm", title="oscap with AlmaLinux's ALSA OVAL (AlmaLinux security "
                                                           "advisories)"),
+    # Rocky Linux publishes no EL10 OVAL (dl.rockylinux.org/pub/oval/ lists rlsa-8 and rlsa-9 only, checked
+    # 2026-12-17), so its scan asks the test instance's own dnf which security advisories it lacks, with their CVEs
+    # (integrity.UPDATEINFO_SCAN): the same updateinfo the security index reads
+    CveScanner(name="rocky-updateinfo", family="rpm", title="dnf updateinfo (Rocky Linux security advisories)"),
 )}
 
 
@@ -95,8 +105,8 @@ class Parent:
     family    the package family its builds, seals and scans assume (integrity.FAMILIES, its profile: the upgrade,
               seals, package list, version order and the rest): deb (apt and dpkg) or rpm (dnf and rpm); its
               security index lists the same family, and its CVE scanner reads it
-    distro    the distribution: debian, ubuntu or almalinux. Picks what the seal's no-updates step adds to its family's
-              (integrity.no_updates, NO_UPDATES_DISTRO), a container's network file the baseline skips
+    distro    the distribution: debian, ubuntu, almalinux or rocky. Picks what the seal's no-updates step adds to its
+              family's (integrity.no_updates, NO_UPDATES_DISTRO), a container's network file the baseline skips
               (BASELINE_SKIP_LXC_NET) and a VM's files it skips (BASELINE_SKIP_VM_DISTRO); a distribution in none of
               them adds nothing
     snapd     whether its images ship snapd: the seal then purges it unless the recipe sets `keepSnapd: true`
@@ -111,7 +121,8 @@ class Parent:
                 file (`sums`, `checksum`'s algorithm) that names it; the image is cached as `file` ({build}
                 substituted), so each build has its own name, with the extension Proxmox reads its format from.
                 `folder` "" is a flat listing: every build's image directly in the index, found by its own file name
-                (`remote` or `file`, {build} the build), beside one checksum file for them all (AlmaLinux's);
+                (`remote` or `file`, {build} the build), beside one checksum file for them all (AlmaLinux's, Rocky
+                Linux's);
               pve-template: the node's own Proxmox VE template index (pveam's, signature-checked), the newest amd64
                 build of `package`, with the sha512 the index records
     file_re   a cached build's file name, its version the first group: what's pruned and what may be deleted
@@ -196,6 +207,26 @@ BUILTIN = {p.name: p for p in (
            package="almalinux-10-default",
            checksum="sha512", file_re=re.compile(r"almalinux-10-default_(\d{8})_amd64\.tar\.xz"),
            security="almalinux-security", scanner="almalinux-oval"),
+    # Rocky Linux's GenericCloud image, its Base variant (one root partition; the LVM variant and the .latest aliases
+    # never match), a flat listing as AlmaLinux's with one CHECKSUM for every file in it, in BSD style
+    # (`SHA256 (<file>) = <digest>`, upstream.parse_sums). The build is <minor release>-<date>.<n> (10.3-20261112.0,
+    # checked 2026-12-17). cloud-init is in it (its kiwi description; a 10.2 forum report of it missing went
+    # unconfirmed); its default user is cloud-user or rocky, not checked on a booted image yet
+    Parent(name="rocky-10-genericcloud", kind="vm", family="rpm", distro="rocky", source="cloud-index",
+           index="https://dl.rockylinux.org/pub/rocky/10/images/x86_64/", folder="",
+           build_re=r"10\.\d+-\d{8}\.\d+", file="Rocky-10-GenericCloud-Base-{build}.x86_64.qcow2", sums="CHECKSUM",
+           checksum="sha256",
+           # CHECKSUM.asc: a detached, ASCII-armored signature by the Rocky Linux 10 release key, its fingerprint from
+           # rockylinux.org/resources/gpg-key-info (checked 2026-12-17, and sqv names it for the published CHECKSUM)
+           signature="CHECKSUM.asc", signer="FC226859C0860BF0DDB95B085B106C736FEDFC85", keyring="rocky-10.gpg",
+           file_re=re.compile(r"Rocky-10-GenericCloud-Base-(10\.\d+-\d{8}\.\d+)\.x86_64\.qcow2"),
+           security="rocky-security", scanner="rocky-updateinfo"),
+    # Proxmox's Rocky Linux 10 template (the linuxcontainers.org build it publishes as rockylinux-10-default, an xz
+    # tarball; version a date, 20251001 checked 2026-12-17), from the same signed index as Debian's. No cloud-init
+    Parent(name="rocky-10-standard", kind="lxc", family="rpm", distro="rocky", source="pve-template",
+           package="rockylinux-10-default",
+           checksum="sha512", file_re=re.compile(r"rockylinux-10-default_(\d{8})_amd64\.tar\.xz"),
+           security="rocky-security", scanner="rocky-updateinfo"),
 )}
 
 

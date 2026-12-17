@@ -39,7 +39,7 @@ root's, and the secrets and webhooks 0600, is the site's job.
 | Administrator (writes the tree and the config) | Yes | Root on the nodes; commit access to the tree |
 | Proxmox VE nodes, their root, and the cluster filesystem | Yes, fully | Everything |
 | Anyone who can write the pvebakery storage or set tags on guests (a Proxmox user with those rights) | Yes, in effect: see residual risks | Files in the image store; the tags pvebakery recognises its own by |
-| Upstream mirrors and release hosts | **No** for the bytes they serve; yes for the checksums they publish, which pvebakery checks against the distribution's pinned key where it signs them (Ubuntu's, AlmaLinux's; Debian's rest on HTTPS alone), and the signatures Proxmox checks | Parent images, packages, releases |
+| Upstream mirrors and release hosts | **No** for the bytes they serve; yes for the checksums they publish, which pvebakery checks against the distribution's pinned key where it signs them (Ubuntu's, AlmaLinux's, Rocky Linux's; Debian's rest on HTTPS alone), and the signatures Proxmox checks | Parent images, packages, releases |
 | The network between nodes and upstream | **No** | Everything in transit |
 | Build and test instances | **No** once components run in them | What the build gives them; the test instance also gets the pipeline's `testSecrets` (files, or values read from a secret source) |
 | Guests | **No** | Their own secrets and files, a GitHub runner's one-hour registration token, a warm-pool worker's dispatcher key |
@@ -56,7 +56,7 @@ flowchart LR
     CS["cluster filesystem<br/>state, secrets"]
   end
   subgraph upstream["untrusted: upstream and network"]
-    DEB["Debian, Ubuntu and AlmaLinux cloud images<br/>SHA512SUMS (HTTPS); SHA256SUMS, CHECKSUM<br/>(HTTPS, signature by the pinned key)"]
+    DEB["Debian, Ubuntu, AlmaLinux and Rocky Linux cloud images<br/>SHA512SUMS (HTTPS); SHA256SUMS, CHECKSUM<br/>(HTTPS, signature by the pinned key)"]
     PVE["Proxmox templates<br/>signed index (pveam)"]
     SRC["apt indexes,<br/>GitHub releases"]
   end
@@ -86,16 +86,17 @@ Can serve different bytes. **Mitigation:**
 
 - A VM parent's checksum comes from its upstream's checksum file over HTTPS (`upstream.resolve_parent`): Debian's
   `SHA512SUMS` from `cloud.debian.org`, Ubuntu's `SHA256SUMS` from `cloud-images.ubuntu.com`, AlmaLinux's `CHECKSUM`
-  from `repo.almalinux.org`. Proxmox checks the
+  from `repo.almalinux.org`, Rocky Linux's `CHECKSUM` from `dl.rockylinux.org`. Proxmox checks the
   download against it (`parents.cache_parent`: `download-url --checksum`, with the parent's algorithm).
-- Ubuntu's and AlmaLinux's checksum files are signed, and used only once the signature checks out
+- Ubuntu's, AlmaLinux's and Rocky Linux's checksum files are signed, and used only once the signature checks out
   (`upstream.verify_signed`): Ubuntu's `SHA256SUMS.gpg` by Canonical's cloud image key, AlmaLinux's `CHECKSUM.asc` by
-  the AlmaLinux 10 key, each a detached signature. `sqv` (Sequoia's verifier, which apt and `pveam` use on Proxmox VE
+  the AlmaLinux 10 key, Rocky Linux's `CHECKSUM.asc` by the Rocky Linux 10 release key, each a detached signature. `sqv`
+  (Sequoia's verifier, which apt and `pveam` use on Proxmox VE
   9) checks it against a keyring shipped in `lib/pvebakery/keys/` that must hold the one key whose fingerprint the
   parent pins (`parentdefs`, `signer`), and must name that key as the signer. A missing or bad signature (or `sqv`
   missing) fails the parent (`upstream.Unverified`): the cache keeps the builds it has, no build takes a digest from
   that file, and the daily run warns "unverified" on the first failure, not after `warn.source_down_days`. So a
-  mirror or TLS interception that swaps an image and its checksum file is caught for these two; it would need the
+  mirror or TLS interception that swaps an image and its checksum file is caught for these three; it would need the
   distribution's signing key.
 - Debian publishes no signature beside its cloud images' `SHA512SUMS`: its trust is HTTPS to `cloud.debian.org`
   alone. What's left: whoever can serve `cloud.debian.org` a valid certificate (a mis-issued one, a compromised
@@ -103,7 +104,8 @@ Can serve different bytes. **Mitigation:**
 - A signature proves who signed a checksum file, not that it's the newest: replaying an older signed folder or
   `CHECKSUM` can hold a parent at an older signed build (never pick an unsigned one), as for `pveam`'s index.
 - The checksum file and its signature are two requests: one that lands while the upstream publishes a new build (most
-  likely AlmaLinux's single `CHECKSUM`) can fetch a new file with the old signature. That fails like a bad signature,
+  likely AlmaLinux's or Rocky Linux's single `CHECKSUM`) can fetch a new file with the old signature. That fails like a
+  bad signature,
   failing closed: the cache keeps what it has and a build fails at setup; the next run fetches the pair again. It
   warns as one too, a false alarm the next run clears. So does a run that finds the checksum file but no signature
   beside it (HTTP 404), as an upstream that uploads the checksum file before its signature serves for a moment: it
@@ -113,7 +115,8 @@ Can serve different bytes. **Mitigation:**
 - Every build hashes the cached parent again before using it, with its upstream's algorithm, whoever put it there; a
   mismatch is deleted and the build backs off (`pipeline.build`).
 - The security indexes (Debian's on `deb.debian.org`, Ubuntu's `main` and `universe` on `security.ubuntu.com`,
-  AlmaLinux's BaseOS and AppStream `updateinfo` on `repo.almalinux.org`, each checked against the sha256 its
+  AlmaLinux's BaseOS and AppStream `updateinfo` on `repo.almalinux.org`, Rocky Linux's on `dl.rockylinux.org`, each
+  checked against the sha256 its
   unsigned `repomd.xml` gives) are read over HTTPS and only make pipelines due: a tampered one can start a build or hold one back, never change what goes
   into an image, and one that can't be read or parses short is an alert, never "no fixes"
   (`integrity.security_index`).
@@ -129,9 +132,13 @@ Can serve different bytes. **Mitigation:**
   (`integrity.OVAL_EXTRACT`). `oscap` comes from Ubuntu's archive through the instance's apt. The AlmaLinux scan's
   ALSA OVAL comes from `security.almalinux.org` on the same terms (HTTPS only, the same age and evaluation
   checks; its definition ids carry no release, so the release check rests on the URL, built from the image's own major
-  version), `oscap` from AppStream through dnf.
+  version), `oscap` from AppStream through dnf. The Rocky Linux scan reads no file of its own: the test instance's
+  dnf lists the advisories its packages lack from its repositories' `updateinfo`, metadata dnf checks as it does for
+  any install; a mirror that serves stale or trimmed metadata can only misreport the counts, and fewer than 100
+  advisories known is recorded as unknown (`integrity.parse_updateinfo_scan`).
 
-**Not covered:** pvebakery verifies no signature itself beyond Ubuntu's and AlmaLinux's cloud image checksum files
+**Not covered:** pvebakery verifies no signature itself beyond Ubuntu's, AlmaLinux's and Rocky Linux's cloud image
+checksum files
 (A1 above); Debian's cloud image `SHA512SUMS` rests on HTTPS alone; Canonical's and AlmaLinux's OVAL are only as good as HTTPS
 to their hosts; a GitHub release asset is only as good as GitHub's record of
 the upload, and checked only if the component that downloads it takes the resolved `sha256` (`check` doesn't require
@@ -173,7 +180,8 @@ build runs component code in an unprivileged container on the node's own kernel.
   warm-pool worker's host keys (`pool`).
 - The integrity baseline (of `/usr`, `/etc`, `/boot` and `/opt`) lets an audit you run compare it with its image.
 
-- An AlmaLinux VM's guest agent takes every command (its packaged allow-list, which leaves out `guest-exec`, is emptied)
+- An AlmaLinux or Rocky Linux VM's guest agent takes every command (its packaged allow-list, which leaves out
+  `guest-exec`, is emptied)
   and runs them in a permissive SELinux domain (`virt_qemu_ga_t`; `instance.EL_AGENT`), as a Debian or Ubuntu
   guest's agent runs as unconfined root: whoever can call a VM's agent on Proxmox is root in it either way. The rest
   of the guest stays enforcing. The maintainer chose this over EL's own boolean, `virt_qemu_ga_run_unconfined`, which
@@ -200,7 +208,7 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
 
 | Threat | Mitigation | Code |
 |---|---|---|
-| A tampered parent | The upstream's checksum (Debian's sha512 over HTTPS; Ubuntu's and AlmaLinux's sha256 over HTTPS, their signature checked with sqv against the pinned key; Proxmox's signed index), checked at download and at every build | `upstream.resolve_parent`, `upstream.verify_signed`, `lib/pvebakery/keys/`, `parents.cache_parent`, `pipeline.build` |
+| A tampered parent | The upstream's checksum (Debian's sha512 over HTTPS; Ubuntu's, AlmaLinux's and Rocky Linux's sha256 over HTTPS, their signature checked with sqv against the pinned key; Proxmox's signed index), checked at download and at every build | `upstream.resolve_parent`, `upstream.verify_signed`, `lib/pvebakery/keys/`, `parents.cache_parent`, `pipeline.build` |
 | A file in the storage that pvebakery didn't publish | Before any import, its sha512 must be its published manifest's; a pin with no manifest is refused; a refusal holds (a file that can't be read now is retried instead) | `distribution.verify_image`, `launch.check_image` |
 | A bad image reaching guests | Test phases and health checks in a fresh instance from the exported artefact; publish only on pass. The CVE scan is recorded, never blocking | `pipeline.build`, `integrity.cve_scan` |
 | A refresh that breaks a guest | Health check after refresh; same-identity puts the old root back; two-slots keeps the old slot; failures are held, not retried in a loop | `guest.Guest.healthy`, `recovery`, `launch.set_hold` |
@@ -235,8 +243,9 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   and output that doesn't parse are recorded as unknown, never as zero, and shown as "CVEs unknown". There is no
   policy setting.
 - **A replayed template index or checksum file.** Each container parent's version and sha512 come from the node's own
-  template index, which `pveam update` fetches over plain HTTP and checks Proxmox's signature on; Ubuntu's and
-  AlmaLinux's cloud image checksum files are checked against their signatures the same way. A signature doesn't prove
+  template index, which `pveam update` fetches over plain HTTP and checks Proxmox's signature on; Ubuntu's,
+  AlmaLinux's and Rocky Linux's cloud image checksum files are checked against their signatures the same way. A
+  signature doesn't prove
   an index or checksum file is current: an attacker on that path who replays an older signed one can hold a parent at
   an older signed build (never an unsigned or arbitrary one).
 - **Debian's cloud image checksums rest on HTTPS alone.** Debian publishes no signature beside its cloud images'

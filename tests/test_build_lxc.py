@@ -119,6 +119,37 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(self.state()["hello-ct-almalinux"]["sources"]["almalinux-10-standard"], "20250930")
         self.assertEqual(self.node()["cts"], {}, "both destroyed")
 
+    def test_a_rocky_container_from_proxmoxs_rocky_template(self):
+        """hello-ct-rocky: Proxmox's Rocky Linux 10 template (an xz tarball) as the parent, the rpm family's steps as
+        AlmaLinux's, its CVEs from the test container's own dnf updateinfo (no OVAL: remote recorded as unknown), and
+        the same EL10 network files skipped as AlmaLinux's."""
+        f = "rockylinux-10-default_20251001_amd64.tar.xz"
+        with open(os.path.join(pk.VZTMPL_DIR, f), "wb") as fh:
+            fh.write(b"ROCKY-TEMPLATE")
+        self.parent = {"version": "20251001", "file": f, "sha512": hashlib.sha512(b"ROCKY-TEMPLATE").hexdigest()}
+        t = bakery.tree()
+        self.tree["pipelines"] = {"hello-ct-rocky": dict(t["pipelines"]["hello-ct-rocky"], enabled=True)}
+        rc, out = self.run_it("hello-ct-rocky")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.calls(), rf"pct create \d+ pvebakery:vztmpl/{re.escape(f)} "
+                                       r"--hostname bake-hello-ct-rocky-1-build")
+        build, tst = self.scripts("build"), self.scripts("test")
+        self.assertTrue(any(pk.FAMILIES["rpm"].upgrade in sc for sc in build), "dnf upgrade, not apt's")
+        self.assertTrue(any("dnf install -y -q python3" in sc for sc in build), "component 1.1.0's dnf branch")
+        self.assertTrue(any(pk.no_updates("rocky-10-standard", {}) in sc for sc in build))
+        self.assertEqual(sum(pk.UPDATEINFO_SCAN in sc for sc in tst), 1, "scanned in the test container")
+        self.assertFalse(any("oscap" in sc or "debsecan" in sc for sc in tst + build))
+        with open(os.path.join(self.d, "lib", "images", "hello-ct-rocky", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
+                         ("lxc", "rocky-10-standard", "20251001"))
+        self.assertEqual(m["cves"], {"fixable": 2, "high": 1, "remote": None,
+                                     "scanner": "dnf updateinfo, Rocky Linux advisories"})
+        self.assertIn("/etc/NetworkManager/system-connections/eth0.nmconnection", m["baseline"]["skip"])
+        self.assertIn("/etc/sysconfig/network", m["baseline"]["skip"])
+        self.assertEqual(self.state()["hello-ct-rocky"]["sources"]["rocky-10-standard"], "20251001")
+        self.assertEqual(self.node()["cts"], {}, "both destroyed")
+
     def test_keep_auto_updates_holds_apts_timers_in_the_test_container(self):
         """keepAutoUpdates: true: the test container boots with apt's timers live, so they're held once it's up and
         before its first test phase; the build container never runs the hold."""
