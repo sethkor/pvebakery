@@ -10,7 +10,8 @@ An image pipeline for Proxmox VE, modelled on EC2 Image Builder: declare compone
 and pvebakery builds, tests and distributes VM and container images across your cluster, then refreshes the guests
 that run them, keeping their identity. Rebuild, don't patch.
 
-> Status: released, and young (0.x): each release is a signed tag on the
+> Status: 0.x. The site config and behaviour may change between releases, so read each release's
+> [upgrade notes](docs/config.md#upgrading) before upgrading. Each release is a signed tag on the
 > [releases page](https://github.com/sethkor/pvebakery/releases), and only the latest is supported
 > ([Support](#support)). To see it work on one node: [Try it](#try-it).
 
