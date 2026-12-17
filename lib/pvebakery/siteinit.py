@@ -33,16 +33,17 @@ from pvebakery import config, nodeinstall, pve
 INIT_EXAMPLES = os.path.join(nodeinstall.RELEASE, "examples")   # the release's: examples/<name>/ and pvebakery.yaml
 INIT_BIN = os.path.join(nodeinstall.RELEASE, "bin", "pvebakery")
 INIT_CONFIG = os.path.join(INIT_EXAMPLES, config.CONFIG_NAME)
-# What an example tree drops by default (--as-shipped keeps it), as README's "Try it" says: the disabled Ubuntu and
-# AlmaLinux pipelines and their recipes (and the component version only the AlmaLinux container recipe uses), whose
-# parents `cache` would download onto every node all the same, and a guest with a fixed address from the
+# What an example tree drops by default (--as-shipped keeps it), as README's "Try it" says: the disabled Ubuntu,
+# AlmaLinux and Rocky Linux pipelines and their recipes (and the component version only their container recipes
+# use), whose parents `cache` would download onto every node all the same, and a guest with a fixed address from the
 # documentation range (192.0.2.0/24), which the first build would launch onto the site's network.
 INIT_TRIM = {"hello": ("recipes/hello-ubuntu", "pipelines/hello-ubuntu.yml", "recipes/hello-ubuntu26",
                        "pipelines/hello-ubuntu26.yml", "recipes/hello-almalinux", "pipelines/hello-almalinux.yml",
-                       "launch-templates/hello-same.yml"),
+                       "recipes/hello-rocky", "pipelines/hello-rocky.yml", "launch-templates/hello-same.yml"),
              "hello-ct": ("recipes/hello-ct-ubuntu", "pipelines/hello-ct-ubuntu.yml", "recipes/hello-ct-ubuntu26",
                           "pipelines/hello-ct-ubuntu26.yml", "recipes/hello-ct-almalinux",
-                          "pipelines/hello-ct-almalinux.yml", "components/hello-ct/1.1.0.yml")}
+                          "pipelines/hello-ct-almalinux.yml", "recipes/hello-ct-rocky", "pipelines/hello-ct-rocky.yml",
+                          "components/hello-ct/1.1.0.yml")}
 INIT_NODE = re.compile(r"(\bnode:[ \t]*)node1(?![\w-])")   # the examples' stand-in node name
 INIT_NODES = re.compile(r"^(?:[ \t]*-)?[ \t]*(?:\{|[^#\n]*,)?[ \t]*node:[ \t]*[\"']?([A-Za-z0-9][\w-]*)", re.M)
 # ^ every node a launch template names: a `node:` key at a line's start, in a list item or in a flow mapping, not

@@ -1,0 +1,13 @@
+# The container recipe on Rocky Linux 10: Proxmox VE's Rocky Linux 10 template as parent, and the component's 1.1.0,
+# which installs python3 with dnf where the Debian and Ubuntu recipes' 1.0.0 uses apt.
+name: hello-ct-rocky
+version: 1.0.0
+description: Rocky Linux 10 container serving the hello page
+kind: lxc
+parent: rocky-10-standard
+components:
+  - name: hello-ct
+    version: 1.1.0
+    parameters:
+      greeting: hello from pvebakery, in a Rocky Linux container
+rootDiskGiB: 4

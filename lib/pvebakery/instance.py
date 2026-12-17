@@ -19,8 +19,9 @@ from pvebakery import common, config, pve
 # ---- building and testing a VM image ----------------------------------------------------------------------
 # The build and test instances' cloud-init user data (SNIPPET), written to the build node's storage before each VM
 # build (pipeline.build): only the guest agent, which pvebakery drives them through. No keys or passwords: nobody
-# logs in. The cloud image's default user (debian, ubuntu, almalinux) still exists (cloud-init makes it, locked, with
-# no credentials); launch templates add whatever access a guest gets. The build instance becomes the image, so what
+# logs in. The cloud image's default user (debian, ubuntu, almalinux; Rocky Linux's cloud-user or rocky, not checked
+# on a booted image yet) still exists (cloud-init makes it, locked, with no credentials); launch templates add
+# whatever access a guest gets. The build instance becomes the image, so what
 # cloud-init sets here stays in it: `ssh_pwauth: false` leaves sshd's PasswordAuthentication no in every VM image.
 # One file for every parent (a node's builds share it), so what only an EL parent needs is a no-op elsewhere
 # (EL_AGENT): its agent package ships an allow-list (FILTER_RPC_ARGS in /etc/sysconfig/qemu-ga) without guest-exec,
@@ -280,8 +281,8 @@ class Instance:
             if time.monotonic() > end:
                 raise BuildFailed("boot", self.name, f"{why} after {AGENT_WAIT} s" + (
                     "" if why.startswith("cloud-init") else
-                    " (on AlmaLinux, a failed load of its SELinux module leaves guest-exec refused: the instance's "
-                    "console, `qm terminal`, shows pvebakery's message)"))
+                    " (on AlmaLinux or Rocky Linux, a failed load of its SELinux module leaves guest-exec refused: "
+                    "the instance's console, `qm terminal`, shows pvebakery's message)"))
             time.sleep(5)
         self.log.line(f"{self.name}: guest agent up")
 
@@ -568,10 +569,11 @@ cloud-init status --wait >/dev/null || true
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
 """
-# The rpm family's (dnf and rpm: AlmaLinux). dnf waits for another dnf's lock by itself (dnf-makecache.timer's, at
-# first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the repositories' metadata now,
-# not a cache the parent image was made with. A changed config file a package ships is written beside the site's as
-# .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a container: its wait is skipped.
+# The rpm family's (dnf and rpm: AlmaLinux, Rocky Linux). dnf waits for another dnf's lock by itself
+# (dnf-makecache.timer's, at first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the
+# repositories' metadata now, not a cache the parent image was made with. A changed config file a package ships is
+# written beside the site's as .rpmnew, the site's kept, as apt's --force-confold keeps it. No cloud-init in a
+# container: its wait is skipped.
 # The guest agent this step runs under is upgraded last, on its own, without its scriptlets: upgraded with them, its
 # package would restart the agent at the end of the transaction (EL_AGENT's comment), stopping this step with it.
 # On an upgrade those scriptlets do nothing else (qemu-kvm.spec: %systemd_post and %systemd_preun act only on a first

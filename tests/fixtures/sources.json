@@ -28,6 +28,17 @@
   "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "version": "2.330.0"
  },
+ "rocky-10-genericcloud": {
+  "file": "Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2",
+  "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+  "url": "https://dl.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2",
+  "version": "10.3-20261112.0"
+ },
+ "rocky-10-standard": {
+  "file": "rockylinux-10-default_20251001_amd64.tar.xz",
+  "sha512": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "version": "20251001"
+ },
  "ubuntu-24.04-server-cloudimg": {
   "file": "ubuntu-24.04-server-cloudimg-amd64-20261017.qcow2",
   "sha256": "4444444444444444444444444444444444444444444444444444444444444444",

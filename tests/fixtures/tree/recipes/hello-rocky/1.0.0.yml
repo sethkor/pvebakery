@@ -1,0 +1,15 @@
+# The hello recipe on Rocky Linux 10: the same component, Rocky Linux's GenericCloud Base image as parent. As on
+# AlmaLinux, SELinux is enforcing (the unit runs unconfined, as any service with no policy of its own does) and there
+# is no snapd to purge. Its root disk is 10 GiB, not 4: the GenericCloud image's own disk is 10 GiB (its qcow2 header's
+# virtual size, checked 2026-12-17), and a build never shrinks a disk.
+name: hello-rocky
+version: 1.0.0
+description: Rocky Linux 10 VM serving the hello page
+kind: vm
+parent: rocky-10-genericcloud
+components:
+  - name: hello
+    version: 1.0.0
+    parameters:
+      greeting: hello from pvebakery on Rocky Linux
+rootDiskGiB: 10
