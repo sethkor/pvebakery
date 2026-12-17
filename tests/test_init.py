@@ -102,6 +102,8 @@ class Init(unittest.TestCase):
         rc, out = self.init("--example", "hello-ct", "--as-shipped", "--no-storage")
         self.assertEqual(rc, 0, out)
         self.assertTrue(os.path.isfile(os.path.join(self.tree, "components", "hello-ct", "1.1.0.yml")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-ubuntu")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-ubuntu26")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-almalinux")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-rocky")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ct-alpine")))

@@ -282,38 +282,35 @@ is deleted and the build backs off, so the next run downloads it again.
 **Test instance:** a fresh instance from the *exported* artefact, not the build instance, runs each component's `test`
 phase (with `keepAutoUpdates: true`, after stopping and masking apt's timers in it and waiting for a run already
 started, so nothing installs updates under the tests; `integrity.TEST_HOLD_APT`), the health checks of the launch
-templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent's
-own scanner (recorded in the manifest, never blocking): `debsecan` for both Debian parents; for both AlmaLinux
-parents, the same `oscap` evaluation as Ubuntu's below with AlmaLinux's ALSA OVAL
-(`security.almalinux.org`, one definition per advisory, every fix free, its CVEs' impact read as Ubuntu's priorities:
-Important as high); for both Rocky Linux parents, which have no OVAL for release 10, the test instance's own
-`dnf updateinfo list --security --with-cve` (`scans/updateinfo-scan.sh`): the CVEs of the security advisories its
-installed packages lack, from the same `updateinfo` the security index reads, high those of an Important or Critical
-advisory, and `remote` recorded as unknown (null: `updateinfo` has no CVSS vector); fewer than 100 security advisory
-lines known means dnf read no `updateinfo`, recorded as unknown, never as zero; for both Alpine parents, which have
-no OVAL and no CVE query in apk, `alpine-secdb`: the test instance lists its release and its installed packages, each
-with its origin, from apk's installed database (`scans/apk-scan.sh`), and the runner counts the distinct CVEs of every
-fix in that release's secdb (`main` and `community`, over HTTPS) newer, in apk's order, than an installed package of
-its origin; secdb has no severity, so `high` and `remote` are both recorded as unknown (null), its ids that aren't
-CVEs (GHSA, XSA and the like) aren't counted, and a secdb that can't be read is recorded as unknown; for the Ubuntu
-parents (each
-release's own USN file, by the image's codename),
-OpenSCAP's `oscap` evaluating Canonical's USN OVAL (one definition per Ubuntu security notice, true when the image lacks
-that notice's fixed versions), installed only in the test instance. The file comes over HTTPS from
-`security-metadata.canonical.com` (Canonical signs nothing for it); a file older than 14 days, for another release, or
-with any notice evaluated as error or unknown, or missing from oscap's results, or with no notice saying "No subscription
-required" (the phrase that marks a free fix: reworded, notices with both kinds of fix would count as Pro), is recorded
-as unknown; "Available with Ubuntu Pro" reworded alone would count Pro-only notices as free, more fixable CVEs, never
-fewer. `oscap` needs
-memory: it peaked at 980 MiB on the 55 MB OVAL file (measured 2026-12-11), so `check` refuses a VM pipeline on an Ubuntu
-parent whose infrastructure has `memoryMiB` under 2048, and warns (passing) for a container one, whose scan passed in a
-1024 MiB container (`schema.memory_short`). A refusal stops every command for the tree until the infrastructure is
-changed, not only that pipeline's builds. In a 1024 MiB VM the kernel killed it inside the guest agent's cgroup and
-systemd restarted the agent, which then answered "PID … does not exist": a scan killed like that, or exiting 137
-(SIGKILL), is recorded as failed, its error naming memory, and the agent is waited for again before the reset
-measurement. Any other agent error still fails the build. A parent with no scanner, a scan that can't run, or output the
-scanner's parser doesn't understand is recorded as unknown, never as zero vulnerabilities, and the build notification
-and the weekly summary say "CVEs unknown". Only an image whose tests and health checks pass is published.
+templates that use the recipe (`healthCheck.baked`), a CVE scan with the parent's own scanner (recorded in the manifest,
+never blocking): `debsecan` for both Debian parents; for both AlmaLinux parents, the same `oscap` evaluation as Ubuntu's
+below with AlmaLinux's ALSA OVAL (`security.almalinux.org`, one definition per advisory, every fix free, its CVEs'
+impact read as Ubuntu's priorities: Important as high); for both Rocky Linux parents, which have no OVAL for release 10,
+the test instance's own `dnf updateinfo list --security --with-cve` (`scans/updateinfo-scan.sh`): the CVEs of the
+security advisories its installed packages lack, from the same `updateinfo` the security index reads, high those of an
+Important or Critical advisory, and `remote` recorded as unknown (null: `updateinfo` has no CVSS vector); fewer than 100
+security advisory lines known means dnf read no `updateinfo`, recorded as unknown, never as zero; for both Alpine
+parents, which have no OVAL and no CVE query in apk, `alpine-secdb`: the test instance lists its release and its
+installed packages, each with its origin, from apk's installed database (`scans/apk-scan.sh`), and the runner counts the
+distinct CVEs of every fix in that release's secdb (`main` and `community`, over HTTPS) newer, in apk's order, than an
+installed package of its origin; secdb has no severity, so `high` and `remote` are both recorded as unknown (null), its
+ids that aren't CVEs (GHSA, XSA and the like) aren't counted, and a secdb that can't be read is recorded as unknown; for
+the Ubuntu parents (each release's own USN file, by the image's codename), OpenSCAP's `oscap` evaluating Canonical's USN
+OVAL (one definition per Ubuntu security notice, true when the image lacks that notice's fixed versions), installed only
+in the test instance. The file comes over HTTPS from `security-metadata.canonical.com` (Canonical signs nothing for it);
+a file older than 14 days, for another release, or with any notice evaluated as error or unknown, or missing from
+oscap's results, or with no notice saying "No subscription required" (the phrase that marks a free fix: reworded,
+notices with both kinds of fix would count as Pro), is recorded as unknown; "Available with Ubuntu Pro" reworded alone
+would count Pro-only notices as free, more fixable CVEs, never fewer. `oscap` needs memory: it peaked at 980 MiB on the
+55 MB OVAL file (measured 2026-12-11), so `check` refuses a VM pipeline on an Ubuntu parent whose infrastructure has
+`memoryMiB` under 2048, and warns (passing) for a container one, whose scan passed in a 1024 MiB container
+(`schema.memory_short`). A refusal stops every command for the tree until the infrastructure is changed, not only that
+pipeline's builds. In a 1024 MiB VM the kernel killed it inside the guest agent's cgroup and systemd restarted the
+agent, which then answered "PID … does not exist": a scan killed like that, or exiting 137 (SIGKILL), is recorded as
+failed, its error naming memory, and the agent is waited for again before the reset measurement. Any other agent error
+still fails the build. A parent with no scanner, a scan that can't run, or output the scanner's parser doesn't
+understand is recorded as unknown, never as zero vulnerabilities, and the build notification and the weekly summary say
+"CVEs unknown". Only an image whose tests and health checks pass is published.
 
 **Integrity baseline:** recorded on the build instance after the seal, before the export, so it describes exactly the
 system the image holds: sha256 and metadata of every file under `/usr`, `/etc`, `/boot` and `/opt`, minus a fixed
