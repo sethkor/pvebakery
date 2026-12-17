@@ -616,6 +616,31 @@ class Build(Helpers, bakery.BuildBase):
                          "the first exec that ran was the probe, before any of the build's scripts")
         self.assertTrue(st["scripts"])
 
+    def test_the_agent_wait_lasts_until_cloud_init_has_finished(self):
+        """cloud-init's package stage can upgrade the guest agent, and EL's agent package restarts the agent then,
+        taking whatever it runs with it: wait_agent waits until cloud-init has finished (CLOUD_INIT_DONE), trying
+        again while it's still running and when the restart takes the probe, so the build's first step comes after
+        (https://github.com/sethkor/pvebakery/issues/115)."""
+        with mock.patch.object(pk.time, "sleep", lambda s: None):
+            self.node(cloud_init={"9900": ["running", "restart", "running"]})
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        st = self.node()
+        self.assertEqual(st["cloud_init_probes"][:4], ["9900"] * 4, "running, lost to the restart, running, finished")
+        self.assertEqual(st["probes"][:4], ["9900"] * 4, "guest-exec checked again before each")
+        c = self.calls()
+        first = c.index("/9900/agent/exec --command bash")   # the build's first step
+        self.assertEqual(c[:first].count("/9900/agent/exec --command sh"), 4, "every cloud-init probe before it")
+
+    def test_cloud_init_still_running_at_the_deadline_fails_the_boot_saying_so(self):
+        self.node(cloud_init={"9900": ["running"]})
+        self.patch("AGENT_WAIT", 0)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("cloud-init still running after 0 s", self.posts[-1][1])
+        self.assertNotIn("SELinux", self.posts[-1][1], "not the agent's own failure")
+        self.assertEqual(self.node()["vms"], {})
+
     def test_an_agent_that_pings_but_never_runs_a_command_fails_the_boot(self):
         self.node(refuse={"9900": {"guest-exec": -1}})
         self.patch("AGENT_WAIT", 0)

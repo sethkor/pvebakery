@@ -347,6 +347,63 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(rc, 1)
         self.assertIn("failed at build (no in-place updates)", self.posts[-1][1])
 
+    def test_an_almalinux_vm_from_its_genericcloud_image(self):
+        """hello-almalinux: AlmaLinux's GenericCloud image as the parent, the rpm family's steps in a VM (dnf upgrade,
+        the kernel check and old kernels' removal, the hello component, dnf's no-updates step, the seal with its
+        restorecon, rpm's package list and owner check), the ALSA OVAL scan in the test instance, and the baseline
+        skipping what cloud-init and NetworkManager write at a guest's first boot
+        (https://github.com/sethkor/pvebakery/issues/115)."""
+        self.tree["pipelines"]["hello-almalinux"] = {**bakery.tree()["pipelines"]["hello-almalinux"], "enabled": True}
+        src = SOURCES["almalinux-10-genericcloud"]
+        f = src["file"]
+        with open(os.path.join(pk.IMPORT_DIR, f), "wb") as fh:
+            fh.write(b"ALMA")
+        self.parent = {"version": src["version"], "file": f, "sha256": hashlib.sha256(b"ALMA").hexdigest(),
+                       "url": src["url"]}
+        self.node(oval_out="oval 2026-12-09T23:11:00 10 1200 2\n"
+                           "alsa ALSA-2026:1234 free CVE-2026-1111:high:N\n"
+                           "alsa ALSA-2026:1240 free CVE-2026-2222:medium:L\nend 2\n")
+        rc, out = self.run_it("hello-almalinux")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.calls(), rf"qm create 99\d\d .*{re.escape(f)}")
+        with open(pk.SNIPPET_FILE, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), pk.USER_DATA, "EL_AGENT's user data, as every VM build's")
+        build, tst = self.scripts("build"), self.scripts("test")
+        rpm = pk.FAMILIES["rpm"]
+        steps = [next((n for n, x in (("upgrade", rpm.upgrade), ("kernel", rpm.kernel_boots),
+                                      ("old-kernels", rpm.old_kernels)) if x in sc), "other") for sc in build]
+        self.assertEqual(steps[:3], ["upgrade", "kernel", "old-kernels"], "dnf upgrade, then one kernel")
+        self.assertFalse(any(pk.FAMILIES["deb"].upgrade in sc for sc in build), "not apt's")
+        self.assertNotIn("qm reboot", self.calls(), "the stub's kernel is the one it boots")
+        self.assertTrue(any("hello from pvebakery on AlmaLinux" in sc for sc in tst), "the recipe's greeting, tested")
+        nu = next(sc for sc in build if "dnf-makecache.timer" in sc)
+        self.assertIn(pk.no_updates("almalinux-10-genericcloud", {}), nu)
+        for deb in ("apt-daily.timer", "snapd"):
+            self.assertNotIn(deb, nu)
+        seal = next(sc for sc in build if "cloud-init clean" in sc)
+        self.assertIn(rpm.seal, seal, "dnf's VM seal")
+        self.assertIn("restorecon", seal)
+        self.assertTrue(any(rpm.package_list in sc for sc in build), "rpm's package list")
+        self.assertTrue(any(rpm.owned_check.split("@DIR@")[0] in sc for sc in build), "rpm's config dir owner check")
+        self.assertEqual(sum("oscap oval eval" in sc for sc in tst), 1, "scanned in the test instance")
+        self.assertTrue(any("org.almalinux.alsa" in sc for sc in tst), "with AlmaLinux's ALSA OVAL")
+        self.assertFalse(any("oscap" in sc for sc in build), "never in the build instance")
+        self.assertFalse(any("debsecan" in sc for sc in tst + build))
+        with open(os.path.join(pk.LIB, "images", "hello-almalinux", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual(m["kind"], "vm")
+        self.assertEqual(m["parent"], {"source": "almalinux-10-genericcloud", "version": src["version"], "file": f,
+                                       "sha512": hashlib.sha512(b"ALMA").hexdigest()})
+        for x in ("bash 5.2.26-6.el10", "python3 3.12.11-2.el10"):
+            self.assertIn(x, m["packages"], "rpm's package list, in the manifest")
+        self.assertEqual(m["cves"]["scanner"], "oscap oval eval, AlmaLinux ALSA OVAL")
+        self.assertEqual((m["cves"]["fixable"], m["cves"]["high"], m["cves"]["remote"]), (2, 1, 1))
+        for skip in pk.BASELINE_SKIP_VM_DISTRO["almalinux"]:
+            self.assertIn(skip, m["baseline"]["skip"])
+        self.assertEqual(self.state()["hello-almalinux"]["sources"]["almalinux-10-genericcloud"], src["version"])
+        self.assertEqual(pk.security_name(self.tree, "hello-almalinux"), "almalinux-security")
+        self.assertEqual(self.node()["vms"], {}, "both destroyed")
+
     def test_a_debian_parents_no_updates_step_is_unchanged(self):
         self.run_it()
         sc = self.no_updates_script()
@@ -495,6 +552,66 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.build_steps()[:3], ["upgrade", "kernel", "old-kernels"])
         self.assertNotIn("qm reboot", self.calls())
+
+    def fake_tools(self, fakes, system=False):
+        """A directory of fake commands ({name: bash body}) on PATH, alone or (<system>) before /usr/bin and /bin;
+        returns (directory, env)."""
+        d = os.path.join(self.d, f"fake-{len(os.listdir(self.d))}")
+        os.makedirs(d)
+        for name, body in fakes.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(d, name), 0o755)
+        return d, dict(os.environ, PATH=d + (":/usr/bin:/bin" if system else ""))
+
+    def upgrade_dnf(self, agent_installed, pulls=""):
+        """UPGRADE_DNF under bash with fake cloud-init, rpm and dnf: rpm -qa lists a package database, and the agent's
+        own upgrade adds <pulls> to it (a package new to the image). Returns (exit code, stderr, dnf's calls)."""
+        db = os.path.join(self.d, "db")
+        with open(db, "w", encoding="utf-8") as f:
+            f.write("bash\nqemu-guest-agent\n" if agent_installed else "bash\n")
+        calls = os.path.join(self.d, "dnf-calls")
+        _, env = self.fake_tools({
+            "cloud-init": "exit 0",
+            "rpm": f'case "$1" in -q) grep -qx "$2" "{db}";; -qa) cat "{db}";; esac',
+            "dnf": f'echo "$*" >> "{calls}"\n'
+                   f'case "$*" in *noscripts*) [ -z "{pulls}" ] || echo "{pulls}" >> "{db}";; esac'}, system=True)
+        r = subprocess.run(["/bin/bash", "-c", pk.UPGRADE_DNF], capture_output=True, text=True, timeout=30, env=env)
+        with open(calls, encoding="utf-8") as f:
+            got = f.read().splitlines()
+        os.remove(calls)
+        return r.returncode, r.stderr, got
+
+    def test_the_dnf_upgrade_holds_the_agents_restart(self):
+        """EL's agent package restarts the agent on an upgrade, which would stop the upgrade running under it: the
+        rest is upgraded first, the agent on its own after, without its scriptlets
+        (https://github.com/sethkor/pvebakery/issues/115). No agent installed (a container): only the first. One
+        that installs a package new to the image (its scriptlets skipped too) fails, naming it."""
+        code, err, calls = self.upgrade_dnf(True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, ["-y upgrade --refresh -x qemu-guest-agent",
+                                 "-y --setopt=tsflags=noscripts upgrade qemu-guest-agent"])
+        code, err, calls = self.upgrade_dnf(False)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls, ["-y upgrade --refresh -x qemu-guest-agent"])
+        code, err, calls = self.upgrade_dnf(True, pulls="liburing")
+        self.assertEqual(code, 1)
+        self.assertIn("the agent's upgrade also installed liburing, without its scriptlets", err)
+
+    def test_cloud_init_done_is_any_answer_but_the_timeouts(self):
+        """CLOUD_INIT_DONE under sh: cloud-init's wait answering at all (done, or with errors) is finished; timeout's
+        124 (still running after 20 s) isn't; no cloud-init is nothing to wait for."""
+        for rc, done in ((0, True), (1, True), (2, True), (124, False)):
+            with self.subTest(rc=rc):
+                d, env = self.fake_tools({"cloud-init": "exit 0", "timeout": f'echo "$*" > "{self.d}/t"; exit {rc}'})
+                r = subprocess.run(["/bin/sh", "-c", pk.CLOUD_INIT_DONE], capture_output=True, text=True,
+                                   timeout=30, env=env)
+                self.assertEqual(r.returncode == 0, done, r.stderr)
+                with open(os.path.join(self.d, "t"), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "20 cloud-init status --wait\n")
+        d, env = self.fake_tools({"timeout": "exit 124"})
+        r = subprocess.run(["/bin/sh", "-c", pk.CLOUD_INIT_DONE], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(r.returncode, 0, "no cloud-init: finished")
 
     def old_kernels(self, installed, running, default=None, also_removes="", keeps=False):
         """OLD_KERNELS_DNF under bash with fake uname, grubby, rpm and dnf: <installed> is "name version-release.arch"

@@ -345,6 +345,30 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertIn("debian-13-standard_13.10-1_amd64.tar.zst", os.listdir(pk.VZTMPL_DIR))
         self.assertNotIn("/var/lib/vz", "\n".join(self.node().get("ssh", [])), "never local:vztmpl")
 
+    def test_an_xz_container_parent_is_pruned_beyond_keep_on_every_node(self):
+        """Proxmox's AlmaLinux template is a .tar.xz: its builds beyond the newest `keep` go from vztmpl on the runner
+        and on another node, as a .tar.zst parent's do (https://github.com/sethkor/pvebakery/issues/115)."""
+        r = self.remote("node3")
+        os.makedirs(r)
+        files = [f"almalinux-10-default_{d}_amd64.tar.xz" for d in ("20250101", "20250601", "20250930", "20251201")]
+        for f in files + ["almalinux-9-default_20240911_amd64.tar.xz"]:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        for f in files:   # and the runner's own
+            with open(self.image(f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        out = []
+        self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        self.assertNotIn(files[0], os.listdir(r), "the oldest goes from node3")
+        self.assertNotIn(files[0], os.listdir(pk.VZTMPL_DIR), "and from the runner")
+        for f in files[1:]:
+            self.assertIn(f, os.listdir(r))
+            self.assertIn(f, os.listdir(pk.VZTMPL_DIR))
+        self.assertIn("almalinux-9-default_20240911_amd64.tar.xz", os.listdir(r), "not a built-in parent's: untouched")
+        self.assertIn(f"lifecycle: {files[0]} deleted on node3", out)
+        self.assertIn(f"lifecycle: {files[0]} deleted on {LOCAL}", out)
+
     def test_remove_refuses_files_that_arent_ours(self):
         for f in ("debian-12-standard_12.12-1_amd64.tar.zst", "debian-13-standard_13.6-1_amd64.tar.gz",
                   "subvol-101-disk-0.tar.zst", "../debian-13-standard_13.6-1_amd64.tar.zst"):
