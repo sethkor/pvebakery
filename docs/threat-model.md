@@ -313,7 +313,11 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   audit. That is root already; an image that doesn't need ssl-cert has it purged, and none of this is skipped.
   **Accepted by design:** without the skip, that link was reported as drift in every such guest, so an audit
   couldn't tell a planted CA from the normal case anyway; the skip trades a signal that was only noise for audits that
-  are clean.
+  are clean. An Alpine VM's baseline also skips cloud-init's `/etc/udev/rules.d/70-persistent-net.rules`, one rule
+  pinning `eth0` to the guest's own MAC, so it differs in every guest. It's skipped by path, not checked by content,
+  so a rule root adds there (a udev rule can `RUN+=` a program) goes unaudited; that is root already, and the same
+  trade. `/etc/inittab` isn't skipped: Alpine rewrites its serial getty line at every boot, so an audit reports it in
+  every guest, and any other change to it is tampering an auditor can see.
   `config_dir` must be `/etc/<name>`, not one of the system's own directories (`config.NEVER_SKIP`), and a build fails
   if a package in the image owns it or anything under it (`dpkg -S`; it fails closed if it can't tell). A directory
   no package owns but that root's own hooks or services read is still the site's responsibility: files planted there
