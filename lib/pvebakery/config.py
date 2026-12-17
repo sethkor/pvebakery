@@ -53,18 +53,23 @@ GUEST_DIR = re.compile(r"/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_
 # sources live (a file planted there is the drift the audit exists to see). guest.config_dir, which the baseline
 # skips with one level of it (and its secrets, always <config_dir>/secrets), is one directory directly in /etc
 # (/etc/<name>) that isn't one of these (a pattern's `*` is the rest of one part). The shape keeps it out of nested hook
-# directories; this list keeps <name> off the system's own. Best effort.
-NEVER_SKIP = ("/etc/acpi", "/etc/alternatives", "/etc/apparmor", "/etc/apparmor.d", "/etc/apt", "/etc/audit",
-              "/etc/bash_completion.d", "/etc/binfmt.d", "/etc/ca-certificates", "/etc/cloud", "/etc/console-setup",
-              "/etc/containers", "/etc/credstore", "/etc/credstore.encrypted", "/etc/cron.*", "/etc/dbus-1",
+# directories; this list keeps <name> off the system's own. Best effort. Alpine's (apk's keys and repositories,
+# OpenRC's runlevels, service settings and local.d scripts, BusyBox crond's crontabs and periodic jobs) are here too.
+NEVER_SKIP = ("/etc/acpi", "/etc/alternatives", "/etc/apk", "/etc/apparmor", "/etc/apparmor.d", "/etc/apt",
+              "/etc/audit", "/etc/bash_completion.d", "/etc/binfmt.d", "/etc/ca-certificates", "/etc/cloud",
+              "/etc/conf.d", "/etc/console-setup", "/etc/containers", "/etc/credstore", "/etc/credstore.encrypted",
+              "/etc/cron.*", "/etc/crontabs", "/etc/dbus-1",
               "/etc/default", "/etc/depmod.d", "/etc/dhcp", "/etc/dnf", "/etc/docker", "/etc/dpkg",
               "/etc/environment.d",
               "/etc/grub.d", "/etc/gss", "/etc/init.d", "/etc/initramfs", "/etc/initramfs-tools", "/etc/iptables",
-              "/etc/kernel", "/etc/ld.so.conf.d", "/etc/letsencrypt", "/etc/libvirt", "/etc/logrotate.d",
+              "/etc/kernel", "/etc/ld.so.conf.d", "/etc/letsencrypt", "/etc/libvirt", "/etc/local.d",
+              "/etc/logrotate.d",
               "/etc/modprobe.d", "/etc/modules-load.d", "/etc/needrestart", "/etc/netplan", "/etc/network",
-              "/etc/networkd-dispatcher", "/etc/NetworkManager", "/etc/nftables.d", "/etc/pam.d", "/etc/perl",
+              "/etc/networkd-dispatcher", "/etc/NetworkManager", "/etc/nftables.d", "/etc/pam.d", "/etc/periodic",
+              "/etc/perl",
               "/etc/pkcs11", "/etc/pki", "/etc/polkit-1", "/etc/ppp", "/etc/profile.d", "/etc/python*", "/etc/qemu",
               "/etc/qemu-ga", "/etc/rc*.d", "/etc/resolvconf", "/etc/rpm", "/etc/rsyslog.d", "/etc/runit",
+              "/etc/runlevels",
               "/etc/security", "/etc/selinux", "/etc/skel", "/etc/ssh", "/etc/ssl", "/etc/sudoers.d", "/etc/supervisor",
               "/etc/sv", "/etc/sysconfig", "/etc/sysctl.d", "/etc/systemd", "/etc/sysusers.d", "/etc/tmpfiles.d",
               "/etc/udev", "/etc/ufw", "/etc/update-motd.d", "/etc/X11", "/etc/xdg", "/etc/yum", "/etc/yum.repos.d",

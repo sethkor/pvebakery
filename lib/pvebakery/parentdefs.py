@@ -25,11 +25,12 @@ class SecurityIndex:
     name      its key: in the daily run's record and alert (`source:<name>`), in a --sources-file (tests), and kept
               from site config sources (config checks that)
     family    the package family it lists (deb: an apt Packages index; rpm: a repository's updateinfo, its security
-              advisories); a parent's family must match it
+              advisories; apk: Alpine's secdb, each origin's fixed versions); a parent's family must match it
     urls      the index itself, one url per archive component, read as one index, a package's newest version across
               them winning: deb, an xz-compressed Packages file each (Debian's main; Ubuntu's main and universe); rpm,
               each repository's repomd.xml (AlmaLinux's and Rocky Linux's BaseOS and AppStream), whose updateinfo
-              it names and checks
+              it names and checks; apk, each repository's secdb file (https://secdb.alpinelinux.org/<release>/
+              <repository>.json), read with the same release's and repository's APKINDEX (integrity.apk_index)
     title     how an alert names it
     minimum   fewer packages than this parsed from any one of its urls is a format change, not "no fixes": refused
     """
@@ -70,8 +71,8 @@ class CveScanner:
     """One built-in CVE scanner: what a test instance runs to count the vulnerabilities with a fix in its image.
 
     name      its key: a parent's `scanner`, and the implementation integrity.CVE_SCANS runs (script and parser)
-    family    the package family it reads (deb: dpkg's status; rpm: rpm's database; each against the
-              distribution's own advisories); a parent's family must match it
+    family    the package family it reads (deb: dpkg's status; rpm: rpm's database; apk: apk's installed database;
+              each against the distribution's own advisories); a parent's family must match it
     title     how the docs and a log line name it
     memory    the least memoryMiB a test instance running it needs (with less, `check` refuses a VM pipeline and
               warns for a container one: schema.memory_short), and why, for its message; 0 for no minimum
@@ -108,12 +109,13 @@ class Parent:
     name      the recipes' `parent:`, and its source name (resolve, the dry run's `resolved`, parents.json)
     kind      the recipe kind it's for: vm (a disk image into <storage>:import) or lxc (a template into :vztmpl)
     family    the package family its builds, seals and scans assume (integrity.FAMILIES, its profile: the upgrade,
-              seals, package list, version order and the rest): deb (apt and dpkg) or rpm (dnf and rpm); its
+              seals, package list, version order and the rest): deb (apt and dpkg), rpm (dnf and rpm) or apk
+              (apk-tools, OpenRC and BusyBox, its bootstrap putting bash in a build instance); its
               security index lists the same family, and its CVE scanner reads it
-    distro    the distribution: debian, ubuntu, almalinux or rocky. Picks what the seal's no-updates step adds to its
-              family's (integrity.no_updates, NO_UPDATES_DISTRO), a container's network file the baseline skips
-              (BASELINE_SKIP_LXC_NET) and a VM's files it skips (BASELINE_SKIP_VM_DISTRO); a distribution in none of
-              them adds nothing
+    distro    the distribution: debian, ubuntu, almalinux, rocky or alpine. Picks what the seal's no-updates step
+              adds to its family's (integrity.no_updates, NO_UPDATES_DISTRO), a container's network file the baseline
+              skips (BASELINE_SKIP_LXC_NET) and a VM's files it skips (BASELINE_SKIP_VM_DISTRO); a distribution in none
+              of them adds nothing
     snapd     whether its images ship snapd: the seal then purges it unless the recipe sets `keepSnapd: true`
     security  the name of its security index (SECURITY): its pipelines are due when that index holds a newer version
               of a package in their newest image, and only that index's fixes count for them
