@@ -285,6 +285,9 @@ if me == "qm":
             sys.exit(2)
         vms[v]["status"] = "stopped"
     elif a[0] == "destroy":
+        if vms[v].get("status") == "running":   # like Proxmox: a running VM is stopped first
+            print(f"VM {v} is running - destroy failed", file=sys.stderr)
+            sys.exit(255)
         vms.pop(v)
     elif a[0] == "agent":
         if st.get("agent_dead"):

@@ -1,8 +1,10 @@
 """README.md's "Try it" walkthrough on the stand-in Proxmox VE (tests/stubpve), so it can't go stale: every line of
 the ```sh blocks under "## Try it", in order.
 
-- Shell lines run in bash, with /etc/pvebakery mapped to a temporary directory. `cd DIR` sets where the next shell
-  lines run.
+- Shell lines run in bash, with /etc/pvebakery and /etc/pve/pvebakery mapped to temporary directories (a line
+  naming any other /etc path fails, so the teardown's `rm` lines never reach the runner's own). `cd DIR` sets where
+  the next shell lines run. A line that starts with one of the stub node's tools (the teardown's `qm`) runs it, with
+  the stub node first on PATH, as this node.
 - `pvebakery init` runs in this process, from this repository's examples (the installed release's), with the site
   config's path (/etc/pve/pvebakery/pvebakery.yaml) and the tree's (/etc/pvebakery/tree) mapped to temporary ones and
   this node named node2, not the example's node1, so init must set it (checked). The commands it starts (check,
@@ -11,13 +13,15 @@ the ```sh blocks under "## Try it", in order.
   test gives their paths as --config and --root).
 - The other `pvebakery` commands run in this process with the test suite's site config (tests/fixtures/pvebakery.yaml)
   and the tree the walkthrough wrote: the test checks the written config differs from the fixture's only in
-  runner.node, which it then uses, and in sources. `storage` and `cache` run on a stub cluster (stubpve's cluster
-  kind), as test_storage and test_cache run them; `run` and `refresh` on a stub node (the node kind,
+  runner.node, which it then uses, and in sources. `storage`, `cache` and `purge` run on a stub cluster (stubpve's
+  cluster kind), as test_storage, test_cache and test_purge run them (purge as root, with /etc/pve/nodes and the
+  secrets' and credentials' directories mapped to temporary ones); `run` and `refresh` on a stub node (the node kind,
   bakery.RefreshBase), as the build and refresh suites do. Sources resolve to the fixtures' (no network), and the
   parent image is in place as `cache` leaves it on a node (the stub cluster's downloads write no file).
 
 Then the guests are where the walkthrough says: the first build launched VM 9001, the rebuild moved `hello` onto 9002
-from the new recipe version, with 9001 stopped for rollback, and the last `refresh` changed nothing."""
+from the new recipe version, with 9001 stopped for rollback, and the last `refresh` changed nothing. The teardown
+leaves neither VM, no pvebakery storage or dataset, no state, and neither the site config nor the tree."""
 import io
 import os
 import re
@@ -34,7 +38,8 @@ from stubpve import Stub
 
 README = os.path.join(bakery.REPO, "README.md")
 ETC = "/etc/pvebakery"
-ON_CLUSTER = ("storage", "cache")
+PVE_ETC = "/etc/pve/pvebakery"   # the site config's directory
+ON_CLUSTER = ("storage", "cache", "purge")
 RUN = subprocess.run   # the real one, while init's run replaces it
 NODE = "node2"   # this node: not the example's node1, so init's setting it is tested
 
@@ -78,6 +83,10 @@ class Walkthrough(bakery.RefreshBase):
         self.etc = os.path.join(self.d, "etc-pvebakery")
         self.pve_etc = os.path.join(self.d, "etc-pve-pvebakery")
         self.site_config = os.path.join(self.pve_etc, "pvebakery.yaml")
+        self.priv = os.path.join(self.d, "etc-pve-priv-pvebakery")   # the secrets' and credentials' (purge --state)
+        self.pve_nodes = os.path.join(self.d, "etc-pve-nodes")   # the guests' configs, which purge --storage reads:
+        for kind in ("qemu-server", "lxc"):   # the stub node keeps its guests in its state, so this node's are empty
+            os.makedirs(os.path.join(self.pve_nodes, NODE, kind))
         self.patch("TREE", os.path.join(self.etc, "tree"))   # the site config's tree: the commands' default --root
         self.cluster = Stub.for_test(self, kind="cluster", state={"nodes": {NODE: "online"}, "files": {}})
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("PVEBAKERY_", "STUBPVE"))}
@@ -86,7 +95,7 @@ class Walkthrough(bakery.RefreshBase):
         self.init_steps = []
 
     def mapped(self, text):
-        return text.replace(ETC, self.etc)
+        return text.replace(PVE_ETC, self.pve_etc).replace(ETC, self.etc)
 
     def main(self, args):
         out = io.StringIO()
@@ -106,6 +115,11 @@ class Walkthrough(bakery.RefreshBase):
                          ("SSH", self.cluster.path("local-ssh")),
                          ("PARENTS_RECORD", os.path.join(self.clib, "parents.json"))):
                 bakery.patch(scope, k, v)
+            if args[0] == "purge":   # as root, never the runner's /etc/pve: guests' configs and the priv paths
+                for k, v in (("PVE_NODES", self.pve_nodes), ("SECRETS_DIR", os.path.join(self.priv, "secrets")),
+                             ("SOURCES_DIR", os.path.join(self.priv, "sources"))):
+                    bakery.patch(scope, k, v)
+                bakery.patch(scope, "is_root", lambda: True, "nodeinstall")
             self.cluster.in_process(scope, pk)
             return self.main(args)
         finally:
@@ -158,7 +172,12 @@ class Walkthrough(bakery.RefreshBase):
             self.cwd = os.path.join(self.cwd, self.mapped(argv[1]))
             return ""
         if argv[0] != "pvebakery":
-            p = RUN(["bash", "-euo", "pipefail", "-c", self.mapped(line)], cwd=self.cwd, env=self.env,
+            cmd = self.mapped(line)
+            self.assertNotIn("/etc/", cmd, f"{line}: a path the test doesn't map")
+            env = self.env
+            if argv[0] in self.stub.tools:   # qm: the stub node's, as this node
+                env = dict(self.stub.env(self.env), STUBPVE_NODE=NODE)
+            p = RUN(["bash", "-euo", "pipefail", "-c", cmd], cwd=self.cwd, env=env,
                     capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(p.returncode, 0, f"{line}\n{p.stdout}{p.stderr}")
             return p.stdout
@@ -185,7 +204,7 @@ class Walkthrough(bakery.RefreshBase):
     def test_the_walkthrough_runs_as_written(self):
         lines = walkthrough()
         commands = [x.split()[1] for x in lines if x.startswith("pvebakery ")]
-        for want in ("init", "check", "run", "refresh"):
+        for want in ("init", "check", "run", "refresh", "purge"):
             self.assertIn(want, commands)
         runs = 0
         for line in lines:
@@ -207,16 +226,26 @@ class Walkthrough(bakery.RefreshBase):
                 if runs == 1:   # the first build launched the guest
                     self.assertEqual(self.vm(9001)["status"], "running")
                     self.assertRegex(self.vm(9001)["image"], r"^img-hello-1\.0\.0-\d+\.qcow2$")
+                else:   # the rebuild: the component's 1.0.1 (port 8081) built, hello moved onto it in the other slot
+                    self.assertTrue(any("8081" in sc for sc in self.scripts("build")), "the new version was built")
+                    self.assertEqual(self.vm(9002)["status"], "running")
+                    self.assertRegex(self.vm(9002)["image"], r"^img-hello-1\.0\.1-\d+\.qcow2$")
+                    self.assertEqual(self.vm(9001)["status"], "stopped", "kept for rollback")
+                    self.assertEqual(self.guests()["hello"]["active"], 9002)
+            if line.startswith("pvebakery refresh"):   # hello up to date: no guest made or started, nothing changed
+                self.assertEqual((self.node()["vms"], self.guests()), before)
+                self.assertNotRegex(self.calls()[calls:], r"create /nodes/\S+/qemu |/status/start")
         self.assertEqual(runs, 2, "a build, then a rebuild")
-        # The rebuild: the component's 1.0.1 (port 8081) built, and hello moved onto its image in the other slot
-        self.assertTrue(any("8081" in sc for sc in self.scripts("build")), "the new component version was built")
-        self.assertEqual(self.vm(9002)["status"], "running")
-        self.assertRegex(self.vm(9002)["image"], r"^img-hello-1\.0\.1-\d+\.qcow2$")
-        self.assertEqual(self.vm(9001)["status"], "stopped", "kept for rollback")
-        self.assertEqual(self.guests()["hello"]["active"], 9002)
-        # The last refresh found hello up to date: no guest made or started, nothing changed
-        self.assertEqual((self.node()["vms"], self.guests()), before)
-        self.assertNotRegex(self.calls()[calls:], r"create /nodes/\S+/qemu |/status/start")
+        # The teardown: both slots destroyed, the storage, its dataset and the state gone, then the config and tree
+        self.assertIsNone(self.vm(9001))
+        self.assertIsNone(self.vm(9002))
+        self.assertNotIn(pk.STORAGE, [e["storage"] for e in self.cluster.read().get("storages", [])])
+        with open(os.path.join(self.cluster.dir, "datasets"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "", "zfs destroy -r of the dataset")
+        self.assertRegex(self.cluster.calls(), rf"(?m)^zfs destroy -r {re.escape(pk.DATASET)}$")
+        for gone in (os.path.join(self.cluster.dir, "base"), self.clib, pk.CLUSTER_RECORDS, self.site_config,
+                     os.path.join(self.etc, "tree")):
+            self.assertFalse(os.path.lexists(gone), gone)
 
     def test_the_section_is_found(self):
         lines = walkthrough()
