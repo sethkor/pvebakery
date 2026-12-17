@@ -147,8 +147,8 @@ def reapply(log, names=None):
 # marker in guests.json (`handover`), and the next run keeps the volume on the new slot if it has it and passes its
 # whole health check there, or else puts it back on the slot it came from (resume_handover). The marker also records
 # which slot a run last started with the volume (`started`) and which ran its launch command with it (`launched`), so
-# a resume runs that command unless it ran since a run last started the slot (start_with_data). It can't see a boot
-# outside pvebakery (HA restarting a slot after a node reboot): then, as for any guest HA restarts, the whole health
+# a resume runs that command only when a run started the slot and it hasn't run since (start_with_data). It can't see
+# a boot outside pvebakery (HA restarting a slot after a node reboot): then, as for any guest HA restarts, the whole health
 # check is what catches a slot whose launch command didn't run. A handover whose new slot failed is marked `failed`,
 # so a resume never keeps that slot.
 
@@ -391,14 +391,17 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
 
 def keep_handover(lt, name, cur, state, old, new, h, note, log):
     """A cut-off handover that may have finished: <new> holds the data volume and runs. Kept as the active slot, the
-    handover done, if its whole health check passes there (the volume mounted, its launch command first unless the
-    marker says it ran in this boot); then <old> is retired (it no longer holds the volume), <new> made active and
+    handover done, if its whole health check passes there (the volume mounted, its launch command first if the marker
+    says a run started it and the command hasn't run since); then <old> is retired (it no longer holds the volume), <new> made active and
     the row the run would have written recorded. Returns the ✅'s summary, or None (the check failed or couldn't run:
     the caller puts the volume back). Raises BuildFailed (step `resume`) when the row can't be written: nothing is
     moved then, and the marker stays for the next run to check again."""
     try:
         new.mount_data()
-        if h.get("launched") != new.vmid:
+        # Only when the marker says a run started it and its launch command hasn't run since: one the marker can't
+        # speak for (an older marker, a note that couldn't be written) is taken as launched, as a running old slot
+        # is, so a launch command that isn't idempotent never runs twice on the live guest; the health check follows.
+        if h.get("started") == new.vmid and h.get("launched") != new.vmid:
             new.launch_command()
             note("launched", new.vmid)
         ok = new.healthy()

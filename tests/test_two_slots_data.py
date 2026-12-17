@@ -232,13 +232,19 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertIn("finished but wasn't recorded: VM 9002 runs it with the data volume", self.posts[-1][1])
         self.assertFalse(self.posts[-1][0], "a ✅, not an alert")
 
-    def test_a_kept_handover_without_its_launch_recorded_runs_the_launch_command(self):
-        _, before = self.handed_twice()   # an older marker: no row, nothing recorded about the launch command
+    def test_a_kept_handover_started_without_its_launch_recorded_runs_the_launch_command(self):
+        _, before = self.handed_twice(started=9002)   # cut off before its launch command; no row in the marker
         self.resume(fails=0)
         self.assertTrue(self.launched(9002, before))
         row = self.guests()["hello"]
         self.assertEqual((row["active"], row["image"], row["previous"]), (9002, IMG2, {"vmid": 9001, "image": IMG1}))
         self.assertNotIn("handover", row)
+
+    def test_a_kept_handover_the_marker_cant_speak_for_isnt_launched_again(self):
+        _, before = self.handed_twice()   # an older marker, or notes that couldn't be written
+        self.resume(fails=0)
+        self.assertFalse(self.launched(9002, before), "never twice on the live guest")
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
 
     def test_a_new_slot_marked_failed_is_never_kept(self):
         # A put-back that failed before it stopped the new slot leaves it running with the volume: a check that passes

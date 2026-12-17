@@ -364,8 +364,8 @@ If the volume is on neither slot or both, or can't be moved back, neither slot i
 twice), the marker stays and the ❌ says to look by hand. A run cut off mid-handover
 (SIGKILL, a node reboot), or one that finished but couldn't write `guests.json`, leaves the marker, and the next
 run, whatever the window or `enabled` say, settles it first. If the new slot holds the volume and runs, and the
-marker doesn't say it already failed, it's checked there in full (the volume mounted, the launch command unless the
-marker says it ran since a run last started the slot, the whole health check): passing, it's kept and recorded as
+marker doesn't say it already failed, it's checked there in full (the volume mounted, the launch command if the
+marker says a run started the slot and the command hasn't run since, the whole health check): passing, it's kept and recorded as
 the active slot, the handover done (a ✅). Otherwise the volume goes back the same way, and the refresh after that tries
 again. A put-back that systemd stops is given the units' stop limit (`TimeoutStopSec`, sized for the longest put-back)
 to finish, with SIGTERM ignored; a SIGKILL anyway (a node reboot)
