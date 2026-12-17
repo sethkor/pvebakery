@@ -34,17 +34,18 @@ def signed_fixture(name):
 class SignedSums(unittest.TestCase):
     """A cloud parent's checksum file is used only once sqv has checked its signature by the pinned key: the real
     published files as fixtures (Ubuntu's release-20261213 SHA256SUMS and AlmaLinux 10's CHECKSUM, fetched
-    2026-12-16; Rocky Linux 10's CHECKSUM, fetched 2026-12-17; each signature dearmored, as the site-data scan takes
-    an armor line for key material), real sqv (/usr/bin/sqv, Debian's package sqv: run.sh refuses to run without
-    it)."""
+    2026-12-16; Ubuntu 26.04's release-20261212 SHA256SUMS and Rocky Linux 10's CHECKSUM, fetched 2026-12-17; each
+    signature dearmored, as the site-data scan takes an armor line for key material), real sqv (/usr/bin/sqv,
+    Debian's package sqv: run.sh refuses to run without it)."""
     UBUNTU = ("ubuntu-24.04-server-cloudimg", "ubuntu-release-20261213-SHA256SUMS")
+    UBUNTU26 = ("ubuntu-26.04-server-cloudimg", "ubuntu-resolute-release-20261212-SHA256SUMS")
     ALMA = ("almalinux-10-genericcloud", "almalinux-10-CHECKSUM")
     ROCKY = ("rocky-10-genericcloud", "rocky-10-CHECKSUM")
 
     def test_every_signed_parents_keyring_is_its_pinned_key_alone(self):
         signed = {p.name for p in pk.BUILTIN.values() if p.signature}
-        self.assertEqual(signed, {"ubuntu-24.04-server-cloudimg", "almalinux-10-genericcloud",
-                                  "rocky-10-genericcloud"})
+        self.assertEqual(signed, {"ubuntu-24.04-server-cloudimg", "ubuntu-26.04-server-cloudimg",
+                                  "almalinux-10-genericcloud", "rocky-10-genericcloud"})
         self.assertFalse(pk.BUILTIN["debian-13-genericcloud"].signature, "Debian signs no SHA512SUMS")
         for name in signed:
             p = pk.BUILTIN[name]
@@ -56,7 +57,7 @@ class SignedSums(unittest.TestCase):
                 self.assertFalse(p.signature or p.signer or p.keyring, p.name)
 
     def test_the_published_signatures_verify(self):
-        for parent, sums in (self.UBUNTU, self.ALMA, self.ROCKY):
+        for parent, sums in (self.UBUNTU, self.UBUNTU26, self.ALMA, self.ROCKY):
             pk.verify_signed(pk.BUILTIN[parent], signed_fixture(sums), signed_fixture(sums + ".sig"))
 
     def test_an_armored_signature_verifies_too(self):
@@ -131,9 +132,10 @@ class SignedSums(unittest.TestCase):
         return p, {p.index: b'<a href="release-20261017/">x</a><a href="release-20261213/">x</a>',
                    f"{d}SHA256SUMS": signed_fixture(self.UBUNTU[1]), **({f"{d}SHA256SUMS.gpg": sig} if sig else {})}
 
-    def resolve(self, pages):
-        """resolve on <pages> (url: bytes; a missing one a 404). fetch (text) is only for the index: the checksum
-        file and its signature must come through fetch_raw, the bytes verified being the bytes parsed."""
+    def resolve(self, pages, parent=None):
+        """resolve <parent> (Ubuntu 24.04's cloud image by default) on <pages> (url: bytes; a missing one a 404).
+        fetch (text) is only for the index: the checksum file and its signature must come through fetch_raw, the bytes
+        verified being the bytes parsed."""
         import urllib.error
 
         def raw(u):
@@ -147,13 +149,31 @@ class SignedSums(unittest.TestCase):
             return raw(u).decode()
         with mock.patch.object(pk, "SOURCES_FIXTURE", None), \
                 mock.patch.object(pk, "fetch", text), mock.patch.object(pk, "fetch_raw", raw):
-            return pk.resolve(self.UBUNTU[0])
+            return pk.resolve(parent or self.UBUNTU[0])
 
     def test_resolve_takes_the_digest_from_the_verified_file(self):
         p, pages = self.ubuntu_pages(signed_fixture(self.UBUNTU[1] + ".sig"))
         got = self.resolve(pages)
         self.assertEqual(got["version"], "20261213")
         self.assertEqual(got["sha256"], "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2")
+
+    def test_resolve_ubuntu_26_04_from_its_own_release_folders(self):
+        """Ubuntu 26.04's cloud image: resolute's release folders (never noble's), its own file name in the verified
+        SHA256SUMS, the same pinned key."""
+        p = pk.BUILTIN[self.UBUNTU26[0]]
+        d = f"{p.index}release-20261212/"
+        pages = {p.index: b'<a href="release-20261129/">x</a><a href="release-20261212/">x</a><a href="release/">x</a>',
+                 f"{d}SHA256SUMS": signed_fixture(self.UBUNTU26[1]),
+                 f"{d}SHA256SUMS.gpg": signed_fixture(self.UBUNTU26[1] + ".sig")}
+        got = self.resolve(pages, p.name)
+        self.assertEqual(got["version"], "20261212")
+        self.assertEqual(got["sha256"], "3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0")
+        self.assertEqual(got["file"], "ubuntu-26.04-server-cloudimg-amd64-20261212.qcow2")
+        self.assertEqual(got["url"], f"{d}ubuntu-26.04-server-cloudimg-amd64.img")
+        self.assertIs(pk.parent_of_file(got["file"]), p)
+        self.assertEqual((p.kind, p.distro, p.security, p.scanner, p.snapd),
+                         ("vm", "ubuntu", "ubuntu-resolute-security", "ubuntu-oval", True))
+        self.assertTrue(all("/dists/resolute-security/" in u for u in pk.SECURITY[p.security].urls))
 
     def test_no_sqv_fails_the_parent(self):
         """sqv missing (or hung): the checksum file isn't used, the parent fails as unverified."""
@@ -260,6 +280,7 @@ class Sources(unittest.TestCase):
     def test_parent_files_and_kinds_come_from_the_descriptors(self):
         self.assertEqual(pk.PARENTS, {"debian-13-genericcloud": "vm", "debian-13-standard": "lxc",
                                       "ubuntu-24.04-server-cloudimg": "vm", "ubuntu-24.04-standard": "lxc",
+                                      "ubuntu-26.04-server-cloudimg": "vm", "ubuntu-26.04-standard": "lxc",
                                       "almalinux-10-genericcloud": "vm", "almalinux-10-standard": "lxc",
                                       "rocky-10-genericcloud": "vm", "rocky-10-standard": "lxc"})
         self.assertEqual(pk.parent_of_file("debian-13-genericcloud-amd64-20261015-2632.qcow2").name,
@@ -267,8 +288,11 @@ class Sources(unittest.TestCase):
         self.assertEqual(pk.parent_of_file("debian-13-standard_13.10-1_amd64.tar.zst").name, "debian-13-standard")
         for f in ("ubuntu-24.04-standard_24.04-2_amd64.tar.zst", "ubuntu-24.04-standard_24.04-3.1_amd64.tar.zst"):
             self.assertEqual(pk.parent_of_file(f).name, "ubuntu-24.04-standard", f)
+        for f in ("ubuntu-26.04-standard_26.04-1_amd64.tar.zst", "ubuntu-26.04-standard_26.04-2.1_amd64.tar.zst"):
+            self.assertEqual(pk.parent_of_file(f).name, "ubuntu-26.04-standard", f)
         for name in ("debian-13-standard_13.10-1_arm64.tar.zst", "debian-13-genericcloud-amd64-latest.qcow2",
-                     "ubuntu-24.04-standard_26.04-1_amd64.tar.zst", "ubuntu-26.04-standard_26.04-1_amd64.tar.zst",
+                     "ubuntu-24.04-standard_26.04-1_amd64.tar.zst", "ubuntu-26.04-standard_24.04-1_amd64.tar.zst",
+                     "ubuntu-26.10-standard_26.10-1_amd64.tar.zst", "ubuntu-26.04-standard_26.04-1_arm64.tar.zst",
                      "img-hello-1.0.0-1.qcow2", "someone-elses.qcow2"):
             self.assertIsNone(pk.parent_of_file(name), name)
         for p in pk.BUILTIN.values():
@@ -1088,6 +1112,22 @@ class Sources(unittest.TestCase):
         p = pk.BUILTIN["ubuntu-24.04-standard"]
         self.assertEqual((p.kind, p.distro, p.security, p.scanner, p.snapd),
                          ("lxc", "ubuntu", "ubuntu-security", "ubuntu-oval", False))
+        self.assertEqual(pk.no_updates(p.name, {}), pk.NO_UPDATES + pk.NO_UPDATES_UBUNTU, "no snapd to purge")
+
+    def test_the_ubuntu_26_04_template_is_its_own_package(self):
+        """Proxmox's Ubuntu 26.04 template (26.04-1 in aplinfo-pve-9.dat, checked 2026-12-17): its own package, never
+        24.04's or 26.10's, and Ubuntu 26.04's own security index."""
+        rows = [{"package": f"ubuntu-{r}-standard", "version": f"{r}-1", "sha512sum": c * 128,
+                 "location": f"system/ubuntu-{r}-standard_{r}-1_amd64.tar.zst"}
+                for r, c in (("24.04", "5"), ("26.04", "6"), ("26.10", "7"))]
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "pvesh_json", lambda *a: rows):
+            got = pk.resolve("ubuntu-26.04-standard")
+        self.assertEqual(got, {"version": "26.04-1", "file": "ubuntu-26.04-standard_26.04-1_amd64.tar.zst",
+                               "sha512": "6" * 128})
+        p = pk.BUILTIN["ubuntu-26.04-standard"]
+        self.assertEqual((p.kind, p.distro, p.security, p.scanner, p.snapd),
+                         ("lxc", "ubuntu", "ubuntu-resolute-security", "ubuntu-oval", False))
+        self.assertIsNone(pk.parent_of_file("ubuntu-26.10-standard_26.10-1_amd64.tar.zst"), "26.10 is no parent's")
         self.assertEqual(pk.no_updates(p.name, {}), pk.NO_UPDATES + pk.NO_UPDATES_UBUNTU, "no snapd to purge")
 
     def test_a_containers_network_skip_is_its_distributions(self):

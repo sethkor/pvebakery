@@ -91,6 +91,7 @@ class Init(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"\nnode: {NODE}\n", self.read(self.tree, "launch-templates", "hello-same.yml"))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ubuntu")))
+        self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-ubuntu26")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-almalinux")))
         self.assertTrue(os.path.isdir(os.path.join(self.tree, "recipes", "hello-rocky")))
         self.assertIn("ok: ", out)

@@ -1,0 +1,14 @@
+# The hello recipe on Ubuntu 26.04, otherwise as pipelines/hello.yml; Ubuntu 26.04's security fixes make it due.
+# Disabled: set enabled: true to build it too (no launch template uses it: launch one by copying
+# launch-templates/hello.yml with recipe: hello-ubuntu26 and other VMIDs). Its recipe's parent, the Ubuntu 26.04 cloud
+# image, is cached on every node all the same, as every recipe's is: delete recipes/hello-ubuntu26/ and this file if
+# you don't want it.
+name: hello-ubuntu26
+description: The VM example on Ubuntu 26.04
+recipe: hello-ubuntu26/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: false

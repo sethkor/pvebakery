@@ -37,10 +37,11 @@ INIT_CONFIG = os.path.join(INIT_EXAMPLES, config.CONFIG_NAME)
 # AlmaLinux and Rocky Linux pipelines and their recipes (and the component version only their container recipes
 # use), whose parents `cache` would download onto every node all the same, and a guest with a fixed address from the
 # documentation range (192.0.2.0/24), which the first build would launch onto the site's network.
-INIT_TRIM = {"hello": ("recipes/hello-ubuntu", "pipelines/hello-ubuntu.yml", "recipes/hello-almalinux",
-                       "pipelines/hello-almalinux.yml", "recipes/hello-rocky", "pipelines/hello-rocky.yml",
-                       "launch-templates/hello-same.yml"),
-             "hello-ct": ("recipes/hello-ct-ubuntu", "pipelines/hello-ct-ubuntu.yml", "recipes/hello-ct-almalinux",
+INIT_TRIM = {"hello": ("recipes/hello-ubuntu", "pipelines/hello-ubuntu.yml", "recipes/hello-ubuntu26",
+                       "pipelines/hello-ubuntu26.yml", "recipes/hello-almalinux", "pipelines/hello-almalinux.yml",
+                       "recipes/hello-rocky", "pipelines/hello-rocky.yml", "launch-templates/hello-same.yml"),
+             "hello-ct": ("recipes/hello-ct-ubuntu", "pipelines/hello-ct-ubuntu.yml", "recipes/hello-ct-ubuntu26",
+                          "pipelines/hello-ct-ubuntu26.yml", "recipes/hello-ct-almalinux",
                           "pipelines/hello-ct-almalinux.yml", "recipes/hello-ct-rocky", "pipelines/hello-ct-rocky.yml",
                           "components/hello-ct/1.1.0.yml")}
 INIT_NODE = re.compile(r"(\bnode:[ \t]*)node1(?![\w-])")   # the examples' stand-in node name

@@ -521,9 +521,10 @@ systemctl mask apt-daily.service apt-daily-upgrade.service
 """
 # What an Ubuntu parent (both: the cloud image and Proxmox's container template) adds beyond apt's (NO_UPDATES,
 # which also purges unattended-upgrades: its cloud image has it, enabled through 20auto-upgrades, which the purge
-# removes). The units in its cloud image (24.04, checked 2026-12-11) that fetch from the network by themselves and write
-# on every guest: base-files' motd-news, update-notifier-common's download and motd timers, ubuntu-pro-client's timer
-# and the services its apt hook starts (the ESM cache, apt news), and fwupd's metadata refresh; and the login message's
+# removes). The units in its cloud image (24.04, checked 2026-12-11; 26.04's has these timers too, from its file
+# list, checked 2026-12-17) that fetch from the network by themselves and write on every guest: base-files'
+# motd-news, update-notifier-common's download and motd timers, ubuntu-pro-client's timer and the services its apt
+# hook starts (the ESM cache, apt news), and fwupd's metadata refresh; and the login message's
 # check for a new release (ubuntu-release-upgrader-core), off through its own setting. Masked, not purged: ubuntu-server
 # depends on update-notifier-common and motd-news-config, and a purge would take it with them. The container template
 # lacks some of these units (update-notifier, fwupd), and one `systemctl disable` naming a unit that isn't there

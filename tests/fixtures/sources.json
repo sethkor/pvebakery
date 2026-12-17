@@ -49,5 +49,16 @@
   "file": "ubuntu-24.04-standard_24.04-2_amd64.tar.zst",
   "sha512": "55555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555",
   "version": "24.04-2"
+ },
+ "ubuntu-26.04-server-cloudimg": {
+  "file": "ubuntu-26.04-server-cloudimg-amd64-20261212.qcow2",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "url": "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img",
+  "version": "20261212"
+ },
+ "ubuntu-26.04-standard": {
+  "file": "ubuntu-26.04-standard_26.04-1_amd64.tar.zst",
+  "sha512": "66666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666",
+  "version": "26.04-1"
  }
 }

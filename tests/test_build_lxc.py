@@ -71,6 +71,31 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(self.state()["hello-ct-ubuntu"]["sources"]["ubuntu-24.04-standard"], "24.04-2")
         self.assertEqual(self.node()["cts"], {}, "both destroyed")
 
+    def test_an_ubuntu_26_04_container_from_proxmoxs_template(self):
+        """hello-ct-ubuntu26: Proxmox's Ubuntu 26.04 template, the same Ubuntu steps as 24.04's (no snapd to purge),
+        the OVAL scan, the baseline skipping eth0.network."""
+        f = "ubuntu-26.04-standard_26.04-1_amd64.tar.zst"
+        with open(os.path.join(pk.VZTMPL_DIR, f), "wb") as fh:
+            fh.write(b"RESOLUTE-TEMPLATE")
+        self.parent = {"version": "26.04-1", "file": f, "sha512": hashlib.sha512(b"RESOLUTE-TEMPLATE").hexdigest()}
+        t = bakery.tree()
+        self.tree["pipelines"] = {"hello-ct-ubuntu26": dict(t["pipelines"]["hello-ct-ubuntu26"], enabled=True)}
+        rc, out = self.run_it("hello-ct-ubuntu26")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(self.calls(), rf"pct create \d+ pvebakery:vztmpl/{re.escape(f)} "
+                                       r"--hostname bake-hello-ct-ubuntu26-1-build")
+        build, tst = self.scripts("build"), self.scripts("test")
+        nu = next(sc for sc in build if "apt-daily.timer" in sc)
+        self.assertIn(pk.no_updates("ubuntu-26.04-standard", {}), nu)
+        self.assertNotIn("snapd", nu, "the template has none")
+        self.assertEqual(sum("oscap oval eval" in sc for sc in tst), 1, "scanned in the test container")
+        with open(os.path.join(self.d, "lib", "images", "hello-ct-ubuntu26", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
+                         ("lxc", "ubuntu-26.04-standard", "26.04-1"))
+        self.assertIn("/etc/systemd/network/eth0.network", m["baseline"]["skip"])
+        self.assertEqual(self.state()["hello-ct-ubuntu26"]["sources"]["ubuntu-26.04-standard"], "26.04-1")
+
     def test_an_almalinux_container_from_proxmoxs_almalinux_template(self):
         """hello-ct-almalinux: Proxmox's AlmaLinux 10 template (an xz tarball) as the parent, the rpm family's steps
         (dnf upgrade, component 1.1.0's dnf branch, dnf's no-updates step and container seal, rpm's package list), the

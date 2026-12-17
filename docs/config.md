@@ -446,11 +446,10 @@ The dependency sources recipes resolve: a recipe parameter `{resolve: <name>}` i
 `{resolve: <name>, field: <field>}` another of its fields. A new version makes a pipeline that resolves it due, and
 the image's manifest records what it resolved. The default is none: every source is the site's, by name: lower-case
 letters, digits and `-`, not starting with a built-in distro prefix (`debian-`, `ubuntu-`, `almalinux-`, `rocky-`) and
-not ending in
-`-security`. Those names are kept for the built-in parent images and security indexes (one per parent's distribution),
-today's (`debian-security`, `ubuntu-security`, `almalinux-security`, `rocky-security`) and later ones, so a new built-in
-never takes a name a site already
-uses. The parent images are built in ([Not configurable](#not-configurable-yet)).
+not ending in `-security`. Those names are kept for the built-in parent images and security indexes (one per parent's
+distribution release), today's (`debian-security`, `ubuntu-security`, `ubuntu-resolute-security`, `almalinux-security`,
+`rocky-security`) and later ones, so a new built-in never takes a name a site already uses. The parent images are
+built in ([Not configurable](#not-configurable-yet)).
 
 | `type` | Keys | Fields | Resolves |
 |---|---|---|---|
@@ -483,6 +482,30 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.4.2** (fixes): nothing to change in the site config or the tree, unless a `two-slots` template with a
+  `dataVolume` should keep rotating its secrets by itself: set `secretRotation: auto` on it
+  ([Secret rotation](#secret-rotation)). The upgrade's `install.sh` rewrites the units.
+  - **Two-slots templates with a `dataVolume` default to `secretRotation: notify`**, as `same-identity` does, not
+    `auto`: their handover stops the guest for a minute or two while the volume moves, so a changed secret is no longer
+    applied by itself. The scheduled run posts a ⚠️ a day and `pvebakery refresh <name>` applies it; set
+    `secretRotation: auto` on the template to keep the old behaviour. The daily template-drift warning for such a guest
+    says a refresh means a minute or two down, not "no downtime".
+  - **The build and refresh units' `TimeoutStopSec` grows from 40 to 61 minutes**, so a data volume put-back is never
+    killed half done; another node therefore treats a stopped job's run record as stale 21 minutes later.
+  - **A two-slots refresh refuses, changing nothing, when no slot holds `scsi1` but one holds an `unusedN` volume**, and
+    a slot holding a disk on any bus is never destroyed.
+  - **On AlmaLinux, the build's `dnf upgrade` upgrades `qemu-guest-agent` last**, on its own and without its
+    scriptlets, so its restart can't stop the build; the image still gets the newest agent. Build and test instances
+    wait for cloud-init's first boot to finish before their first step: one that outlasts the 900 s agent wait fails
+    the build at `boot` with `cloud-init still running`.
+  - **The idle check's log names both causes for exits 124 and 137**: 124 is the guest-side `timeout`'s stop after
+    100 s or the check's own 124; 137 is a SIGKILL after it ignored the stop, or one from elsewhere. v0.4.1 logged "no
+    answer in 100 s" for 124. A guest is still busy either way.
+  - **A passing health check's last stderr line is logged** ("health check passed, and said: …"), for every guest:
+    don't print a secret on a health check's stderr.
+  - **examples/claude-remote: `claude-remote-check` passes, and says why, when Anthropic's API doesn't answer or
+    `claude auth status` says nobody is logged in**; either used to fail the new slot and the put-back's check at every
+    run. Copy the new script if your tree is based on the example.
 - **v0.4.1** (fixes): nothing to change in the site config or the tree.
   - **An AlmaLinux VM image keeps only the kernel it boots.** When the build's upgrade installs a newer kernel, the
     build instance restarts into it (unless it already runs it) and the parent's kernel packages are removed, so the
@@ -626,20 +649,21 @@ These are fixed in the code today; each is a candidate for a setting:
 
 - The build instances' cloud-init user data (`naming.snippet` names its file, pvebakery writes it): a build that
   needs more at first boot (an apt proxy to install the guest agent, say) can't add it yet.
-- The parent images (Debian 13's, Ubuntu 24.04's, AlmaLinux 10's and Rocky Linux 10's cloud images for VMs, Proxmox
-  VE's `debian-13-standard`, `ubuntu-24.04-standard`, `almalinux-10-default` and `rockylinux-10-default` templates for
-  containers) and their security indexes (Debian's for the Debian parents, `ubuntu-security` for Ubuntu's,
-  `almalinux-security` for AlmaLinux's, `rocky-security` for Rocky Linux's), and the keys their checksum files are
-  checked against: Ubuntu's `SHA256SUMS` and AlmaLinux's and Rocky Linux's `CHECKSUM` are used only once `sqv` has
-  checked their signatures by the distribution's key, pinned by fingerprint
-  in the parent's descriptor and shipped in `lib/pvebakery/keys/`; Debian signs none, so its `SHA512SUMS` rests on
-  HTTPS alone ([threat model](threat-model.md)). The other dependency sources are the site's: [`sources`](#sources).
+- The parent images (Debian 13's, Ubuntu 24.04's, Ubuntu 26.04's, AlmaLinux 10's and Rocky Linux 10's cloud images
+  for VMs, Proxmox VE's `debian-13-standard`, `ubuntu-24.04-standard`, `ubuntu-26.04-standard`, `almalinux-10-default`
+  and `rockylinux-10-default` templates for containers) and their security indexes (Debian's for the Debian parents,
+  `ubuntu-security` for Ubuntu 24.04's, `ubuntu-resolute-security` for Ubuntu 26.04's, `almalinux-security` for
+  AlmaLinux's, `rocky-security` for Rocky Linux's), and the keys their checksum files are checked against: Ubuntu's
+  `SHA256SUMS` and AlmaLinux's and Rocky Linux's `CHECKSUM` are used only once `sqv` has checked their signatures by
+  the distribution's key, pinned by fingerprint in the parent's descriptor and shipped in `lib/pvebakery/keys/`;
+  Debian signs none, so its `SHA512SUMS` rests on HTTPS alone ([threat model](threat-model.md)). The other dependency
+  sources are the site's: [`sources`](#sources).
 - Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
   unprivileged with `nesting=1`.
 - The CVE scanner in each test instance: each parent's own (`debsecan` for both Debian parents, `oscap` with
-  Canonical's USN OVAL for both Ubuntu parents, `oscap` with AlmaLinux's ALSA OVAL for both AlmaLinux parents, the
-  instance's own `dnf updateinfo` for both Rocky Linux parents, which records `remote` as unknown). A parent with none
-  records its images' CVEs as unknown. `oscap` with the USN OVAL
+  Canonical's USN OVAL for the Ubuntu parents (each release's own file), `oscap` with AlmaLinux's ALSA OVAL for both
+  AlmaLinux parents, the instance's own `dnf updateinfo` for both Rocky Linux parents, which records `remote` as
+  unknown). A parent with none records its images' CVEs as unknown. `oscap` with the USN OVAL
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,
