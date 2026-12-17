@@ -1,0 +1,16 @@
+# The labgate-gateway image: Debian 13 (Proxmox VE's standard container template) and labgate's latest release, its
+# version and the tarball's sha256 resolved at build time from the labgate source (pvebakery.yaml's `sources`), so a
+# new labgate release makes the pipeline due. The launch hook needs `labgate-api --import-keys`, in every release after
+# 0.2.2: an older one fails the build's test phase. The root disk is labgate's own create-lxc.sh's 2 GiB.
+name: labgate-gateway
+version: 1.0.0
+description: Debian 13 container running labgate's API gateway, with no keys, for keys from a secret source
+kind: lxc
+parent: debian-13-standard
+components:
+  - name: labgate-gateway
+    version: 1.0.0
+    parameters:
+      version: {resolve: labgate}
+      sha256: {resolve: labgate, field: sha256}
+rootDiskGiB: 2
