@@ -80,7 +80,7 @@ def run_script(name, script):
         # "codes": {substring: exit code}: a script holding it exits so (137: killed by SIGKILL, as out of memory)
         code = next((c for x, c in st.get("codes", {}).items() if x in script), code)
         if "sha256sum | gzip -9 | base64" in script:   # the baseline: two files' sums, gzip'd, base64
-            sums = gzip.compress(b"aaaa  /usr/bin/bash\nbbbb  /etc/hostname-not\n")
+            sums = gzip.compress(st.get("baseline_sums", "aaaa  /usr/bin/bash\nbbbb  /etc/hostname-not\n").encode())
             meta = gzip.compress(st.get("baseline_meta", "f 755 0 0\0/usr/bin/bash\0\0f 644 0 0\0/etc/hostname-not\0\0"
                                         "d 755 0 0\0/etc/cloud/cloud.cfg.d\0\0l 777 0 0\0/etc/x.service\0/var/x\0"
                                         "f 600 0 0\0/etc/ssh/ssh_host_rsa_key\0\0"

@@ -383,9 +383,13 @@ class BuildMore(Helpers, bakery.BuildBase):
             fh.write(b"ALMA")
         self.parent = {"version": src["version"], "file": f, "sha256": hashlib.sha256(b"ALMA").hexdigest(),
                        "url": src["url"]}
+        rpmdb = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
         self.node(oval_out="oval 2026-12-09T23:11:00 10 1200 2\n"
                            "alsa ALSA-2026:1234 free CVE-2026-1111:high:N\n"
-                           "alsa ALSA-2026:1240 free CVE-2026-2222:medium:L\nend 2\n")
+                           "alsa ALSA-2026:1240 free CVE-2026-2222:medium:L\nend 2\n",
+                  baseline_sums=f"aaaa  /usr/bin/bash\ncccc  {rpmdb}\ndddd  {rpmdb}-wal\neeee  {rpmdb}-shm\n",
+                  baseline_meta=f"f 755 0 0\0/usr/bin/bash\0\0f 644 0 0\0{rpmdb}\0\0f 644 0 0\0{rpmdb}-wal\0\0"
+                                f"f 644 0 0\0{rpmdb}-shm\0\0")
         rc, out = self.run_it("hello-almalinux")
         self.assertEqual(rc, 0, out)
         self.assertRegex(self.calls(), rf"qm create 99\d\d .*{re.escape(f)}")
@@ -423,6 +427,19 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual((m["cves"]["fixable"], m["cves"]["high"], m["cves"]["remote"]), (2, 1, 1))
         for skip in pk.BASELINE_SKIP_VM_DISTRO["almalinux"]:
             self.assertIn(skip, m["baseline"]["skip"])
+        # rpm's sqlite -shm (https://github.com/sethkor/pvebakery/issues/168): its exact path in the skip-shm rules,
+        # left out of both lists; its database and the WAL stay audited, content and all
+        self.assertEqual(m["baseline"]["skipShm"], [f"{rpmdb}-shm"])
+        self.assertNotIn(f"{rpmdb}-shm", m["baseline"]["skip"], "not a path skip")
+        with open(os.path.join(pk.LIB, "baselines", m["baseline"]["file"]), "rb") as fh:
+            head, _, meta = gzip.decompress(fh.read()).partition(b"\n# meta\n")
+        self.assertTrue(head.startswith(b"# pvebakery baseline v4\n"), head[:40])
+        self.assertEqual(m["baseline"]["format"], 4, "a skip-shm rule: v4")
+        self.assertIn(f"\n# skip-link:\n# skip-shm: {rpmdb}-shm\n".encode(), head)
+        self.assertNotIn(b"eeee", head, "no sum for the -shm")
+        self.assertTrue(head.endswith(f"\ncccc  {rpmdb}\ndddd  {rpmdb}-wal".encode()), head[-80:])
+        self.assertEqual([p for _, p, _ in pk.meta_records(meta)],
+                         [b"/usr/bin/bash", rpmdb.encode(), f"{rpmdb}-wal".encode()])
         self.assertEqual(self.state()["hello-almalinux"]["sources"]["almalinux-10-genericcloud"], src["version"])
         self.assertEqual(pk.security_name(self.tree, "hello-almalinux"), "almalinux-security")
         self.assertEqual(self.node()["vms"], {}, "both destroyed")
@@ -1095,8 +1112,11 @@ class BuildMore(Helpers, bakery.BuildBase):
         head, _, meta = data.partition(b"\n# meta\n")
         self.assertTrue(head.startswith(b"# pvebakery baseline v3\n# paths: /usr /etc /boot /opt\n# skip: "), head)
         with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["baseline"]["format"], 3, "the manifest says the header's format")
+            m = json.load(f)["baseline"]
+        self.assertEqual(m["format"], 3, "the manifest says the header's format: v3, with no skip-shm rules")
+        self.assertEqual(m["skipShm"], [], "a Debian VM's: no SQLite shared-memory rule")
         self.assertIn(b"\n# meta-skip: /boot/efi\n", head)
+        self.assertNotIn(b"# skip-shm:", head, "v4's line only with rules: a v3 baseline is as before")
         self.assertIn(b"aaaa  /usr/bin/bash", head)
         records = pk.meta_records(meta)
         self.assertIn(("l 777 0 0", b"/etc/x.service", b"/var/x"), records, "a symlink and its target")
