@@ -135,7 +135,11 @@ Can serve different bytes. **Mitigation:**
   version), `oscap` from AppStream through dnf. The Rocky Linux scan reads no file of its own: the test instance's
   dnf lists the advisories its packages lack from its repositories' `updateinfo`, metadata dnf checks as it does for
   any install; a mirror that serves stale or trimmed metadata can only misreport the counts, and fewer than 100
-  advisories known is recorded as unknown (`integrity.parse_updateinfo_scan`).
+  advisories known is recorded as unknown (`integrity.parse_updateinfo_scan`). That floor is well under what dnf
+  knows (701 security advisory lines in the GenericCloud VM, 248 in the minimal container: the first real builds,
+  2026-12-17), so it only catches metadata that wasn't read at all: a 0 from this scanner rests on the mirror, since
+  `repomd.xml` is unsigned and dnf checks only the files against it, and a mirror that trims the metadata while staying
+  above the floor hides every advisory it drops.
 
 **Not covered:** pvebakery verifies no signature itself beyond Ubuntu's, AlmaLinux's and Rocky Linux's cloud image
 checksum files

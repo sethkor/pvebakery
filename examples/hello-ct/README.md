@@ -44,15 +44,15 @@ refresh.
 
 ## Minimum requirements
 
-Cells marked measured were measured on a Proxmox VE 9 node on 2026-12-11; the rest is what the code checks or what
-this tree sets.
+Cells marked measured were measured on a Proxmox VE 9 node on 2026-12-11, the Ubuntu 26.04 and Rocky Linux columns
+on 2026-12-17 (their first real builds); the rest is what the code checks or what this tree sets.
 
 | What | Debian (`hello-ct`) | Ubuntu 24.04 (`hello-ct-ubuntu`) | Ubuntu 26.04 (`hello-ct-ubuntu26`) | AlmaLinux (`hello-ct-almalinux`) | Rocky Linux (`hello-ct-rocky`) |
 |---|---|---|---|---|---|
-| Build and test instances (`infrastructure/default.yml`) | 2 cores, 2048 MiB as shipped; not measured lower | 2048 MiB: build and test passed with a 1024 MiB, 2-core test instance (measured: build 162 s, test 49 s, the CVE scan 31 s), but its `oscap` peaks at about 980 MiB, too close to 1024; `check` warns with less | 2048 MiB, as for 24.04 (the same `oscap` scan); `check` warns with less; not measured | 2 cores, 2048 MiB as shipped; not measured | 2 cores, 2048 MiB as shipped; not measured |
+| Build and test instances (`infrastructure/default.yml`) | 2 cores, 2048 MiB as shipped; not measured lower | 2048 MiB: build and test passed with a 1024 MiB, 2-core test instance (measured: build 162 s, test 49 s, the CVE scan 31 s), but its `oscap` peaks at about 980 MiB, too close to 1024; `check` warns with less | 2048 MiB, as for 24.04 (the same `oscap` scan); `check` warns with less. Measured: the test container peaked at about 390 MiB (5 s samples, the scan included); build and test 257 s | 2 cores, 2048 MiB as shipped; not measured | 2 cores, 2048 MiB as shipped. Measured (built with https://github.com/sethkor/pvebakery/pull/167's first-boot preset fix, without which the test fails): the test container used 25 MiB at rest; build and test 152 s |
 | Root disk (`rootDiskGiB`) | 4 GiB | 4 GiB | 4 GiB | 4 GiB | 4 GiB |
-| Image | Not measured | 127,837,254 bytes (`.tar.zst`, measured) | Not measured | Not measured | Not measured |
+| Image | Not measured | 127,837,254 bytes (`.tar.zst`, measured) | 145,867,068 bytes (`.tar.zst`, measured); 336 MiB used on a launched container | Not measured | 93,413,770 bytes (`.tar.zst`, measured, with https://github.com/sethkor/pvebakery/pull/167); 240 MiB used on the test container |
 | Free space in pvebakery's storage | 10 GiB plus twice `rootDiskGiB` on the build node (18 GiB here), 10 GiB plus `rootDiskGiB` on the runner if it isn't the build node: `run` refuses to start a build with less | The same (from the code) | The same (from the code) | The same (from the code) | The same (from the code) |
 | Disk storage (`storage.disk`) | The build and test instances' root filesystems (`rootDiskGiB` each) and the guest's root filesystem and 1 GiB data volume. A storage of its own, separate from pvebakery's | The same, for the instances | The same, for the instances | The same, for the instances | The same, for the instances |
-| Memory on the runner node | Not measured; the same export as the Ubuntu 24.04 one, so about the same (derived) | About 1 GiB free: `/usr/bin/time -v pvebakery run` peaked at 969,736 kB, GNU time's largest single process among pvebakery and the children it waited for, most likely the `zstd -19 -T0` export, whose memory grows with the node's core count (measured) | Not measured | Not measured | Not measured |
+| Memory on the runner node | Not measured; the same export as the Ubuntu 24.04 one, so about the same (derived) | About 1 GiB free: `/usr/bin/time -v pvebakery run` peaked at 969,736 kB, GNU time's largest single process among pvebakery and the children it waited for, most likely the `zstd -19 -T0` export, whose memory grows with the node's core count (measured) | About 1 GiB free: 876,612 kB, measured the same way | Not measured | About 1 GiB free: 867,804 kB, measured the same way |
 | Guest (`launch-templates/hello-ct.yml`) | 1 core, 512 MiB, no swap, a 1 GiB data volume; root disk the recipe's 4 GiB | Not launched by this tree | Not launched by this tree | Not launched by this tree | Not launched by this tree |
