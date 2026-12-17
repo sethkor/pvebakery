@@ -82,8 +82,9 @@ BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/et
 # A VM's, beyond BASELINE_SKIP, by distribution: what its cloud-init writes at a guest's first boot that Debian's and
 # Ubuntu's don't. On AlmaLinux, cloud-init renders the network as NetworkManager keyfiles, one per interface named
 # for it (cloud-init-<interface>.nmconnection, matched by MAC), and NetworkManager writes /etc/resolv.conf itself, a
-# file, not systemd-resolved's link. Rocky Linux 10's cloud image is assumed the same (the same EL10 cloud-init and
-# NetworkManager). Measured on no Rocky guest yet: the first real build checks it. On Alpine, cloud-init renders the
+# file, not systemd-resolved's link. Rocky Linux 10's cloud image does the same (its first real build, 2026-12-17),
+# and writes four more files at first boot that aren't skipped yet
+# (https://github.com/sethkor/pvebakery/issues/168). On Alpine, cloud-init renders the
 # network as ifupdown's /etc/network/interfaces (its Alpine distro's renderer) and BusyBox's udhcpc writes
 # /etc/resolv.conf at each lease; measured on no Alpine guest yet either.
 BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
