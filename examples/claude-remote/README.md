@@ -41,11 +41,12 @@ down, the volume moves over, and the new slot starts the server and passes `clau
 and the server running and not restarting once you've logged in). Expect about a minute plus the new slot's boot
 without the server; a session that was cut off can be resumed from your device, since its transcript is on the volume.
 
-The check doesn't hold the new slot to what's outside it: when Anthropic's API doesn't answer, or `claude auth status`
-says nobody is logged in (the login ended), it passes without checking the server and says why on stderr. The old slot
-would fail the same way, so failing would cost a put-back at every run until the cause cleared. A login that ended
-needs you either way ([Log in once](#log-in-once)); `systemctl status claude-remote.service` shows whether the server
-runs.
+When Anthropic's API doesn't answer, or `claude auth status` says nobody is logged in (the login ended), the check
+passes without checking the server, and pvebakery's log says why (`health check passed, and said: …`). Both are most
+likely outside the slot, so the old slot would fail them too, and failing would cost a put-back at every run until the
+cause cleared; the price is that a new slot whose own network is broken passes while the API looks down. A login that
+ended needs you either way ([Log in once](#log-in-once)); `systemctl status claude-remote.service` shows whether the
+server runs.
 
 That happens only when `claude-remote-idle` (the `idleCheck`) exits 0, asked before the new slot is made and again once
 it's up, before the old slot stops (up to a few minutes before): no session processes under the server, and

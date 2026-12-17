@@ -13,6 +13,27 @@ import bakery
 from bakery import LOCAL, pk
 
 
+class Healthy(unittest.TestCase):
+    """Guest.healthy: a passing try's last stderr line is logged, so a check can pass and still be read."""
+
+    def check(self, *answers):
+        lines = []
+        g = mock.Mock(lt={}, log=mock.Mock(line=lines.append))
+        g.name = "app-9001"
+        g.exec = mock.Mock(side_effect=list(answers))
+        bakery.patch(self, "HEALTH_WAIT", 0)
+        return pk.Guest.healthy(g, "true"), lines
+
+    def test_a_pass_that_says_something_is_logged(self):
+        ok, lines = self.check((1, "", "not yet\n"), (0, "out\n", "first\nthe API didn't answer\n"))
+        self.assertTrue(ok)
+        self.assertEqual(lines, ["app-9001: health check passed, and said: the API didn't answer"])
+
+    def test_a_quiet_pass_logs_nothing(self):
+        ok, lines = self.check((0, "all good\n", ""))
+        self.assertEqual((ok, lines), (True, []), "stdout isn't logged")
+
+
 class MountData(unittest.TestCase):
     """.pvebakery-created on a data volume a service owns: written and read by the container's root, never through a
     link or FIFO planted there. Runs mount_data's script with mountpoint stubbed (GNU dd: Linux only, as the suites

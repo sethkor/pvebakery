@@ -6,22 +6,24 @@
 # automatic restart soon after the launch would fail every later try of this check, where this way the next try
 # passes once a run lasts. Before the first login there's nothing to run, so that alone passes.
 #
-# Two causes outside this slot are said on stderr and pass, since the old slot would fail them as well: failing would
-# fail the new slot and then the put-back's check on the old one, at every run until they cleared. Anthropic's API not
-# answering (an outage, a firewall), and `claude auth status` saying nobody is logged in (exit 1: the login ended;
-# log in again as the README says). Any other answer from it goes on to the server's check.
+# Two causes that are most likely outside this slot pass, and say why on stderr, which pvebakery logs for a passing
+# check: Anthropic's API not answering (an outage, a firewall; the slot's own network or CA bundle can't be ruled out
+# from here), and `claude auth status` saying nobody is logged in (exit 1: the login ended; log in again as the README
+# says). The old slot would most likely fail them too, so failing would cost a put-back at every run until they
+# cleared. Any other answer from `claude auth status` goes on to the server's check. Each try has 60 s for this and
+# the baked check together: 10 s for the API, 10 s for the login, 20 s for the server.
 set -euo pipefail
 mountpoint -q /data
 test -d /data/rc/work
 [[ -e /data/rc/.claude/.credentials.json ]] || exit 0
-if ! curl -sS -o /dev/null --max-time 15 https://api.anthropic.com/; then
-  echo "claude-remote-check: api.anthropic.com didn't answer, so the server isn't checked (not this slot's fault)" >&2
+if ! curl -sS -o /dev/null --max-time 10 https://api.anthropic.com/; then
+  echo "claude-remote-check: api.anthropic.com didn't answer in 10 s, so the server wasn't checked" >&2
   exit 0
 fi
 login=0
-runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 timeout 15 claude auth status >/dev/null 2>&1 || login=$?
+runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 timeout 10 claude auth status >/dev/null 2>&1 || login=$?
 if (( login == 1 )); then
-  echo "claude-remote-check: claude auth status says nobody is logged in, so the server isn't checked: log in again" >&2
+  echo "claude-remote-check: nobody is logged in (claude auth status), so the server wasn't checked: log in again" >&2
   exit 0
 fi
 unit=claude-remote.service

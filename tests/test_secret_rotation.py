@@ -517,7 +517,7 @@ class ScheduledRotation(SecretsBase):
         self.assertEqual(self.guests()["hello"]["active"], 9001, "a day on: rotated again")
         self.assert_nothing_leaks(out)
 
-    def test_a_busy_guest_waits_for_its_rotation_counted_as_a_rotations(self):
+    def test_a_busy_guest_waits_for_its_rotation_counted_as_a_rotation(self):
         probe = "/usr/local/bin/idle-probe"
         self.enable("hello")
         self.secret("hello")
