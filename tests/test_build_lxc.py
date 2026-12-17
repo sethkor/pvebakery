@@ -170,7 +170,19 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertIn(f"p=/etc/systemd/system-preset/{pk.seal_preset()}\n", seal[0])
         self.assertNotIn("@PRESET@", seal[0])
         self.assertLess(seal[0].index("system-preset"), seal[0].index(": > /etc/machine-id"))
-        self.assertFalse(any("system-preset" in sc for sc in self.scripts("test")))
+        self.assertFalse(any("system-preset" in sc for sc in tst))
+        self.assertEqual(sum(pk.UPDATEINFO_SCAN in sc for sc in tst), 1, "scanned in the test container")
+        self.assertFalse(any("oscap" in sc or "debsecan" in sc for sc in tst + build))
+        with open(os.path.join(self.d, "lib", "images", "hello-ct-rocky", "1.0.0-1.json"), encoding="utf-8") as fh:
+            m = json.load(fh)
+        self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
+                         ("lxc", "rocky-10-standard", "20251001"))
+        self.assertEqual(m["cves"], {"fixable": 2, "high": 1, "remote": None,
+                                     "scanner": "dnf updateinfo, Rocky Linux advisories"})
+        self.assertIn("/etc/NetworkManager/system-connections/eth0.nmconnection", m["baseline"]["skip"])
+        self.assertIn("/etc/sysconfig/network", m["baseline"]["skip"])
+        self.assertEqual(self.state()["hello-ct-rocky"]["sources"]["rocky-10-standard"], "20251001")
+        self.assertEqual(self.node()["cts"], {}, "both destroyed")
 
     def test_the_rpm_container_seal_pins_enabled_units_and_instances_in_a_preset(self):
         """PRESET_ENABLED under bash, its /etc/systemd a temporary directory and systemctl a fake: a template's
@@ -206,18 +218,6 @@ class BuildLxc(Lxc, bakery.BuildBase):
         os.remove(preset)
         self.assertNotEqual(run("#!/bin/sh\nexit 1\n"), 0)
         self.assertFalse(os.path.exists(preset))
-        self.assertEqual(sum(pk.UPDATEINFO_SCAN in sc for sc in tst), 1, "scanned in the test container")
-        self.assertFalse(any("oscap" in sc or "debsecan" in sc for sc in tst + build))
-        with open(os.path.join(self.d, "lib", "images", "hello-ct-rocky", "1.0.0-1.json"), encoding="utf-8") as fh:
-            m = json.load(fh)
-        self.assertEqual((m["kind"], m["parent"]["source"], m["parent"]["version"]),
-                         ("lxc", "rocky-10-standard", "20251001"))
-        self.assertEqual(m["cves"], {"fixable": 2, "high": 1, "remote": None,
-                                     "scanner": "dnf updateinfo, Rocky Linux advisories"})
-        self.assertIn("/etc/NetworkManager/system-connections/eth0.nmconnection", m["baseline"]["skip"])
-        self.assertIn("/etc/sysconfig/network", m["baseline"]["skip"])
-        self.assertEqual(self.state()["hello-ct-rocky"]["sources"]["rocky-10-standard"], "20251001")
-        self.assertEqual(self.node()["cts"], {}, "both destroyed")
 
     def test_keep_auto_updates_holds_apts_timers_in_the_test_container(self):
         """keepAutoUpdates: true: the test container boots with apt's timers live, so they're held once it's up and

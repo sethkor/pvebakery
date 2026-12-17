@@ -197,9 +197,8 @@ cloud image, 2026-12-17), so no VM seal writes one. On an Ubuntu parent, the tim
 themselves are masked the same way (`motd-news`, `update-notifier`'s download and motd timers, Ubuntu Pro's `ua-timer`
 and the ESM cache and apt news its apt hook starts, fwupd's metadata refresh); the login message's new-release check is
 off (`Prompt=never`), and snapd (in the cloud image; Proxmox's container template has none) is purged unless the recipe
-sets
-`keepSnapd: true` ([tree.md](tree.md#recipes)): it refreshes its snaps by itself, which no rebuild records. A purge that
-would remove any other package fails the build instead of removing it.
+sets `keepSnapd: true` ([tree.md](tree.md#recipes)): it refreshes its snaps by itself, which no rebuild records. A purge
+that would remove any other package fails the build instead of removing it.
 
 **Container:** `pct create` from the cached template, the same phases through `pct exec`, a seal, the baseline, and an
 export of the subvolume as `.tar.zst`, read as the container's mapped root. Its baseline skips what Proxmox writes
