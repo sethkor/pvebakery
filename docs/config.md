@@ -480,6 +480,31 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.4.1** (fixes): nothing to change in the site config or the tree.
+  - **An AlmaLinux VM image keeps only the kernel it boots.** When the build's upgrade installs a newer kernel, the
+    build instance restarts into it (unless it already runs it) and the parent's kernel packages are removed, so the
+    image no longer carries a kernel it never boots, and the CVE scan no longer counts that kernel's fixed CVEs
+    (https://github.com/sethkor/pvebakery/issues/135). The build fails if `grubby` is missing, if the running kernel
+    isn't the bootloader's default and the newest installed, or if the removal takes any other package.
+  - **`pvebakery refresh GUEST` (without `--force`) exits 3 when a guest named was busy** (its `idleCheck`) and wasn't
+    refreshed, and says so on stderr; it used to exit 0. A failure still exits 1. A script that runs `refresh GUEST` and
+    treats any non-zero exit as a failure should accept 3, and a systemd unit that runs it now ends failed. The
+    scheduled refresh (no names) is unchanged.
+  - **An `idleCheck` runs under a guest-side timeout** (100 s, where the guest has `timeout`), so a check that hangs no
+    longer stays running in the guest after each run. It still counts as busy, logged as "no answer in 100 s".
+  - **A failed component step's ❌ shows stdout's last lines too** (apt's and dpkg's progress left out, unless that's all
+    there is), then stderr's, and its first line names the step's log file on the node.
+  - **AlmaLinux build instances load the guest agent's SELinux module before lifting its allow-list**, and retry when
+    the load fails; the agent's restart is queued so an early-boot copy can't hang on it.
+  - **two-slots data volumes:** a slot holding an `unusedN` or other extra disk is never destroyed (the refresh fails
+    naming it); a slot that was already running isn't relaunched on a put-back; the image is checked on the volume's
+    node before the idle slot is destroyed.
+  - **`install.sh` keeps the release of a running job started with `python3 -IW …`, `-IX …`, `--check-hash-based-pycs …`
+    or a plain `python`**, where it used to misread the command line and could prune it. pvebakery's own units never
+    start it that way.
+  - **`pvebakery plan` and `run --dry-run` say `unverified (…)`** for a source whose checksum signature didn't verify,
+    rather than `unreachable (Unverified: …)`; the daily "unverified" alert also names a local cause (`sqv` missing or
+    timing out, a bad shipped keyring).
 - **v0.4.0** (AlmaLinux 10, signed checksum files, `init`): rename a site source whose name starts with `almalinux-`,
   and change a `guest.config_dir` or `dataVolume.mountPoint` that's now a system directory (below); otherwise nothing
   to change in the site config or the tree (`install.sh` adds `sqv` where a node lacks it).
