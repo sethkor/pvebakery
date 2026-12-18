@@ -659,12 +659,14 @@ KEEP_AUTO_UPDATES = "set -eu\necho 'automatic updates kept as the parent has the
 # rest): masked, not only stopped, so a component's `Reboot` step in its test phase doesn't start them again. Only in
 # the test instance, a copy of the image already exported and thrown away afterwards: the image keeps them. A run
 # already started or queued is waited for rather than stopped, since a stop mid-dpkg can leave packages
-# half-configured; one still going after 15 minutes fails the test stage, as its tests would run beside it. Without
+# half-configured; one still going after 15 minutes fails the test stage, as its tests would run beside it. A timer
+# that can't be masked (a unit file of its own in /etc) is stopped only, said on stderr: it can't fire before a
+# reboot. The same rule in every family's hold: one that would let the job run before a reboot fails. Without
 # the flag the image has them masked already, so this step runs only with it.
 TEST_HOLD_APT = """set -u
 for u in apt-daily.timer apt-daily-upgrade.timer apt-listchanges.timer; do
   systemctl stop "$u" 2>/dev/null || true
-  systemctl mask "$u" >/dev/null 2>&1 || echo "couldn't mask $u (a unit file of its own in /etc?): stopped only"
+  systemctl mask "$u" >/dev/null 2>&1 || echo "couldn't mask $u (a unit file of its own in /etc?): stopped only" >&2
 done
 waited=0
 while :; do
@@ -934,7 +936,7 @@ systemctl mask dnf-makecache.service dnf-automatic.service dnf-automatic-downloa
 TEST_HOLD_DNF = f"""set -u
 for u in {DNF_TIMERS}; do
   systemctl stop "$u" 2>/dev/null || true
-  systemctl mask "$u" >/dev/null 2>&1 || echo "couldn't mask $u (a unit file of its own in /etc?): stopped only"
+  systemctl mask "$u" >/dev/null 2>&1 || echo "couldn't mask $u (a unit file of its own in /etc?): stopped only" >&2
 done
 waited=0
 while :; do
@@ -1280,11 +1282,16 @@ fi
 """
 # TEST_HOLD_APT for the apk family: apk-cron's daily job (and any other periodic job named apk) made not executable
 # in the test instance of a keepAutoUpdates recipe, so run-parts skips it (BusyBox 1.37.0's run-parts runs only
-# executable files, checked 2026-12-17), and a run already going waited for (15 minutes at most), as apt's.
+# executable files, checked 2026-12-17), and a run already going waited for (15 minutes at most), as apt's. A chmod
+# that fails leaves the job to run at the next periodic tick, so it fails the step, as apt's rule says.
 TEST_HOLD_APK = """set -u
 for f in /etc/periodic/*/apk; do
   if [ -f "$f" ]; then
-    chmod a-x "$f" && echo "$f held: not executable, so run-parts skips it"
+    if ! chmod a-x "$f"; then
+      echo "couldn't hold $f: still executable, so run-parts would run it" >&2
+      exit 1
+    fi
+    echo "$f held: not executable, so run-parts skips it"
   fi
 done
 waited=0
