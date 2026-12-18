@@ -190,6 +190,7 @@ service that only listens (like `hello`'s) needs neither: `After=network.target`
 | `keepSnapd` | no | `true` or `false` (default). Only for a parent whose images ship snapd (`ubuntu-24.04-server-cloudimg`, `ubuntu-26.04-server-cloudimg`); `check` refuses it on any other. Below |
 | `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
 | `keepCockpit` | no | `true` or `false` (default): keep Cockpit's web console socket as the parent and components leave it. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
+| `keepKdump` | no | `true` or `false` (default): keep kdump and the kernel command line's `crashkernel=` as the parent and components leave them. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
 | `expectsSecrets` | no | A list of the secrets the image's software reads, each the name a launch template's `secrets` gives it in `<guest.config_dir>/secrets/` (letters, digits, `_ . -`, starting with a letter, digit or `_`; none named like a directory of code), each once. `check` fails a `two-slots` or `same-identity` launch template that runs this version and doesn't supply each one ([Expected secrets](#expected-secrets)), so a new version that needs a new secret is caught before any refresh. Recorded in each image's manifest. Not compared with a pipeline's `testSecrets` (the test phase checks what the image alone makes true), nor with a `warm-pool` or `template` launch template (neither has `secrets`) |
 
 **Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
@@ -262,12 +263,16 @@ separate (`keepSnapd`). dnf's timers are held the same way, and on Alpine apk's 
 timer that can only be stopped, not masked (a unit file of a component's own in `/etc/systemd/system`), is said in
 the build log (`test-hold-apt`); a periodic job that stays executable fails the test stage.
 
-**kdump on AlmaLinux and Rocky Linux VMs.** Their seal disables and masks `kdump.service`, so a guest's first boot
-doesn't build a kdump initramfs under `/boot`, which the integrity baseline would report. The seal runs after the
-components, so it masks a kdump a component installed or enabled too, and the build log says so only in the seal's
-own line. A component that writes its own `/etc/systemd/system/kdump.service` fails the seal, since that unit can't
-be masked. There's no flag to keep kdump yet, and `crashkernel=` stays on the kernel command line, so its memory stays
-reserved ([design](design.md#build)).
+**kdump on AlmaLinux and Rocky Linux VMs (`keepKdump`).** Their seal disables and masks `kdump.service`, so a
+guest's first boot doesn't build a kdump initramfs under `/boot`, which the integrity baseline would report, and
+removes `crashkernel=` from every kernel's command line (each boot entry, `GRUB_CMDLINE_LINUX` and
+`/etc/kernel/cmdline`, through `grubby`), so a guest doesn't reserve memory for a crash kernel it never loads. The
+seal runs after the components, so it masks a kdump a component installed or enabled too, and the build log says so
+only in the seal's own lines. A component that writes its own `/etc/systemd/system/kdump.service` fails the seal,
+since that unit can't be masked. With `keepKdump: true` neither happens: kdump and `crashkernel=` stay as the parent
+and the components left them (enabled, on EL's cloud images), and a guest's first boot then writes kdump's
+initramfs under `/boot`, which an audit reports unless the recipe's `baselineSkip` names it. Container templates and
+the other families' images have no mask, so `check` refuses the flag there ([design](design.md#build)).
 
 **`keepCockpit`.** Rocky Linux 10's GenericCloud image ships Cockpit with `cockpit.socket` enabled, so every guest
 would listen on 9090/tcp for a web console that takes PAM logins. So the AlmaLinux and Rocky Linux VM seal disables

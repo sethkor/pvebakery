@@ -109,7 +109,9 @@ A source is somewhere a version is resolved from:
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
   container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
-  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory),
+  that writes its own `/etc/systemd/system/kdump.service` fails the seal) and `crashkernel=` removed from every
+  kernel's command line through `grubby`, so no memory is reserved for it, both unless the recipe sets
+  `keepKdump: true`,
   `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
   guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes))
   and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
@@ -224,13 +226,14 @@ from the container's config at every start, the network file its distribution's 
 Debian and Alpine, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's
 `eth0.nmconnection` and `/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux;
 `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or Rocky Linux VM's baseline skips what its cloud-init and
-NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`,
-cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf`, by its exact name; `/etc/locale.conf`
-isn't skipped, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their VM seal writes cloud-init's
-default, `LANG=en_US.UTF-8`, which a default first boot rewrites byte for byte, `instance.LOCALE_DNF`, so only a guest
-whose user data sets another locale reports it; kdump's initramfs under `/boot` isn't skipped either: their VM seal
-disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first boot doesn't write it, and
-`crashkernel=` stays on the kernel command line, its memory still reserved; nor is rpm's
+NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`;
+cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf` isn't skipped: their VM seal writes it
+with cloud-init's fixed content, mode 0600, `instance.NM_DROPIN_DNF`, so the baseline holds it and an audit reports
+anything else there; nor is `/etc/locale.conf`, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their
+VM seal writes cloud-init's default, `LANG=en_US.UTF-8`, which a default first boot rewrites byte for byte,
+`instance.LOCALE_DNF`, so only a guest whose user data sets another locale reports it; kdump's initramfs under `/boot`
+isn't skipped either: their VM seal disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first boot
+doesn't write it, and removes `crashkernel=`, unless the recipe keeps both with `keepKdump: true`; nor is rpm's
 `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm`, SQLite's index of the database's WAL, which the first `rpm` in a guest
 makes: being under `/usr/lib`, which the code rule never skips, it has a narrower rule of its own instead, below), an
 Alpine VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's
