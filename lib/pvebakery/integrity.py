@@ -1115,7 +1115,7 @@ APKINDEX_MAX = 64 << 20   # bytes one APKINDEX may decompress to (v3.24 main's: 
 # index's gzip member as served, not its decompressed tar), the type giving the digest: RSA SHA-1 (what Alpine signs
 # with today), RSA256 SHA-256, RSA512 SHA-512. apk takes the first signature by a key it trusts (/etc/apk/keys), refuses
 # the index when that one doesn't verify or none is by a trusted key, and skips a signature over 64 KiB; DSA, which apk
-# still reads, has no Alpine key and is refused here. The trusted keys are the ones alpine-keys installs for x86_64:
+# still reads, has no Alpine key and is skipped here. The trusted keys are the ones alpine-keys installs for x86_64:
 # APK_KEYS pins each by name to the sha256 of its DER form, shipped in lib/pvebakery/keys/ (parentdefs.KEYS), as
 # the parents' signing keys are. Taken 2026-12-18 from aports main/alpine-keys (pkgver 2.6, APKBUILD's x86_64 lines;
 # each file matched the APKBUILD's sha512sums and https://alpinelinux.org/keys/'s copy), the PEM's base64 body decoded;
@@ -1220,7 +1220,7 @@ def apkindex_signed(data):
         raise ValueError("an APKINDEX with nothing after its signatures")
     sigs = []
     try:
-        with tarfile.open(fileobj=io.BytesIO(head)) if head else contextlib.nullcontext(()) as t:
+        with tarfile.open(fileobj=io.BytesIO(head), mode="r:") if head else contextlib.nullcontext(()) as t:
             for m in t:
                 parts = m.name.split(".", 3)   # "", "SIGN", type, key name
                 if not (m.isfile() and len(parts) == 4 and parts[:2] == ["", "SIGN"] and "/" not in m.name):

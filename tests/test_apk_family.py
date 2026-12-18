@@ -277,6 +277,10 @@ class SecurityIndex(PinnedTestKey):
             ("no signatures' member", body, "nothing after its signatures"),
             ("not a signature", apkindex(records, [("DESCRIPTION", None, "sha1")]), "holds 'DESCRIPTION'"),
             ("nothing after it", data[:len(data) - len(body)], "nothing after its signatures"),
+            # a compressed tar inside the signatures' member is refused, not decompressed unbounded (mode "r:")
+            ("compressed signatures", gzip.compress(gzip.compress(
+                tar([(f".SIGN.RSA.{TEST_KEY}", rsa_sign(KEY, "sha1", body))], end=False))) + body,
+             "aren't a tar"),
             ("not gzip", b"not gzip", "aren't a whole gzip stream"))
         for what, bad, why in refused:
             with self.subTest(what=what):

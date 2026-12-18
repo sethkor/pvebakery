@@ -9,4 +9,6 @@ It ships four third-party OpenPGP public keys in lib/pvebakery/keys/ (binary key
 check the signatures on parent images' checksum files or, for Alpine, on the parent image itself: Canonical's
 Ubuntu cloud image signing key (ubuntu-cloud-images.gpg), AlmaLinux OS 10's signing key (almalinux-10.gpg),
 Rocky Linux 10's release key (rocky-10.gpg) and the Alpine Linux cloud images' signing key
-(alpine-cloud-images.gpg).
+(alpine-cloud-images.gpg). It also ships three of Alpine Linux's package signing RSA public keys
+(alpine-apk-4a6a0840.der, alpine-apk-5261cecb.der, alpine-apk-6165ee59.der, from the alpine-keys package), used
+only to check the signature on Alpine's APKINDEX files.
