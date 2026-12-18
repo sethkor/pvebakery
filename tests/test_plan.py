@@ -480,7 +480,8 @@ class Sources(unittest.TestCase):
             fakes = {"systemctl": "#!/bin/sh\nexit 0\n",
                      "grubby": (f'#!/bin/sh\necho "$*" > {d}/grubby\n'
                                 + (f"for f in {files}; do [ -f \"$f\" ] && "
-                                   "sed -i -E 's/ ?crashkernel=[^ \"]*//' \"$f\"; done\n" if grubby_removes else ""))}
+                                   "sed -i -E 's/ ?crashkernel=[^ \"]*//' \"$f\"; done\n" if grubby_removes else "")
+                                + "exit 0\n")}
             for name, body in fakes.items():
                 with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
                     f.write(body)
