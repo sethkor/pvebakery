@@ -732,7 +732,8 @@ These are fixed in the code today; each is a candidate for a setting:
   against: Ubuntu's `SHA256SUMS` and AlmaLinux's and Rocky Linux's `CHECKSUM` are used only once `sqv` has checked
   their signatures by the distribution's key, pinned by fingerprint in the parent's descriptor and shipped in
   `lib/pvebakery/keys/`, and Alpine's cloud image, which is signed itself, is downloaded only once `sqv` has checked
-  its signature the same way; Debian signs none, so its `SHA512SUMS` rests on HTTPS alone ([threat model](threat-model.md)). The other dependency
+  its signature the same way (and each Alpine `APKINDEX` its security index reads beside secdb is read only once
+  its RSA signature verifies against Alpine's keys, pinned in `integrity.APK_KEYS` and shipped there too); Debian signs none, so its `SHA512SUMS` rests on HTTPS alone ([threat model](threat-model.md)). The other dependency
   sources are the site's: [`sources`](#sources).
 - Build instances and guests: CPU type `host`, SCSI controller `virtio-scsi-single`, OS type `l26`; containers
   unprivileged with `nesting=1`.
