@@ -483,6 +483,17 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.9.1**: nothing to change in the site config or the tree. An outside audit of v4 baselines should take the new
+  `-shm` content check (below).
+  - **rpm's `-shm` passes an audit only with an empty WAL index's bytes.** The v4 baseline's `# skip-shm:` rule (rpm's
+    `rpmdb.sqlite-shm` on AlmaLinux and Rocky Linux VMs) now also requires the file's content to be exactly the index
+    SQLite makes over an empty WAL, not only its type, mode, owner and group ([design](design.md#build)). Baselines and
+    the format number are unchanged, so existing images audit as before unless their `-shm` holds other bytes. An
+    audit written to v4's rule as v0.7.0 to v0.9.0 published it still passes the file on metadata alone until it
+    copies `integrity.wal_index_empty`.
+  - **AlmaLinux and Rocky Linux VM images drop the parent's stale boot loader entry.** After the old kernel's removal,
+    the build deletes every `/boot/loader/entries/*.conf` whose kernel isn't in `/boot` (the parent image's, named for
+    its machine-id, stayed behind before), and fails if one is left or none names the kernel the image boots.
 - **v0.9.0**: nothing to change in the site config or the tree, unless an `onDemand` launch template sets
   `secretRotation` or `refreshWindow`, or your tree has a copy of the `claude-remote` example (below). The upgrade's
   `install.sh` rewrites the units.
