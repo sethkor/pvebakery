@@ -1195,7 +1195,7 @@ def secret_ref_problem(ref):
     return None
 
 
-def published_secrets_warnings(t):
+def published_image_warnings(t):
     """`check`'s warnings for the loaded tree <t>, where this node's published manifests can be read (a node, as
     root; distribution.newest_manifests): each two-slots or same-identity launch template that isn't pinned, whose
     recipe's newest published image is of another version than its pipeline builds (a new version not built yet, or

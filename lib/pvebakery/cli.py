@@ -258,7 +258,7 @@ def main(argv=None):
         n = {k: sum(map(len, d.values())) if k in ("components", "recipes") else len(d) for k, d in tree.items()}
         print("ok: " + ", ".join(f"{n[k]} {k}" for k in tree))
         for line in (config.config_warnings(config.CONFIG_FILE) + schema.memory_warnings(tree)
-                     + schema.file_source_warnings(tree) + schema.published_secrets_warnings(tree)):
+                     + schema.file_source_warnings(tree) + schema.published_image_warnings(tree)):
             print(f"warning: {line}", file=sys.stderr)
         return 0
     if a.cmd == "secrets":   # root only: guests.json and the fingerprint key are in /etc/pve/priv

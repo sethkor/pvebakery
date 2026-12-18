@@ -177,7 +177,7 @@ class PublishedImage(bakery.TreeCase):
         self.edit(RECIPE, lambda d: d.update(expectsSecrets=list(names)))
 
     def warnings(self):
-        return pk.published_secrets_warnings(pk.check_all(self.root))   # check_all passes: never a failure
+        return pk.published_image_warnings(pk.check_all(self.root))   # check_all passes: never a failure
 
     def test_an_older_published_image_expecting_a_secret_warns(self):
         image = self.publish("0.9.0", "legacy-token")
@@ -199,7 +199,8 @@ class PublishedImage(bakery.TreeCase):
         self.publish("0.9.0", "legacy-token", created="2026-11-01T00:00:00Z")
         self.publish("1.0.0", created="2026-12-01T00:00:00Z")   # the pipeline's version, built since
         self.assertEqual([], self.warnings())
-        self.publish("0.9.0", "legacy-token", build=2, created="2026-12-02T00:00:00Z")   # an older version published since
+        # an older version published since
+        self.publish("0.9.0", "legacy-token", build=2, created="2026-12-02T00:00:00Z")
         self.assertEqual(2, len(self.warnings()))
 
     def test_the_same_version_or_a_pin_isnt_compared(self):
@@ -218,4 +219,4 @@ class PublishedImage(bakery.TreeCase):
         self.assertEqual([], self.warnings(), "expectsSecrets not a list")
         tree = pk.check_all(self.root)
         with mock.patch.object(pk.module("distribution").os, "listdir", side_effect=PermissionError("denied")):
-            self.assertEqual([], pk.published_secrets_warnings(tree), "not root on the node")
+            self.assertEqual([], pk.published_image_warnings(tree), "not root on the node")
