@@ -508,8 +508,8 @@ entry below says what to change; read it before you deploy that release.
     compares its content.
   - **New, optional: `agentPermissive: false`.** On an AlmaLinux or Rocky Linux VM recipe, the seal puts the guest
     agent's packaged allow-list back (no `guest-exec`) and removes the permissive `permissive_qemu_ga` SELinux module;
-    `check` allows it only with a `template` launch template. Every EL VM image's `/etc/sysconfig/qemu-ga` now carries
-    one `#pvebakery: FILTER_RPC_ARGS=...` comment line, the package's list as it shipped.
+    `check` allows it only with a `template` launch template. Every other EL VM image's `/etc/sysconfig/qemu-ga` now
+    carries one `#pvebakery: FILTER_RPC_ARGS=...` comment line, the package's list as it shipped.
   - **`check` warns about a newer image's expected secrets.** For an unpinned `two-slots` or `same-identity`
     template, where this node's published manifests can be read, `check` warns when the recipe's newest published
     image is of another version and expects a secret the template doesn't supply. A warning only, never a failure.
