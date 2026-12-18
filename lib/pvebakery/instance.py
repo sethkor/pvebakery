@@ -750,7 +750,13 @@ fi
 # then checks the running kernel is the default and the newest installed, removes the other kernels' installonly
 # packages (kernel, kernel-core, kernel-modules* and the rest dnf keeps side by side, each of an old kernel's version;
 # a kmod package has its own version, so it isn't one of them), with no autoremove, and fails if the removal took any
-# other package or left a kernel but the running one.
+# other package or left a kernel but the running one. It then deletes every boot loader entry whose linux path isn't
+# in /boot, whatever its prefix: BLS entries are named <machine-id>-<kernel>.conf, and the removal's kernel-install
+# deletes only the build instance's own machine-id's, so the parent image's entry for its kernel stays behind
+# (https://github.com/sethkor/pvebakery/issues/213). A linux path is relative to /boot's file system: /vmlinuz-<k>
+# where /boot is its own partition, /boot/vmlinuz-<k> where it isn't. The step fails if an entry still names a missing
+# kernel, or none is left for the running one (no entry at all, or only ones with no linux line: EL's grub boots
+# from BLS entries, so that image wouldn't boot). No /boot/loader/entries: nothing to do.
 KERNEL_BOOTS_DNF = r"""set -eu
 running=$(uname -r)
 boots=$(grubby --default-kernel)
@@ -780,29 +786,59 @@ fi
 old=$(printf '%s\n' "$all" | grep -vxF "$running" || true)
 if [ -z "$old" ]; then
   echo "kernel $running, the only one"
-  exit 0
+else
+  qf='%{name}-%{version}-%{release}.%{arch} %{version}-%{release}.%{arch}'
+  pkgs=$(dnf -q --disablerepo='*' repoquery --installed --installonly --qf "$qf" |
+    awk -v old="$(echo $old)" 'BEGIN { n = split(old, o, " "); for (i = 1; i <= n; i++) k[o[i]] = 1 }
+      ($2 in k) { print $1 }' | sort -u)
+  if [ -z "$pkgs" ]; then
+    echo "dnf names no installonly package of kernel $(echo $old)" >&2
+    exit 1
+  fi
+  before=$(installed)
+  dnf -y --disablerepo='*' --setopt=clean_requirements_on_remove=False remove $pkgs
+  other=$(comm -23 <(comm -23 <(printf '%s\n' "$before") <(installed)) <(printf '%s\n' "$pkgs"))
+  if [ -n "$other" ]; then
+    echo "the removal also took: $(echo $other)" >&2
+    exit 1
+  fi
+  left=$(kernels)
+  if [ "$left" != "$running" ]; then
+    echo "kernels still installed: $(echo $left)" >&2
+    exit 1
+  fi
+  echo "kernel $running kept; removed $(echo $pkgs)"
 fi
-qf='%{name}-%{version}-%{release}.%{arch} %{version}-%{release}.%{arch}'
-pkgs=$(dnf -q --disablerepo='*' repoquery --installed --installonly --qf "$qf" |
-  awk -v old="$(echo $old)" 'BEGIN { n = split(old, o, " "); for (i = 1; i <= n; i++) k[o[i]] = 1 }
-    ($2 in k) { print $1 }' | sort -u)
-if [ -z "$pkgs" ]; then
-  echo "dnf names no installonly package of kernel $(echo $old)" >&2
+boot=/boot
+[ -d "$boot/loader/entries" ] || exit 0
+missing() {   # the entries whose linux path isn't in /boot; those with no linux line are left alone
+  local e l
+  for e in "$boot"/loader/entries/*.conf; do
+    [ -f "$e" ] || continue
+    l=$(awk '$1 == "linux" { print $2; exit }' "$e")
+    if [ -n "$l" ] && [ ! -e "$boot${l#/boot}" ]; then printf '%s\n' "$e"; fi
+  done
+}
+mapfile -t stale < <(missing)
+if [ ${#stale[@]} -gt 0 ]; then
+  rm -f -- "${stale[@]}"
+  echo "removed boot loader entries for missing kernels: ${stale[*]##*/}"
+fi
+mapfile -t stale < <(missing)
+if [ ${#stale[@]} -gt 0 ]; then
+  echo "boot loader entries still name a missing kernel: ${stale[*]##*/}" >&2
   exit 1
 fi
-before=$(installed)
-dnf -y --disablerepo='*' --setopt=clean_requirements_on_remove=False remove $pkgs
-other=$(comm -23 <(comm -23 <(printf '%s\n' "$before") <(installed)) <(printf '%s\n' "$pkgs"))
-if [ -n "$other" ]; then
-  echo "the removal also took: $(echo $other)" >&2
+found=""
+for e in "$boot"/loader/entries/*.conf; do
+  [ -f "$e" ] || continue
+  l=$(awk '$1 == "linux" { print $2; exit }' "$e")
+  if [ -n "$l" ] && [ "${l#/boot}" = "/vmlinuz-$running" ]; then found=$e; fi
+done
+if [ -z "$found" ]; then
+  echo "no boot loader entry for the running kernel $running" >&2
   exit 1
 fi
-left=$(kernels)
-if [ "$left" != "$running" ]; then
-  echo "kernels still installed: $(echo $left)" >&2
-  exit 1
-fi
-echo "kernel $running kept; removed $(echo $pkgs)"
 """
 # SELinux, where it's enforcing (a VM: Proxmox containers run none): the steps' files are written by processes in
 # the guest agent's domain, so a file a component made can carry a label the policy wouldn't give it, which a
