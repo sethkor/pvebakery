@@ -498,6 +498,10 @@ class Sources(unittest.TestCase):
         self.assertEqual(ran[:2 * len(timers)], [x for t in timers for x in (f"stop {t}", f"mask {t}")])
         self.assertIn("waiting for dnf's own run to finish: dnf-makecache.service", out)
         self.assertIn("dnf's timers stopped and masked in the test instance", out)
+        code, out, err, _ = self.run_hold_apt(unmaskable=(timers[0],), script=pk.TEST_HOLD_DNF)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"couldn't mask {timers[0]} (a unit file of its own in /etc?): stopped only", err,
+                      "as apt's: a timer stopped but not masked is said on stderr, and doesn't stop the step")
         code, out, err, _ = self.run_hold_apt(busy={"dnf-automatic-install.service": "forever"},
                                               script=pk.TEST_HOLD_DNF)
         self.assertEqual(code, 1)
@@ -817,8 +821,8 @@ class Sources(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(ran[:6], [x for t in timers for x in (f"stop {t}", f"mask {t}")],
                          "every timer stopped and masked first, one at a time")
-        self.assertIn("couldn't mask apt-daily-upgrade.timer (a unit file of its own in /etc?): stopped only", out,
-                      "a mask that fails is said, and doesn't stop the step")
+        self.assertIn("couldn't mask apt-daily-upgrade.timer (a unit file of its own in /etc?): stopped only", err,
+                      "a mask that fails is said on stderr, and doesn't stop the step")
         self.assertFalse(any(x.startswith("disable") for x in ran), "never disabled")
         self.assertFalse(any(x.startswith("mask apt-daily") and x.endswith(".service") for x in ran),
                          "the services aren't masked: a run in progress is waited for")

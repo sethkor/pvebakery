@@ -106,9 +106,11 @@ A source is somewhere a version is resolved from:
   [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
   `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
-  container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, one
-  kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it and the
-  parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
+  container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
+  by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
+  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory)
+  and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
+  and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
   BusyBox) is Alpine's (its parents: https://github.com/sethkor/pvebakery/issues/151): Alpine has no bash, which every
   step runs under, so its profile's bootstrap, run by `/bin/sh` in the build instance before anything else (build log

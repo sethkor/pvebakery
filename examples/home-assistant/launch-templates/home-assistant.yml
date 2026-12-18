@@ -10,7 +10,7 @@
 # ha and replicate are off: a USB radio stick passed through to the VM (README.md, "USB sticks") ties it to one node.
 # Without one, set both to true and HA can restart it on another node, its data volume replicated there.
 name: home-assistant
-description: Home Assistant Container, same identity, /config on a data volume
+description: Home Assistant in Docker on a VM, same identity, /config on a data volume
 recipe: home-assistant
 refresh: same-identity
 vmids: [9091]

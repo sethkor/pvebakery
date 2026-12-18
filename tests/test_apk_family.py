@@ -67,7 +67,8 @@ class VersionOrder(unittest.TestCase):
         suffix between rc and cvs, a commit hash, the revision; the longer of two otherwise equal is newer unless
         what it has next is a pre-release suffix."""
         for a, b, want in (
-                ("1.0", "1.0", 0), ("2.34", "0.1.0_alpha", 1), ("1.0.4-r3", "1.0.4-r4", -1), ("1.0.4-r10", "1.0.4-r9", 1),
+                ("1.0", "1.0", 0), ("2.34", "0.1.0_alpha", 1), ("1.0.4-r3", "1.0.4-r4", -1),
+                ("1.0.4-r10", "1.0.4-r9", 1),
                 ("1.6", "1.0.2", 1), ("1.1", "1.1_alpha1", 1), ("1.2.1", "1.2", 1), ("1.2", "1.3_alpha", -1),
                 ("0.1.0_alpha2", "0.1.0_alpha", 1), ("1.0_alpha", "1.0_beta", -1), ("1.0_beta", "1.0_pre", -1),
                 ("1.0_pre", "1.0_rc", -1), ("1.0_rc1", "1.0", -1), ("1.0", "1.0_cvs", -1), ("1.0_cvs", "1.0_svn", -1),
@@ -301,6 +302,14 @@ class Scripts(unittest.TestCase):
             code, out, err = self.run_bash(script, env)
             self.assertEqual(code, 1)
             self.assertIn("apk's own run still going after 15 minutes", err)
+            os.chmod(os.path.join(periodic, "daily/apk"), 0o755)
+            fakebin(d, {"chmod": "exit 1\n"})
+            with open(count, "w", encoding="utf-8") as f:
+                f.write("0")
+            code, out, err = self.run_bash(script, env)
+            self.assertEqual(code, 1, "a job left executable fails the hold")
+            self.assertIn(f"couldn't hold {periodic}/daily/apk: still executable, so run-parts would run it", err)
+            self.assertNotIn("held in the test instance", out)
 
     def test_the_bootstrap_installs_bash_under_sh_once_theres_a_route(self):
         """APK_BOOTSTRAP, under sh: nothing when bash is there; otherwise a default route waited for (BusyBox's ip

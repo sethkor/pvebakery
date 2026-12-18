@@ -517,9 +517,9 @@ entry below says what to change; read it before you deploy that release.
     alert with `--alert`. A re-apply unit that gives up because the after-readback hook stayed busy (exit 75) for 30
     minutes now uses it to post an alert, where before it ended silently in the journal.
 - **v0.5.0**: nothing to change in the site config or the tree, unless a guest's commands rely on the guest agent's
-  umask (below). The upgrade's `install.sh` rewrites the units. From this release on, the release you upgrade from
-  can be put back with `install.sh --rollback`, and pvebakery can be removed with `install.sh --uninstall` and
-  `pvebakery purge` ([install.md](install.md#rolling-back)).
+  umask, or `guest.config_dir` is one of Alpine's system directories (below). The upgrade's `install.sh` rewrites the
+  units. From this release on, the release you upgrade from can be put back with `install.sh --rollback`, and
+  pvebakery can be removed with `install.sh --uninstall` and `pvebakery purge` ([install.md](install.md#rolling-back)).
   - **`install.sh --rollback [X.Y.Z]`** goes back to an older release still in `/usr/local/lib/pvebakery`: the
     release before by default, on this node, then, after asking, on every node on a newer one (`--all-nodes`: without
     asking; `--this-node`: this node only). It uses the site config the units name, and replaces the commands typed
@@ -550,6 +550,10 @@ entry below says what to change; read it before you deploy that release.
   - **EL containers keep the units their build enabled**: the rpm family's container seal pins them in a systemd
     preset of its own, so the first boot's presets don't turn them off.
   - **The baseline walks only the paths the image has** (Alpine's container template has no `/boot`).
+  - **`check` refuses more:** a `guest.config_dir` of `/etc/apk`, `/etc/conf.d`, `/etc/crontabs`, `/etc/local.d`,
+    `/etc/periodic` or `/etc/runlevels` (apk's keys and repositories, OpenRC's service settings, runlevels and
+    `local.d` scripts, BusyBox crond's crontabs and periodic jobs), now among the directories the baseline never
+    skips. (Added to these notes after the release.)
   - **`install.sh` keeps the release of a running job started with a `-X` or `-W` option whose attached value ends in
     X or W** (`python3 -Xpycache_prefix=/x/X …`, `-WX`). Before, it could remove that release while the job ran.
 - **v0.4.2** (fixes): nothing to change in the site config or the tree, unless a `two-slots` template with a
