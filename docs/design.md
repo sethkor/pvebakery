@@ -124,7 +124,9 @@ A source is somewhere a version is resolved from:
   `apk-cron` (a daily `apk upgrade`) removed where it's installed; seals with no systemd (BusyBox's syslog files, no
   journal; no machine-id under OpenRC); and, in a VM, a restart when the upgrade replaced the running kernel (apk keeps
   one version of a package, so there's no old kernel to remove). Alpine's security index is its secdb, by origin (the
-  aport), each origin's fix given to the binary packages the same release's `APKINDEX` names with it. The cloud-init
+  aport), each origin's fix given to the binary packages the same release's `APKINDEX` names with it, once the
+  `APKINDEX`'s RSA signature verifies against one of Alpine's keys pinned in `integrity.APK_KEYS` (shipped in
+  `lib/pvebakery/keys/`), as apk checks it. The cloud-init
   user data starts the agent through systemd or, with no `systemctl`, OpenRC. The snapd purge and a container's
   ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an rpm or apk image. Each build's
   check of the cached parent uses its upstream's algorithm (sha512 or sha256);

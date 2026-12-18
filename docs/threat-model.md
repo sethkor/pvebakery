@@ -156,10 +156,14 @@ Can serve different bytes. **Mitigation:**
   `secdb.alpinelinux.org` over HTTPS only (Alpine signs nothing for it), checked to be that release's and
   repository's file: a tampered one can only misreport the counts, and one that can't be read is recorded as unknown
   (`integrity.parse_apk_scan`). Alpine's security indexes are the same secdb files, with each repository's
-  `APKINDEX.tar.gz` from `dl-cdn.alpinelinux.org` over HTTPS (its RSA signature isn't checked).
+  `APKINDEX.tar.gz` from `dl-cdn.alpinelinux.org` over HTTPS, read only once its RSA signature verifies, as apk
+  checks it, against one of Alpine's x86_64 keys (the `alpine-keys` package's), pinned by sha256 in
+  `integrity.APK_KEYS` and shipped in `lib/pvebakery/keys/`: an index with no signature by a pinned key, or whose
+  signature doesn't verify, is refused like one that can't be read (`integrity.apkindex_signed`). secdb itself is
+  unsigned, so a tampered secdb can still give the wrong fixes.
 
 **Not covered:** pvebakery verifies no signature itself beyond Ubuntu's, AlmaLinux's and Rocky Linux's cloud image
-checksum files and Alpine's cloud image
+checksum files, Alpine's cloud image and Alpine's `APKINDEX`
 (A1 above); Debian's cloud image `SHA512SUMS` rests on HTTPS alone; Canonical's and AlmaLinux's OVAL and Alpine's secdb are only as good as HTTPS
 to their hosts; a GitHub release asset is only as good as GitHub's record of
 the upload, and checked only if the component that downloads it takes the resolved `sha256` (`check` doesn't require
