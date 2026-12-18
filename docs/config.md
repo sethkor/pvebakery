@@ -512,7 +512,8 @@ entry below says what to change; read it before you deploy that release.
     carries one `#pvebakery: FILTER_RPC_ARGS=...` comment line, the package's list as it shipped.
   - **`check` warns about a newer image's expected secrets.** For an unpinned `two-slots` or `same-identity`
     template, where this node's published manifests can be read, `check` warns when the recipe's newest published
-    image is of another version and expects a secret the template doesn't supply. A warning only, never a failure.
+    image is of another version than its pipeline builds and expects a secret the template doesn't supply. A warning
+    only, never a failure.
 - **v0.8.0**: nothing to change in the site config or the tree, unless a recipe on an AlmaLinux or Rocky Linux
   parent relies on Cockpit's web console, or a `keepAutoUpdates` Alpine build can't make its apk job non-executable
   (below). The upgrade's `install.sh` rewrites the units.
