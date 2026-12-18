@@ -917,6 +917,17 @@ class Sources(unittest.TestCase):
             r = subprocess.run(["bash", "-c", script.replace("semodule", "no-such-semodule")], capture_output=True,
                                text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
+            for emptied in ("FILTER_RPC_ARGS=\n", "# rewritten by a component\n"):
+                with self.subTest(conf=emptied):
+                    with open(conf, "w", encoding="utf-8") as f:
+                        f.write(emptied)
+                    env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log,
+                               FAKE_MODULES="selinux")
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                    self.assertNotEqual(r.returncode, 0, "no allow-list left: the seal fails")
+                    self.assertIn("would accept guest-exec", r.stderr)
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(untouched)
             for extra in ({"FAKE_LIST_FAILS": "1"}, {"FAKE_STUCK": "1"}):
                 with self.subTest(**extra):
                     for stale in (log, log + ".removed"):

@@ -963,6 +963,10 @@ if grep -q '^#pvebakery: FILTER_RPC_ARGS=' "$conf" 2>/dev/null; then
   sed -i -e '/^FILTER_RPC_ARGS=$/d' -e 's/^#pvebakery: //' "$conf"
   echo "qemu-guest-agent: the package's FILTER_RPC_ARGS put back (no guest-exec in the image's guests)"
 fi
+if ! grep -q '^FILTER_RPC_ARGS=..' "$conf" 2>/dev/null; then   # emptied without the comment: a component rewrote it
+  echo "qemu-guest-agent: $conf has no allow-list (FILTER_RPC_ARGS): its guests would accept guest-exec" >&2
+  exit 1
+fi
 if command -v semodule >/dev/null; then
   modules=$(semodule -l)   # its own failure fails the seal, rather than reading as "no module"
   if printf '%s\n' "$modules" | grep -qx permissive_qemu_ga; then
