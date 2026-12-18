@@ -102,11 +102,16 @@ A source is somewhere a version is resolved from:
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
-  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's and Rocky Linux's: `dnf upgrade --refresh` (the guest agent
-  last,
-  [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
-  `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
-  PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
+  Debian's and Ubuntu's: `apt full-upgrade` (the guest agent's restart held back, [below](#build)) and, in a VM, one
+  kernel, as rpm's below: their kernel packages are named for the kernel's release, so an upgraded kernel is installed
+  beside the parent's; the build instance restarts into the newest and every package of an older kernel is purged
+  (every `linux-*` package named for an older kernel's version, such as its `linux-image-*` and Ubuntu's
+  `linux-modules-*` and `linux-headers-*`, never a metapackage;
+  https://github.com/sethkor/pvebakery/issues/140). `rpm` (dnf and rpm) is AlmaLinux's and Rocky Linux's: `dnf
+  upgrade --refresh` (the guest agent last, [below](#build)), `rpm -qa` for the package list and the ownership check,
+  rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and
+  dnf-makecache's timers and PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`,
+  below) and, in a
   container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
   that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory),
@@ -189,13 +194,14 @@ only thing pvebakery ever destroys without a launch template naming it.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
 agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
-finished (its package stage can upgrade the agent, and EL's agent package restarts the agent then, stopping whatever
-it runs), `apt full-upgrade` (`dnf upgrade` on an rpm parent, which upgrades the agent last, on its own and without
-its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with until the
-kernel restart after the step, when there is one, and the image boots the new one; on an apk parent, its bootstrap
-first, then `apk upgrade`), each component's `build` and
-`validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
-integrity baseline (below), and an export of the zvol to qcow2.
+finished (its package stage can upgrade the agent, and the agent's package restarts the agent then, stopping whatever
+it runs), `apt full-upgrade` (with a `policy-rc.d` for the step that answers "don't" for the agent's unit, so its
+package's restart can't stop the step, and needrestart's apt hook off), or `dnf upgrade` on an rpm parent, which
+upgrades the agent last, on its own and without its scriptlets, for the same reason. Either way the build instance
+keeps the agent it started with until it next boots (the kernel restart after the step, when there is one), and the
+image boots the new one (on an apk parent, whose OpenRC restarts nothing on an upgrade, its bootstrap first, then
+`apk upgrade`). Then each component's `build` and `validate` phases through the guest agent (its files uploaded as
+one archive, checked by sha256 on arrival), a seal, the integrity baseline (below), and an export of the zvol to qcow2.
 
 **No in-place updates:** after the build phases and before the seal, nothing that would update the image by itself is
 left (`integrity.no_updates`), unless the recipe sets `keepAutoUpdates: true` ([tree.md](tree.md#recipes)):
