@@ -57,9 +57,10 @@ This keeps every image's manifest true.
 
 **`pvebakery check`** validates the whole tree: every document against its schema (unknown keys are refused, naming
 the file), every cross-reference (a recipe's components and versions exist, a pipeline's recipe and configurations
-exist, each recipe has at most one pipeline, every guest VMID is unique and outside every build range), and the
-component scripts' parameters. Like a linter, it reports every problem it finds in one run, one line each naming the
-file: every removed key, every unknown key in a document (at its top level, in its mappings such as a pipeline's
+exist, each recipe has at most one pipeline, every guest VMID is unique and outside every build range, a launch
+template supplies every secret its recipe version's `expectsSecrets` names), and the component scripts' parameters.
+Like a linter, it reports every problem it finds in one run, one line each naming the file: every removed key,
+every unknown key in a document (at its top level, in its mappings such as a pipeline's
 `schedule` or a `network`, and deeper in, such as a component's step or a list's entries), and each document's first
 other problem (which ends that document's check; a missing top-level key ends it before the keys deeper in are
 looked at; a document that refers to one that failed isn't checked further, rather than told it doesn't exist).
@@ -400,7 +401,8 @@ manifest's `baseline.format` 4): v3's layout and rules, and that line. An audit 
 rather than report the `-shm` by v3's rules or misread the new line; it needs updating to accept v4 and apply the rule.
 Every other baseline stays v3, exactly as before.
 
-**Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips)
+**Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips,
+the recipe's `expectsSecrets` if it has any)
 go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's
 own sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
 it was checked against, and for a parent whose upstream publishes another algorithm the file is hashed once more, so

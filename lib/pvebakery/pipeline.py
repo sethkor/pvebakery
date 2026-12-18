@@ -576,6 +576,8 @@ def build(tree, name, state, now, commit=""):
         }
         if reset is not None:
             manifest["reset"] = reset
+        if recipe.get("expectsSecrets"):   # for an audit: what the image's software reads from the guest's secrets
+            manifest["expectsSecrets"] = list(recipe["expectsSecrets"])
         manifest["packages"] = [x for x in manifest["packages"] if x]
         bdir = os.path.join(config.LIB, "baselines")
         os.makedirs(bdir, exist_ok=True)

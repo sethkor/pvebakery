@@ -189,6 +189,7 @@ service that only listens (like `hello`'s) needs neither: `After=network.target`
 | `baselineSkip` | no | A list of file patterns the integrity baseline leaves out (below) |
 | `keepSnapd` | no | `true` or `false` (default). Only for a parent whose images ship snapd (`ubuntu-24.04-server-cloudimg`, `ubuntu-26.04-server-cloudimg`); `check` refuses it on any other. Below |
 | `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
+| `expectsSecrets` | no | A list of the secrets the image's software reads, each the name a launch template's `secrets` gives it in `<guest.config_dir>/secrets/` (letters, digits, `_ . -`, starting with a letter, digit or `_`; none named like a directory of code), each once. `check` fails a `two-slots` or `same-identity` launch template that runs this version and doesn't supply each one ([Expected secrets](#expected-secrets)), so a new version that needs a new secret is caught before any refresh. Recorded in each image's manifest. Not compared with a pipeline's `testSecrets` (the test phase checks what the image alone makes true), nor with a `warm-pool` or `template` launch template (neither has `secrets`) |
 
 **Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
 `{resolve: <source>, pin: <version>}`:
@@ -393,6 +394,7 @@ two-slots template may have.
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
 | `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dnf`, `/var/lib/dpkg`, `/var/lib/rpm`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1`. With `two-slots` it is handed from the old slot to the new one at each refresh ([below](#a-two-slots-data-volume)), and needs `healthCheck.baked` and no `readBack` |
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
+| `secretsSuppliedElsewhere` | no | A list of names the recipe version's `expectsSecrets` lists and `secrets` doesn't supply, because something else puts them in `<guest.config_dir>/secrets/`: a `launchHook`, or the image's own code (from its data volume, say: a data volume can't be mounted under `/etc` itself). Each once. `check` refuses a name the recipe version doesn't expect, or one `secrets` supplies too. See [Expected secrets](#expected-secrets) below |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
 | `files[].content` | one of | The file's text |
@@ -426,6 +428,30 @@ including a new value in the file or the manager: a refresh by name compares eac
 when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)).
 The scheduled run checks secrets too, once a day, as `secretRotation` says. `ha`, `replicate` and `files` are brought in line
 on every run.
+
+#### Expected secrets
+
+A recipe version's `expectsSecrets` is a contract between two files: the recipe's author knows
+what the software reads, the launch template's author supplies it. `check` fails a template that runs that version
+and doesn't supply a name, naming both files:
+
+```
+launch-templates/app.yml: secrets: recipes/app/1.4.0.yml expects db-password in /etc/pvebakery/secrets/, which this template's secrets don't supply: add each, or name it in secretsSuppliedElsewhere if a launchHook, or the image's own code (from its data volume, say), puts it there
+```
+
+A `secrets` entry supplies the name it has in the guest: a file name, or the `as` of a `{from, as}` or
+`{source, ref, as}` entry. The version compared is the one the guest runs: the `pin`'s, else the one the recipe's
+pipeline builds (the newest image is that version's from its first build on). A pin to a version whose file has
+since left the tree isn't compared. `secretsSuppliedElsewhere` is the opt-out for a name something other than
+`secrets` puts there (a `launchHook`, or the image's own code copying it from its data volume):
+
+```yaml
+# recipes/app/1.4.0.yml
+expectsSecrets: [db-password, app.env]
+# launch-templates/app.yml
+secrets: [app.env]
+secretsSuppliedElsewhere: [db-password]   # the launchHook writes it
+```
 
 ### On demand guests
 
@@ -670,6 +696,9 @@ one, [examples/labgate-gateway](../examples/labgate-gateway/), whose hook import
   infrastructure's `vmidRange`.
 - No two containers share a `hostname`.
 - A `pin` is an image of the template's own recipe, with the right extension for its kind.
+- A `two-slots` or `same-identity` launch template supplies every name its recipe version's `expectsSecrets` lists
+  (the pin's version, else the pipeline's), in `secrets` or `secretsSuppliedElsewhere`, and the latter names only
+  names the version expects and `secrets` doesn't supply.
 - A `launchHook` names a file in `launch-hooks/`.
 - Strategy and kind rules: `dataVolume` with two-slots needs `healthCheck.baked` and no `readBack`; `mac` not with
   two-slots, `macs` two-slots only; two-slots needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;

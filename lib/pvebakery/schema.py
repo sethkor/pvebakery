@@ -531,7 +531,7 @@ def _check_all(root, found):
             with found.document(w):
                 removed(doc, w, "dataVolume")
                 keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
-                     ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates"))
+                     ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates", "expectsSecrets"))
                 early_recipe(doc, w)
                 want(doc["version"] == v, w, f"version must be {v}, as its file name")
                 want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
@@ -551,6 +551,7 @@ def _check_all(root, found):
                 for pat in skips:
                     why = config.skip_pattern_problem(pat)
                     want(why is None, w, f"baselineSkip: {pat!r}: {why}")
+                check_expects_secrets(doc.get("expectsSecrets", []), w)
                 want(isinstance(doc["components"], list) and doc["components"], w,
                      "components must be a non-empty list")
                 for c in doc["components"]:
@@ -623,6 +624,7 @@ def _check_all(root, found):
                          "lifecycle recycleDays: 0 to 365 (0: no recycle bin)")
 
     built = {}   # recipe name -> kind, for each recipe a pipeline builds
+    building = {}   # recipe name -> the version its pipeline builds (launched_version)
     for name, doc in t["pipelines"].items():
         w = f"pipelines/{name}.yml"
         with found.document(w):
@@ -662,6 +664,7 @@ def _check_all(root, found):
             want(rv in t["recipes"].get(rn, {}), w, f"recipe {doc['recipe']} doesn't exist (<name>/<x.y.z>)")
             want(rn not in built, w, f"recipe {rn} already has a pipeline")
             built[rn] = t["recipes"][rn][rv]["kind"]
+            building[rn] = rv
             want(doc["infrastructure"] in t["infrastructure"], w, f"no infrastructure/{doc['infrastructure']}.yml")
             want(doc["distribution"] in t["distribution"], w, f"no distribution/{doc['distribution']}.yml")
             short = memory_short(t, name)
@@ -693,7 +696,7 @@ def _check_all(root, found):
                                        "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
                                        "handoverCheck", "hostname", "swapMiB", "secretRotation", "idleCheck",
-                                       "onDemand"))
+                                       "onDemand", "secretsSuppliedElsewhere"))
             # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
             early_launch_template(doc, w)
             check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
@@ -860,6 +863,7 @@ def _check_all(root, found):
             if not lxc:
                 check_ascii_commands(doc, w)
             want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+            check_supplied_secrets(doc, w, t["recipes"], building, found.failed)   # last: it reads the recipe
     for w, doc in pools:
         with found.document(w):
             skip_if_failed(f"launch-templates/{doc['dispatcher']}.yml")
@@ -1103,6 +1107,60 @@ def testsecret_entry(s):
     secret_source's tuple, or None if it's not one."""
     entry = secret_source(s)
     return entry if entry and (entry[0] == "source" or isinstance(s, str)) else None
+
+
+def check_expects_secrets(es, w):
+    """A recipe version's expectsSecrets: the names of the secrets its software reads from GUEST_SECRETS, as a launch
+    template's `secrets` name them there (secret_source's last item), each once; none named like a directory of code,
+    which no template's secrets may be named (check_all), so it could never be supplied."""
+    want(isinstance(es, list) and all(isinstance(s, str) and FLAT_NAME.fullmatch(s) for s in es), w,
+         f"expectsSecrets: a list of names in {guest.GUEST_SECRETS}/ in the guest (letters, digits, _ . -), as a "
+         "launch template's secrets name them")
+    want(len(set(es)) == len(es), w, "expectsSecrets: each name once")
+    code = [s for s in es if config.CODE_DIR.fullmatch(s)]
+    want(not code, w, f"expectsSecrets: {', '.join(code)} is named like a directory of code, which no launch "
+                      "template's secret may be")
+
+
+def launched_version(doc, recipes, building):
+    """The recipe version (its file name's x.y.z) a two-slots or same-identity launch template's guest runs: its
+    pin's, else the one its recipe's pipeline builds (the newest image is that version's from its first build on).
+    None if that version's file isn't in the tree (a pin to a version since deleted)."""
+    pin = doc.get("pin")
+    if pin:   # image_key's integers give back the file name's x.y.z: IMAGE_RE refuses leading zeros
+        k = distribution.image_key(str(pin))
+        v = ".".join(map(str, k[1])) if k else None
+    else:
+        v = building.get(doc["recipe"])
+    return v if v in (recipes.get(doc["recipe"]) or {}) else None
+
+
+def check_supplied_secrets(doc, w, recipes, building, failed):
+    """A two-slots or same-identity launch template supplies every secret its recipe version (launched_version)
+    expects (expectsSecrets): in `secrets` (any form: its name in the guest counts), or named in
+    secretsSuppliedElsewhere, for one something else puts there (a launchHook, or the image's own code, say from
+    its data volume: a data volume can't be mounted under /etc itself). That list names only secrets the
+    recipe version expects and `secrets` doesn't supply. A recipe version not in the tree (a pin to one since
+    deleted), or one that failed its own check, isn't compared, and its secretsSuppliedElsewhere isn't either."""
+    opt = doc.get("secretsSuppliedElsewhere", [])
+    want(isinstance(opt, list) and all(isinstance(s, str) and FLAT_NAME.fullmatch(s) for s in opt), w,
+         f"secretsSuppliedElsewhere: a list of names in {guest.GUEST_SECRETS}/ in the guest (letters, digits, _ . -)")
+    want(len(set(opt)) == len(opt), w, "secretsSuppliedElsewhere: each name once")
+    given = {secret_source(s)[-1] for s in doc.get("secrets") or []}
+    both = [s for s in opt if s in given]
+    want(not both, w, f"secretsSuppliedElsewhere: {', '.join(both)} is in secrets too: name each in one of them")
+    v = launched_version(doc, recipes, building)
+    rw = f"recipes/{doc['recipe']}/{v}.yml"
+    if v is None or rw in failed:
+        return
+    expected = recipes[doc["recipe"]][v].get("expectsSecrets") or []
+    extra = [s for s in opt if s not in expected]
+    want(not extra, w, f"secretsSuppliedElsewhere: {rw} doesn't expect {', '.join(extra)} "
+                       f"(its expectsSecrets: {', '.join(expected) or 'none'})")
+    missing = [s for s in expected if s not in given and s not in opt]
+    want(not missing, w, f"secrets: {rw} expects {', '.join(missing)} in {guest.GUEST_SECRETS}/, which this "
+                         "template's secrets don't supply: add each, or name it in secretsSuppliedElsewhere if a "
+                         "launchHook, or the image's own code (from its data volume, say), puts it there")
 
 
 def secret_ref_problem(ref):
