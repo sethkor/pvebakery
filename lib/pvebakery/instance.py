@@ -593,16 +593,120 @@ sync
 """
 # First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock; wait
 # for both rather than fail on a lock, since a failed build isn't retried with the same inputs. Debian's agent package
-# restarts the agent on an upgrade (debhelper's default; Ubuntu's is built from the same packaging), which would stop
-# this step with it, as EL's does (UPGRADE_DNF). It isn't held back here: cloud-init's package stage has just installed
-# the newest agent (package_update, then packages, whose apt-get install upgrades one the parent had), so this upgrade
-# finds a newer one only when a release lands in the minutes between. The build then fails at this step and alerts, as a
-# failed build does (docs/design.md, "A failed build"); the image is never made from it.
+# restarts the agent on an upgrade, as EL's does (UPGRADE_DNF), which would stop this step with it: Debian 13's and
+# Ubuntu 24.04's qemu packaging build it with debhelper compat 13 and `dh_installsystemd -pqemu-guest-agent
+# --no-enable`, whose postinst restarts the unit on an upgrade through deb-systemd-invoke (qemu 1:10.0.13+ds-0+deb13u1
+# and 1:8.2.2+ds-0ubuntu1.20, checked 2026-12-18). deb-systemd-invoke and invoke-rc.d ask /usr/sbin/policy-rc.d first
+# and skip an action it answers 101 for (init-system-helpers 1.69's), so for this step a policy-rc.d answers 101 for
+# the agent's unit and leaves every other one to the image's own policy-rc.d (none in Debian's and Ubuntu's cloud
+# images; one there is moved aside, called for the rest, and put back). needrestart (in Ubuntu's images, not Debian's)
+# would restart services after the upgrade; NEEDRESTART_SUSPEND turns its apt hook off (needrestart 3.6's and 3.11's
+# apt-pinvoke). The build instance goes on with the agent it started with until it next boots (the kernel restart
+# after this step, when there is one); the image boots the new one. In a container (no agent) the policy-rc.d is
+# harmless and gone with the step.
 UPGRADE = """set -eu
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 cloud-init status --wait >/dev/null || true
+pol=/usr/sbin/policy-rc.d
+put_back() {
+  rm -f "$pol"
+  if [ -e "$pol.pvebakery" ]; then mv "$pol.pvebakery" "$pol"; fi
+}
+if [ -e "$pol.pvebakery" ]; then echo "$pol.pvebakery is there already" >&2; exit 1; fi
+if [ -e "$pol" ]; then mv "$pol" "$pol.pvebakery"; fi
+trap put_back EXIT
+cat > "$pol" <<'PVEBAKERY_POLICY_EOF'
+#!/bin/sh
+# pvebakery's, for the build's apt full-upgrade only: the agent the build runs under isn't restarted.
+for a in "$@"; do
+  case "$a" in
+    --*) ;;
+    qemu-guest-agent|qemu-guest-agent.service) exit 101 ;;
+    *) break ;;
+  esac
+done
+if [ -x /usr/sbin/policy-rc.d.pvebakery ]; then exec /usr/sbin/policy-rc.d.pvebakery "$@"; fi
+exit 0
+PVEBAKERY_POLICY_EOF
+chmod 0755 "$pol"
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
+"""
+# The deb family's kernels, in a VM (a container has none). Debian's and Ubuntu's kernel packages carry the kernel's
+# release in their name (linux-image-6.12.113+deb13-cloud-amd64; linux-image-6.8.0-90-generic with Ubuntu's
+# linux-modules-6.8.0-90-generic, linux-modules-extra-6.8.0-90-generic and linux-headers-6.8.0-90 beside it), so an
+# upgrade that brings a newer kernel installs it beside the parent's and the metapackage (linux-image-cloud-amd64,
+# linux-virtual) moves to it; apt's autoremove would keep the parent's too (apt-auto-removal keeps the newest two). Left
+# there, the image carries a kernel it never boots and the CVE scan counts the old package's fixed CVEs
+# (https://github.com/sethkor/pvebakery/issues/140). grub's default entry boots the newest installed kernel
+# (grub-mkconfig sorts them by version). KERNEL_BOOTS_DEB exits 0 when the instance runs that one, 10 when it doesn't
+# (the build restarts it). OLD_KERNELS_DEB then checks the running kernel is the newest installed and purges every
+# package of each older kernel: those named for its release or its version without the flavour (6.12.111+deb13,
+# 6.8.0-89; Ubuntu's flavourless headers, Debian's -common headers and kbuild), never a metapackage, with no autoremove,
+# and fails if the purge took any other package or left a kernel but the running one. An older kernel of the running
+# one's version (another flavour) is refused rather than guessed at.
+KERNEL_BOOTS_DEB = r"""set -eu
+export LC_ALL=C
+running=$(uname -r)
+boots=$({ dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null || true; } |
+  awk 'substr($1, 2, 1) == "i" && $2 !~ /-unsigned$/ { sub(/^linux-image-/, "", $2); print $2 }' | sort -V | tail -n 1)
+if [ -z "$boots" ]; then
+  echo "no linux-image package installed" >&2
+  exit 1
+fi
+echo "running $running, boots $boots"
+[ "$boots" = "$running" ] || exit 10
+"""
+OLD_KERNELS_DEB = r"""set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+running=$(uname -r)
+kernels() {
+  { dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null || true; } |
+    awk 'substr($1, 2, 1) == "i" && $2 !~ /-unsigned$/ { sub(/^linux-image-/, "", $2); print $2 }' | sort -V -u
+}
+installed() {
+  dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk 'substr($1, 2, 1) == "i" { print $2 }' | sort -u
+}
+version() { printf '%s\n' "${1%%-[a-z]*}"; }   # the release without its flavour: 6.12.111+deb13, 6.8.0-89
+all=$(kernels)
+newest=$(printf '%s\n' "$all" | tail -n 1)
+if [ "$newest" != "$running" ]; then
+  echo "running $running, but the newest kernel installed is ${newest:-none}" >&2
+  exit 1
+fi
+old=$(printf '%s\n' "$all" | grep -vxF "$running" || true)
+if [ -z "$old" ]; then
+  echo "kernel $running, the only one"
+  exit 0
+fi
+versions=""
+for k in $old; do
+  if [ "$(version "$k")" = "$(version "$running")" ]; then
+    echo "kernel $k is the running kernel's version in another flavour: not removed" >&2
+    exit 1
+  fi
+  versions="$versions $(version "$k")"
+done
+pkgs=$(installed | awk -v vs="$versions" 'BEGIN { n = split(vs, v, " ") }
+  /^linux-/ { for (i = 1; i <= n; i++) { s = "-" v[i]; p = index($0, s); e = p + length(s)
+    if (p && (e > length($0) || substr($0, e, 1) == "-")) { print; next } } }')
+if [ -z "$pkgs" ]; then
+  echo "no package of kernel $(echo $old)" >&2
+  exit 1
+fi
+before=$(installed)
+apt-get -o DPkg::Lock::Timeout=600 -y purge $pkgs
+other=$(comm -23 <(comm -23 <(printf '%s\n' "$before") <(installed)) <(printf '%s\n' "$pkgs"))
+if [ -n "$other" ]; then
+  echo "the purge also took: $(echo $other)" >&2
+  exit 1
+fi
+left=$(kernels)
+if [ "$left" != "$running" ]; then
+  echo "kernels still installed: $(echo $left)" >&2
+  exit 1
+fi
+echo "kernel $running kept; purged $(echo $pkgs)"
 """
 # The rpm family's (dnf and rpm: AlmaLinux, Rocky Linux). dnf waits for another dnf's lock by itself
 # (dnf-makecache.timer's, at first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the

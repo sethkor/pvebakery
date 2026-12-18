@@ -1510,8 +1510,8 @@ class Family:
 
 
 FAMILIES = {f.name: f for f in (
-    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade", kernel_boots="",
-           old_kernels="", seal=instance.SEAL,
+    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade",
+           kernel_boots=instance.KERNEL_BOOTS_DEB, old_kernels=instance.OLD_KERNELS_DEB, seal=instance.SEAL,
            seal_lxc=instance.SEAL_LXC, package_list=PACKAGE_LIST, owned_check=OWNED_CHECK, owner_tool="dpkg -S",
            no_updates=NO_UPDATES, test_hold=TEST_HOLD_APT, hold_what="apt's timers",
            cmp=deb_cmp, parse_index=deb_index, seen=apt_seen),
