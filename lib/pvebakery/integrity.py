@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -131,11 +132,12 @@ BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections
 # an executable or a library, and narrower than a skip: the baseline leaves that one path out, and an audit passes it
 # only while it's a regular file whose mode, owner and group are exactly its database's as the baseline recorded them
 # (SQLite gives the -shm its database's mode and, as root, its owner and group), and that mode has no execute, setuid,
-# setgid or sticky bit; its content isn't compared (match_skip_shm). Anything else there (a symlink, a directory, an
-# executable, another owner or mode, or no database in the baseline) is reported as usual. Its mode can't make it
-# executable, but like any file under /var or /root its bytes could still be run through an interpreter or the loader,
-# which needs a caller outside the baseline: nothing root lacks without it. No container's: not measured, and an EL
-# container's first rpm would make the same file, still reported (https://github.com/sethkor/pvebakery/issues/189).
+# setgid or sticky bit, and its content is exactly the WAL index SQLite makes over an empty WAL (wal_index_empty), the
+# only one a guest's rpm leaves while the database and its WAL match the baseline (match_skip_shm). Anything else there
+# (a symlink, a directory, an executable, another owner or mode, other bytes, or no database in the baseline) is
+# reported as usual. So root can't keep data there: the bytes are fixed but for four read marks, each one of two values.
+# No container's: not measured, and an EL container's first rpm would make the same file, still reported
+# (https://github.com/sethkor/pvebakery/issues/189).
 # Debian's and Ubuntu's dpkg database is plain files under /var/lib/dpkg, outside the baseline's paths, and Alpine's apk
 # database isn't SQLite; an Alpine VM's or container's first boot wrote nothing there
 # (https://github.com/sethkor/pvebakery/issues/173).
@@ -143,6 +145,46 @@ RPMDB_SHM = "/usr/lib/sysimage/rpm/rpmdb.sqlite-shm"
 BASELINE_SKIP_SHM_VM_DISTRO = {"almalinux": (RPMDB_SHM,), "rocky": (RPMDB_SHM,)}
 # A skip-shm rule: an absolute path ending -shm, no wildcards, no . or .. (an audit ignores any other).
 SHM_RULE = re.compile(r"(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+-shm")
+# An audit of running guests that applies match_skip_shm itself copies the next block, to wal_index_empty's end,
+# unchanged, so both pass exactly the same bytes.
+# SQLite's WAL index (https://www.sqlite.org/walformat.html): a skip-shm path passes only while its bytes are exactly
+# the index of an empty WAL (wal_index_empty).
+WAL_INDEX_SIZE = 32768                 # one 32 KiB block: the 136-byte header, then the first hash table
+READMARK_NOT_USED = 0xFFFFFFFF         # SQLite's wal.c: a read mark no reader holds
+
+
+def wal_checksum(data):
+    """SQLite's WAL checksum (https://www.sqlite.org/fileformat2.html#checksum_algorithm) over <data>, 8 bytes at a
+    time, as little-endian words: the index header's aCksum."""
+    s1 = s2 = 0
+    for x0, x1 in struct.iter_unpack("<II", data):
+        s1 = (s1 + x0 + s2) & 0xFFFFFFFF
+        s2 = (s2 + x1 + s1) & 0xFFFFFFFF
+    return struct.pack("<II", s1, s2)
+
+
+# An empty WAL's index header: iVersion 3007000, isInit 1, every other field 0 (no frames, no salts, no page size or
+# count), then aCksum over those 40 bytes.
+WAL_INDEX_HDR = struct.pack("<IIIBBHIIIIII", 3007000, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0)
+WAL_INDEX_HDR += wal_checksum(WAL_INDEX_HDR)
+
+
+def wal_index_empty(data):
+    """Whether <data>, a -shm file's bytes, is exactly the WAL index SQLite makes over a database whose WAL is empty
+    (https://www.sqlite.org/walformat.html): one 32 KiB block (an index grows only past 4062 frames); both copies of
+    the header exactly WAL_INDEX_HDR (little-endian: x86-64's and arm64's byte order); nBackfill and read mark 0
+    zero; read marks 1 to 4 each 0 or READMARK_NOT_USED (what recovery sets; SQLite versions differ); the lock bytes,
+    nBackfillAttempted, the rest of the header and every byte after it zero (no frames: an empty hash table). That is
+    what a guest's rpm leaves while its database and WAL match the baseline (a write changes one of them, which is
+    reported anyway): the first open after the last close truncates the file and recovers the index from the WAL,
+    which must be empty in the image (no frames: one holding old frames gives an index with their salts and count,
+    so every guest would report the file). Checked 2026-12-18 against SQLite 3.55's own -shm (a read-only open over
+    an empty WAL), not yet on a guest, whose SQLite is older. None, or anything else, is False."""
+    if not isinstance(data, bytes) or len(data) != WAL_INDEX_SIZE:
+        return False
+    marks = struct.unpack_from("<4I", data, 104)
+    return (data[:96] == WAL_INDEX_HDR * 2 and not any(data[96:104])
+            and all(m in (0, READMARK_NOT_USED) for m in marks) and not any(data[120:]))
 # A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
 # certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
 # Ubuntu's too: snakeoil_fixup) deletes the key and installs a first-boot unit that makes a new pair, named for the
@@ -485,13 +527,15 @@ def match_skip_link(path, target, rules):
     return False
 
 
-def match_skip_shm(path, head, rules, recorded):
+def match_skip_shm(path, head, rules, recorded, data):
     """An audit's rule for a baseline's `# skip-shm:` paths (format v4): the guest's entry <path>, whose metadata is
-    <head> (`<type> <mode> <uid> <gid>`, as find printed it), passes unreported only when <path> is exactly one of
-    <rules> (a SHM_RULE, so no wildcards, compared as a string: no other file of that name, nothing else in that
-    directory) and it's a regular file whose mode, owner and group are exactly those <recorded> (the baseline's own
-    metadata, path → head) holds for its database, <path> less `-shm`, itself a regular file there with no execute,
-    setuid, setgid or sticky bit. Its content isn't compared. Anything else at <path> is drift, reported as usual."""
+    <head> (`<type> <mode> <uid> <gid>`, as find printed it) and whose content is <data> (bytes; None if the audit
+    didn't read it, which never passes), passes unreported only when <path> is exactly one of <rules> (a SHM_RULE, so
+    no wildcards, compared as a string: no other file of that name, nothing else in that directory), it's a regular
+    file whose mode, owner and group are exactly those <recorded> (the baseline's own metadata, path → head) holds for
+    its database, <path> less `-shm`, itself a regular file there with no execute, setuid, setgid or sticky bit, and
+    <data> is exactly an empty WAL's index (wal_index_empty). An audit need read only a regular file of WAL_INDEX_SIZE
+    bytes. Anything else at <path> is drift, reported as usual."""
     if path not in rules or not SHM_RULE.fullmatch(path):
         return False
     db = recorded.get(path[:-len("-shm")])
@@ -500,7 +544,7 @@ def match_skip_shm(path, head, rules, recorded):
     t, mode, uid, gid = head.split(" ")
     dt, dmode, duid, dgid = db.split(" ")
     return (t == dt == "f" and int(mode, 8) == int(dmode, 8) and not int(dmode, 8) & ~0o666
-            and (uid, gid) == (duid, dgid))
+            and (uid, gid) == (duid, dgid) and wal_index_empty(data))
 
 
 def sum_name(line):

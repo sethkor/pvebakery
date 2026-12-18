@@ -408,9 +408,22 @@ space-separated; only a v4 baseline has the line, always with at least one rule)
 An audit ignores a rule that isn't such a path. The baseline leaves that path out of both lists. An audit passes the
 guest's entry at exactly that path, unreported, only while it's a regular file whose mode, owner and group are exactly
 those the baseline recorded for its database (the path less `-shm`, itself a regular file there), and that mode has no
-execute, setuid, setgid or sticky bit (SQLite gives the `-shm` its database's mode, and, as root, its owner and group);
-its content isn't compared (`integrity.match_skip_shm`). Anything else there, a symlink, a directory, an executable or
-another mode or owner, is reported, and so is a file of that name anywhere else, the database itself and its `-wal`.
+execute, setuid, setgid or sticky bit (SQLite gives the `-shm` its database's mode, and, as root, its owner and group),
+and its content is exactly the WAL index SQLite makes over an empty WAL (`integrity.match_skip_shm`,
+`integrity.wal_index_empty`; [SQLite's format](https://www.sqlite.org/walformat.html)): 32 KiB, both header copies
+version 3007000, initialised, no frames, salts, page size or count, with SQLite's checksum (little-endian, x86-64's and
+arm64's order), no backfill, read mark 0 zero and marks 1 to 4 each 0 or unused, and every other byte zero. That's the
+only index a guest's rpm leaves while the database and its `-wal` match the baseline: the first open after the last
+close truncates the file and rebuilds the index from the WAL, which the image holds empty (no frames; one with old
+frames would give every guest an index with their salts and count, reported), and a write changes the database or its
+WAL, which an audit reports anyway. So root can't keep data there: the bytes are fixed but for four read marks, each
+one of two values. Checked 2026-12-18 against SQLite 3.55's own `-shm` for a read-only open over an empty WAL, not
+yet on a guest, whose SQLite is older: a guest whose index differs reports it, as before the rule. An audit reads the
+file's bytes for this, and only a regular file (its first 32 KiB and one byte are enough). **This tightens v4's rule
+after v0.7.0 to v0.9.0 published it without the content check; the baseline's bytes and its format number are
+unchanged.** An audit written to the earlier rule still reads v4 and passes the file on its type, mode, owner and
+group alone, any content included, until it adds `integrity.wal_index_empty` (copy that block unchanged). Anything else there, a symlink, a directory, an executable, another mode or owner, other bytes, is reported,
+and so is a file of that name anywhere else, the database itself and its `-wal`.
 Containers have no rule: not measured, so an AlmaLinux or Rocky Linux container whose first `rpm` makes the file still
 reports it. Nor do other distributions: Debian's and Ubuntu's dpkg database is under `/var`, outside the baseline, and
 Alpine's apk database isn't SQLite. A baseline with skip-shm rules is format v4 (its first line says `v4`, the
