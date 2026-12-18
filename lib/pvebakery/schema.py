@@ -737,6 +737,14 @@ def _check_all(root, found):
                  "onDemand: same-identity VMs only (a refresh by name swaps one onto a fresh root disk)")
             want(not (od and doc.get("ha")), w,
                  "onDemand: not with ha (HA's requested state `started` would start the guest whenever it's stopped)")
+            # Neither would do anything: the scheduled run leaves an onDemand guest alone (no rotation check), and a
+            # refresh by name ignores the window and applies a changed secret anyway
+            want(not (od is True and "secretRotation" in doc), w,
+                 "secretRotation: not with onDemand (the scheduled run never checks its secrets; a refresh by name "
+                 "applies a changed one)")
+            want(not (od is True and "refreshWindow" in doc), w,
+                 "refreshWindow: not with onDemand (only a refresh by name changes the guest, and it ignores the "
+                 "window)")
             n = 2 if doc["refresh"] == "two-slots" else 1
             want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n
                  and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
@@ -974,12 +982,15 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
 def check_health(doc, w):
     """healthCheck: `baked`, what the image alone makes true (the build's test stage runs it in
     the test instance, baked_checks, and fails the build), and `command`, what only the launch makes true; a launch
-    or refresh runs both (health_command). At least one, each a shell command."""
+    or refresh runs both (health_command). At least one, each a shell command. `logPassing`: whether a passing
+    check's last stderr line is logged (Guest.healthy), off unless set, since a check may print a secret there."""
     hc = doc["healthCheck"]
-    keys(hc, f"{w}: healthCheck", (), ("baked", "command"))
-    want(hc and all(isinstance(v, str) and v.strip() for v in hc.values()), w,
+    keys(hc, f"{w}: healthCheck", (), ("baked", "command", "logPassing"))
+    cmds = {k: v for k, v in hc.items() if k != "logPassing"}
+    want(cmds and all(isinstance(v, str) and v.strip() for v in cmds.values()), w,
          "healthCheck: baked (what the image alone makes true: the test stage runs it too) and/or command (what the "
          "launch adds), each a shell command")
+    want(isinstance(hc.get("logPassing", False), bool), w, "healthCheck logPassing: true or false")
 
 
 def check_template(doc, w, built, vmids, ranges, recipes):

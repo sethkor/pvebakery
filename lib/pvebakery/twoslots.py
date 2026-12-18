@@ -30,7 +30,7 @@ def apply_now(names, log):
         return 0
     t0 = time.monotonic()
     try:
-        pve.run([schedule.SYSTEMD_RUN, "--wait", "--collect", "--quiet",
+        pve.run([schedule.SYSTEMD_RUN, "--wait", "--collect", "--quiet", "--expand-environment=no",
                  f"--unit={config.UNIT_PREFIX}-handover-{os.getpid()}",
              "/bin/sh", "-c", f"for i in $(seq {guest.APPLY_WAIT // 30}); do {shlex.join(guest.AFTER_READBACK)}; "
              'rc=$?; [ "$rc" -ne 75 ] && exit "$rc"; sleep 30; done; exit 75'], timeout=guest.APPLY_WAIT + guest.APPLY_RUN)
@@ -116,6 +116,9 @@ def notify_argv(text):
     return ["/usr/bin/python3", "-I", units.entry(), *conf, "notify", "--alert", text]
 
 
+RC_MARK = "\x00rc\x00"   # where reapply()'s alert names the hook's exit status (no hint or name holds a NUL)
+
+
 def reapply(log, names=None):
     """A key that something reads through the after-readback hook changed and wasn't applied during the run: run the
     hook now, as hints.redeploy's command does, in a unit of its own so this run doesn't wait for it. <names>: the
@@ -123,10 +126,13 @@ def reapply(log, names=None):
     this refresh may still hold its lock (exit 75): retried every 30 s for 30 minutes, then given up with an alert
     (the unit runs notify_argv, since this run has moved on by then). Exit 76, this node isn't the runner any more
     (the runner moved since this refresh began), needs nothing: the new runner runs the hook once when it takes
-    over, this key included. A two-slots swap doesn't wait for this: handover() applies before the old
-    slot stops, and this runs for what that didn't apply: a first slot's key (no slot ran before it, so nothing is
-    cut off until it runs) or, at once, the old slot's key put back after a failed handover. Until it runs the
-    readers keep the key they have, and the hook's next run catches up."""
+    over, this key included. Any other exit but 0 is alerted too, with its status. The unit runs this release's own
+    entry, which install.sh's process scan doesn't see inside `sh -c`: an upgrade keeps the release it replaces, so
+    only a second upgrade within the 30 minutes could prune it, and then the alert can't post. A two-slots swap
+    doesn't wait for this: handover() applies before the old slot stops, and this runs for what that didn't apply: a
+    first slot's key (no slot ran before it, so nothing is cut off until it runs) or, at once, the old slot's key put
+    back after a failed handover. Until it runs the readers keep the key they have, and the hook's next run catches
+    up."""
     what = ', '.join(sorted(set(log.read_back if names is None else names)))
     if not guest.AFTER_READBACK:   # hooks.after_readback null: nothing to re-apply
         return True
@@ -136,9 +142,15 @@ def reapply(log, names=None):
         unit = f"{config.UNIT_PREFIX}-reapply-{os.getpid()}-{next(REAPPLY_SEQ)}"
         gave_up = shlex.join(notify_argv(f":x: {what} changed but the re-apply gave up: the after-readback hook was "
                                          f"still busy (exit 75) after 30 minutes: {config.hint('redeploy')}"))
-        pve.run([schedule.SYSTEMD_RUN, "--no-block", "--collect", "--quiet", f"--unit={unit}",
-             "/bin/sh", "-c", f"for i in $(seq 60); do {shlex.join(guest.AFTER_READBACK)}; rc=$?; "
-             f'[ "$rc" -ne 75 ] && exit "$rc"; sleep 30; done; {gave_up}; exit 75'], timeout=60)
+        # Any other exit but 0 or 76 is alerted too, since --collect removes the failed unit and nothing else would
+        # say so: its text names the hook's exit status, spliced in by the shell where shlex.join left a placeholder
+        failed = shlex.join(notify_argv(f":x: {what} changed but the re-apply failed: the after-readback hook exited "
+                                        f"{RC_MARK}: {config.hint('redeploy')}")).replace(RC_MARK, "'\"$rc\"'")
+        pve.run([schedule.SYSTEMD_RUN, "--no-block", "--collect", "--quiet", "--expand-environment=no",
+                 f"--unit={unit}", "/bin/sh", "-c",
+                 f"for i in $(seq 60); do {shlex.join(guest.AFTER_READBACK)}; rc=$?; "
+                 f'[ "$rc" -ne 75 ] && break; sleep 30; done; case "$rc" in 0|76) exit "$rc" ;; '
+                 f'75) {gave_up}; exit 75 ;; esac; {failed}; exit "$rc"'], timeout=60)
         log.line(f"re-running the after-readback hook for {what}")
         return True
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:

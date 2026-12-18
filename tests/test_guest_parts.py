@@ -14,11 +14,13 @@ from bakery import LOCAL, pk
 
 
 class Healthy(unittest.TestCase):
-    """Guest.healthy: a passing try's last stderr line is logged, so a check can pass and still be read."""
+    """Guest.healthy: with healthCheck.logPassing, a passing try's last stderr line is logged, so a check can pass and
+    still be read; without it, nothing is."""
 
-    def check(self, *answers):
+    def check(self, *answers, log_passing=True):
         lines = []
-        g = mock.Mock(lt={}, log=mock.Mock(line=lines.append))
+        g = mock.Mock(lt={"healthCheck": {"command": "true", "logPassing": log_passing}},
+                      log=mock.Mock(line=lines.append))
         g.name = "app-9001"
         g.exec = mock.Mock(side_effect=list(answers))
         bakery.patch(self, "HEALTH_WAIT", 0)
@@ -28,6 +30,11 @@ class Healthy(unittest.TestCase):
         ok, lines = self.check((1, "", "not yet\n"), (0, "out\n", "first\nthe API didn't answer\n"))
         self.assertTrue(ok)
         self.assertEqual(lines, ["app-9001: health check passed, and said: the API didn't answer"])
+
+    def test_a_pass_is_logged_only_when_the_template_opts_in(self):
+        for log_passing in (False, None, "yes"):
+            ok, lines = self.check((0, "", "Authorization: Bearer x\n"), log_passing=log_passing)
+            self.assertEqual((ok, lines), (True, []), log_passing)
 
     def test_a_quiet_pass_logs_nothing(self):
         ok, lines = self.check((0, "all good\n", ""))

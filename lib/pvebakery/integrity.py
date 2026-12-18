@@ -1469,7 +1469,7 @@ class Family:
     upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)
     upgrade_what   how a failed upgrade is named in the build's failure ("apt full-upgrade")
     kernel_boots   a VM's check, after the upgrade, that it runs the kernel the image boots: exit 0 it does, 10 it
-                   doesn't (the build restarts it); "" for none (deb: not looked at yet)
+                   doesn't (the build restarts it); "" for none
     old_kernels    a VM's removal of the kernels it no longer boots, after kernel_boots (and the restart); "" for none
                    (apk: one version of a package, so the upgrade replaced the kernel)
     seal           a VM image's seal, its last step before the export
@@ -1509,8 +1509,8 @@ class Family:
 
 
 FAMILIES = {f.name: f for f in (
-    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade", kernel_boots="",
-           old_kernels="", seal=instance.SEAL,
+    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade",
+           kernel_boots=instance.KERNEL_BOOTS_DEB, old_kernels=instance.OLD_KERNELS_DEB, seal=instance.SEAL,
            seal_lxc=instance.SEAL_LXC, package_list=PACKAGE_LIST, owned_check=OWNED_CHECK, owner_tool="dpkg -S",
            no_updates=NO_UPDATES, test_hold=TEST_HOLD_APT, hold_what="apt's timers",
            cmp=deb_cmp, parse_index=deb_index, seen=apt_seen),

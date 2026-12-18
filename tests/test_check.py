@@ -21,14 +21,17 @@ class Check(bakery.TreeCase):
         self.assertIn("hello", t["pipelines"])
 
     def test_health_check_parts(self):
-        """baked and/or command, each a shell command; nothing else."""
+        """baked and/or command, each a shell command, and logPassing true or false; nothing else."""
         lt = "launch-templates/hello-same.yml"
         for bad, msg in (({}, "and/or command"), ({"baked": ""}, "and/or command"), ({"command": 1}, "and/or command"),
-                         ({"baked": "true", "test": "true"}, "unknown key test")):
+                         ({"baked": "true", "test": "true"}, "unknown key test"),
+                         ({"logPassing": True}, "and/or command"),
+                         ({"baked": "true", "logPassing": "yes"}, "logPassing: true or false")):
             self.setUp()
             self.edit(lt, lambda d, b=bad: d.update(healthCheck=b))
             self.fails(msg)
-        for good in ({"baked": "true"}, {"command": "true"}, {"baked": "true", "command": "true"}):
+        for good in ({"baked": "true"}, {"command": "true"}, {"baked": "true", "command": "true"},
+                     {"command": "true", "logPassing": False}, {"baked": "true", "logPassing": True}):
             self.setUp()
             self.edit(lt, lambda d, g=good: d.update(healthCheck=g))
             pk.check_all(self.root)
