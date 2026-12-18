@@ -1217,6 +1217,40 @@ def secret_ref_problem(ref):
     return None
 
 
+def published_image_warnings(t):
+    """`check`'s warnings for the loaded tree <t>, where this node's published manifests can be read (a node, as
+    root; distribution.newest_manifests): each two-slots or same-identity launch template that isn't pinned, whose
+    recipe's newest published image is of another version than its pipeline builds (a new version not built yet, or
+    a move back to an older one) and expects a secret (its manifest's expectsSecrets) that the template neither
+    supplies nor names in secretsSuppliedElsewhere: the guest runs that image until the next build. A warning, never
+    a failure: the verdict depends on this node's manifests, and failing would also stop the build that ends it."""
+    try:
+        manifests = distribution.newest_manifests(None)
+    except (OSError, AttributeError, TypeError):   # not readable here (or a manifest that isn't one): the tree alone
+        return []
+    building = {}   # as _check_all's (launched_version), which has passed: one pipeline per recipe
+    for p in t["pipelines"].values():
+        rn, _, rv = str(p.get("recipe", "")).partition("/")
+        building[rn] = rv
+    out = []
+    for name, lt in sorted(t["launch-templates"].items()):
+        if lt.get("refresh") not in ("two-slots", "same-identity") or lt.get("pin"):
+            continue
+        ms = manifests.get(lt.get("recipe")) or []
+        m = ms[0] if ms and isinstance(ms[0], dict) else {}
+        k = distribution.image_key(m["file"]) if isinstance(m.get("file"), str) else None
+        es = m.get("expectsSecrets")
+        if not k or not isinstance(es, list) or ".".join(map(str, k[1])) == building.get(lt["recipe"]):
+            continue
+        given = {secret_source(s)[-1] for s in lt.get("secrets") or []} | set(lt.get("secretsSuppliedElsewhere") or [])
+        missing = [s for s in es if isinstance(s, str) and s not in given]
+        if missing:
+            out.append(f"launch-templates/{name}.yml: {m['file']}, the newest published image of {lt['recipe']}, "
+                       f"which the guest runs until the pipeline's next build, expects {', '.join(missing)} in "
+                       f"{guest.GUEST_SECRETS}/, which this template doesn't supply")
+    return out
+
+
 def file_source_warnings(t):
     """`check`'s warnings for the loaded tree <t>: one per `file` secret source its launch templates (or pipelines'
     testSecrets) use, which is for testing only (a second copy of every credential it holds). Never a failure, and
