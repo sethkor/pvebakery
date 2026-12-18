@@ -141,7 +141,9 @@ class OnDemand(bakery.RefreshBase):
 class OnDemandSchema(bakery.TreeCase):
 
     def on_demand(self, rel, value=True, **kw):
-        self.edit(os.path.join("launch-templates", rel), lambda doc: doc.update(onDemand=value, **kw))
+        # Without its refreshWindow, which onDemand refuses (a refresh by name ignores it)
+        self.edit(os.path.join("launch-templates", rel),
+                  lambda doc: (doc.pop("refreshWindow", None), doc.update(onDemand=value, **kw)))
 
     def test_a_same_identity_vm_may_be_on_demand(self):
         self.on_demand("hello-same.yml")
