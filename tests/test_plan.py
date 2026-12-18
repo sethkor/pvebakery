@@ -1627,6 +1627,12 @@ class Sources(unittest.TestCase):
         self.assertFalse(pk.match_skip("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", ct))
 
     RPMDB = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
+    # A real empty WAL's index, as SQLite 3.55 wrote it for a read-only open of a WAL database whose -wal was empty:
+    # both header copies (iVersion 3007000, isInit 1, aCksum), the checkpoint information (read marks 1 to 4 unused),
+    # then a zero hash table, 32 KiB in all.
+    WAL_HDR = bytes.fromhex("18e22d00000000000000000001000000000000000000000000000000"
+                            "000000000000000000000000380718063593db09")
+    INDEX = WAL_HDR * 2 + bytes.fromhex("0000000000000000" + "ff" * 16 + "00" * 16) + bytes(32768 - 136)
     RECORDED = {RPMDB: "f 644 0 0", RPMDB + "-wal": "f 644 0 0", "/usr/lib/libfoo.so": "f 755 0 0",
                 "/usr/bin/x.sqlite": "f 755 0 0"}
 
@@ -1648,31 +1654,73 @@ class Sources(unittest.TestCase):
 
     def test_the_shm_rule_passes_only_that_file_as_its_database(self):
         """match_skip_shm passes rpm's -shm only while it's a regular file with exactly its database's recorded mode,
-        owner and group, none of them executable; its content isn't compared, so nothing else may pass."""
+        owner and group, none of them executable, and its content an empty WAL's index; nothing else may pass."""
         rules, shm = pk.BASELINE_SKIP_SHM_VM_DISTRO["rocky"], self.RPMDB + "-shm"
-        self.assertTrue(pk.match_skip_shm(shm, "f 644 0 0", rules, self.RECORDED))
+        self.assertTrue(pk.match_skip_shm(shm, "f 644 0 0", rules, self.RECORDED, self.INDEX))
         for head, why in (("l 777 0 0", "a symlink"), ("d 755 0 0", "a directory"), ("f 755 0 0", "executable"),
                           ("f 744 0 0", "executable by its owner (and so not its database's mode)"),
                           ("f 4644 0 0", "setuid"),
                           ("f 2644 0 0", "setgid"), ("f 1644 0 0", "sticky"), ("f 600 0 0", "another mode"),
                           ("f 666 0 0", "another mode, wider"), ("f 644 1000 0", "another owner"),
                           ("f 644 0 1000", "another group"), ("p 644 0 0", "a fifo"), ("c 644 0 0", "a device")):
-            self.assertFalse(pk.match_skip_shm(shm, head, rules, self.RECORDED), why)
+            self.assertFalse(pk.match_skip_shm(shm, head, rules, self.RECORDED, self.INDEX), why)
         for path in ("/usr/lib/sysimage/rpm/other.sqlite-shm", "/var/lib/rpm/rpmdb.sqlite-shm",
                      "/usr/lib/sysimage/rpm/sub/rpmdb.sqlite-shm", "/usr/lib/sysimage/rpm/rpmdb.sqlite-wal",
                      self.RPMDB, "/usr/lib/libfoo.so", "/usr/lib/sysimage/rpm/rpmdb.sqlite-shm/x",
                      "/usr/lib/sysimage/rpm//rpmdb.sqlite-shm", "/usr/lib/sysimage/rpm/RPMDB.SQLITE-SHM"):
-            self.assertFalse(pk.match_skip_shm(path, "f 644 0 0", rules, self.RECORDED), path)
-        self.assertFalse(pk.match_skip_shm(shm, "f 644 0 0", (), self.RECORDED), "no rule, no pass")
-        self.assertFalse(pk.match_skip_shm(shm, "f 644 0 0", rules, {}), "no database in the baseline")
+            self.assertFalse(pk.match_skip_shm(path, "f 644 0 0", rules, self.RECORDED, self.INDEX), path)
+        self.assertFalse(pk.match_skip_shm(shm, "f 644 0 0", (), self.RECORDED, self.INDEX), "no rule, no pass")
+        self.assertFalse(pk.match_skip_shm(shm, "f 644 0 0", rules, {}, self.INDEX), "no database in the baseline")
         for db in ("f 755 0 0", "l 777 0 0", "d 644 0 0", "f 4644 0 0"):
             guest = "f " + db.split(" ", 1)[1]   # the -shm with the database's own mode, owner and group
-            self.assertFalse(pk.match_skip_shm(shm, guest, rules, {self.RPMDB: db}), f"a database recorded as {db}")
+            self.assertFalse(pk.match_skip_shm(shm, guest, rules, {self.RPMDB: db}, self.INDEX),
+                             f"a database recorded as {db}")
         # a rule a baseline holds that isn't an exact -shm path never passes anything, even with its "database"
         self.assertFalse(pk.match_skip_shm("/usr/bin/x.sqlite-shm", "f 755 0 0", ("/usr/bin/x.sqlite-shm",),
-                                           self.RECORDED), "an executable database's -shm")
+                                           self.RECORDED, self.INDEX), "an executable database's -shm")
         self.assertFalse(pk.match_skip_shm("/usr/lib/libfoo.so", "f 755 0 0", ("/usr/lib/libfoo.so",),
-                                           {"/usr/lib/libfoo.so"[:-4]: "f 755 0 0"}), "not a -shm path")
+                                           {"/usr/lib/libfoo.so"[:-4]: "f 755 0 0"}, self.INDEX), "not a -shm path")
+
+    def test_the_shm_rule_passes_only_an_empty_wals_index(self):
+        """match_skip_shm passes rpm's -shm only while its bytes are exactly an empty WAL's index (wal_index_empty,
+        https://www.sqlite.org/walformat.html): any other size, header, frame count, checkpoint state or a byte in the
+        hash table is reported, so root can't keep data there. Only read marks 1 to 4 may vary, each 0 or unused."""
+        rules, shm = pk.BASELINE_SKIP_SHM_VM_DISTRO["rocky"], self.RPMDB + "-shm"
+
+        def passes(data):
+            return pk.match_skip_shm(shm, "f 644 0 0", rules, self.RECORDED, data)
+
+        def put(offset, value):
+            return self.INDEX[:offset] + value + self.INDEX[offset + len(value):]
+
+        self.assertTrue(passes(self.INDEX))
+        self.assertEqual(pk.WAL_INDEX_HDR, self.WAL_HDR, "the header SQLite wrote, checksum included")
+        for marks in ("00" * 16, "00000000" + "ff" * 12, "ff" * 8 + "00" * 8):
+            self.assertTrue(passes(put(104, bytes.fromhex(marks))), f"read marks 1 to 4: {marks}")
+        for data, why in ((None, "not read"), (b"", "empty"), (self.INDEX[:136], "the header alone"),
+                          (self.INDEX[:-1], "a byte short"), (self.INDEX + bytes(32768), "a second block"),
+                          (self.INDEX + b"\0", "a byte more"), (bytearray(self.INDEX), "not bytes"),
+                          (self.INDEX.decode("latin-1"), "a str")):
+            self.assertFalse(passes(data), why)
+        for offset, value, why in (
+                (0, (3007001).to_bytes(4, "little"), "another iVersion"),
+                (0, (3007000).to_bytes(4, "big"), "big-endian"),
+                (4, b"\1", "padding not zero"), (8, b"\1", "iChange"), (12, b"\0", "not initialised"),
+                (13, b"\1", "big-endian checksums"), (14, b"\0\x10", "a page size"),
+                (16, b"\1", "a frame in the WAL"), (20, b"\1", "a page count"), (24, b"\1", "a frame checksum"),
+                (32, b"\1", "a salt"), (40, b"\0", "a bad checksum"), (56, b"\1", "the second copy differs"),
+                (96, b"\1", "nBackfill"), (100, b"\1", "read mark 0"), (104, b"\1\0\0\0", "read mark 1 at frame 1"),
+                (116, b"\xfe", "read mark 4 neither 0 nor unused"), (120, b"\1", "a lock byte"),
+                (128, b"\1", "nBackfillAttempted"), (132, b"\1", "the reserved bytes"),
+                (136, b"\1", "a page number in the hash table"), (32767, b"\1", "the last byte"),
+                (1000, b"hidden data", "data in the hash table")):
+            self.assertFalse(passes(put(offset, value)), why)
+        # a header whose own checksum is right but whose fields aren't an empty WAL's still doesn't pass
+        hdr = self.WAL_HDR[:16] + (5).to_bytes(4, "little") + self.WAL_HDR[20:40]
+        hdr += pk.wal_checksum(hdr)
+        self.assertFalse(passes(hdr * 2 + self.INDEX[96:]), "five frames, checksum right")
+        # the -shm's mode, owner and group still count with a genuine index
+        self.assertFalse(pk.match_skip_shm(shm, "f 755 0 0", rules, self.RECORDED, self.INDEX), "executable")
 
     def test_a_baseline_refuses_a_shm_rule_that_isnt_an_exact_shm_path(self):
         """record_baseline fails the build, before any baseline, for a skip-shm rule with a wildcard or not ending
