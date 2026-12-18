@@ -465,6 +465,15 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertNotIn("systemctl mask cockpit.socket", seal)
         self.assertIn(pk.MASK_KDUMP, seal)
 
+    def test_agent_permissive_false_confines_the_agent_in_an_almalinux_image(self):
+        """agentPermissive: false on hello-almalinux: the seal puts the agent's allow-list and SELinux domain back
+        (AGENT_CONFINED), and the build, its test stage included (whose instance lifts the list again), passes."""
+        rc, out = self.run_almalinux(agentPermissive=False)
+        self.assertEqual(rc, 0, out)
+        seal = next(sc for sc in self.scripts("build") if "cloud-init clean" in sc)
+        self.assertIn(pk.vm_seal(pk.SEAL_DNF, {"agentPermissive": False}), seal)
+        self.assertIn(pk.AGENT_CONFINED, seal)
+
     def test_a_debian_parents_no_updates_step_is_unchanged(self):
         self.run_it()
         sc = self.no_updates_script()

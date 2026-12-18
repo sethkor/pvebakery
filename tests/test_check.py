@@ -274,6 +274,54 @@ class Check(bakery.TreeCase):
                 self.fails(f"keepCockpit: parent {parent} has no cockpit mask to skip")
                 self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepCockpit"))
 
+    def test_recipe_agent_permissive_only_on_an_el_vm_parent(self):
+        """agentPermissive: true or false, and only on an AlmaLinux or Rocky Linux VM parent, whose agent EL_AGENT makes
+        permissive; refused on any other VM parent and on every container parent, EL's included."""
+        for r in ("hello-almalinux", "hello-rocky"):
+            for value in (True, False):
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d, v=value: d.update(agentPermissive=v))
+                self.assertIs(pk.check_all(self.root)["recipes"][r]["1.0.0"]["agentPermissive"], value, r)
+            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("agentPermissive"))
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.update(agentPermissive="no"))
+        self.fails("agentPermissive must be true or false")
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.pop("agentPermissive"))
+        for r, parent in (("hello", "debian-13-genericcloud"), ("hello-alpine", "alpine-3.25-cloudinit"),
+                          ("hello-ct-rocky", "rocky-10-standard")):
+            with self.subTest(r):
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(agentPermissive=False))
+                self.fails(f"agentPermissive: parent {parent}'s agent isn't made permissive")
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("agentPermissive"))
+
+    def check_says(self):
+        """What check_all says about the tree: "" when it passes, else its message."""
+        try:
+            pk.check_all(self.root)
+        except pk.Invalid as e:
+            return str(e)
+        return ""
+
+    def test_agent_permissive_false_only_with_a_template_launch_template(self):
+        """A recipe with agentPermissive: false makes guests whose agent refuses guest-exec: refused with a launch
+        template that starts guests (two slots, same identity, a warm pool), which runs its health check through it;
+        a template launch template (never started) may use it, and true is accepted with any."""
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.update(agentPermissive=False))
+        self.assertNotIn("agentPermissive", self.check_says(), "no launch template uses hello-rocky")
+        refused = "recipe hello-rocky 1.0.0 sets agentPermissive: false, so its guests' agent refuses guest-exec"
+        for lt in ("hello", "hello-same", "hello-pool"):
+            with self.subTest(lt):
+                p = os.path.join(self.root, "launch-templates", f"{lt}.yml")
+                with open(p, encoding="utf-8") as f:
+                    before = f.read()
+                self.edit(f"launch-templates/{lt}.yml", lambda d: d.update(recipe="hello-rocky"))
+                self.assertIn(refused, self.check_says())
+                self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.update(agentPermissive=True))
+                self.assertNotIn("agentPermissive", self.check_says())
+                self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.update(agentPermissive=False))
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(before)
+        self.edit("launch-templates/runner-ephemeral.yml", lambda d: d.update(recipe="hello-rocky"))
+        self.assertNotIn("agentPermissive", self.check_says(), "a template launch template may")
+
     def test_recipe_keep_auto_updates_is_a_boolean(self):
         """keepAutoUpdates: true or false, on any parent."""
         for r in ("hello", "hello-ubuntu", "hello-ct", "hello-ct-ubuntu"):

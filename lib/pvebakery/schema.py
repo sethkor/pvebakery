@@ -532,7 +532,7 @@ def _check_all(root, found):
                 removed(doc, w, "dataVolume")
                 keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
                      ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates", "keepCockpit",
-                      "expectsSecrets"))
+                      "expectsSecrets", "agentPermissive"))
                 early_recipe(doc, w)
                 want(doc["version"] == v, w, f"version must be {v}, as its file name")
                 want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
@@ -559,6 +559,12 @@ def _check_all(root, found):
                     why = config.skip_pattern_problem(pat)
                     want(why is None, w, f"baselineSkip: {pat!r}: {why}")
                 check_expects_secrets(doc.get("expectsSecrets", []), w)
+                if "agentPermissive" in doc:   # only EL's VM agent is made permissive (instance.EL_AGENT)
+                    want(isinstance(doc["agentPermissive"], bool), w, "agentPermissive must be true or false")
+                    el = [p for p, d in parentdefs.BUILTIN.items() if d.family == "rpm" and d.kind == "vm"]
+                    want(doc["parent"] not in parentdefs.BUILTIN or doc["parent"] in el, w,
+                         f"agentPermissive: parent {doc['parent']}'s agent isn't made permissive "
+                         f"(only {', '.join(el) or 'none'})")
                 want(isinstance(doc["components"], list) and doc["components"], w,
                      "components must be a non-empty list")
                 for c in doc["components"]:
@@ -720,6 +726,7 @@ def _check_all(root, found):
                  "ha needs replicate: HA can only start a guest on a node that has its disks")
             skip_if_unbuilt(doc["recipe"], built)
             want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
+            check_agent_permissive(doc, w, t["recipes"])
             # An LXC recipe's guest is a container: same identity only (a two-slots container would never be refreshed;
             # a warm pool and a template are VMs).
             lxc = built[doc["recipe"]] == "lxc"
@@ -909,6 +916,18 @@ def check_layout(root):
                                 f"pipeline keeps everything in {config.STORAGE}")
 
 
+def check_agent_permissive(doc, w, recipes):
+    """A launch template that starts guests (two slots, same identity, a warm pool) drives each one through its guest
+    agent (its health check at least, which every such template has): refused for a recipe a version of which sets
+    agentPermissive: false, whose guests' agent refuses guest-exec (instance.AGENT_CONFINED). A template one, which
+    only makes Proxmox templates and never starts them, may use it."""
+    confined = sorted(v for v, r in (recipes.get(doc.get("recipe")) or {}).items()
+                      if isinstance(r, dict) and r.get("agentPermissive") is False)
+    want(not confined, w, f"recipe {doc.get('recipe')} {', '.join(confined)} sets agentPermissive: false, so its "
+         "guests' agent refuses guest-exec, which this launch template runs its health check and the rest through "
+         "(only a template launch template, refresh: template, may use it)")
+
+
 def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     """A warm pool: one row per worker, each made from the image, set up, shut
     down cleanly, snapshotted `clean` and started; its dispatcher (a two-slots template) holds the pool's key and
@@ -924,6 +943,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
     want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
          "recipe: a vm recipe (workers are VMs, reset by snapshot rollback)")
+    check_agent_permissive(doc, w, recipes)
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
     rows = doc["workers"]
