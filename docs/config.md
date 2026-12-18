@@ -483,6 +483,27 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.8.0**: nothing to change in the site config or the tree, unless a recipe on an AlmaLinux or Rocky Linux
+  parent relies on Cockpit's web console, or a `keepAutoUpdates` Alpine build can't make its apk job non-executable
+  (below). The upgrade's `install.sh` rewrites the units.
+  - **Cockpit off in AlmaLinux and Rocky Linux VM images.** Their seal now disables and masks `cockpit.socket`, so a
+    guest built with this release no longer listens on 9090/tcp (Rocky Linux's GenericCloud image enabled it). To
+    keep the web console, set `keepCockpit: true` in a new recipe version; `check` accepts it only on
+    `almalinux-10-genericcloud` and `rocky-10-genericcloud`. A component that writes its own
+    `/etc/systemd/system/cockpit.socket` now fails the seal, since that unit can't be masked. An image built before
+    this release keeps the socket until it's rebuilt.
+  - **Alpine's package index is signature-checked.** The apk family's security index reads each repository's
+    `APKINDEX.tar.gz` only once its RSA signature verifies against one of Alpine's three package signing keys, pinned
+    in `lib/pvebakery/keys/`. An index that fails is reported as unreadable, never as "no fixes". If Alpine signs with
+    a key added after this release, its indexes are refused until a release pins that key.
+  - **The apk hold fails closed.** A `keepAutoUpdates` Alpine build whose apk periodic job can't be made
+    non-executable now fails its test stage, where before it passed with the job still live.
+  - **New, optional: expected secrets.** A recipe version may list `expectsSecrets`, and `check` then fails a
+    `two-slots` or `same-identity` launch template that runs it without supplying each one; a template names a secret
+    that something else puts in place in `secretsSuppliedElsewhere` ([tree](tree.md#expected-secrets)). A tree that
+    uses neither is unchanged.
+  - **New example: `home-assistant`**, Home Assistant's container image under Docker in a Debian 13 VM, with its
+    configuration on a data volume.
 - **v0.7.0**: nothing to change in the site config or the tree, unless something outside pvebakery reads its integrity
   baselines (below). The upgrade's `install.sh` rewrites the units.
   - **Baseline format v4, for AlmaLinux and Rocky Linux VM images only.** Their rpm database is SQLite in WAL mode,
