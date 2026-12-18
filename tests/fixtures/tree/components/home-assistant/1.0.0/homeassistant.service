@@ -1,0 +1,31 @@
+# Home Assistant's container, run by systemd, only once its data volume is mounted on /var/lib/homeassistant: a
+# guest's first boot (and a test instance) has no volume yet, so the unit is skipped until pvebakery mounts it and the
+# launch command starts it; on a later boot fstab mounts it first. --pull=never: the image is the one baked in, so a
+# start never reaches the registry, and a missing image fails instead of fetching another.
+[Unit]
+Description=Home Assistant (container)
+Documentation=https://www.home-assistant.io/installation/linux
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/homeassistant
+ConditionPathIsMountPoint=/var/lib/homeassistant
+
+[Service]
+# HA_VERSION and HA_IMAGE, from the build
+EnvironmentFile=/etc/default/homeassistant
+# HA_DOCKER_ARGS, from the launch template's files (USB sticks, for one): optional
+EnvironmentFile=-/etc/pvebakery/homeassistant.env
+ExecStartPre=-/usr/bin/docker rm -f homeassistant
+ExecStart=/usr/bin/docker run --rm --name homeassistant --pull=never --network=host --log-driver=journald \
+  -v /var/lib/homeassistant:/config -v /etc/localtime:/etc/localtime:ro -v /run/dbus:/run/dbus:ro \
+  $HA_DOCKER_ARGS ${HA_IMAGE}
+# Time for the recorder to close its database
+ExecStop=/usr/bin/docker stop -t 60 homeassistant
+TimeoutStopSec=90
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

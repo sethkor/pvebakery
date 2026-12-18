@@ -1,0 +1,92 @@
+# Home Assistant Container (https://www.home-assistant.io/installation/linux), the install method Home Assistant
+# supports beside Home Assistant OS: its official image on Docker Engine, from Debian's own packages. The build pulls
+# the image the recipe pins by the digest of its multi-arch index, so a guest never pulls one, and checks that it is
+# the release the recipe names. A systemd unit runs it with host networking and /config on the data volume
+# (the launch template's), starting only once that is mounted. No add-ons: those need Home Assistant OS's Supervisor.
+name: home-assistant
+description: Home Assistant's container from a pinned image, run by systemd on a data volume
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The Home Assistant release, its image tag (2026.12.2)
+  - digest:
+      type: string
+      description: The digest of that tag's multi-arch index, sha256:<64 hex>
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            # docker.io: Docker Engine as Debian packages it, updated with the image's other packages at each rebuild.
+            # dbus: the unit mounts the host's D-Bus socket, as Home Assistant's own docker run does (Bluetooth
+            # through BlueZ needs it, with bluez and an adapter you add). curl: the health check
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get update -q
+            - apt-get install -y -q --no-install-recommends docker.io ca-certificates curl dbus
+            - systemctl enable --now docker.service
+      - name: Image
+        action: ExecuteBash
+        timeoutSeconds: 1800
+        maxAttempts: 3
+        inputs:
+          commands:
+            # By digest, never the tag, so a moved tag can't change what's built; validate checks it is the version
+            - docker pull -q 'ghcr.io/home-assistant/home-assistant@{{ digest }}'
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            - umask 022
+            - >-
+              printf 'HA_VERSION=%s\nHA_IMAGE=%s\n' '{{ version }}'
+              'ghcr.io/home-assistant/home-assistant@{{ digest }}' > /etc/default/homeassistant
+            - install -m 0644 /tmp/pvebakery-components/home-assistant/homeassistant.service /etc/systemd/system/homeassistant.service
+            - install -m 0755 /tmp/pvebakery-components/home-assistant/homeassistant-check /usr/local/sbin/homeassistant-check
+            # The data volume's mount point, empty in the image
+            - install -d -m 0755 /var/lib/homeassistant
+            - systemctl daemon-reload
+            - systemctl enable homeassistant.service
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - . /etc/default/homeassistant
+            - test "$HA_IMAGE" = 'ghcr.io/home-assistant/home-assistant@{{ digest }}'
+            - /usr/local/sbin/homeassistant-check image
+            # The image is the release it's named for, from Home Assistant's own constant
+            - >-
+              test "$(docker run --rm --pull=never --network=none --entrypoint python3 "$HA_IMAGE"
+              -c 'from homeassistant.const import __version__; print(__version__)')" = '{{ version }}'
+            - systemd-analyze verify /etc/systemd/system/homeassistant.service
+            - systemctl is-enabled -q docker.service
+            - systemctl is-enabled -q homeassistant.service
+            # Nothing of Home Assistant's own in the image: /config is only ever the data volume
+            - if mountpoint -q /var/lib/homeassistant; then exit 1; fi
+            - test -z "$(ls -A /var/lib/homeassistant)"
+            - test -z "$(docker ps -aq)"
+  - name: test
+    steps:
+      - name: Starts
+        action: ExecuteBash
+        timeoutSeconds: 600
+        inputs:
+          commands:
+            # A fresh instance from the image: without its data volume, Home Assistant stays down
+            - systemctl start docker.service
+            - if systemctl is-active -q homeassistant.service; then exit 1; fi
+            # With a stand-in volume, the unit starts it, and a fresh /config asks for onboarding
+            - mount -t tmpfs -o size=512m,mode=0755 tmpfs /var/lib/homeassistant
+            - systemctl start homeassistant.service
+            - for i in $(seq 1 60); do /usr/local/sbin/homeassistant-check running 2>/dev/null && break; sleep 5; done
+            - /usr/local/sbin/homeassistant-check running
+            - grep -q '"step"' <<<"$(curl -fsS -m 10 http://127.0.0.1:8123/api/onboarding)"
+            - systemctl stop homeassistant.service
+            - test -z "$(docker ps -aq)"
+            - umount /var/lib/homeassistant

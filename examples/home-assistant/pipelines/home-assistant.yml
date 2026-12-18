@@ -1,0 +1,12 @@
+# Image pipeline for Home Assistant: rebuilt when the Debian parent has a new version or a Debian security fix is out
+# for a package in the image, and at least every 30 days. The Home Assistant release is pinned in the recipe, so a new
+# one waits for a new recipe version.
+name: home-assistant
+description: Home Assistant Container on Debian 13
+recipe: home-assistant/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: true
