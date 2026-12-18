@@ -596,16 +596,124 @@ sync
 """
 # First boot: cloud-init (which installed the agent) may still be finishing, and apt-daily can hold the dpkg lock; wait
 # for both rather than fail on a lock, since a failed build isn't retried with the same inputs. Debian's agent package
-# restarts the agent on an upgrade (debhelper's default; Ubuntu's is built from the same packaging), which would stop
-# this step with it, as EL's does (UPGRADE_DNF). It isn't held back here: cloud-init's package stage has just installed
-# the newest agent (package_update, then packages, whose apt-get install upgrades one the parent had), so this upgrade
-# finds a newer one only when a release lands in the minutes between. The build then fails at this step and alerts, as a
-# failed build does (docs/design.md, "A failed build"); the image is never made from it.
+# restarts the agent on an upgrade, as EL's does (UPGRADE_DNF), which would stop this step with it: Debian 13's and
+# Ubuntu 24.04's qemu packaging build it with debhelper compat 13 and `dh_installsystemd -pqemu-guest-agent
+# --no-enable`, whose postinst restarts the unit on an upgrade through deb-systemd-invoke (qemu 1:10.0.13+ds-0+deb13u1
+# and 1:8.2.2+ds-0ubuntu1.20, checked 2026-12-18). deb-systemd-invoke and invoke-rc.d ask /usr/sbin/policy-rc.d first
+# and skip an action it answers 101 for (init-system-helpers 1.69's), so for this step a policy-rc.d answers 101 for
+# the agent's unit and leaves every other one to the image's own policy-rc.d (none in Debian's and Ubuntu's cloud
+# images; one there is moved aside, called for the rest, and put back). needrestart (in Ubuntu's images, not Debian's)
+# would restart services after the upgrade; NEEDRESTART_SUSPEND turns its apt hook off (needrestart 3.6's and 3.11's
+# apt-pinvoke). The build instance goes on with the agent it started with until it next boots (the kernel restart
+# after this step, when there is one); the image boots the new one. In a container (no agent) the policy-rc.d is
+# harmless and gone with the step.
 UPGRADE = """set -eu
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 cloud-init status --wait >/dev/null || true
+pol=/usr/sbin/policy-rc.d
+put_back() {
+  rm -f "$pol"
+  if [ -e "$pol.pvebakery" ]; then mv "$pol.pvebakery" "$pol"; fi
+}
+if [ -e "$pol.pvebakery" ]; then echo "$pol.pvebakery is there already" >&2; exit 1; fi
+if [ -e "$pol" ]; then mv "$pol" "$pol.pvebakery"; fi
+trap put_back EXIT
+cat > "$pol" <<'PVEBAKERY_POLICY_EOF'
+#!/bin/sh
+# pvebakery's, for the build's apt full-upgrade only: the agent the build runs under isn't restarted.
+for a in "$@"; do
+  case "$a" in
+    --*) ;;
+    qemu-guest-agent|qemu-guest-agent.service) exit 101 ;;
+    *) break ;;
+  esac
+done
+if [ -x /usr/sbin/policy-rc.d.pvebakery ]; then exec /usr/sbin/policy-rc.d.pvebakery "$@"; fi
+exit 0
+PVEBAKERY_POLICY_EOF
+chmod 0755 "$pol"
 apt-get -o DPkg::Lock::Timeout=600 update
 apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-upgrade
+"""
+# The deb family's kernels, in a VM (a container has none). Debian's and Ubuntu's kernel packages carry the kernel's
+# release in their name (linux-image-6.12.113+deb13-cloud-amd64; linux-image-6.8.0-90-generic with Ubuntu's
+# linux-modules-6.8.0-90-generic, linux-modules-extra-6.8.0-90-generic and linux-headers-6.8.0-90 beside it), so an
+# upgrade that brings a newer kernel installs it beside the parent's and the metapackage (linux-image-cloud-amd64,
+# linux-virtual) moves to it; apt's autoremove would keep the parent's too (apt-auto-removal keeps the newest two). Left
+# there, the image carries a kernel it never boots and the CVE scan counts the old package's fixed CVEs
+# (https://github.com/sethkor/pvebakery/issues/140). grub's default entry boots the newest installed kernel
+# (grub-mkconfig sorts them by version). KERNEL_BOOTS_DEB exits 0 when the instance runs that one, 10 when it doesn't
+# (the build restarts it). OLD_KERNELS_DEB then checks the running kernel is the newest installed and purges every
+# package of each older kernel: those named for its release or its version without the flavour (6.12.111+deb13,
+# 6.8.0-89; Ubuntu's flavourless headers, Debian's -common headers and kbuild), never a metapackage, with no autoremove,
+# and fails if the purge took any other package or left a kernel but the running one. An older kernel of the running
+# one's version (another flavour) is refused rather than guessed at.
+# Only a new release is caught: an upgrade that replaces the running release's own package in place (a rebuild
+# under the same name, rare, as Debian's and Ubuntu's names change with every kernel update) isn't restarted into.
+# Debug images (-dbg) and Debian's unsigned builds (-unsigned) aren't kernels of their own here.
+KERNEL_BOOTS_DEB = r"""set -eu
+export LC_ALL=C
+running=$(uname -r)
+boots=$({ dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null || true; } |
+  awk 'substr($1, 2, 1) == "i" && $2 !~ /-(unsigned|dbg)$/ { sub(/^linux-image-/, "", $2); print $2 }' |
+  sort -V | tail -n 1)
+if [ -z "$boots" ]; then
+  echo "no linux-image package installed" >&2
+  exit 1
+fi
+echo "running $running, boots $boots"
+[ "$boots" = "$running" ] || exit 10
+"""
+OLD_KERNELS_DEB = r"""set -euo pipefail
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+running=$(uname -r)
+kernels() {
+  { dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null || true; } |
+    awk 'substr($1, 2, 1) == "i" && $2 !~ /-(unsigned|dbg)$/ { sub(/^linux-image-/, "", $2); print $2 }' | sort -V -u
+}
+installed() {
+  dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk 'substr($1, 2, 1) == "i" { print $2 }' | sort -u
+}
+version() { printf '%s\n' "${1%%-[a-z]*}"; }   # the release without its flavour: 6.12.111+deb13, 6.8.0-89
+all=$(kernels)
+newest=$(printf '%s\n' "$all" | tail -n 1)
+if [ "$newest" != "$running" ]; then
+  echo "running $running, but the newest kernel installed is ${newest:-none}" >&2
+  exit 1
+fi
+old=$(printf '%s\n' "$all" | grep -vxF "$running" || true)
+if [ -z "$old" ]; then
+  echo "kernel $running, the only one"
+  exit 0
+fi
+versions=""
+for k in $old; do
+  if [ "$(version "$k")" = "$(version "$running")" ]; then
+    echo "kernel $k is the running kernel's version in another flavour: not removed" >&2
+    exit 1
+  fi
+  versions="$versions $(version "$k")"
+done
+pkgs=$(installed | awk -v vs="$versions" 'BEGIN { n = split(vs, v, " ") }
+  /^linux-/ { for (i = 1; i <= n; i++) { s = "-" v[i]; p = index($0, s); e = p + length(s)
+    if (p && (e > length($0) || substr($0, e, 1) == "-")) { print; next } } }')
+if [ -z "$pkgs" ]; then
+  echo "no package of kernel $(echo $old)" >&2
+  exit 1
+fi
+before=$(installed)
+apt-get -o DPkg::Lock::Timeout=600 -y purge $pkgs
+other=$(comm -23 <(comm -23 <(printf '%s\n' "$before") <(installed)) <(printf '%s\n' "$pkgs"))
+if [ -n "$other" ]; then
+  echo "the purge also took: $(echo $other)" >&2
+  exit 1
+fi
+left=$(kernels)
+if [ "$left" != "$running" ]; then
+  echo "kernels still installed: $(echo $left)" >&2
+  exit 1
+fi
+echo "kernel $running kept; purged $(echo $pkgs)"
 """
 # The rpm family's (dnf and rpm: AlmaLinux, Rocky Linux). dnf waits for another dnf's lock by itself
 # (dnf-makecache.timer's, at first boot), within the upgrade's own timeout (UPGRADE_TIMEOUT); --refresh reads the
@@ -714,14 +822,35 @@ fi
 # doesn't have (Rocky Linux 10, first real build, 2026-12-17). Skipping it would blind an audit to a file that boots,
 # so the unit is disabled and masked instead, as NO_UPDATES_DNF does dnf's timers: masked, so nothing enables it again
 # (a masked unit is never preset), and a parent without kdump gets the mask too (systemctl masks a unit that isn't
-# there), so kdump installed in a guest later stays off. It runs after the components, so a recipe can't keep kdump
-# (no flag for it yet). A unit file of a component's own at /etc/systemd/system/kdump.service can't be masked, which
-# fails the seal, as NO_UPDATES_DNF's mask does. The kernel command line's crashkernel= stays, so the memory it
-# reserves isn't given back (https://github.com/sethkor/pvebakery/issues/168).
-MASK_KDUMP = """systemctl disable --now kdump.service 2>/dev/null || true
+# there), so kdump installed in a guest later stays off. It runs after the components, so it masks a kdump a component
+# enabled too; a recipe keeps kdump as its parent and components left it with keepKdump: true (vm_seal: KEEP_KDUMP in
+# its place). A unit file of a component's own at /etc/systemd/system/kdump.service can't be masked, which fails the
+# seal, as NO_UPDATES_DNF's mask does. With no kdump, the memory the kernel command line's crashkernel= reserves for
+# the crash kernel is wasted, so it's removed from every kernel's entry, and from what a kernel installed later gets
+# (https://github.com/sethkor/pvebakery/issues/189): `grubby --update-kernel=ALL --remove-args=crashkernel` drops
+# crashkernel=<anything> from each boot entry's options, GRUB_CMDLINE_LINUX in /etc/default/grub and
+# /etc/kernel/cmdline, writing that file if it isn't there (EL 10's grubby-bls, update_bls_fragment and update_args,
+# checked 2026-12-18). Only where one of those names crashkernel=, so an image without it is left as it was; one left
+# after the removal fails the seal. kdump's own reset of crashkernel= when a kernel is installed runs only while
+# kdump.service is enabled (kexec-tools' changelog, CentOS Stream 10), which the mask rules out. The build instance
+# keeps its reservation until it shuts down; the image boots without it. grubenv's kernelopts isn't read: EL 10's
+# boot entries carry their options themselves (grubby clears kernelopts too where it's set).
+CRASHKERNEL_FILES = "/boot/loader/entries/*.conf /etc/default/grub /etc/kernel/cmdline"
+MASK_KDUMP = f"""systemctl disable --now kdump.service 2>/dev/null || true
 systemctl mask kdump.service
 rm -f /etc/systemd/system/*.wants/kdump.service
-echo "kdump.service masked: the image runs no crash kernel (crashkernel= still reserves its memory)"
+if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
+  grubby --update-kernel=ALL --remove-args=crashkernel
+  if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
+    grep -s 'crashkernel=' {CRASHKERNEL_FILES} >&2 || true
+    echo "crashkernel= still on the kernel command line after grubby's removal" >&2
+    exit 1
+  fi
+  echo "crashkernel= removed from the kernel command line: no memory reserved for a crash kernel"
+fi
+echo "kdump.service masked: the image runs no crash kernel (keepKdump: true keeps it)"
+"""
+KEEP_KDUMP = """echo "kdump.service and crashkernel= kept as the parent and components left them (keepKdump: true)"
 """
 # Cockpit's web console off in an rpm-family VM image: Rocky Linux 10's GenericCloud image ships cockpit.socket
 # enabled (cockpit-ws 366, first real build, 2026-12-17), so every guest would listen on 9090/tcp with PAM logins,
@@ -754,16 +883,38 @@ LOCALE_DNF = """if [ ! -e /etc/locale.conf ] && [ ! -L /etc/locale.conf ]; then
   chmod 0644 /etc/locale.conf
 fi
 """
+# cloud-init's NetworkManager drop-in in an rpm-family VM image, written by the seal where the image has none, so it's
+# in the baseline and stays audited by its content rather than skipped by its path
+# (https://github.com/sethkor/pvebakery/issues/189): NetworkManager config can't run commands, but it can change DNS
+# and connection defaults. At a guest's first boot cloud-init's NetworkManager renderer writes
+# /etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf with this fixed content, mode 0600, root's
+# (render_network_state: util.write_file(cloud_init_nm_conf_filename(), NM_IPV6_ADDR_GEN_CONF, 0o600); the same bytes
+# in cloud-init 24.4 to 26.2, checked 2026-12-18), so a first boot leaves the file as the baseline has it, and an
+# audit reports anything else written there. Rocky Linux 10's first boot wrote it new (its first real build,
+# 2026-12-17). A file already there (a component's) is kept as it is; a first boot that rewrites it shows as drift.
+# Only where NetworkManager's conf.d is there. A guest whose cloud-init doesn't render the network through
+# NetworkManager keeps the file from the image: EUI-64 as the default IPv6 address generation mode, as cloud-init sets.
+NM_IP6_DROPIN = "/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf"
+NM_IP6_DROPIN_CONTENT = ("# This is generated by cloud-init. Do not edit.\n#\n[.config]\n  enable=nm-version-min:1.40\n"
+                         "[connection.30-cloud-init-ip6-addr-gen-mode]\n"
+                         "  # Select EUI64 to be used if the profile does not specify it.\n  ipv6.addr-gen-mode=0\n\n")
+NM_DROPIN_DNF = f"""if [ -d /etc/NetworkManager/conf.d ] && [ ! -e {NM_IP6_DROPIN} ] && [ ! -L {NM_IP6_DROPIN} ]; then
+  printf '%s' '{NM_IP6_DROPIN_CONTENT}' > {NM_IP6_DROPIN}
+  chown 0:0 {NM_IP6_DROPIN}
+  chmod 0600 {NM_IP6_DROPIN}
+fi
+"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
 # (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
-# /etc/locale.conf written (LOCALE_DNF), the labels set back.
+# /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
+""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + """\
+journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync
@@ -822,11 +973,16 @@ fi
 def vm_seal(seal, recipe):
     """<seal>, a package family's VM seal (integrity.FAMILIES' `seal`), for <recipe> (its document): with
     keepCockpit: true, the rpm family's cockpit.socket mask (MASK_COCKPIT) replaced by a line saying it's kept
-    (KEEP_COCKPIT); with agentPermissive: false, the agent's allow-list and SELinux domain put back as the package
-    has them (AGENT_CONFINED). Any other seal has neither, and check refuses the flags on its parents."""
+    (KEEP_COCKPIT); with keepKdump: true, its kdump mask and crashkernel= removal (MASK_KDUMP) likewise (KEEP_KDUMP);
+    with agentPermissive: false, the agent's allow-list and SELinux domain put back as the package has them
+    (AGENT_CONFINED). Any other seal has none of them, and check refuses the flags on its parents."""
     if recipe.get("agentPermissive") is False:   # before the labels are set back (RESTORECON, the seal's own)
         seal = seal.replace(RESTORECON, AGENT_CONFINED + RESTORECON)
-    return seal.replace(MASK_COCKPIT, KEEP_COCKPIT) if recipe.get("keepCockpit") else seal
+    if recipe.get("keepCockpit"):
+        seal = seal.replace(MASK_COCKPIT, KEEP_COCKPIT)
+    if recipe.get("keepKdump"):
+        seal = seal.replace(MASK_KDUMP, KEEP_KDUMP)
+    return seal
 
 
 def seal_preset():

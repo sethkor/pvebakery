@@ -102,14 +102,21 @@ A source is somewhere a version is resolved from:
   its package family, and the family's profile (`Family`, in `lib/pvebakery/integrity.py`) holds what depends on the
   package manager rather than the distribution: the upgrade, the seals, the package list, the ownership check, the
   no-updates and test-hold steps, how versions compare and how a security index is read. `deb` (apt and dpkg) is
-  Debian's and Ubuntu's, `rpm` (dnf and rpm) AlmaLinux's and Rocky Linux's: `dnf upgrade --refresh` (the guest agent
-  last,
-  [below](#build)), `rpm -qa` for the package list and the ownership check, rpm's own version order (epoch, then
-  `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and dnf-makecache's timers and
-  PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
+  Debian's and Ubuntu's: `apt full-upgrade` (the guest agent's restart held back, [below](#build)) and, in a VM, one
+  kernel, as rpm's below: their kernel packages are named for the kernel's release, so an upgraded kernel is installed
+  beside the parent's; the build instance restarts into the newest and every package of an older kernel is purged
+  (every `linux-*` package named for an older kernel's version, such as its `linux-image-*` and Ubuntu's
+  `linux-modules-*` and `linux-headers-*`, never a metapackage;
+  https://github.com/sethkor/pvebakery/issues/140). `rpm` (dnf and rpm) is AlmaLinux's and Rocky Linux's: `dnf
+  upgrade --refresh` (the guest agent last, [below](#build)), `rpm -qa` for the package list and the ownership check,
+  rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and
+  dnf-makecache's timers and PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`,
+  below) and, in a
   container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
-  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory),
+  that writes its own `/etc/systemd/system/kdump.service` fails the seal) and `crashkernel=` removed from every
+  kernel's command line through `grubby`, so no memory is reserved for it, both unless the recipe sets
+  `keepKdump: true`,
   `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
   guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes)), the guest agent's
   allow-list and SELinux domain put back as the package has them if the recipe sets `agentPermissive: false`
@@ -191,13 +198,14 @@ only thing pvebakery ever destroys without a launch template naming it.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
 agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
-finished (its package stage can upgrade the agent, and EL's agent package restarts the agent then, stopping whatever
-it runs), `apt full-upgrade` (`dnf upgrade` on an rpm parent, which upgrades the agent last, on its own and without
-its scriptlets, so that restart can't stop the step: the build instance keeps the agent it started with until the
-kernel restart after the step, when there is one, and the image boots the new one; on an apk parent, its bootstrap
-first, then `apk upgrade`), each component's `build` and
-`validate` phases through the guest agent (its files uploaded as one archive, checked by sha256 on arrival), a seal, the
-integrity baseline (below), and an export of the zvol to qcow2.
+finished (its package stage can upgrade the agent, and the agent's package restarts the agent then, stopping whatever
+it runs), `apt full-upgrade` (with a `policy-rc.d` for the step that answers "don't" for the agent's unit, so its
+package's restart can't stop the step, and needrestart's apt hook off), or `dnf upgrade` on an rpm parent, which
+upgrades the agent last, on its own and without its scriptlets, for the same reason. Either way the build instance
+keeps the agent it started with until it next boots (the kernel restart after the step, when there is one), and the
+image boots the new one (on an apk parent, whose OpenRC restarts nothing on an upgrade, its bootstrap first, then
+`apk upgrade`). Then each component's `build` and `validate` phases through the guest agent (its files uploaded as
+one archive, checked by sha256 on arrival), a seal, the integrity baseline (below), and an export of the zvol to qcow2.
 
 **No in-place updates:** after the build phases and before the seal, nothing that would update the image by itself is
 left (`integrity.no_updates`), unless the recipe sets `keepAutoUpdates: true` ([tree.md](tree.md#recipes)):
@@ -226,13 +234,15 @@ from the container's config at every start, the network file its distribution's 
 Debian and Alpine, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubuntu, NetworkManager's
 `eth0.nmconnection` and `/etc/sysconfig/network`'s hostname on AlmaLinux and Rocky Linux;
 `integrity.BASELINE_SKIP_LXC_NET`). An AlmaLinux or Rocky Linux VM's baseline skips what its cloud-init and
-NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`,
-cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf`, by its exact name; `/etc/locale.conf`
-isn't skipped, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their VM seal writes cloud-init's
-default, `LANG=en_US.UTF-8`, which a default first boot rewrites byte for byte, `instance.LOCALE_DNF`, so only a guest
-whose user data sets another locale reports it; kdump's initramfs under `/boot` isn't skipped either: their VM seal
-disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first boot doesn't write it, and
-`crashkernel=` stays on the kernel command line, its memory still reserved; nor is rpm's
+NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`;
+cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf` isn't skipped: their VM seal writes it
+with cloud-init's fixed content, mode 0600, `instance.NM_DROPIN_DNF`, so the baseline holds it and an audit reports
+anything else there, and a guest whose cloud-init renders no network through NetworkManager still gets its EUI-64
+default for IPv6 addresses; nor is `/etc/locale.conf`, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their
+VM seal writes cloud-init's default, `LANG=en_US.UTF-8`, which a default first boot rewrites byte for byte,
+`instance.LOCALE_DNF`, so only a guest whose user data sets another locale reports it; kdump's initramfs under `/boot`
+isn't skipped either: their VM seal disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first boot
+doesn't write it, and removes `crashkernel=`, unless the recipe keeps both with `keepKdump: true`; nor is rpm's
 `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm`, SQLite's index of the database's WAL, which the first `rpm` in a guest
 makes: being under `/usr/lib`, which the code rule never skips, it has a narrower rule of its own instead, below), an
 Alpine VM's what its cloud-init and dhcpcd write (`/etc/network/interfaces`, `/etc/resolv.conf`, and cloud-init's

@@ -458,10 +458,124 @@ class Sources(unittest.TestCase):
         self.assertNotIn("kdump", pk.SEAL)
         for missing in ((), ("kdump.service",)):
             with self.subTest(missing=missing):
-                ran, left = self.run_timers("set -eu\n" + pk.MASK_KDUMP, ("kdump.service",), missing)
+                script = pk.MASK_KDUMP.replace(pk.CRASHKERNEL_FILES, "/nonexistent/cmdline")   # the host's own aside
+                ran, left = self.run_timers("set -eu\n" + script, ("kdump.service",), missing)
                 self.assertIn("mask kdump.service", ran)
                 self.assertEqual("disable kdump.service" in ran, not missing)
                 self.assertEqual(left, [])
+
+    def crashkernel(self, entries, grubby_removes=True):
+        """MASK_KDUMP's crashkernel= removal under bash, with its files (CRASHKERNEL_FILES) in a temporary directory
+        holding <entries> ({name: content}: a boot entry `entries/<x>.conf`, `grub`, `cmdline`) and a fake grubby that
+        drops crashkernel=<value> from them (or, without <grubby_removes>, nothing). Returns (exit code, stdout,
+        stderr, grubby's arguments or None, the files after)."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "entries"))
+            for name, text in entries.items():
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            files = f"{d}/entries/*.conf {d}/grub {d}/cmdline"
+            bindir = os.path.join(d, "fakebin")
+            os.makedirs(bindir)
+            fakes = {"systemctl": "#!/bin/sh\nexit 0\n",
+                     "grubby": (f'#!/bin/sh\necho "$*" > {d}/grubby\n'
+                                + (f"for f in {files}; do [ -f \"$f\" ] && "
+                                   "sed -i -E 's/ ?crashkernel=[^ \"]*//' \"$f\"; done\n" if grubby_removes else "")
+                                + "exit 0\n")}
+            for name, body in fakes.items():
+                with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
+                    f.write(body)
+                os.chmod(os.path.join(bindir, name), 0o755)
+            script = "set -eu\n" + pk.MASK_KDUMP.replace(pk.CRASHKERNEL_FILES, files) \
+                .replace("/etc/systemd/system", os.path.join(d, "systemd"))
+            self.assertIn(files, script)
+            env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+            called = None
+            if os.path.exists(os.path.join(d, "grubby")):
+                with open(os.path.join(d, "grubby"), encoding="utf-8") as f:
+                    called = f.read().strip()
+            after = {}
+            for name in entries:
+                with open(os.path.join(d, name), encoding="utf-8") as f:
+                    after[name] = f.read()
+            return r.returncode, r.stdout, r.stderr, called, after
+
+    def test_rpm_vm_seal_removes_crashkernel(self):
+        """With kdump masked, MASK_KDUMP removes crashkernel= from every kernel's entry and what a later kernel gets,
+        through grubby (https://github.com/sethkor/pvebakery/issues/189); an image without it calls no grubby (which
+        would write /etc/kernel/cmdline); one still there after grubby fails the seal."""
+        entries = {"entries/a-6.12.0-55.el10.x86_64.conf":
+                   "title AlmaLinux\noptions root=UUID=x ro console=ttyS0 crashkernel=2G-64G:256M,64G-:512M\n",
+                   "grub": 'GRUB_CMDLINE_LINUX="console=ttyS0 crashkernel=2G-64G:256M,64G-:512M"\n'}
+        code, out, err, called, after = self.crashkernel(entries)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(called, "--update-kernel=ALL --remove-args=crashkernel")
+        self.assertNotIn("crashkernel", "".join(after.values()))
+        self.assertIn("crashkernel= removed from the kernel command line", out)
+        self.assertIn("kdump.service masked", out)
+        code, out, err, called, after = self.crashkernel({"entries/a.conf": "options root=UUID=x ro\n"})
+        self.assertEqual((code, called), (0, None), err)
+        self.assertNotIn("crashkernel= removed", out)
+        code, out, err, called, after = self.crashkernel(entries, grubby_removes=False)
+        self.assertEqual(code, 1)
+        self.assertIn("crashkernel= still on the kernel command line", err)
+
+    def test_keep_kdump_leaves_kdump_and_crashkernel(self):
+        """vm_seal: keepKdump: true swaps the rpm VM seal's kdump mask and crashkernel= removal for a line saying
+        they're kept, and nothing else; with keepCockpit too, both swaps; unset or false, the seal is as it is; deb's
+        and apk's VM seals have no mask, so the flag changes nothing."""
+        kept = pk.vm_seal(pk.SEAL_DNF, {"keepKdump": True})
+        self.assertNotIn(pk.MASK_KDUMP, kept)
+        self.assertNotIn("grubby", kept)
+        self.assertIn(pk.KEEP_KDUMP, kept)
+        self.assertEqual(kept.replace(pk.KEEP_KDUMP, pk.MASK_KDUMP), pk.SEAL_DNF, "only the mask changes")
+        self.assertIn(pk.MASK_COCKPIT, kept, "cockpit is still masked")
+        both = pk.vm_seal(pk.SEAL_DNF, {"keepKdump": True, "keepCockpit": True})
+        self.assertEqual(both.replace(pk.KEEP_KDUMP, pk.MASK_KDUMP).replace(pk.KEEP_COCKPIT, pk.MASK_COCKPIT),
+                         pk.SEAL_DNF)
+        for recipe in ({}, {"keepKdump": False}):
+            self.assertEqual(pk.vm_seal(pk.SEAL_DNF, recipe), pk.SEAL_DNF, recipe)
+        for seal in (pk.SEAL, pk.SEAL_APK):
+            self.assertEqual(pk.vm_seal(seal, {"keepKdump": True}), seal)
+
+    def test_rpm_vm_seal_writes_cloud_inits_networkmanager_drop_in(self):
+        """SEAL_DNF writes cloud-init's NetworkManager drop-in (NM_DROPIN_DNF) as cloud-init's renderer writes it at a
+        guest's first boot, byte for byte, 0600, so the baseline holds it and an audit checks its content
+        (https://github.com/sethkor/pvebakery/issues/189); a file or a link already there is left alone, and nothing is
+        written where NetworkManager's conf.d isn't. Not in a container's seal."""
+        cloud_init = ("# This is generated by cloud-init. Do not edit.\n#\n[.config]\n  enable=nm-version-min:1.40\n"
+                      "[connection.30-cloud-init-ip6-addr-gen-mode]\n"
+                      "  # Select EUI64 to be used if the profile does not specify it.\n  ipv6.addr-gen-mode=0\n\n")
+        self.assertEqual(pk.NM_IP6_DROPIN_CONTENT, cloud_init, "cloud-init 24.4 to 26.2's NM_IPV6_ADDR_GEN_CONF")
+        self.assertIn(pk.NM_DROPIN_DNF, pk.SEAL_DNF)
+        self.assertLess(pk.SEAL_DNF.index(pk.NM_DROPIN_DNF), pk.SEAL_DNF.index(pk.RESTORECON), "it gets its label")
+        self.assertNotIn("NetworkManager", pk.SEAL_LXC_DNF)
+        with tempfile.TemporaryDirectory() as d:
+            conf = os.path.join(d, "conf.d")
+            f = os.path.join(conf, "30-cloud-init-ip6-addr-gen-mode.conf")
+            script = "set -eu\n" + pk.NM_DROPIN_DNF.replace("/etc/NetworkManager/conf.d", conf) \
+                .replace("chown 0:0", "true")
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(conf), "no conf.d: nothing written")
+            os.makedirs(conf)
+            for before in (None, "[main]\ndns=none\n"):
+                with self.subTest(before=before):
+                    if before is not None:
+                        with open(f, "w", encoding="utf-8") as fh:
+                            fh.write(before)
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    with open(f, "rb") as fh:
+                        self.assertEqual(fh.read(), (before or cloud_init).encode())
+                    if before is None:
+                        self.assertEqual(os.stat(f).st_mode & 0o7777, 0o600)
+            os.remove(f)
+            os.symlink("/nonexistent", f)
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(os.path.islink(f), "a dangling link isn't written through")
 
     def test_rpm_vm_seal_masks_cockpit(self):
         """SEAL_DNF masks cockpit.socket (MASK_COCKPIT), so an EL VM guest doesn't listen on 9090/tcp
@@ -1466,17 +1580,18 @@ class Sources(unittest.TestCase):
         self.assertEqual(vm, pk.BASELINE_SKIP + pk.BASELINE_SKIP_VM_DISTRO["rocky"])
         self.assertTrue(pk.match_skip("/etc/NetworkManager/system-connections/cloud-init-eth0.nmconnection", vm))
 
-    def test_el10_vm_first_boot_files_are_skipped(self):
+    def test_el10_vm_first_boot_files_arent_skipped_by_path(self):
         """What EL10's cloud-init writes at a VM guest's first boot (https://github.com/sethkor/pvebakery/issues/168):
-        its NetworkManager drop-in, skipped by its exact name for Rocky Linux and AlmaLinux alike. Not another drop-in,
+        none of it skipped by a path any more: not its NetworkManager drop-in (the seal writes it with cloud-init's
+        content, NM_DROPIN_DNF, https://github.com/sethkor/pvebakery/issues/189), not another drop-in,
         not /etc/locale.conf (login shells evaluate it: the seal writes it instead, LOCALE_DNF), not kdump's initramfs
         (the seal masks kdump instead), not rpm's sqlite-shm (under a directory named like code, which no path skip
         reaches: it has its own rule, below), and nothing for a container."""
         for parent in ("rocky-10-genericcloud", "almalinux-10-genericcloud"):
             with self.subTest(parent):
                 vm = pk.baseline_skip({"parent": parent}, True)
-                self.assertTrue(pk.match_skip("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", vm))
-                for path in ("/etc/locale.conf", "/etc/NetworkManager/conf.d/30-cloud-init-x/y.conf",
+                for path in ("/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf", "/etc/locale.conf",
+                             "/etc/NetworkManager/conf.d/30-cloud-init-x/y.conf",
                              "/etc/NetworkManager/conf.d/30-cloud-init-other.conf",
                              "/etc/NetworkManager/conf.d/90-site.conf", "/etc/NetworkManager/NetworkManager.conf",
                              "/boot/initramfs-6.12.0-55.el10.x86_64kdump.img",

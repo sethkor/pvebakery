@@ -21,14 +21,17 @@ class Check(bakery.TreeCase):
         self.assertIn("hello", t["pipelines"])
 
     def test_health_check_parts(self):
-        """baked and/or command, each a shell command; nothing else."""
+        """baked and/or command, each a shell command, and logPassing true or false; nothing else."""
         lt = "launch-templates/hello-same.yml"
         for bad, msg in (({}, "and/or command"), ({"baked": ""}, "and/or command"), ({"command": 1}, "and/or command"),
-                         ({"baked": "true", "test": "true"}, "unknown key test")):
+                         ({"baked": "true", "test": "true"}, "unknown key test"),
+                         ({"logPassing": True}, "and/or command"),
+                         ({"baked": "true", "logPassing": "yes"}, "logPassing: true or false")):
             self.setUp()
             self.edit(lt, lambda d, b=bad: d.update(healthCheck=b))
             self.fails(msg)
-        for good in ({"baked": "true"}, {"command": "true"}, {"baked": "true", "command": "true"}):
+        for good in ({"baked": "true"}, {"command": "true"}, {"baked": "true", "command": "true"},
+                     {"command": "true", "logPassing": False}, {"baked": "true", "logPassing": True}):
             self.setUp()
             self.edit(lt, lambda d, g=good: d.update(healthCheck=g))
             pk.check_all(self.root)
@@ -273,6 +276,26 @@ class Check(bakery.TreeCase):
                 self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepCockpit=True))
                 self.fails(f"keepCockpit: parent {parent} has no cockpit mask to skip")
                 self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepCockpit"))
+
+    def test_recipe_keep_kdump_only_on_an_el_vm_parent(self):
+        """keepKdump: true or false, and only on an AlmaLinux or Rocky Linux VM parent, the one seal that masks kdump
+        and removes crashkernel= (https://github.com/sethkor/pvebakery/issues/189); refused on any other VM parent
+        and on every container parent, EL's included."""
+        for r in ("hello-almalinux", "hello-rocky"):
+            for keep in (True, False):
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d, k=keep: d.update(keepKdump=k))
+                self.assertIs(pk.check_all(self.root)["recipes"][r]["1.0.0"]["keepKdump"], keep, r)
+            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepKdump"))
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.update(keepKdump="yes"))
+        self.fails("keepKdump must be true or false")
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.pop("keepKdump"))
+        for r, parent in (("hello", "debian-13-genericcloud"), ("hello-ubuntu", "ubuntu-24.04-server-cloudimg"),
+                          ("hello-alpine", "alpine-3.25-cloudinit"), ("hello-ct-rocky", "rocky-10-standard"),
+                          ("hello-ct-almalinux", "almalinux-10-standard")):
+            with self.subTest(r):
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepKdump=True))
+                self.fails(f"keepKdump: parent {parent} has no kdump mask to skip")
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepKdump"))
 
     def test_recipe_agent_permissive_only_on_an_el_vm_parent(self):
         """agentPermissive: true or false, and only on an AlmaLinux or Rocky Linux VM parent, whose agent EL_AGENT makes

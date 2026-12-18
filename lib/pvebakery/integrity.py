@@ -95,10 +95,11 @@ BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/et
 # Ubuntu's don't. On AlmaLinux, cloud-init renders the network as NetworkManager keyfiles, one per interface named
 # for it (cloud-init-<interface>.nmconnection, matched by MAC), and NetworkManager writes /etc/resolv.conf itself, a
 # file, not systemd-resolved's link. Rocky Linux 10's cloud image does the same (its first real build, 2026-12-17),
-# and writes more files at first boot. One is skipped for both (AlmaLinux's first boot not yet checked), by its exact
-# name: cloud-init's NetworkManager drop-in, 30-cloud-init-ip6-addr-gen-mode.conf, fixed content, no code. The rest
-# aren't skipped. /etc/locale.conf, which EL's profile.d/lang.sh evaluates in login shells, is written by the seal
-# with cloud-init's default instead, which first boot rewrites unchanged (instance.LOCALE_DNF). kdump's initramfs:
+# and writes more files at first boot. None of them is skipped: cloud-init's NetworkManager drop-in,
+# 30-cloud-init-ip6-addr-gen-mode.conf, and /etc/locale.conf, which EL's profile.d/lang.sh evaluates in login shells,
+# are written by the seal with cloud-init's own content instead, which first boot rewrites unchanged, so an audit
+# checks them by content (instance.NM_DROPIN_DNF, instance.LOCALE_DNF; https://github.com/sethkor/pvebakery/issues/189).
+# kdump's initramfs:
 # the seal masks kdump (instance.MASK_KDUMP). Nor is sqlite's shared-memory
 # file beside rpm's database (/usr/lib/sysimage/rpm/rpmdb.sqlite-shm, made the first time rpm opens it): it's under a
 # directory named like code, which match_skip's code rule never skips, so it has its own narrower rule instead
@@ -112,11 +113,9 @@ BASELINE_SKIP_LXC_NET = {"debian": ("/etc/network/interfaces",), "ubuntu": ("/et
 # command line (autodetect_serial), the same line for the same serial hardware, small enough to tell from tampering
 # by eye, and it runs commands as root at boot (https://github.com/sethkor/pvebakery/issues/173).
 BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
-                                         "/etc/resolv.conf",
-                                         "/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf"),
+                                         "/etc/resolv.conf"),
                            "rocky": ("/etc/NetworkManager/system-connections/cloud-init-*.nmconnection",
-                                     "/etc/resolv.conf",
-                                     "/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf"),
+                                     "/etc/resolv.conf"),
                            "alpine": ("/etc/network/interfaces", "/etc/resolv.conf",
                                       "/etc/udev/rules.d/70-persistent-net.rules")}
 # A VM's SQLite shared-memory files, by distribution (`# skip-shm:`, format v4): the WAL index SQLite keeps beside a
@@ -1470,7 +1469,7 @@ class Family:
     upgrade        the build instance's first step, the parent's packages brought up to date (its log: build-upgrade)
     upgrade_what   how a failed upgrade is named in the build's failure ("apt full-upgrade")
     kernel_boots   a VM's check, after the upgrade, that it runs the kernel the image boots: exit 0 it does, 10 it
-                   doesn't (the build restarts it); "" for none (deb: not looked at yet)
+                   doesn't (the build restarts it); "" for none
     old_kernels    a VM's removal of the kernels it no longer boots, after kernel_boots (and the restart); "" for none
                    (apk: one version of a package, so the upgrade replaced the kernel)
     seal           a VM image's seal, its last step before the export
@@ -1510,8 +1509,8 @@ class Family:
 
 
 FAMILIES = {f.name: f for f in (
-    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade", kernel_boots="",
-           old_kernels="", seal=instance.SEAL,
+    Family(name="deb", upgrade=instance.UPGRADE, upgrade_what="apt full-upgrade",
+           kernel_boots=instance.KERNEL_BOOTS_DEB, old_kernels=instance.OLD_KERNELS_DEB, seal=instance.SEAL,
            seal_lxc=instance.SEAL_LXC, package_list=PACKAGE_LIST, owned_check=OWNED_CHECK, owner_tool="dpkg -S",
            no_updates=NO_UPDATES, test_hold=TEST_HOLD_APT, hold_what="apt's timers",
            cmp=deb_cmp, parse_index=deb_index, seen=apt_seen),

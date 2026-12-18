@@ -532,7 +532,7 @@ def _check_all(root, found):
                 removed(doc, w, "dataVolume")
                 keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
                      ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates", "keepCockpit",
-                      "expectsSecrets", "agentPermissive"))
+                      "keepKdump", "expectsSecrets", "agentPermissive"))
                 early_recipe(doc, w)
                 want(doc["version"] == v, w, f"version must be {v}, as its file name")
                 want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
@@ -547,12 +547,14 @@ def _check_all(root, found):
                          f"keepSnapd: parent {doc['parent']} has no snapd to keep (only {', '.join(snapd) or 'none'})")
                 if "keepAutoUpdates" in doc:
                     want(isinstance(doc["keepAutoUpdates"], bool), w, "keepAutoUpdates must be true or false")
-                if "keepCockpit" in doc:   # only the rpm family's VM seal masks cockpit.socket (instance.vm_seal)
-                    want(isinstance(doc["keepCockpit"], bool), w, "keepCockpit must be true or false")
-                    el = [p for p, d in parentdefs.BUILTIN.items() if d.family == "rpm" and d.kind == "vm"]
-                    want(doc["parent"] not in parentdefs.BUILTIN or doc["parent"] in el, w,
-                         f"keepCockpit: parent {doc['parent']} has no cockpit mask to skip "
-                         f"(only {', '.join(el) or 'none'})")
+                # Only the rpm family's VM seal masks cockpit.socket and kdump.service (instance.vm_seal)
+                el = [p for p, d in parentdefs.BUILTIN.items() if d.family == "rpm" and d.kind == "vm"]
+                for flag, what in (("keepCockpit", "cockpit"), ("keepKdump", "kdump")):
+                    if flag in doc:
+                        want(isinstance(doc[flag], bool), w, f"{flag} must be true or false")
+                        want(doc["parent"] not in parentdefs.BUILTIN or doc["parent"] in el, w,
+                             f"{flag}: parent {doc['parent']} has no {what} mask to skip "
+                             f"(only {', '.join(el) or 'none'})")
                 skips = doc.get("baselineSkip", [])
                 want(isinstance(skips, list), w, "baselineSkip must be a list of path patterns")
                 for pat in skips:
@@ -742,6 +744,14 @@ def _check_all(root, found):
                  "onDemand: same-identity VMs only (a refresh by name swaps one onto a fresh root disk)")
             want(not (od and doc.get("ha")), w,
                  "onDemand: not with ha (HA's requested state `started` would start the guest whenever it's stopped)")
+            # Neither would do anything: the scheduled run leaves an onDemand guest alone (no rotation check), and a
+            # refresh by name ignores the window and applies a changed secret anyway
+            want(not (od is True and "secretRotation" in doc), w,
+                 "secretRotation: not with onDemand (the scheduled run never checks its secrets; a refresh by name "
+                 "applies a changed one)")
+            want(not (od is True and "refreshWindow" in doc), w,
+                 "refreshWindow: not with onDemand (only a refresh by name changes the guest, and it ignores the "
+                 "window)")
             n = 2 if doc["refresh"] == "two-slots" else 1
             want(isinstance(doc["vmids"], list) and len(doc["vmids"]) == n
                  and all(is_int(v, 100, 999999999) for v in doc["vmids"]),
@@ -992,12 +1002,15 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
 def check_health(doc, w):
     """healthCheck: `baked`, what the image alone makes true (the build's test stage runs it in
     the test instance, baked_checks, and fails the build), and `command`, what only the launch makes true; a launch
-    or refresh runs both (health_command). At least one, each a shell command."""
+    or refresh runs both (health_command). At least one, each a shell command. `logPassing`: whether a passing
+    check's last stderr line is logged (Guest.healthy), off unless set, since a check may print a secret there."""
     hc = doc["healthCheck"]
-    keys(hc, f"{w}: healthCheck", (), ("baked", "command"))
-    want(hc and all(isinstance(v, str) and v.strip() for v in hc.values()), w,
+    keys(hc, f"{w}: healthCheck", (), ("baked", "command", "logPassing"))
+    cmds = {k: v for k, v in hc.items() if k != "logPassing"}
+    want(cmds and all(isinstance(v, str) and v.strip() for v in cmds.values()), w,
          "healthCheck: baked (what the image alone makes true: the test stage runs it too) and/or command (what the "
          "launch adds), each a shell command")
+    want(isinstance(hc.get("logPassing", False), bool), w, "healthCheck logPassing: true or false")
 
 
 def check_template(doc, w, built, vmids, ranges, recipes):

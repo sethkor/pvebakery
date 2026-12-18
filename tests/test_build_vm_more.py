@@ -465,6 +465,18 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertNotIn("systemctl mask cockpit.socket", seal)
         self.assertIn(pk.MASK_KDUMP, seal)
 
+    def test_keep_kdump_leaves_kdump_in_an_almalinux_image(self):
+        """keepKdump: true on hello-almalinux: the seal is dnf's VM seal with the kdump mask and crashkernel= removal
+        said and left out (https://github.com/sethkor/pvebakery/issues/189); cockpit is still masked."""
+        rc, out = self.run_almalinux(keepKdump=True)
+        self.assertEqual(rc, 0, out)
+        seal = next(sc for sc in self.scripts("build") if "cloud-init clean" in sc)
+        self.assertIn(pk.vm_seal(pk.SEAL_DNF, {"keepKdump": True}), seal)
+        self.assertIn(pk.KEEP_KDUMP, seal)
+        self.assertNotIn("systemctl mask kdump.service", seal)
+        self.assertNotIn("grubby", seal)
+        self.assertIn(pk.MASK_COCKPIT, seal)
+
     def test_agent_permissive_false_confines_the_agent_in_an_almalinux_image(self):
         """agentPermissive: false on hello-almalinux: the seal puts the agent's allow-list and SELinux domain back
         (AGENT_CONFINED), and the build, its test stage included (whose instance lifts the list again), passes."""
@@ -580,25 +592,23 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.run_it()
         self.assertIn(f"qm reboot 9900 --timeout {pk.SHUTDOWN_TIMEOUT}", self.calls())
 
-    def kernel_family(self):
-        """The VM parent's family with the rpm family's kernel steps: the stub runs a deb build otherwise unchanged."""
-        rpm = pk.FAMILIES["rpm"]
-        fam = dataclasses.replace(pk.FAMILIES["deb"], kernel_boots=rpm.kernel_boots, old_kernels=rpm.old_kernels)
-        patch(self, "family_of", lambda parent: fam, module="integrity")
-
     def build_steps(self):
         """The build instance's scripts in order, each named by the step it is (upgrade, kernel, old-kernels, other)."""
-        names = {pk.UPGRADE: "upgrade", pk.KERNEL_BOOTS_DNF: "kernel", pk.OLD_KERNELS_DNF: "old-kernels"}
+        names = {pk.UPGRADE: "upgrade", pk.KERNEL_BOOTS_DEB: "kernel", pk.OLD_KERNELS_DEB: "old-kernels"}
         return [next((n for script, n in names.items() if script in sc), "other")   # exec wraps each in a heredoc
                 for sc in self.scripts("build")]
 
-    def test_only_the_rpm_family_has_kernel_steps(self):
+    def test_each_family_has_its_own_kernel_steps(self):
+        """deb's and rpm's VM builds check the kernel and remove the old ones; apk's only checks (one kernel)
+        (https://github.com/sethkor/pvebakery/issues/140)."""
         self.assertEqual((pk.FAMILIES["rpm"].kernel_boots, pk.FAMILIES["rpm"].old_kernels),
                          (pk.KERNEL_BOOTS_DNF, pk.OLD_KERNELS_DNF))
-        self.assertEqual((pk.FAMILIES["deb"].kernel_boots, pk.FAMILIES["deb"].old_kernels), ("", ""))
+        self.assertEqual((pk.FAMILIES["deb"].kernel_boots, pk.FAMILIES["deb"].old_kernels),
+                         (pk.KERNEL_BOOTS_DEB, pk.OLD_KERNELS_DEB))
+        self.assertEqual((pk.FAMILIES["apk"].kernel_boots, pk.FAMILIES["apk"].old_kernels), (pk.KERNEL_BOOTS_APK, ""))
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
-        self.assertNotIn("kernel", self.build_steps(), "a deb build runs neither")
+        self.assertEqual(self.build_steps()[:3], ["upgrade", "kernel", "old-kernels"], "a deb VM build runs both")
 
     def test_an_apk_family_vm_puts_bash_in_through_sh_first(self):
         """The apk family's VM build (the deb parent given apk's profile: the stub runs it otherwise unchanged,
@@ -631,7 +641,6 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertFalse(any(apk.bootstrap in sc for sc in tst))
 
     def test_a_new_kernel_is_booted_and_the_old_ones_removed_before_the_components(self):
-        self.kernel_family()
         self.node(codes={"|| exit 10": 10})   # the bootloader's default isn't the running kernel
         real, at = pk.Instance.reboot, []
 
@@ -647,7 +656,6 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertIn("build-restart: ok (into the upgraded kernel)", out)
 
     def test_no_restart_when_the_running_kernel_is_the_one_it_boots(self):
-        self.kernel_family()
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.build_steps()[:3], ["upgrade", "kernel", "old-kernels"])
@@ -788,17 +796,192 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(code, 1)
         self.assertIn(f"kernels still installed: {self.OLD} {self.NEW}", err)
 
+    def old_kernels_deb(self, installed, running, also_removes="", keeps=False, script=None):
+        """OLD_KERNELS_DEB (or <script>) under bash with fake uname, dpkg-query and apt-get: <installed> is the
+        installed packages' names, apt-get's purge deletes its arguments from them (and <also_removes>, a package it
+        takes along), or nothing with <keeps>. Returns (exit code, stdout, stderr, the purge's arguments or None, the
+        packages left)."""
+        d = os.path.join(self.d, f"fake-{len(os.listdir(self.d))}")
+        os.makedirs(d)
+        db = os.path.join(d, "installed")
+        with open(db, "w", encoding="utf-8") as f:
+            f.write("".join(x + "\n" for x in installed))
+        _, env = self.fake_tools({
+            "uname": f"echo {running}",
+            # -W -f='${db:Status-Abbrev} ${Package}\n' [pattern]: "ii  <name>" for each installed one the glob matches
+            "dpkg-query": f'pat="${{3:-*}}"\nwhile read -r n; do case "$n" in $pat) echo "ii  $n";; esac; done < {db}',
+            "apt-get": (f'shift 3; [ "$1" = purge ] || exit 2; shift; echo "$*" > {d}/purged\n'
+                        f'{"exit 0" if keeps else ""}\n'
+                        f'for p in "$@" {also_removes}; do grep -vxF "$p" {db} > {db}.n || true; mv {db}.n {db}; done'),
+        }, system=True)
+        r = subprocess.run(["/bin/bash", "-c", script or pk.OLD_KERNELS_DEB], capture_output=True, text=True,
+                           timeout=30, env=env)
+        purged = None
+        if os.path.exists(os.path.join(d, "purged")):
+            with open(os.path.join(d, "purged"), encoding="utf-8") as f:
+                purged = sorted(f.read().split())
+        with open(db, encoding="utf-8") as f:
+            return r.returncode, r.stdout, r.stderr, purged, f.read().split("\n")[:-1]
+
+    DEB_OLD, DEB_NEW = "6.12.111+deb13-cloud-amd64", "6.12.113+deb13-cloud-amd64"
+    UBU_OLD, UBU_NEW = "6.8.0-89-generic", "6.8.0-100-generic"
+
+    def debian_two(self):
+        """Debian 13's cloud image after an upgrade that brought a kernel: the parent's and the new one, signed
+        and the unsigned build beside one, the new one's debug image (not a kernel of its own), the metapackage and
+        the rest."""
+        return [f"linux-image-{self.DEB_OLD}", f"linux-image-{self.DEB_NEW}", f"linux-image-{self.DEB_OLD}-unsigned",
+                f"linux-image-{self.DEB_NEW}-dbg", "linux-image-cloud-amd64", "linux-base", "linux-sysctl-defaults", "bash", "qemu-guest-agent"]
+
+    def ubuntu_two(self):
+        """Ubuntu 24.04's: each kernel's image, modules, extra modules and headers (flavoured and flavourless),
+        with the metapackages; 6.8.0-100 sorts after 6.8.0-89 by version, not by text."""
+        return [f"{p}-{r}" for r in (self.UBU_OLD, self.UBU_NEW) for p in
+                ("linux-image", "linux-modules", "linux-modules-extra", "linux-headers")] + \
+            ["linux-headers-6.8.0-89", "linux-headers-6.8.0-100", "linux-virtual", "linux-image-virtual",
+             "linux-headers-virtual", "linux-headers-generic", "linux-base", "bash"]
+
+    def test_old_kernels_deb_purges_exactly_debians_old_kernel(self):
+        code, out, err, purged, left = self.old_kernels_deb(self.debian_two(), self.DEB_NEW)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(purged, sorted([f"linux-image-{self.DEB_OLD}", f"linux-image-{self.DEB_OLD}-unsigned"]))
+        for kept in (f"linux-image-{self.DEB_NEW}", "linux-image-cloud-amd64", "linux-base", "linux-sysctl-defaults"):
+            self.assertIn(kept, left)
+        self.assertIn(f"kernel {self.DEB_NEW} kept; purged", out)
+
+    def test_old_kernels_deb_purges_ubuntus_old_kernel_with_its_modules_and_headers(self):
+        code, out, err, purged, left = self.old_kernels_deb(self.ubuntu_two(), self.UBU_NEW)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(purged, sorted([f"{p}-{self.UBU_OLD}" for p in
+                                         ("linux-image", "linux-modules", "linux-modules-extra", "linux-headers")]
+                                        + ["linux-headers-6.8.0-89"]))
+        for kept in (f"linux-image-{self.UBU_NEW}", f"linux-modules-{self.UBU_NEW}", "linux-headers-6.8.0-100",
+                     "linux-virtual", "linux-image-virtual", "linux-headers-virtual", "linux-headers-generic"):
+            self.assertIn(kept, left)
+
+    def test_old_kernels_deb_with_one_kernel_purges_nothing(self):
+        code, out, err, purged, left = self.old_kernels_deb([f"linux-image-{self.DEB_NEW}", "bash"], self.DEB_NEW)
+        self.assertEqual((code, purged), (0, None), err)
+        self.assertIn("the only one", out)
+
+    def test_old_kernels_deb_refuses_to_purge_a_newer_kernel(self):
+        """Still on the parent's kernel (grub's default isn't the newest): nothing purged, the build fails."""
+        code, out, err, purged, left = self.old_kernels_deb(self.ubuntu_two(), self.UBU_OLD)
+        self.assertEqual((code, purged), (1, None))
+        self.assertIn(f"the newest kernel installed is {self.UBU_NEW}", err)
+
+    def test_old_kernels_deb_refuses_another_flavour_of_the_running_version(self):
+        code, out, err, purged, left = self.old_kernels_deb(
+            [f"linux-image-{self.UBU_NEW}", "linux-image-6.8.0-100-aws", "bash"], self.UBU_NEW)
+        self.assertEqual((code, purged), (1, None))
+        self.assertIn("another flavour", err)
+
+    def test_old_kernels_deb_fails_when_the_purge_takes_another_package(self):
+        code, out, err, purged, left = self.old_kernels_deb(self.debian_two(), self.DEB_NEW, also_removes="bash")
+        self.assertEqual(code, 1)
+        self.assertIn("the purge also took: bash", err)
+
+    def test_old_kernels_deb_fails_when_an_old_kernel_is_left(self):
+        code, out, err, purged, left = self.old_kernels_deb(self.debian_two(), self.DEB_NEW, keeps=True)
+        self.assertEqual(code, 1)
+        self.assertIn(f"kernels still installed: {self.DEB_OLD} {self.DEB_NEW}", err)
+
+    def test_kernel_boots_deb_is_the_newest_kernel_installed(self):
+        """KERNEL_BOOTS_DEB: 0 when the running kernel is the newest installed (by version: 6.8.0-100 after
+        6.8.0-89), 10 when it isn't, 1 when no kernel package is there."""
+        for installed, running, want in ((self.ubuntu_two(), self.UBU_NEW, 0), (self.ubuntu_two(), self.UBU_OLD, 10),
+                                         (self.debian_two(), self.DEB_NEW, 0), (self.debian_two(), self.DEB_OLD, 10),
+                                         (["bash"], self.DEB_NEW, 1)):
+            with self.subTest(running=running, want=want):
+                code, out, err, purged, left = self.old_kernels_deb(installed, running, script=pk.KERNEL_BOOTS_DEB)
+                self.assertEqual(code, want, err)
+                self.assertIsNone(purged)
+
+    def upgrade_apt(self, existing=None, apt_fails=False, executable=True, stale=False):
+        """UPGRADE under bash with fake cloud-init and apt-get, its policy-rc.d written to a temporary path rather
+        than /usr/sbin: apt-get's full-upgrade asks the policy as deb-systemd-invoke and invoke-rc.d would.
+        <existing>: an image's own policy-rc.d (a script body) there before, <executable> or not; <stale>: a
+        policy-rc.d.pvebakery left there before. Returns (exit code, stderr, the
+        answers, the policy-rc.d after, NEEDRESTART_SUSPEND as apt-get saw it)."""
+        d = os.path.join(self.d, f"apt-{len(os.listdir(self.d))}")
+        os.makedirs(d)
+        pol = os.path.join(d, "policy-rc.d")
+        if existing is not None:
+            with open(pol, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n" + existing + "\n")
+            os.chmod(pol, 0o755 if executable else 0o644)
+        if stale:
+            with open(pol + ".pvebakery", "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+        asks = ("qemu-guest-agent.service restart", "--quiet qemu-guest-agent restart", "ssh.service restart",
+                "cron restart")
+        _, env = self.fake_tools({
+            "cloud-init": "exit 0",
+            "apt-get": (f'case "$*" in *full-upgrade*) echo "$NEEDRESTART_SUSPEND" > {d}/nr\n'
+                        + "".join(f'"{pol}" {a}; echo "{a}: $?" >> {d}/asks\n' for a in asks)
+                        + ("exit 100;; esac" if apt_fails else "esac")),
+        }, system=True)
+        script = pk.UPGRADE.replace("/usr/sbin/policy-rc.d", pol)
+        self.assertNotEqual(script, pk.UPGRADE)
+        r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        if stale:
+            self.assertFalse(os.path.exists(os.path.join(d, "asks")), "no upgrade")
+            return r.returncode, r.stderr, None, None, None
+        with open(os.path.join(d, "asks"), encoding="utf-8") as f:
+            answers = f.read().splitlines()
+        after = None
+        if os.path.exists(pol):
+            with open(pol, encoding="utf-8") as f:
+                after = f.read()
+        self.assertFalse(os.path.exists(pol + ".pvebakery"), "nothing left beside it")
+        with open(os.path.join(d, "nr"), encoding="utf-8") as f:
+            return r.returncode, r.stderr, answers, after, f.read().strip()
+
+    def test_the_apt_upgrade_holds_the_agents_restart(self):
+        """Debian's and Ubuntu's agent package restarts the agent on an upgrade, which would stop the upgrade running
+        under it (https://github.com/sethkor/pvebakery/issues/115): for the upgrade, policy-rc.d answers 101 (don't)
+        for the agent's unit and 0 for every other, needrestart's apt hook is off, and the policy-rc.d is gone
+        afterwards, whether the upgrade passed or failed."""
+        for fails in (False, True):
+            with self.subTest(apt_fails=fails):
+                code, err, answers, after, nr = self.upgrade_apt(apt_fails=fails)
+                self.assertEqual(code, 100 if fails else 0, err)
+                self.assertEqual(answers, ["qemu-guest-agent.service restart: 101",
+                                           "--quiet qemu-guest-agent restart: 101",
+                                           "ssh.service restart: 0", "cron restart: 0"])
+                self.assertIsNone(after, "no policy-rc.d left in the image")
+                self.assertEqual(nr, "1")
+
+    def test_the_apt_upgrade_keeps_an_images_own_policy(self):
+        """A policy-rc.d the image has is asked for every unit but the agent's, and put back afterwards."""
+        own = 'case "$1" in ssh*) exit 101;; esac\nexit 0'
+        code, err, answers, after, nr = self.upgrade_apt(existing=own)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(answers, ["qemu-guest-agent.service restart: 101", "--quiet qemu-guest-agent restart: 101",
+                                   "ssh.service restart: 101", "cron restart: 0"])
+        self.assertEqual(after, "#!/bin/sh\n" + own + "\n")
+        code, err, answers, after, nr = self.upgrade_apt(existing=own, executable=False)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(answers, ["qemu-guest-agent.service restart: 101", "--quiet qemu-guest-agent restart: 101",
+                                   "ssh.service restart: 0", "cron restart: 0"], "not executable: not asked")
+        self.assertEqual(after, "#!/bin/sh\n" + own + "\n")
+
+    def test_the_apt_upgrade_refuses_a_policy_left_beside_the_images(self):
+        """A policy-rc.d.pvebakery already there (an earlier step's, never put back): the upgrade refuses, changing
+        nothing, rather than lose the image's own policy-rc.d."""
+        code, err, *_ = self.upgrade_apt(existing="exit 0", stale=True)
+        self.assertEqual(code, 1)
+        self.assertIn("policy-rc.d.pvebakery is there already", err)
+
     def test_a_failed_kernel_check_fails_the_build(self):
-        self.kernel_family()
-        self.node(codes={"|| exit 10": 1})   # grubby or uname failing: exit 1, not 10
+        self.node(codes={"|| exit 10": 1})   # no kernel package, or uname failing: exit 1, not 10
         rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
         self.assertIn("failed at build (kernel check)", self.posts[-1][1])
         self.assertNotIn("old-kernels", self.build_steps())
 
     def test_a_failed_removal_of_the_old_kernels_fails_the_build(self):
-        self.kernel_family()
-        self.node(codes={"remove $pkgs": 1})
+        self.node(codes={"purge $pkgs": 1})
         rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
         self.assertIn("failed at build (old kernels)", self.posts[-1][1])

@@ -452,7 +452,7 @@ def build(tree, name, state, now, commit=""):
         log.line("build-upgrade: ok")
         if vm and fam.kernel_boots:
             # A kernel the upgrade installed beside the parent's: booted, then the parent's removed, so the image holds
-            # only the kernel it boots and the CVE scan doesn't count the old one's (instance.KERNEL_BOOTS_DNF).
+            # only the kernel it boots and the CVE scan doesn't count the old one's (instance.KERNEL_BOOTS_DNF, _DEB).
             code, out, err = b.exec(fam.kernel_boots, 120)
             log.step("build-kernel", out, err)
             if code == 10:
@@ -503,7 +503,7 @@ def build(tree, name, state, now, commit=""):
             log.step("build-snakeoil", out, err)
             if code != 0:
                 raise instance.BuildFailed("build", "snakeoil", common.tail(err or out))
-        seal = (instance.vm_seal(fam.seal, recipe) if vm   # keepCockpit: the mask left out; AGENT_CONFINED
+        seal = (instance.vm_seal(fam.seal, recipe) if vm   # keepCockpit, keepKdump: masks left out; AGENT_CONFINED
                 else fam.seal_lxc.replace("@SEAL_DROPIN@", config.SEAL_DROPIN)
                 .replace("@PRESET@", instance.seal_preset()))
         code, out, err = b.exec(seal, 600)

@@ -44,9 +44,11 @@ and the server running and not restarting once you've logged in). Expect about a
 without the server; a session that was cut off can be resumed from your device, since its transcript is on the volume.
 
 When Anthropic's API doesn't answer, or `claude auth status` says nobody is logged in (the login ended), the check
-passes without checking the server, and pvebakery's log says why (`health check passed, and said: …`). Both are most
-likely outside the slot, so the old slot would fail them too, and failing would cost a put-back at every run until the
-cause cleared; the price is that a new slot whose own network is broken passes while the API looks down. A login that
+passes without checking the server, and pvebakery's log says why (`health check passed, and said: …`: the launch
+template sets `healthCheck.logPassing`). Both are most likely outside the slot, so the old slot would fail them too,
+and failing would cost a put-back at every run until the cause cleared. A slot whose own network is broken still
+fails while the API looks down: the check fails unless the slot resolves the API's name and has reached its default
+gateway (its neighbour entry). A broken CA bundle in the slot can't be told from an outage and passes. A login that
 ended needs you either way ([Log in once](#log-in-once)); `systemctl status claude-remote.service` shows whether the
 server runs.
 
