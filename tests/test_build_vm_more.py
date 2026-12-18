@@ -721,13 +721,29 @@ class BuildMore(Helpers, bakery.BuildBase):
         r = subprocess.run(["/bin/sh", "-c", pk.CLOUD_INIT_DONE], capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(r.returncode, 0, "no cloud-init: finished")
 
-    def old_kernels(self, installed, running, default=None, also_removes="", keeps=False):
+    MID, PARENT_MID = "abc9ec8618214b018539d79a3f3cfbb5", "1a5f28aa79404928bb278ba8e6c59184"
+
+    def old_kernels(self, installed, running, default=None, also_removes="", keeps=False, boot=None, entries=None,
+                    entries_dir=True, rm_keeps=False):
         """OLD_KERNELS_DNF under bash with fake uname, grubby, rpm and dnf: <installed> is "name version-release.arch"
         lines (installonly: the kernel* ones), dnf's remove deletes its arguments from it (and <also_removes>, a
-        package dnf takes along), or nothing with <keeps>. Returns (exit code, stderr, dnf's remove arguments or None,
-        the packages left)."""
+        package dnf takes along), or nothing with <keeps>. /boot is a directory of its own holding vmlinuz-<k> for each
+        k in <boot> (default: the running kernel) and loader/entries/<name> for each <name>: <linux path> of <entries>
+        (default: the build's own entry for the running kernel; None for a path: an entry with no linux line); no
+        loader/entries at all without <entries_dir>; an rm that deletes nothing with <rm_keeps>.
+        Returns (exit code, stderr, dnf's remove arguments or None, the packages left, the entries left)."""
         d = os.path.join(self.d, f"fake-{len(os.listdir(self.d))}")
         os.makedirs(d)
+        bootdir = os.path.join(d, "boot")
+        os.makedirs(os.path.join(bootdir, "loader", "entries") if entries_dir else bootdir)
+        for k in boot if boot is not None else [running]:
+            open(os.path.join(bootdir, f"vmlinuz-{k}"), "w").close()
+        if entries is None:
+            entries = {f"{self.MID}-{running}.conf": f"/vmlinuz-{running}"} if entries_dir else {}
+        for name, linux in entries.items():
+            with open(os.path.join(bootdir, "loader", "entries", name), "w", encoding="utf-8") as f:
+                f.write(f"title AlmaLinux\nversion {name}\n" + (f"linux {linux}\n" if linux else "") +
+                        "options root=UUID=x\n")
         db = os.path.join(d, "installed")
         with open(db, "w", encoding="utf-8") as f:
             f.write("".join(x + "\n" for x in installed))
@@ -744,18 +760,23 @@ class BuildMore(Helpers, bakery.BuildBase):
                     f' {db} > {db}.n || true; mv {db}.n {db}; done;;\n'
                     f'esac'),
         }
+        if rm_keeps:
+            fakes["rm"] = "exit 0"
         for name, body in fakes.items():
             with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                 f.write("#!/bin/bash\n" + body + "\n")
             os.chmod(os.path.join(d, name), 0o755)
         env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"])
-        r = subprocess.run(["bash", "-c", pk.OLD_KERNELS_DNF], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(pk.OLD_KERNELS_DNF.count("\nboot=/boot\n"), 1)
+        script = pk.OLD_KERNELS_DNF.replace("\nboot=/boot\n", f"\nboot={bootdir}\n")
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
         removed = None
         if os.path.exists(os.path.join(d, "removed")):
             with open(os.path.join(d, "removed"), encoding="utf-8") as f:
                 removed = sorted(f.read().split())
         with open(db, encoding="utf-8") as f:
-            return r.returncode, r.stderr, removed, f.read().split("\n")[:-1]
+            return (r.returncode, r.stderr, removed, f.read().split("\n")[:-1],
+                    sorted(os.listdir(os.path.join(bootdir, "loader", "entries"))) if entries_dir else None)
 
     OLD, NEW = "6.12.0-264.24.1.el10_3.x86_64", "6.12.0-264.27.1.el10_3.x86_64"
 
@@ -764,37 +785,87 @@ class BuildMore(Helpers, bakery.BuildBase):
             ["kmod-foo 1.2-3.el10.x86_64", "bash 5.2.26-6.el10.x86_64"]
 
     def test_old_kernels_removes_exactly_the_old_kernels_packages(self):
-        code, err, removed, left = self.old_kernels(self.two_kernels(), self.NEW)
+        code, err, removed, left, _ = self.old_kernels(self.two_kernels(), self.NEW)
         self.assertEqual(code, 0, err)
         self.assertEqual(removed, sorted(f"{p}-{self.OLD}" for p in ("kernel", "kernel-core", "kernel-modules")))
         self.assertIn("kmod-foo 1.2-3.el10.x86_64", left, "a kmod has its own version: kept")
         self.assertIn(f"kernel-core {self.NEW}", left)
 
     def test_old_kernels_with_one_kernel_removes_nothing(self):
-        code, err, removed, left = self.old_kernels([f"kernel-core {self.NEW}"], self.NEW)
+        code, err, removed, left, _ = self.old_kernels([f"kernel-core {self.NEW}"], self.NEW)
         self.assertEqual((code, removed), (0, None), err)
 
     def test_old_kernels_refuses_when_the_default_isnt_the_running_kernel(self):
-        code, err, removed, left = self.old_kernels(self.two_kernels(), self.OLD, default=self.NEW)
+        code, err, removed, left, _ = self.old_kernels(self.two_kernels(), self.OLD, default=self.NEW)
         self.assertEqual((code, removed), (1, None))
         self.assertIn("but the image boots", err)
 
     def test_old_kernels_refuses_to_remove_a_newer_kernel(self):
         """The bootloader's default left on the parent's kernel (no UPDATEDEFAULT): the upgraded one isn't removed."""
-        code, err, removed, left = self.old_kernels(self.two_kernels(), self.OLD)
+        code, err, removed, left, _ = self.old_kernels(self.two_kernels(), self.OLD)
         self.assertEqual((code, removed), (1, None))
         self.assertIn("is installed and newer", err)
 
     def test_old_kernels_fails_when_the_removal_takes_another_package(self):
-        code, err, removed, left = self.old_kernels(self.two_kernels(), self.NEW,
+        code, err, removed, left, _ = self.old_kernels(self.two_kernels(), self.NEW,
                                                     also_removes="kmod-foo-1.2-3.el10.x86_64")
         self.assertEqual(code, 1)
         self.assertIn("the removal also took: kmod-foo-1.2-3.el10.x86_64", err)
 
     def test_old_kernels_fails_when_an_old_kernel_is_left(self):
-        code, err, removed, left = self.old_kernels(self.two_kernels(), self.NEW, keeps=True)
+        code, err, removed, left, _ = self.old_kernels(self.two_kernels(), self.NEW, keeps=True)
         self.assertEqual(code, 1)
         self.assertIn(f"kernels still installed: {self.OLD} {self.NEW}", err)
+
+    def test_old_kernels_deletes_the_parents_entry_under_another_prefix(self):
+        """The parent image's entry for its kernel, named for its machine-id, outlives the kernel's removal
+        (issue 213)."""
+        parent, own = f"{self.PARENT_MID}-{self.OLD}.conf", f"{self.MID}-{self.NEW}.conf"
+        code, err, removed, left, entries = self.old_kernels(
+            self.two_kernels(), self.NEW, entries={parent: f"/vmlinuz-{self.OLD}", own: f"/vmlinuz-{self.NEW}"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(entries, [own])
+
+    def test_old_kernels_with_one_kernel_still_deletes_a_stale_entry(self):
+        stale, own = f"{self.PARENT_MID}-{self.OLD}.conf", f"{self.MID}-{self.NEW}.conf"
+        code, err, removed, left, entries = self.old_kernels(
+            [f"kernel-core {self.NEW}"], self.NEW, entries={stale: f"/vmlinuz-{self.OLD}", own: f"/vmlinuz-{self.NEW}"})
+        self.assertEqual((code, removed, entries), (0, None, [own]), err)
+
+    def test_old_kernels_keeps_entries_whose_kernel_is_there(self):
+        """/boot on the root file system (linux /boot/vmlinuz-<k>), an entry with no linux line, and another kernel's
+        entry whose kernel is still in /boot: all kept."""
+        names = {f"{self.MID}-{self.NEW}.conf": f"/boot/vmlinuz-{self.NEW}", "rescue.conf": f"/vmlinuz-{self.OLD}",
+                 "efi.conf": None}
+        code, err, removed, left, entries = self.old_kernels([f"kernel-core {self.NEW}"], self.NEW,
+                                                             boot=[self.NEW, self.OLD], entries=names)
+        self.assertEqual((code, entries), (0, sorted(names)), err)
+
+    def test_old_kernels_fails_with_no_entry_for_the_running_kernel(self):
+        code, err, removed, left, entries = self.old_kernels(
+            self.two_kernels(), self.NEW, entries={f"{self.PARENT_MID}-{self.OLD}.conf": f"/vmlinuz-{self.OLD}"})
+        self.assertEqual((code, entries), (1, []))
+        self.assertIn(f"no boot loader entry for the running kernel {self.NEW}", err)
+
+    def test_old_kernels_with_no_entries_directory_does_nothing_more(self):
+        code, err, removed, left, entries = self.old_kernels(self.two_kernels(), self.NEW, entries_dir=False)
+        self.assertEqual((code, entries), (0, None), err)
+        self.assertEqual(removed, sorted(f"{p}-{self.OLD}" for p in ("kernel", "kernel-core", "kernel-modules")))
+
+    def test_old_kernels_fails_when_a_stale_entry_is_left(self):
+        stale, own = f"{self.PARENT_MID}-{self.OLD}.conf", f"{self.MID}-{self.NEW}.conf"
+        code, err, removed, left, entries = self.old_kernels(
+            self.two_kernels(), self.NEW, rm_keeps=True,
+            entries={stale: f"/vmlinuz-{self.OLD}", own: f"/vmlinuz-{self.NEW}"})
+        self.assertEqual(code, 1)
+        self.assertIn(f"boot loader entries still name a missing kernel: {stale}", err)
+
+    def test_old_kernels_fails_with_only_entries_without_a_linux_line(self):
+        """EL's grub boots from BLS entries: an image left with none for its kernel wouldn't boot."""
+        code, err, removed, left, entries = self.old_kernels([f"kernel-core {self.NEW}"], self.NEW,
+                                                             entries={"efi.conf": None})
+        self.assertEqual((code, entries), (1, ["efi.conf"]))
+        self.assertIn(f"no boot loader entry for the running kernel {self.NEW}", err)
 
     def old_kernels_deb(self, installed, running, also_removes="", keeps=False, script=None):
         """OLD_KERNELS_DEB (or <script>) under bash with fake uname, dpkg-query and apt-get: <installed> is the

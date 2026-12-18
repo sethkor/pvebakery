@@ -123,7 +123,9 @@ A source is somewhere a version is resolved from:
   (`instance.AGENT_CONFINED`),
   and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
   and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
-  count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
+  count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`); so is every boot loader entry whose
+  kernel isn't in `/boot`, such as the parent's, named for the parent's machine-id, which the removal leaves, and the
+  step fails if one is still there or none names the running kernel. `apk` (apk-tools, OpenRC and
   BusyBox) is Alpine's (its parents: https://github.com/sethkor/pvebakery/issues/151): Alpine has no bash, which every
   step runs under, so its profile's bootstrap, run by `/bin/sh` in the build instance before anything else (build log
   `build-bootstrap`; it waits for a default route first), installs it; then `apk upgrade`, which also
