@@ -483,6 +483,36 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.9.0**: nothing to change in the site config or the tree, unless an `onDemand` launch template sets
+  `secretRotation` or `refreshWindow`, or your tree has a copy of the `claude-remote` example (below). The upgrade's
+  `install.sh` rewrites the units.
+  - **`onDemand` templates refuse `secretRotation` and `refreshWindow`.** Neither had any effect there: the scheduled
+    run leaves an on-demand guest alone, and a refresh by name ignores the window. `check` now fails such a template;
+    remove the two keys.
+  - **A passing health check's stderr is logged only on request.** A new launch-template key,
+    `healthCheck.logPassing` (default `false`), logs a passing check's last stderr line to the journal or `run.log`;
+    before, every template's was logged, so a check that prints a token on stderr left it there. A tree copied from
+    the `claude-remote` example should set it, as the example now does, and take the example's new
+    `claude-remote-check.sh`: it still passes when api.anthropic.com doesn't answer, but now fails when the slot can't
+    resolve names or reach its default gateway.
+  - **Debian and Ubuntu VM images keep only the kernel they boot.** When a build's upgrade brings a newer kernel than
+    the parent's, the build restarts into it and purges the older kernel's packages (images, modules, headers), never
+    the metapackages; a build fails if the newest kernel isn't the one it boots. During `apt full-upgrade` the guest
+    agent's restart is held back, so the build's own agent isn't restarted under it.
+  - **AlmaLinux and Rocky Linux VM images drop `crashkernel=`.** With kdump masked (v0.7.0), the seal now also removes
+    `crashkernel=` from the kernel command line, giving its reserved memory back. A new recipe key, `keepKdump: true`,
+    keeps both kdump and `crashkernel=`; `check` accepts it only on `almalinux-10-genericcloud` and
+    `rocky-10-genericcloud`. v0.7.0's "no flag to keep kdump" no longer holds.
+  - **cloud-init's `30-cloud-init-ip6-addr-gen-mode.conf` is audited again.** The EL seal writes it with cloud-init's
+    own content, so it's in those images' baselines instead of skipped (v0.7.0): an audit you run yourself now
+    compares its content.
+  - **New, optional: `agentPermissive: false`.** On an AlmaLinux or Rocky Linux VM recipe, the seal puts the guest
+    agent's packaged allow-list back (no `guest-exec`) and removes the permissive `permissive_qemu_ga` SELinux module;
+    `check` allows it only with a `template` launch template. Every EL VM image's `/etc/sysconfig/qemu-ga` now carries
+    one `#pvebakery: FILTER_RPC_ARGS=...` comment line, the package's list as it shipped.
+  - **`check` warns about a newer image's expected secrets.** For an unpinned `two-slots` or `same-identity`
+    template, where this node's published manifests can be read, `check` warns when the recipe's newest published
+    image is of another version and expects a secret the template doesn't supply. A warning only, never a failure.
 - **v0.8.0**: nothing to change in the site config or the tree, unless a recipe on an AlmaLinux or Rocky Linux
   parent relies on Cockpit's web console, or a `keepAutoUpdates` Alpine build can't make its apk job non-executable
   (below). The upgrade's `install.sh` rewrites the units.
