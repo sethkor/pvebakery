@@ -428,16 +428,37 @@ class Config(ConfigBase):
             with mock.patch.object(pk, "AFTER_READBACK", ("/x/apply it", "--now")), \
                     mock.patch.object(pk, "CONFIG_FILE", conf), mock.patch.object(pk, "run") as run:
                 pk.reapply(log)
-            shell = run.call_args[0][0][-1]
+            argv = run.call_args[0][0]
+            self.assertIn("--expand-environment=no", argv, "a ${...} in the hook or a hint is kept as it is")
+            shell = argv[-1]
             self.assertIn("do '/x/apply it' --now; rc=$?;", shell)
             # Still busy after the last try: an alert through `pvebakery notify`, then exit 75 as before
-            gave_up, tail = shell.split("; done; ")[1].rsplit("; ", 1)
-            self.assertEqual("exit 75", tail)
+            gave_up = shell.split("75) ", 1)[1].split("; exit 75 ;;")[0]
             argv = shlex.split(gave_up)
             self.assertEqual(["/usr/bin/python3", "-I", pk.module("units").entry()], argv[:3])
             self.assertEqual(["--config", conf] if conf else [], argv[3:-3], "the site config this run read")
             self.assertEqual(["notify", "--alert"], argv[-3:-1])
             self.assertRegex(argv[-1], r"^:x: web changed but the re-apply gave up: .*busy \(exit 75\)")
+
+    def test_reapply_alerts_on_any_failure(self):
+        """The unit's script, run by sh with a hook that exits <rc> and an echo for `pvebakery notify`: 0 and 76 post
+        nothing, 75 (every try) the give-up, any other exit its own alert naming the status; the unit exits <rc>."""
+        log = types.SimpleNamespace(read_back=["web"], line=mock.Mock())
+        for rc, said in ((0, None), (76, None), (75, "gave up"), (1, "failed: the after-readback hook exited 1:"),
+                         (139, "failed: the after-readback hook exited 139:")):
+            with mock.patch.object(pk, "AFTER_READBACK", ("/bin/sh", "-c", f"exit {rc}")), \
+                    mock.patch.object(pk, "hint", lambda which, **f: "it's ${HOME} $rc"), \
+                    mock.patch.object(pk, "notify_argv", lambda text: ["echo", text]), \
+                    mock.patch.object(pk, "run") as run:
+                pk.reapply(log)
+            shell = run.call_args[0][0][-1].replace("$(seq 60)", "1").replace("sleep 30", ":")
+            p = subprocess.run(["/bin/sh", "-c", shell], capture_output=True, text=True, check=False)
+            self.assertEqual(rc, p.returncode, shell)
+            if said is None:
+                self.assertEqual("", p.stdout, rc)
+            else:
+                self.assertIn(said, p.stdout, rc)
+                self.assertIn("it's ${HOME} $rc", p.stdout, "the site's hint isn't expanded")
 
     def test_notify(self):
         with mock.patch.object(pk, "slack", return_value=True) as sl:

@@ -66,8 +66,8 @@ def resume_swap(lt, name, cur, state, log):
     Whatever it got to (not yet stopped, stopped, the new disk imported, started, even through its check: none of it
     was recorded), the marker's disk goes back as scsi0, any new one is deleted and the VM runs again; a VM still
     running on that disk is left as it is. Never taken as up to date, never swapped again in this run: always raises
-    BuildFailed, so the ❌ says what was found; the next refresh tries the image again. A put-back that fails keeps
-    the marker, so the run after tries again."""
+    BuildFailed, so the ❌ says what was found; the next refresh (an onDemand guest's: only a refresh by name) tries
+    the image again. A put-back that fails keeps the marker, so the run after tries again."""
     sw = cur["swap"]
     old = sw["disk"]
     (vmid,) = lt["vmids"]
@@ -124,8 +124,12 @@ def resume_swap(lt, name, cur, state, log):
             f"{old} was still in place" + ("" if status == "running" else f" ({status}): started again"))
     raise instance.BuildFailed("refresh", "resume", f"a refresh of VM {vmid} onto {sw['image']} ({times.shown_time(sw['at'])}) was "
                       f"cut off (killed, or its node went down): {what}. VM {vmid} runs {cur.get('image')} again; " + (
-                      "the next refresh tries the new image again" if sw["image"] != cur.get("image") else
-                      f"nothing tries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` again"))
+                      "the next refresh tries the new image again" if sw["image"] != cur.get("image")
+                      and not lt.get("onDemand") else   # onDemand: only a refresh by name swaps it
+                      f"`{config.hint('refresh', name=name)}` tries the new image again"
+                      if sw["image"] != cur.get("image") else
+                      f"nothing tries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` "
+                      "again"))
 
 
 def resume_ct(lt, name, cur, state, log):
