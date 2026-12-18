@@ -503,7 +503,7 @@ def build(tree, name, state, now, commit=""):
             log.step("build-snakeoil", out, err)
             if code != 0:
                 raise instance.BuildFailed("build", "snakeoil", common.tail(err or out))
-        seal = (instance.vm_seal(fam.seal, recipe) if vm   # keepCockpit: the rpm family's mask left out
+        seal = (instance.vm_seal(fam.seal, recipe) if vm   # keepCockpit: the mask left out; AGENT_CONFINED
                 else fam.seal_lxc.replace("@SEAL_DROPIN@", config.SEAL_DROPIN)
                 .replace("@PRESET@", instance.seal_preset()))
         code, out, err = b.exec(seal, 600)

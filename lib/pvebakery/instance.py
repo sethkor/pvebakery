@@ -29,8 +29,9 @@ from pvebakery import common, config, pve
 # Ubuntu's agents have them); and with SELinux enforcing, what the agent runs stays in the agent's own domain
 # (virt_qemu_ga_t), confined to far less than a build's steps do, so that one domain is made permissive (a policy
 # module, CIL's typepermissive; the rest of the system stays enforcing), where semodule is there. Both stay in the
-# image: a launch and a refresh drive the guest through the same agent. Only while the list isn't empty yet (once, in
-# a build instance: never in a test instance or a guest, never on Debian or Ubuntu), and then the agent is restarted
+# image (unless the recipe sets agentPermissive: false, AGENT_CONFINED): a launch and a refresh drive the guest
+# through the same agent. Only while the list isn't empty yet (once, in a build instance: never in a guest, nor in a
+# test instance but one of an agentPermissive: false image, never on Debian or Ubuntu), and then the agent is restarted
 # to read it: at boot (bootcmd, before the package installs, for an image that ships the agent) and again before the
 # agent is started (runcmd, for one the packages just installed). The module is loaded before the list is emptied,
 # so a failed load leaves the list as it was: it's reported (logger -s: the journal, and cloud-init's output) and the

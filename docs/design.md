@@ -111,7 +111,9 @@ A source is somewhere a version is resolved from:
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
   that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory),
   `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
-  guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes))
+  guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes)), the guest agent's
+  allow-list and SELinux domain put back as the package has them if the recipe sets `agentPermissive: false`
+  (`instance.AGENT_CONFINED`),
   and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
   and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
@@ -246,7 +248,8 @@ audited.
 guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
-system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
+system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent, unless
+the recipe sets `agentPermissive: false` ([tree.md](tree.md#recipes)) (the
 maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). The
 module is loaded before the list is emptied: if `semodule` fails, the list stays (logged in the guest, to its journal
 and console, and tried again by cloud-init's later copy), so the build fails waiting for its agent, its message
