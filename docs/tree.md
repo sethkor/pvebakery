@@ -471,6 +471,13 @@ secrets: [app.env]
 secretsSuppliedElsewhere: [db-password]   # the launchHook writes it
 ```
 
+Where it can read this node's published manifests (on a node, as root), `check` also warns, never fails, about a
+template that isn't pinned when its recipe's newest published image is of another version than the pipeline builds
+(a new version not built yet) and that image's recorded `expectsSecrets` names a secret the template neither supplies
+nor names in `secretsSuppliedElsewhere`: the guest runs that image until the next build, so a refresh before then
+may fail (if its software reads that secret). Supply it in `secrets` until the build, or let the build end the
+warning. A guest still on an image older than the newest isn't compared.
+
 ### On demand guests
 
 A same-identity VM with `onDemand: true` runs only between a refresh by name and its shutdown: a test node that
