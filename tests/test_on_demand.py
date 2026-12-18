@@ -122,6 +122,21 @@ class OnDemand(bakery.RefreshBase):
         self.assertNotIn("Held", self.posts[-1][1])
         self.assertNotIn("hello-same", self.holds(), "only a refresh by name swaps it, and that ignores holds")
 
+    def test_a_cut_off_swap_put_back_names_the_refresh_by_name(self):
+        """The scheduled run puts back a swap onto a new image that was cut off, as for any guest; its ❌ says a
+        refresh by name tries the new image again, since the scheduled run never will."""
+        self.made()
+        state = self.guests()
+        disk = self.vm(SAME)["cfg"]["scsi0"].split(",")[0]
+        state["hello-same"]["swap"] = {"disk": disk, "image": IMG2, "at": pk.stamp(NOW)}
+        pk.write_json(pk.GUESTS, state)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(pk.refresh_all(self.tree, NOW), 1, out.getvalue())
+        self.assertNotIn("swap", self.guests()["hello-same"], "put back")
+        self.assertIn("`pvebakery refresh hello-same` tries the new image again", self.posts[-1][1])
+        self.assertNotIn("the next refresh tries", self.posts[-1][1])
+
 
 class OnDemandSchema(bakery.TreeCase):
 
@@ -154,3 +169,10 @@ class OnDemandSchema(bakery.TreeCase):
                 self.setUp()
                 self.on_demand(rel)
                 self.fails("unknown key onDemand")
+
+    def test_not_with_secret_rotation_or_a_refresh_window(self):
+        for k, v in (("secretRotation", "auto"), ("refreshWindow", "01:00-05:00")):
+            with self.subTest(k):
+                self.setUp()
+                self.on_demand("hello-same.yml", **{k: v})
+                self.fails(f"{k}: not with onDemand")
