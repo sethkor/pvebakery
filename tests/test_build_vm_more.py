@@ -465,6 +465,18 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertNotIn("systemctl mask cockpit.socket", seal)
         self.assertIn(pk.MASK_KDUMP, seal)
 
+    def test_keep_kdump_leaves_kdump_in_an_almalinux_image(self):
+        """keepKdump: true on hello-almalinux: the seal is dnf's VM seal with the kdump mask and crashkernel= removal
+        said and left out (https://github.com/sethkor/pvebakery/issues/189); cockpit is still masked."""
+        rc, out = self.run_almalinux(keepKdump=True)
+        self.assertEqual(rc, 0, out)
+        seal = next(sc for sc in self.scripts("build") if "cloud-init clean" in sc)
+        self.assertIn(pk.vm_seal(pk.SEAL_DNF, {"keepKdump": True}), seal)
+        self.assertIn(pk.KEEP_KDUMP, seal)
+        self.assertNotIn("systemctl mask kdump.service", seal)
+        self.assertNotIn("grubby", seal)
+        self.assertIn(pk.MASK_COCKPIT, seal)
+
     def test_a_debian_parents_no_updates_step_is_unchanged(self):
         self.run_it()
         sc = self.no_updates_script()

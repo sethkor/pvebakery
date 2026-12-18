@@ -819,14 +819,35 @@ fi
 # doesn't have (Rocky Linux 10, first real build, 2026-12-17). Skipping it would blind an audit to a file that boots,
 # so the unit is disabled and masked instead, as NO_UPDATES_DNF does dnf's timers: masked, so nothing enables it again
 # (a masked unit is never preset), and a parent without kdump gets the mask too (systemctl masks a unit that isn't
-# there), so kdump installed in a guest later stays off. It runs after the components, so a recipe can't keep kdump
-# (no flag for it yet). A unit file of a component's own at /etc/systemd/system/kdump.service can't be masked, which
-# fails the seal, as NO_UPDATES_DNF's mask does. The kernel command line's crashkernel= stays, so the memory it
-# reserves isn't given back (https://github.com/sethkor/pvebakery/issues/168).
-MASK_KDUMP = """systemctl disable --now kdump.service 2>/dev/null || true
+# there), so kdump installed in a guest later stays off. It runs after the components, so it masks a kdump a component
+# enabled too; a recipe keeps kdump as its parent and components left it with keepKdump: true (vm_seal: KEEP_KDUMP in
+# its place). A unit file of a component's own at /etc/systemd/system/kdump.service can't be masked, which fails the
+# seal, as NO_UPDATES_DNF's mask does. With no kdump, the memory the kernel command line's crashkernel= reserves for
+# the crash kernel is wasted, so it's removed from every kernel's entry, and from what a kernel installed later gets
+# (https://github.com/sethkor/pvebakery/issues/189): `grubby --update-kernel=ALL --remove-args=crashkernel` drops
+# crashkernel=<anything> from each boot entry's options, GRUB_CMDLINE_LINUX in /etc/default/grub and
+# /etc/kernel/cmdline, writing that file if it isn't there (EL 10's grubby-bls, update_bls_fragment and update_args,
+# checked 2026-12-18). Only where one of those names crashkernel=, so an image without it is left as it was; one left
+# after the removal fails the seal. kdump's own reset of crashkernel= when a kernel is installed runs only while
+# kdump.service is enabled (kexec-tools' changelog, CentOS Stream 10), which the mask rules out. The build instance
+# keeps its reservation until it shuts down; the image boots without it. grubenv's kernelopts isn't read: EL 10's
+# boot entries carry their options themselves (grubby clears kernelopts too where it's set).
+CRASHKERNEL_FILES = "/boot/loader/entries/*.conf /etc/default/grub /etc/kernel/cmdline"
+MASK_KDUMP = f"""systemctl disable --now kdump.service 2>/dev/null || true
 systemctl mask kdump.service
 rm -f /etc/systemd/system/*.wants/kdump.service
-echo "kdump.service masked: the image runs no crash kernel (crashkernel= still reserves its memory)"
+if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
+  grubby --update-kernel=ALL --remove-args=crashkernel
+  if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
+    grep -s 'crashkernel=' {CRASHKERNEL_FILES} >&2 || true
+    echo "crashkernel= still on the kernel command line after grubby's removal" >&2
+    exit 1
+  fi
+  echo "crashkernel= removed from the kernel command line: no memory reserved for a crash kernel"
+fi
+echo "kdump.service masked: the image runs no crash kernel (keepKdump: true keeps it)"
+"""
+KEEP_KDUMP = """echo "kdump.service and crashkernel= kept as the parent and components left them (keepKdump: true)"
 """
 # Cockpit's web console off in an rpm-family VM image: Rocky Linux 10's GenericCloud image ships cockpit.socket
 # enabled (cockpit-ws 366, first real build, 2026-12-17), so every guest would listen on 9090/tcp with PAM logins,
@@ -859,16 +880,38 @@ LOCALE_DNF = """if [ ! -e /etc/locale.conf ] && [ ! -L /etc/locale.conf ]; then
   chmod 0644 /etc/locale.conf
 fi
 """
+# cloud-init's NetworkManager drop-in in an rpm-family VM image, written by the seal where the image has none, so it's
+# in the baseline and stays audited by its content rather than skipped by its path
+# (https://github.com/sethkor/pvebakery/issues/189): NetworkManager config can't run commands, but it can change DNS
+# and connection defaults. At a guest's first boot cloud-init's NetworkManager renderer writes
+# /etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf with this fixed content, mode 0600, root's
+# (render_network_state: util.write_file(cloud_init_nm_conf_filename(), NM_IPV6_ADDR_GEN_CONF, 0o600); the same bytes
+# in cloud-init 24.4 to 26.2, checked 2026-12-18), so a first boot leaves the file as the baseline has it, and an
+# audit reports anything else written there. Rocky Linux 10's first boot wrote it new (its first real build,
+# 2026-12-17). A file already there (a component's) is kept as it is; a first boot that rewrites it shows as drift.
+# Only where NetworkManager's conf.d is there. A guest whose cloud-init doesn't render the network through
+# NetworkManager keeps the file from the image: EUI-64 as the default IPv6 address generation mode, as cloud-init sets.
+NM_IP6_DROPIN = "/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf"
+NM_IP6_DROPIN_CONTENT = ("# This is generated by cloud-init. Do not edit.\n#\n[.config]\n  enable=nm-version-min:1.40\n"
+                         "[connection.30-cloud-init-ip6-addr-gen-mode]\n"
+                         "  # Select EUI64 to be used if the profile does not specify it.\n  ipv6.addr-gen-mode=0\n\n")
+NM_DROPIN_DNF = f"""if [ -d /etc/NetworkManager/conf.d ] && [ ! -e {NM_IP6_DROPIN} ] && [ ! -L {NM_IP6_DROPIN} ]; then
+  printf '%s' '{NM_IP6_DROPIN_CONTENT}' > {NM_IP6_DROPIN}
+  chown 0:0 {NM_IP6_DROPIN}
+  chmod 0600 {NM_IP6_DROPIN}
+fi
+"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
 # (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
-# /etc/locale.conf written (LOCALE_DNF), the labels set back.
+# /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
+""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + """\
+journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync
@@ -904,8 +947,13 @@ mv "$p.new" "$p"
 def vm_seal(seal, recipe):
     """<seal>, a package family's VM seal (integrity.FAMILIES' `seal`), for <recipe> (its document): with
     keepCockpit: true, the rpm family's cockpit.socket mask (MASK_COCKPIT) replaced by a line saying it's kept
-    (KEEP_COCKPIT). Any other seal has no mask, and check refuses the flag on its parents."""
-    return seal.replace(MASK_COCKPIT, KEEP_COCKPIT) if recipe.get("keepCockpit") else seal
+    (KEEP_COCKPIT); with keepKdump: true, its kdump mask and crashkernel= removal (MASK_KDUMP) likewise (KEEP_KDUMP).
+    Any other seal has neither, and check refuses the flags on its parents."""
+    if recipe.get("keepCockpit"):
+        seal = seal.replace(MASK_COCKPIT, KEEP_COCKPIT)
+    if recipe.get("keepKdump"):
+        seal = seal.replace(MASK_KDUMP, KEEP_KDUMP)
+    return seal
 
 
 def seal_preset():

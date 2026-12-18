@@ -277,6 +277,26 @@ class Check(bakery.TreeCase):
                 self.fails(f"keepCockpit: parent {parent} has no cockpit mask to skip")
                 self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepCockpit"))
 
+    def test_recipe_keep_kdump_only_on_an_el_vm_parent(self):
+        """keepKdump: true or false, and only on an AlmaLinux or Rocky Linux VM parent, the one seal that masks kdump
+        and removes crashkernel= (https://github.com/sethkor/pvebakery/issues/189); refused on any other VM parent
+        and on every container parent, EL's included."""
+        for r in ("hello-almalinux", "hello-rocky"):
+            for keep in (True, False):
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d, k=keep: d.update(keepKdump=k))
+                self.assertIs(pk.check_all(self.root)["recipes"][r]["1.0.0"]["keepKdump"], keep, r)
+            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepKdump"))
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.update(keepKdump="yes"))
+        self.fails("keepKdump must be true or false")
+        self.edit("recipes/hello-rocky/1.0.0.yml", lambda d: d.pop("keepKdump"))
+        for r, parent in (("hello", "debian-13-genericcloud"), ("hello-ubuntu", "ubuntu-24.04-server-cloudimg"),
+                          ("hello-alpine", "alpine-3.25-cloudinit"), ("hello-ct-rocky", "rocky-10-standard"),
+                          ("hello-ct-almalinux", "almalinux-10-standard")):
+            with self.subTest(r):
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepKdump=True))
+                self.fails(f"keepKdump: parent {parent} has no kdump mask to skip")
+                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepKdump"))
+
     def test_recipe_keep_auto_updates_is_a_boolean(self):
         """keepAutoUpdates: true or false, on any parent."""
         for r in ("hello", "hello-ubuntu", "hello-ct", "hello-ct-ubuntu"):
