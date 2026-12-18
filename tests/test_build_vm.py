@@ -264,6 +264,19 @@ class Build(Helpers, bakery.BuildBase):
         with self.assertRaises(pk.Invalid):
             pk.check_state(state, "state")
 
+    def test_the_manifest_records_the_recipes_expects_secrets(self):
+        """A recipe version's expectsSecrets goes into its images' manifests, for an audit; none declared, no field."""
+        self.tree["recipes"]["hello"]["1.0.0"]["expectsSecrets"] = ["db-password", "app.env"]
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["expectsSecrets"], ["db-password", "app.env"])
+        del self.tree["recipes"]["hello"]["1.0.0"]["expectsSecrets"]
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.d, "lib", "images", "hello", "1.0.0-2.json"), encoding="utf-8") as f:
+            self.assertNotIn("expectsSecrets", json.load(f))
+
     def test_reset_is_measured_on_the_test_instance(self):
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
