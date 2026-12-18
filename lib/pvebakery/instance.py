@@ -963,9 +963,16 @@ if grep -q '^#pvebakery: FILTER_RPC_ARGS=' "$conf" 2>/dev/null; then
   sed -i -e '/^FILTER_RPC_ARGS=$/d' -e 's/^#pvebakery: //' "$conf"
   echo "qemu-guest-agent: the package's FILTER_RPC_ARGS put back (no guest-exec in the image's guests)"
 fi
-if command -v semodule >/dev/null && semodule -l | grep -qx permissive_qemu_ga; then
-  semodule -n -r permissive_qemu_ga
-  echo "qemu-guest-agent: the permissive_qemu_ga module removed (agentPermissive: false)"
+if command -v semodule >/dev/null; then
+  modules=$(semodule -l)   # its own failure fails the seal, rather than reading as "no module"
+  if printf '%s\n' "$modules" | grep -qx permissive_qemu_ga; then
+    semodule -n -r permissive_qemu_ga
+    echo "qemu-guest-agent: the permissive_qemu_ga module removed (agentPermissive: false)"
+  fi
+  if semodule -l | grep -qx permissive_qemu_ga; then
+    echo "qemu-guest-agent: the permissive_qemu_ga module is still installed" >&2
+    exit 1
+  fi
 fi
 """
 

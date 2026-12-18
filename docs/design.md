@@ -258,9 +258,9 @@ audited.
 guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
-system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent, unless
-the recipe sets `agentPermissive: false` ([tree.md](tree.md#recipes)) (the
-maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). The
+system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)).
+A recipe that sets `agentPermissive: false` ([tree.md](tree.md#recipes)) gets neither in its image. The
 module is loaded before the list is emptied: if `semodule` fails, the list stays (logged in the guest, to its journal
 and console, and tried again by cloud-init's later copy), so the build fails waiting for its agent, its message
 pointing at the console, rather than running steps in a confined domain; a guest with no `semodule` at all has the
