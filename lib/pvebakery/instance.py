@@ -722,14 +722,16 @@ fi
 # checked 2026-12-18). Only where one of those names crashkernel=, so an image without it is left as it was; one left
 # after the removal fails the seal. kdump's own reset of crashkernel= when a kernel is installed runs only while
 # kdump.service is enabled (kexec-tools' changelog, CentOS Stream 10), which the mask rules out. The build instance
-# keeps its reservation until it shuts down; the image boots without it.
+# keeps its reservation until it shuts down; the image boots without it. grubenv's kernelopts isn't read: EL 10's
+# boot entries carry their options themselves (grubby clears kernelopts too where it's set).
 CRASHKERNEL_FILES = "/boot/loader/entries/*.conf /etc/default/grub /etc/kernel/cmdline"
 MASK_KDUMP = f"""systemctl disable --now kdump.service 2>/dev/null || true
 systemctl mask kdump.service
 rm -f /etc/systemd/system/*.wants/kdump.service
 if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
   grubby --update-kernel=ALL --remove-args=crashkernel
-  if grep -s 'crashkernel=' {CRASHKERNEL_FILES} >&2; then
+  if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
+    grep -s 'crashkernel=' {CRASHKERNEL_FILES} >&2 || true
     echo "crashkernel= still on the kernel command line after grubby's removal" >&2
     exit 1
   fi

@@ -229,7 +229,8 @@ Debian and Alpine, systemd-networkd's `/etc/systemd/network/eth0.network` on Ubu
 NetworkManager write at a guest's first boot (`cloud-init-<interface>.nmconnection`, `/etc/resolv.conf`;
 cloud-init's `/etc/NetworkManager/conf.d/30-cloud-init-ip6-addr-gen-mode.conf` isn't skipped: their VM seal writes it
 with cloud-init's fixed content, mode 0600, `instance.NM_DROPIN_DNF`, so the baseline holds it and an audit reports
-anything else there; nor is `/etc/locale.conf`, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their
+anything else there, and a guest whose cloud-init renders no network through NetworkManager still gets its EUI-64
+default for IPv6 addresses; nor is `/etc/locale.conf`, since EL's `/etc/profile.d/lang.sh` evaluates it in login shells: their
 VM seal writes cloud-init's default, `LANG=en_US.UTF-8`, which a default first boot rewrites byte for byte,
 `instance.LOCALE_DNF`, so only a guest whose user data sets another locale reports it; kdump's initramfs under `/boot`
 isn't skipped either: their VM seal disables and masks `kdump.service`, `instance.MASK_KDUMP`, so a guest's first boot
