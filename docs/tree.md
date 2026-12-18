@@ -256,7 +256,16 @@ instance stops and masks apt's timers (so a test phase's `Reboot` can't start th
 already started, before its tests and CVE scan, so they test the image as built; the image keeps them. So a test
 phase or a baked health check sees them masked (`systemctl is-enabled` answers `masked` there): to check that
 updates stay on, test what apt is set to do (`/etc/apt/apt.conf.d/20auto-upgrades`), not the timers' state. snapd is
-separate (`keepSnapd`).
+separate (`keepSnapd`). dnf's timers are held the same way, and on Alpine apk's periodic job is made not executable. A
+timer that can only be stopped, not masked (a unit file of a component's own in `/etc/systemd/system`), is said in
+the build log (`test-hold-apt`); a periodic job that stays executable fails the test stage.
+
+**kdump on AlmaLinux and Rocky Linux VMs.** Their seal disables and masks `kdump.service`, so a guest's first boot
+doesn't build a kdump initramfs under `/boot`, which the integrity baseline would report. The seal runs after the
+components, so it masks a kdump a component installed or enabled too, and the build log says so only in the seal's
+own line. A component that writes its own `/etc/systemd/system/kdump.service` fails the seal, since that unit can't
+be masked. There's no flag to keep kdump yet, and `crashkernel=` stays on the kernel command line, so its memory stays
+reserved ([design](design.md#build)).
 
 ## Infrastructure
 
