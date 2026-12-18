@@ -2,8 +2,8 @@
 
 [Home Assistant](https://www.home-assistant.io/) as a VM image: Home Assistant's official Docker image (the install
 method Home Assistant calls "Home Assistant Container") on Docker Engine in a Debian 13 VM, not in an LXC container.
-Built from a recipe and tested before it's published. The guest keeps its identity, with `/config` on a data volume, so a new
-release or a Debian security fix replaces the whole root disk and loses nothing. A complete tree of its own.
+Built from a recipe and tested before it's published. The guest keeps its identity, with `/config` on a data volume,
+so a new release or a Debian security fix replaces the whole root disk and loses nothing. A complete tree of its own.
 
 OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 
@@ -24,8 +24,8 @@ Once it's launched, open `http://<the guest's address>:8123` and onboard as with
 ## Compared with the helper scripts
 
 Most people running Home Assistant on Proxmox VE started with the
-[Proxmox VE Helper-Scripts](https://github.com/community-scripts/ProxmoxVE) (tteck's originals, now kept up by the
-community): one command on the node, and a working install a few minutes later. They're the fastest way to a first
+[Proxmox VE Helper-Scripts](https://github.com/community-scripts/ProxmoxVE) (the original scripts, now kept up by
+the community): one command on the node, and a working install a few minutes later. They're the fastest way to a first
 install, and this example doesn't replace them for that. pvebakery is for every install after the first:
 
 | | Helper scripts (`ct/homeassistant.sh`, `vm/haos-vm.sh`) | This example |

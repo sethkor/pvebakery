@@ -2,7 +2,10 @@
 template that doesn't supply one (in `secrets`, in any form, or named in secretsSuppliedElsewhere), naming both files;
 the recipe version compared is the template's pin's, else the one its pipeline builds. Run:
 tests/run.sh tests/test_expects_secrets.py"""
+import json
 import os
+import shutil
+from unittest import mock
 
 import bakery
 import yaml
@@ -148,3 +151,71 @@ class ExpectsSecrets(bakery.TreeCase):
         self.templates(secrets=["db-password"])
         self.edit("pipelines/hello.yml", lambda d: d.update(testSecrets=["other"]))
         pk.check_all(self.root)
+
+
+class PublishedImage(bakery.TreeCase):
+    """`check`'s warning (never a failure) for a template that isn't pinned, compared with its recipe's newest published
+    image (this node's manifests, config.LIB/images/<recipe>/), when that image is of another version than the
+    pipeline builds: the guest runs it until the next build. No manifests, or one of the same version: no warning."""
+
+    def setUp(self):
+        super().setUp()
+        self.lib = os.path.join(self.root, "lib")
+        bakery.patch(self, "LIB", self.lib)
+
+    def publish(self, version, *names, build=1, created="2026-12-01T00:00:00Z", raw=None):
+        d = os.path.join(self.lib, "images", "hello")
+        os.makedirs(d, exist_ok=True)
+        m = {"file": f"{pk.IMAGE_PREFIX}-hello-{version}-{build}.qcow2", "created": created}
+        if names:
+            m["expectsSecrets"] = list(names)
+        with open(os.path.join(d, f"{version}-{build}.json"), "w", encoding="utf-8") as f:
+            json.dump(m if raw is None else raw, f)
+        return m["file"]
+
+    def expects(self, *names):
+        self.edit(RECIPE, lambda d: d.update(expectsSecrets=list(names)))
+
+    def warnings(self):
+        return pk.published_secrets_warnings(pk.check_all(self.root))   # check_all passes: never a failure
+
+    def test_an_older_published_image_expecting_a_secret_warns(self):
+        image = self.publish("0.9.0", "legacy-token")
+        self.assertEqual([f"{lt}: {image}, the newest published image of hello, which the guest runs until the "
+                          "pipeline's next build, expects legacy-token in /etc/pvebakery/secrets/, which this template "
+                          "doesn't supply" for lt in TEMPLATES], self.warnings())
+
+    def test_supplied_or_named_elsewhere_doesnt(self):
+        self.publish("0.9.0", "legacy-token", "app.env")
+        self.expects("app.env")
+        for lt in TEMPLATES:
+            self.edit(lt, lambda d: d.update(secrets=["legacy-token", "app.env"]))
+        self.assertEqual([], self.warnings())
+        self.edit(TEMPLATES[0], lambda d: d.update(secrets=["app.env"], secretsSuppliedElsewhere=["legacy-token"]))
+        with self.assertRaises(pk.Invalid):   # the recipe file's rule is unchanged: the build ends the warning instead
+            pk.check_all(self.root)
+
+    def test_only_the_newest_published_image_counts(self):
+        self.publish("0.9.0", "legacy-token", created="2026-11-01T00:00:00Z")
+        self.publish("1.0.0", created="2026-12-01T00:00:00Z")   # the pipeline's version, built since
+        self.assertEqual([], self.warnings())
+        self.publish("0.9.0", "legacy-token", build=2, created="2026-12-02T00:00:00Z")   # an older version published since
+        self.assertEqual(2, len(self.warnings()))
+
+    def test_the_same_version_or_a_pin_isnt_compared(self):
+        self.publish("1.0.0", "only-in-the-manifest")   # immutable versions: the recipe file says it all
+        self.assertEqual([], self.warnings())
+        self.publish("0.9.0", "legacy-token", created="2026-12-02T00:00:00Z")
+        for lt in TEMPLATES:
+            self.edit(lt, lambda d: d.update(pin=f"{pk.IMAGE_PREFIX}-hello-1.0.0-1.qcow2"))
+        self.assertEqual([], self.warnings())
+
+    def test_unreadable_or_odd_manifests_give_no_warning(self):
+        self.publish("0.9.0", raw=["not", "a", "manifest"])
+        self.assertEqual([], self.warnings())
+        shutil.rmtree(os.path.join(self.lib, "images", "hello"))
+        self.publish("0.9.0", raw={"file": f"{pk.IMAGE_PREFIX}-hello-0.9.0-1.qcow2", "expectsSecrets": "token"})
+        self.assertEqual([], self.warnings(), "expectsSecrets not a list")
+        tree = pk.check_all(self.root)
+        with mock.patch.object(pk.module("distribution").os, "listdir", side_effect=PermissionError("denied")):
+            self.assertEqual([], pk.published_secrets_warnings(tree), "not root on the node")

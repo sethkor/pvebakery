@@ -9,8 +9,8 @@
 An image pipeline for Proxmox VE, modelled on EC2 Image Builder: declare components, recipes and pipelines in YAML,
 and pvebakery builds, tests and distributes VM and container images across your cluster, then refreshes the guests
 that run them, keeping their identity. Rebuild, don't patch. The [examples](examples/) are complete trees, some for
-real workloads, such as [Home Assistant](examples/home-assistant/) in Docker on a VM, with its `/config` on a data volume, and a
-self-hosted GitHub Actions runner.
+real workloads, such as [Home Assistant](examples/home-assistant/) in Docker on a VM, with its `/config` on a data
+volume, and a self-hosted GitHub Actions runner.
 
 > Status: 0.x. The site config and behaviour may change between releases, so read each release's
 > [upgrade notes](docs/config.md#upgrading) before upgrading. Each release is a signed tag on the
