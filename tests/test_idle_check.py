@@ -137,6 +137,21 @@ class IdleCheck(bakery.RefreshBase):
         self.assertIn(f"VM {SAME} isn't idle (exit 124: stopped after 100 s, or the check's own 124", out)
         self.assertIn(f"exec timeout -k 5 100 bash -c {PROBE}\n", self.probes()[-1])
 
+    def test_a_check_with_no_answer_in_time_is_busy_and_counted(self):
+        # the agent's exec still running at IDLE_EXEC (the guest's timeout didn't end it): busy, not "not known"
+        bakery.patch(self, "IDLE_EXEC", 0, module="idlecheck")   # out of time at the first exec-status
+        self.first_then_built()
+        self.node(hang=[PROBE])
+        before = len(self.calls())
+        fails, out = self.refresh_at(night(17))
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.image(SAME), IMG1)
+        # ": ran" is what the stub's agent had of its stdout when the exec ran out of time, quoted as any output is
+        self.assertIn(f"hello-same: not refreshed now: VM {SAME} isn't idle (no answer in 0 s: ran); window 1 of 7",
+                      out)
+        self.assertNotIn(f"qemu/{SAME}/status/shutdown", self.calls()[before:], "never stopped")
+        self.assertEqual(self.idle()["hello-same"]["skips"], 1, "a window like any busy one")
+
     def test_a_check_killed_after_ignoring_its_stop_is_busy_and_read_as_either(self):
         self.first_then_built()
         self.node(codes={PROBE: 137})   # 128 + SIGKILL: -k's kill, or any other (out of memory)

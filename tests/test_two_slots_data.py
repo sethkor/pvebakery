@@ -284,6 +284,10 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertIsNone(self.data(9002))
         self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"),
                          "left as far as it got, never in use twice")
+        self.assertEqual(self.node()["ha"], {"vm:9001": "started"}, "active again before its check: HA has it")
+        self.assertEqual(self.vm(9001)["cfg"]["onboot"], "1")
+        self.assertNotIn("hello", self.holds(), "step restore isn't held: the marker makes the next run try again")
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
         marker = self.guests()["hello"]["handover"]
         self.assertEqual((marker.get("started"), marker.get("launched")), (9001, 9001), "its launch command recorded")
         self.node(fail=[])
