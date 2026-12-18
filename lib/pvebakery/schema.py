@@ -531,7 +531,8 @@ def _check_all(root, found):
             with found.document(w):
                 removed(doc, w, "dataVolume")
                 keys(doc, w, ("name", "version", "kind", "parent", "components", "rootDiskGiB"),
-                     ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates", "expectsSecrets"))
+                     ("description", "baselineSkip", "keepSnapd", "keepAutoUpdates", "keepCockpit",
+                      "expectsSecrets"))
                 early_recipe(doc, w)
                 want(doc["version"] == v, w, f"version must be {v}, as its file name")
                 want(doc["kind"] in ("vm", "lxc"), w, "kind must be vm or lxc")
@@ -546,6 +547,12 @@ def _check_all(root, found):
                          f"keepSnapd: parent {doc['parent']} has no snapd to keep (only {', '.join(snapd) or 'none'})")
                 if "keepAutoUpdates" in doc:
                     want(isinstance(doc["keepAutoUpdates"], bool), w, "keepAutoUpdates must be true or false")
+                if "keepCockpit" in doc:   # only the rpm family's VM seal masks cockpit.socket (instance.vm_seal)
+                    want(isinstance(doc["keepCockpit"], bool), w, "keepCockpit must be true or false")
+                    el = [p for p, d in parentdefs.BUILTIN.items() if d.family == "rpm" and d.kind == "vm"]
+                    want(doc["parent"] not in parentdefs.BUILTIN or doc["parent"] in el, w,
+                         f"keepCockpit: parent {doc['parent']} has no cockpit mask to skip "
+                         f"(only {', '.join(el) or 'none'})")
                 skips = doc.get("baselineSkip", [])
                 want(isinstance(skips, list), w, "baselineSkip must be a list of path patterns")
                 for pat in skips:

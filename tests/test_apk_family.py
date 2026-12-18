@@ -6,9 +6,11 @@ fake tools, never on Alpine itself."""
 import base64
 import dataclasses
 import gzip
+import hashlib
 import io
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -31,22 +33,115 @@ def secdb(packages, release="v3.25", repo="main"):
                        "packages": [{"pkg": {"name": n, "secfixes": f}} for n, f in packages.items()]}).encode()
 
 
-def apkindex(records):
-    """An APKINDEX.tar.gz's bytes as Alpine's mirror serves it: two gzip members, the signature's tar (no end blocks)
-    and the index's, which holds DESCRIPTION and APKINDEX. <records>: (name, version, origin or None)."""
-    def tar(files, end):
-        buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
-            for name, data in files:
-                ti = tarfile.TarInfo(name)
-                ti.size = len(data)
-                t.addfile(ti, io.BytesIO(data))
-        raw = buf.getvalue()
-        # abuild-sign's signature tar has no end-of-archive blocks: its members' headers and data only
-        return raw if end else raw[:sum(512 * (1 + -(-len(data) // 512)) for _, data in files)]
+TEST_KEY = "test@example.org-0000.rsa.pub"   # the name the test key is pinned under (APK_KEYS) and signs as
+
+
+def der(tag, body):
+    """One DER element: <tag>, its length, <body>."""
+    n = len(body)
+    return bytes([tag]) + (bytes([n]) if n < 128 else bytes([0x80 | 2]) + n.to_bytes(2, "big")) + body
+
+
+def der_int(v):
+    return der(0x02, v.to_bytes(v.bit_length() // 8 + 1, "big"))
+
+
+def prime(bits):
+    """A random probable prime of <bits> bits (Miller-Rabin, 40 rounds)."""
+    while True:
+        p = secrets.randbits(bits) | (1 << (bits - 1)) | 1
+        if any(p % q == 0 for q in (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73)):
+            continue
+        d, r = p - 1, 0
+        while d % 2 == 0:
+            d, r = d // 2, r + 1
+        for _ in range(40):
+            x = pow(secrets.randbelow(p - 3) + 2, d, p)
+            if x in (1, p - 1):
+                continue
+            for _ in range(r - 1):
+                x = pow(x, 2, p)
+                if x == p - 1:
+                    break
+            else:
+                break
+        else:
+            return p
+
+
+def rsa_key():
+    """A 2048-bit RSA key made for the test run, never committed: ((n, e, d), its public half's DER
+    SubjectPublicKeyInfo, as an .rsa.pub's PEM body decodes to)."""
+    e = 65537
+    while True:
+        p, q = prime(1024), prime(1024)
+        phi = (p - 1) * (q - 1)
+        if p != q and (p * q).bit_length() == 2048 and phi % e:
+            break
+    n = p * q
+    spki = der(0x30, der(0x30, pk.RSA_ALGORITHM) + der(0x03, b"\x00" + der(0x30, der_int(n) + der_int(e))))
+    return (n, e, pow(e, -1, phi)), spki
+
+
+KEY, KEY_DER = rsa_key()
+OTHER, _ = rsa_key()
+
+
+def rsa_sign(key, digest, data):
+    """An RSA PKCS#1 v1.5 signature by <key> ((n, e, d)) over <data> with <digest>."""
+    n, _, d = key
+    k = (n.bit_length() + 7) // 8
+    t = pk.DIGEST_INFO[digest] + hashlib.new(digest, data).digest()
+    em = b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t
+    return pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big")
+
+
+def tar(files, end):
+    """A tar of <files> ((name, bytes)); with no end-of-archive blocks unless <end>, as abuild-sign writes its
+    signatures' tar (its members' headers and data only)."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
+        for name, data in files:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            t.addfile(ti, io.BytesIO(data))
+    raw = buf.getvalue()
+    return raw if end else raw[:sum(512 * (1 + -(-len(data) // 512)) for _, data in files)]
+
+
+def signed(body, sigs=None):
+    """<body> (an index's gzip member) after a signatures' gzip member, as Alpine's mirror serves an APKINDEX.tar.gz.
+    <sigs>: the signatures, each (member name, key or None for one that isn't a signature, digest) over <body>; one
+    by the test key, RSA (SHA-1, as Alpine signs), by default."""
+    if sigs is None:
+        sigs = [(f".SIGN.RSA.{TEST_KEY}", KEY, "sha1")]
+    files = [(name, rsa_sign(key, digest, body) if key else b"x") for name, key, digest in sigs]
+    return gzip.compress(tar(files, end=False)) + body
+
+
+def index_member(records):
+    """An APKINDEX.tar.gz's index member, gzipped: a tar of DESCRIPTION and APKINDEX. <records>: (name, version, origin
+    or None)."""
     text = "".join(f"C:Q1x=\nP:{n}\nV:{v}\nA:x86_64\n" + (f"o:{o}\n" if o else "") + "\n" for n, v, o in records)
-    sig = tar([(".SIGN.RSA.alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub", b"sig")], end=False)
-    return gzip.compress(sig) + gzip.compress(tar([("DESCRIPTION", b"v3.25"), ("APKINDEX", text.encode())], end=True))
+    return gzip.compress(tar([("DESCRIPTION", b"v3.25"), ("APKINDEX", text.encode())], end=True))
+
+
+def apkindex(records, sigs=None):
+    """An APKINDEX.tar.gz's bytes: index_member(<records>), signed() with <sigs>."""
+    return signed(index_member(records), sigs)
+
+
+class PinnedTestKey(unittest.TestCase):
+    """The test key pinned as Alpine's only key (APK_KEYS) for each test, its DER in a temporary file."""
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        path = os.path.join(d, "test.der")
+        with open(path, "wb") as f:
+            f.write(KEY_DER)
+        p = mock.patch.object(pk, "APK_KEYS", {TEST_KEY: (path, hashlib.sha256(KEY_DER).hexdigest())})
+        p.start()
+        self.addCleanup(p.stop)
 
 
 def fakebin(d, tools):
@@ -88,7 +183,7 @@ class VersionOrder(unittest.TestCase):
         self.assertIs(pk.FAMILIES["apk"].cmp, pk.apk_cmp)
 
 
-class SecurityIndex(unittest.TestCase):
+class SecurityIndex(PinnedTestKey):
     def test_secdb_newest_fix_of_each_origin(self):
         """parse_secdb: each origin's newest fixed version in apk's order, never "0" (CVEs that never applied to the
         release), a version apk wouldn't take skipped with a line; a file of another shape refused."""
@@ -136,18 +231,93 @@ class SecurityIndex(unittest.TestCase):
 
     def test_apkindex_whole_or_refused(self):
         """parse_apkindex: both gzip members read, a package with no origin its own; a cut stream, one over
-        APKINDEX_MAX, or an archive without an APKINDEX refused."""
+        APKINDEX_MAX, or an archive without an APKINDEX refused, each signed."""
         data = apkindex([("musl", "1.2.6-r3", "musl"), ("zlib", "1.3.1-r2", None)])
         self.assertEqual(pk.parse_apkindex(data), {"musl": "musl", "zlib": "zlib"})
+        body = pk.apkindex_signed(data)
         with self.assertRaisesRegex(ValueError, "cut short|not a whole"):
-            pk.parse_apkindex(data[:-20])
+            pk.parse_apkindex(signed(body[:-20]))
         with mock.patch.object(pk, "APKINDEX_MAX", 100), self.assertRaisesRegex(ValueError, "over 100 bytes"):
             pk.parse_apkindex(data)
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as t:
             t.addfile(tarfile.TarInfo("DESCRIPTION"), io.BytesIO(b""))
         with self.assertRaisesRegex(ValueError, "no APKINDEX"):
-            pk.parse_apkindex(gzip.compress(buf.getvalue()))
+            pk.parse_apkindex(signed(gzip.compress(buf.getvalue())))
+
+    def test_apkindex_signature_checked_first(self):
+        """apkindex_signed, as apk checks an index: the index's member as served, after the signatures' member, is
+        what's returned and read once the first signature by a pinned key verifies over it (RSA SHA-1, RSA256 and
+        RSA512 alike, an unpinned key's or an unknown type's skipped before it); a tampered index, a signature by
+        another key under the pinned key's name, no signature by a pinned key, no signatures' member at all, a member
+        there that isn't a signature, or nothing after it refused, and parse_apkindex and apk_index read nothing of
+        a refused one."""
+        records = [("musl", "1.2.6-r3", "musl")]
+        body = index_member(records)
+        data = signed(body)
+        self.assertEqual(pk.apkindex_signed(data), body)
+        for kind, digest in (("RSA256", "sha256"), ("RSA512", "sha512")):
+            with self.subTest(kind=kind):
+                self.assertEqual(pk.parse_apkindex(apkindex(records, [(f".SIGN.{kind}.{TEST_KEY}", KEY, digest)])),
+                                 {"musl": "musl"})
+        skipped = [(".SIGN.RSA.other@example.org-1111.rsa.pub", OTHER, "sha1"),
+                   (f".SIGN.DSA.{TEST_KEY}", None, "sha1"), (f".SIGN.RSA.{TEST_KEY}", KEY, "sha1")]
+        self.assertEqual(pk.parse_apkindex(apkindex(records, skipped)), {"musl": "musl"})
+        tampered = bytearray(data)
+        tampered[-30] ^= 1
+        refused = (
+            ("tampered", bytes(tampered), "signature by test@example.org-0000.rsa.pub doesn't verify"),
+            ("another index", data[:-len(body)] + index_member([("evil", "1-r0", "musl")]), "doesn't verify"),
+            ("another key", apkindex(records, [(f".SIGN.RSA.{TEST_KEY}", OTHER, "sha1")]), "doesn't verify"),
+            ("wrong digest", apkindex(records, [(f".SIGN.RSA256.{TEST_KEY}", KEY, "sha1")]), "doesn't verify"),
+            ("unknown key", apkindex(records, [(".SIGN.RSA.other@example.org-1111.rsa.pub", OTHER, "sha1")]),
+             r"no RSA signature by a pinned Alpine key \(signatures: \.SIGN\.RSA\.other@"),
+            ("unpinned type", apkindex(records, [(f".SIGN.DSA.{TEST_KEY}", None, "sha1")]), "no RSA signature"),
+            ("no signature", apkindex(records, []), r"no RSA signature by a pinned Alpine key \(signatures: none\)"),
+            ("no signatures' member", body, "nothing after its signatures"),
+            ("not a signature", apkindex(records, [("DESCRIPTION", None, "sha1")]), "holds 'DESCRIPTION'"),
+            ("nothing after it", data[:len(data) - len(body)], "nothing after its signatures"),
+            # a compressed tar inside the signatures' member is refused, not decompressed unbounded (mode "r:")
+            ("compressed signatures", gzip.compress(gzip.compress(
+                tar([(f".SIGN.RSA.{TEST_KEY}", rsa_sign(KEY, "sha1", body))], end=False))) + body,
+             "aren't a tar"),
+            ("not gzip", b"not gzip", "aren't a whole gzip stream"))
+        for what, bad, why in refused:
+            with self.subTest(what=what):
+                with self.assertRaisesRegex(ValueError, why):
+                    pk.apkindex_signed(bad)
+                with self.assertRaises(ValueError):
+                    pk.parse_apkindex(bad)
+        with mock.patch("urllib.request.urlopen", lambda req, timeout: io.BytesIO(bytes(tampered))), \
+                self.assertRaisesRegex(ValueError, "doesn't verify"):
+            pk.apk_index(secdb({"musl": {"1.2.6-r4": ["CVE-2026-1"]}}), "alpine-security", SECDB)
+
+    def test_apk_keys_pinned(self):
+        """apk_key: a pinned key's shipped file must hash to its pin (a missing or swapped one refused), and a name
+        that isn't pinned is no key; rsa_public_key refuses DER that isn't one whole RSA SubjectPublicKeyInfo."""
+        self.assertEqual(pk.apk_key(TEST_KEY)[1], 65537)
+        self.assertIsNone(pk.apk_key("other@example.org-1111.rsa.pub"))
+        path, pin = pk.APK_KEYS[TEST_KEY]
+        with mock.patch.object(pk, "APK_KEYS", {TEST_KEY: (path, "0" * 64)}), \
+                self.assertRaisesRegex(ValueError, "isn't the pinned key"):
+            pk.apk_key(TEST_KEY)
+        with mock.patch.object(pk, "APK_KEYS", {TEST_KEY: (path + ".gone", pin)}), \
+                self.assertRaisesRegex(ValueError, "can't be read"):
+            pk.apk_key(TEST_KEY)
+        for bad in (b"", KEY_DER[:-1], KEY_DER + b"\x00", KEY_DER.replace(pk.RSA_ALGORITHM, bytes(13))):
+            with self.subTest(bad=bad[:8]), self.assertRaises(ValueError):
+                pk.rsa_public_key(bad)
+
+
+class AlpineKeys(unittest.TestCase):
+    def test_alpine_keys_shipped_as_pinned(self):
+        """Alpine's own keys (APK_KEYS), as shipped in lib/pvebakery/keys/, match their pins and are RSA keys of 2048
+        bits or more."""
+        self.assertEqual(len(pk.APK_KEYS), 3)
+        for name in pk.APK_KEYS:
+            with self.subTest(name=name):
+                self.assertTrue(name.startswith("alpine-devel@lists.alpinelinux.org-"))
+                self.assertGreaterEqual(pk.apk_key(name)[0].bit_length(), 2048)
 
     def test_security_fixes_in_apks_order(self):
         """An apk image's manifest matched in apk's order: -r10 is newer than -r9, a _p release newer than none."""

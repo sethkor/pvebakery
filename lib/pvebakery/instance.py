@@ -720,6 +720,21 @@ systemctl mask kdump.service
 rm -f /etc/systemd/system/*.wants/kdump.service
 echo "kdump.service masked: the image runs no crash kernel (crashkernel= still reserves its memory)"
 """
+# Cockpit's web console off in an rpm-family VM image: Rocky Linux 10's GenericCloud image ships cockpit.socket
+# enabled (cockpit-ws 366, first real build, 2026-12-17), so every guest would listen on 9090/tcp with PAM logins,
+# which no recipe asked for (https://github.com/sethkor/pvebakery/issues/186). Disabled and masked as MASK_KDUMP is:
+# masked, so no preset enables it again, and a parent without cockpit gets the mask too (systemctl masks a unit that
+# isn't there), so cockpit installed in a guest later stays off until its admin unmasks it. cockpit.service is
+# started only by its socket. It runs after the components, so it masks a cockpit a component installed too; a recipe
+# keeps the socket as its parent and components left it with keepCockpit: true (vm_seal: KEEP_COCKPIT in its place).
+# A unit file of a component's own at /etc/systemd/system/cockpit.socket can't be masked, which fails the seal.
+MASK_COCKPIT = """systemctl disable --now cockpit.socket 2>/dev/null || true
+systemctl mask cockpit.socket
+rm -f /etc/systemd/system/*.wants/cockpit.socket
+echo "cockpit.socket masked: the image's guests don't listen on 9090/tcp (keepCockpit: true keeps it)"
+"""
+KEEP_COCKPIT = """echo "cockpit.socket kept as the parent and components left it (keepCockpit: true)"
+"""
 # /etc/locale.conf in an rpm-family VM image, written by the seal where nothing in the image made one, so that it's in
 # the baseline and stays audited: EL's /etc/profile.d/lang.sh evaluates it in every login shell, root's included, so a
 # skip would leave a file that can run commands unaudited. At a guest's first boot cloud-init's locale module (the
@@ -738,13 +753,14 @@ fi
 """
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
-# (MASK_KDUMP), cloud-init's default /etc/locale.conf written (LOCALE_DNF), the labels set back.
+# (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
+# /etc/locale.conf written (LOCALE_DNF), the labels set back.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + MASK_KDUMP + LOCALE_DNF + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
+""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + RESTORECON + """journalctl --rotate >/dev/null 2>&1 || true
 journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 fstrim -a || true
 sync
@@ -775,6 +791,13 @@ mkdir -p /etc/systemd/system-preset
 } > "$p.new"
 mv "$p.new" "$p"
 """
+
+
+def vm_seal(seal, recipe):
+    """<seal>, a package family's VM seal (integrity.FAMILIES' `seal`), for <recipe> (its document): with
+    keepCockpit: true, the rpm family's cockpit.socket mask (MASK_COCKPIT) replaced by a line saying it's kept
+    (KEEP_COCKPIT). Any other seal has no mask, and check refuses the flag on its parents."""
+    return seal.replace(MASK_COCKPIT, KEEP_COCKPIT) if recipe.get("keepCockpit") else seal
 
 
 def seal_preset():

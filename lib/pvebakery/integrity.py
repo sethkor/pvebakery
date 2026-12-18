@@ -5,8 +5,10 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 import base64
+import contextlib
 import gzip
 import hashlib
+import hmac
 import http.client
 import io
 import json
@@ -1101,11 +1103,141 @@ def apk_cmp(a, b):
 # release and repository the secdb file's own url names (checked against the file's distroversion and reponame), for
 # amd64 (x86_64: the nodes'), and every binary package of an origin with fixes gets that origin's newest fixed version.
 # A version of "0" lists CVEs that never applied to the release's package (inferred from the data, 2026-12-17:
-# openssl's "0" lists CVEs fixed long before the release), so it's no fix. The APKINDEX is read over HTTPS only too:
-# its signature (an RSA one, by Alpine's keys) isn't checked here.
+# openssl's "0" lists CVEs fixed long before the release), so it's no fix. The APKINDEX's signature is checked before
+# anything in it is read (apkindex_signed), against Alpine's keys pinned in APK_KEYS, as apk itself checks it.
 SECDB_URL = re.compile(r"https://secdb\.alpinelinux\.org/(v[0-9]+\.[0-9]+)/(main|community)\.json")
 APKINDEX_URL = "https://dl-cdn.alpinelinux.org/alpine/{release}/{repo}/x86_64/APKINDEX.tar.gz"
 APKINDEX_MAX = 64 << 20   # bytes one APKINDEX may decompress to (v3.24 main's: 2.4 MB, checked 2026-12-17)
+
+# An APKINDEX.tar.gz is two gzip members (apk-tools 3.0.12's src/extract_v2.c, and Alpine's own v3.24 and v3.25 main
+# and community indexes, checked 2026-12-18): the first a tar holding only signatures, each `.SIGN.<type>.<key name>`,
+# an RSA PKCS#1 v1.5 signature by the key of that name over the raw bytes of everything after the first member (the
+# index's gzip member as served, not its decompressed tar), the type giving the digest: RSA SHA-1 (what Alpine signs
+# with today), RSA256 SHA-256, RSA512 SHA-512. apk takes the first signature by a key it trusts (/etc/apk/keys), refuses
+# the index when that one doesn't verify or none is by a trusted key, and skips a signature over 64 KiB; DSA, which apk
+# still reads, has no Alpine key and is skipped here. The trusted keys are the ones alpine-keys installs for x86_64:
+# APK_KEYS pins each by name to the sha256 of its DER form, shipped in lib/pvebakery/keys/ (parentdefs.KEYS), as
+# the parents' signing keys are. Taken 2026-12-18 from aports main/alpine-keys (pkgver 2.6, APKBUILD's x86_64 lines;
+# each file matched the APKBUILD's sha512sums and https://alpinelinux.org/keys/'s copy), the PEM's base64 body decoded;
+# 6165ee59 signs v3.24's and v3.25's indexes (checked 2026-12-18). A key Alpine adds later is refused until it's
+# pinned here.
+APK_KEYS = {
+    "alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub":
+        ("alpine-apk-4a6a0840.der", "4e0c26751a474db486b0a8f37e37ff02e12465e8cea8ef08614ac173cb870f28"),
+    "alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub":
+        ("alpine-apk-5261cecb.der", "bb1f0937c138e81a838e0958c4c756547dac85794e38bf1a5536a0808dcf95f2"),
+    "alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub":
+        ("alpine-apk-6165ee59.der", "8a70fc55f1a6fb2a392ad5a3e71aff82a637b2b33659c046f6b6a909bb5d1ab7"),
+}
+APK_SIG_TYPES = {"RSA": "sha1", "RSA256": "sha256", "RSA512": "sha512"}
+APK_SIG_MAX = 1 << 20   # bytes the signatures' member may decompress to (Alpine's: one 512-byte signature, 1.5 KB)
+# The DER DigestInfo before each digest in an RSA PKCS#1 v1.5 signature (RFC 8017, section 9.2, note 1)
+DIGEST_INFO = {"sha1": bytes.fromhex("3021300906052b0e03021a05000414"),
+               "sha256": bytes.fromhex("3031300d060960864801650304020105000420"),
+               "sha512": bytes.fromhex("3051300d060960864801650304020305000440")}
+RSA_ALGORITHM = bytes.fromhex("06092a864886f70d0101010500")   # rsaEncryption's OID, then NULL parameters
+
+
+def _der(data, i, tag):
+    """(start, end) of the contents of the DER element at data[i], which must have <tag>; ValueError otherwise."""
+    if i + 2 > len(data) or data[i] != tag:
+        raise ValueError("not the DER element expected")
+    n, i = data[i + 1], i + 2
+    if n & 0x80:
+        k = n & 0x7F
+        if not 1 <= k <= 4 or i + k > len(data):
+            raise ValueError("a DER length that isn't one")
+        n, i = int.from_bytes(data[i:i + k], "big"), i + k
+    if i + n > len(data):
+        raise ValueError("a DER element cut short")
+    return i, i + n
+
+
+def rsa_public_key(der):
+    """(n, e) of the RSA public key in <der>, a DER SubjectPublicKeyInfo (an .rsa.pub's PEM body, decoded); ValueError
+    for anything else."""
+    s, end = _der(der, 0, 0x30)
+    a, b = _der(der, s, 0x30)   # AlgorithmIdentifier
+    bs, be = _der(der, b, 0x03)   # the key, a BIT STRING
+    if end != len(der) or der[a:b] != RSA_ALGORITHM or be != end or der[bs:bs + 1] != b"\x00":
+        raise ValueError("not an RSA public key")
+    ks, ke = _der(der, bs + 1, 0x30)   # RSAPublicKey: modulus, publicExponent
+    ns, ne = _der(der, ks, 0x02)
+    es, ee = _der(der, ne, 0x02)
+    if ke != be or ee != ke:
+        raise ValueError("not an RSA public key")
+    n, e = int.from_bytes(der[ns:ne], "big"), int.from_bytes(der[es:ee], "big")
+    if n < 1 << 1023 or e < 3 or e % 2 == 0:
+        raise ValueError("an RSA public key under 1024 bits or with an even or too small exponent")
+    return n, e
+
+
+def rsa_verify(key, digest, sig, data):
+    """Whether <sig> is an RSA PKCS#1 v1.5 signature by <key> ((n, e)) over <data> with <digest> (DIGEST_INFO's): the
+    signature's whole encoded message rebuilt and compared (RFC 8017, section 8.2.2), never parsed."""
+    n, e = key
+    k = (n.bit_length() + 7) // 8
+    t = DIGEST_INFO[digest] + hashlib.new(digest, data).digest()
+    if len(sig) != k or k < len(t) + 11:
+        return False
+    s = int.from_bytes(sig, "big")
+    if s >= n:
+        return False
+    return hmac.compare_digest(pow(s, e, n).to_bytes(k, "big"), b"\x00\x01" + b"\xff" * (k - len(t) - 3) + b"\x00" + t)
+
+
+def apk_key(name):
+    """(n, e) of the pinned Alpine key <name> (APK_KEYS); None for a key that isn't pinned. ValueError when its shipped
+    file is missing or isn't the pinned one."""
+    if name not in APK_KEYS:
+        return None
+    file, sha256 = APK_KEYS[name]
+    try:
+        with open(os.path.join(parentdefs.KEYS, file), "rb") as f:
+            der = f.read(64 << 10)
+    except OSError as e:
+        raise ValueError(f"Alpine's key {name} can't be read ({e})") from None
+    if hashlib.sha256(der).hexdigest() != sha256:
+        raise ValueError(f"Alpine's key {name}: {file} isn't the pinned key (sha256 {sha256})")
+    return rsa_public_key(der)
+
+
+def apkindex_signed(data):
+    """The signed part of one APKINDEX.tar.gz (<data>, its bytes): every byte after its first gzip member, once a
+    signature in that member by one of Alpine's pinned keys (APK_KEYS) verifies over them, as apk checks it.
+    ValueError when the first member isn't a tar of signatures alone, no signature is by a pinned key, or the first
+    one that is doesn't verify."""
+    import tarfile
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        head = d.decompress(data, APK_SIG_MAX + 1)
+    except zlib.error as e:
+        raise ValueError(f"the APKINDEX's signatures aren't a whole gzip stream ({e})") from None
+    if not d.eof:
+        raise ValueError(f"the APKINDEX's signatures are cut short or over {APK_SIG_MAX} bytes")
+    body = d.unused_data
+    if not body:
+        raise ValueError("an APKINDEX with nothing after its signatures")
+    sigs = []
+    try:
+        with tarfile.open(fileobj=io.BytesIO(head), mode="r:") if head else contextlib.nullcontext(()) as t:
+            for m in t:
+                parts = m.name.split(".", 3)   # "", "SIGN", type, key name
+                if not (m.isfile() and len(parts) == 4 and parts[:2] == ["", "SIGN"] and "/" not in m.name):
+                    raise ValueError(f"the APKINDEX's signature member holds {m.name!r}, not a signature")
+                if m.size <= 65536:   # apk skips a bigger one
+                    sigs.append((parts[2], parts[3], t.extractfile(m).read()))
+    except tarfile.TarError as e:
+        raise ValueError(f"the APKINDEX's signatures aren't a tar ({e})") from None
+    for kind, name, sig in sigs:
+        key = apk_key(name) if kind in APK_SIG_TYPES else None
+        if key is None:
+            continue
+        if not rsa_verify(key, APK_SIG_TYPES[kind], sig, body):
+            raise ValueError(f"the APKINDEX's signature by {name} doesn't verify")
+        return body
+    found = ", ".join(f".SIGN.{k}.{n}" for k, n, _ in sigs) or "none"
+    raise ValueError(f"the APKINDEX has no RSA signature by a pinned Alpine key (signatures: {found})")
 
 
 def secdb_entries(data):
@@ -1166,11 +1298,13 @@ def gunzip_members(data, limit):
 
 
 def parse_apkindex(data):
-    """{binary package: its origin} from one APKINDEX.tar.gz (<data>, its bytes): the APKINDEX file's `P:` and `o:`
-    lines (a package with no origin is its own). ValueError when there's no APKINDEX in it, or it names no package."""
+    """{binary package: its origin} from one APKINDEX.tar.gz (<data>, its bytes), its signature checked first
+    (apkindex_signed) and only the signed part read: the APKINDEX file's `P:` and `o:` lines (a package with no origin
+    is its own). ValueError when the signature doesn't check out, there's no APKINDEX in it, or it names no package."""
     import tarfile
+    body = apkindex_signed(data)
     try:
-        with tarfile.open(fileobj=io.BytesIO(gunzip_members(data, APKINDEX_MAX))) as t:
+        with tarfile.open(fileobj=io.BytesIO(gunzip_members(body, APKINDEX_MAX))) as t:
             m = t.getmember("APKINDEX")
             f = t.extractfile(m) if m.isfile() else None
             text = f.read().decode("utf-8", "replace") if f else ""

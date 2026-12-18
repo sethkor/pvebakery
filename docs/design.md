@@ -109,7 +109,9 @@ A source is somewhere a version is resolved from:
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
   container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
-  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory)
+  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory),
+  `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
+  guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes))
   and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
   and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
@@ -123,7 +125,9 @@ A source is somewhere a version is resolved from:
   `apk-cron` (a daily `apk upgrade`) removed where it's installed; seals with no systemd (BusyBox's syslog files, no
   journal; no machine-id under OpenRC); and, in a VM, a restart when the upgrade replaced the running kernel (apk keeps
   one version of a package, so there's no old kernel to remove). Alpine's security index is its secdb, by origin (the
-  aport), each origin's fix given to the binary packages the same release's `APKINDEX` names with it. The cloud-init
+  aport), each origin's fix given to the binary packages the same release's `APKINDEX` names with it, once the
+  `APKINDEX`'s RSA signature verifies against one of Alpine's keys pinned in `integrity.APK_KEYS` (shipped in
+  `lib/pvebakery/keys/`), as apk checks it. The cloud-init
   user data starts the agent through systemd or, with no `systemctl`, OpenRC. The snapd purge and a container's
   ssl-cert and snakeoil steps are still deb-only scripts outside it, each a no-op on an rpm or apk image. Each build's
   check of the cached parent uses its upstream's algorithm (sha512 or sha256);

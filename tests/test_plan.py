@@ -463,6 +463,36 @@ class Sources(unittest.TestCase):
                 self.assertEqual("disable kdump.service" in ran, not missing)
                 self.assertEqual(left, [])
 
+    def test_rpm_vm_seal_masks_cockpit(self):
+        """SEAL_DNF masks cockpit.socket (MASK_COCKPIT), so an EL VM guest doesn't listen on 9090/tcp
+        (https://github.com/sethkor/pvebakery/issues/186): disabled and masked, its wants link gone, and a parent
+        without cockpit (AlmaLinux's, perhaps: disable fails) still masks it without failing the seal. Not in a
+        container's seal, nor in deb's or apk's VM seal."""
+        self.assertIn(pk.MASK_COCKPIT, pk.SEAL_DNF)
+        self.assertLess(pk.SEAL_DNF.index(pk.MASK_COCKPIT), pk.SEAL_DNF.index(pk.RESTORECON), "the link gets its label")
+        for other in (pk.SEAL_LXC_DNF, pk.SEAL, pk.SEAL_LXC, pk.SEAL_APK, pk.SEAL_LXC_APK):
+            self.assertNotIn("cockpit", other)
+        for missing in ((), ("cockpit.socket",)):
+            with self.subTest(missing=missing):
+                ran, left = self.run_timers("set -eu\n" + pk.MASK_COCKPIT, ("cockpit.socket",), missing)
+                self.assertIn("mask cockpit.socket", ran)
+                self.assertEqual("disable cockpit.socket" in ran, not missing)
+                self.assertEqual(left, [])
+
+    def test_keep_cockpit_leaves_the_socket(self):
+        """vm_seal: keepCockpit: true swaps the rpm VM seal's mask for a line saying it's kept, and nothing else;
+        unset or false, the seal is as it is; deb's and apk's VM seals have no mask, so the flag changes nothing."""
+        kept = pk.vm_seal(pk.SEAL_DNF, {"keepCockpit": True})
+        self.assertNotIn(pk.MASK_COCKPIT, kept)
+        self.assertNotIn("systemctl mask cockpit", kept)
+        self.assertIn(pk.KEEP_COCKPIT, kept)
+        self.assertEqual(kept.replace(pk.KEEP_COCKPIT, pk.MASK_COCKPIT), pk.SEAL_DNF, "only the mask changes")
+        self.assertIn(pk.MASK_KDUMP, kept, "kdump is still masked")
+        for recipe in ({}, {"keepCockpit": False}):
+            self.assertEqual(pk.vm_seal(pk.SEAL_DNF, recipe), pk.SEAL_DNF, recipe)
+        for seal in (pk.SEAL, pk.SEAL_APK):
+            self.assertEqual(pk.vm_seal(seal, {"keepCockpit": True}), seal)
+
     def test_rpm_vm_seal_writes_cloud_inits_default_locale(self):
         """SEAL_DNF writes /etc/locale.conf (LOCALE_DNF) as cloud-init's rhel apply_locale rewrites an existing one with
         its default locale: `LANG=en_US.UTF-8` and a newline, no header, 0644, so a default first boot leaves the
