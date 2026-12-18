@@ -212,6 +212,8 @@ build runs component code in an unprivileged container on the node's own kernel.
   of the guest stays enforcing. The maintainer chose this over EL's own boolean, `virt_qemu_ga_run_unconfined`, which
   lets the agent run unconfined only the programs in its `fsfreeze-hook.d` directories (upstream selinux-policy's
   `virt_supplementary.te`), so a guest-exec of a shell would stay confined and a build's steps would fail.
+  A recipe whose guests nothing drives through the agent can set `agentPermissive: false`: its image's agent is the
+  package's again, allow-list and confined domain (`instance.AGENT_CONFINED`; [tree](tree.md)).
 
 **Not covered:** persistence on a data volume, which outlives the root by design; a same-identity put-back restores
 the old root, compromised or not; files outside the baseline's paths (`/root`, `/home`, `/var`); a container guest

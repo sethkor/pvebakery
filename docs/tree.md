@@ -191,6 +191,7 @@ service that only listens (like `hello`'s) needs neither: `After=network.target`
 | `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
 | `keepCockpit` | no | `true` or `false` (default): keep Cockpit's web console socket as the parent and components leave it. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
 | `keepKdump` | no | `true` or `false` (default): keep kdump and the kernel command line's `crashkernel=` as the parent and components leave them. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
+| `agentPermissive` | no | `true` (default) or `false`: with `false`, the image's guest agent is the package's again (its allow-list, without `guest-exec`, and its confined SELinux domain). Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other, and refuses `false` with any launch template but a `template` one. Below |
 | `expectsSecrets` | no | A list of the secrets the image's software reads, each the name a launch template's `secrets` gives it in `<guest.config_dir>/secrets/` (letters, digits, `_ . -`, starting with a letter, digit or `_`; none named like a directory of code), each once. `check` fails a `two-slots` or `same-identity` launch template that runs this version and doesn't supply each one ([Expected secrets](#expected-secrets)), so a new version that needs a new secret is caught before any refresh. Recorded in each image's manifest. Not compared with a pipeline's `testSecrets` (the test phase checks what the image alone makes true), nor with a `warm-pool` or `template` launch template (neither has `secrets`) |
 
 **Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
@@ -273,6 +274,16 @@ since that unit can't be masked. With `keepKdump: true` neither happens: kdump a
 and the components left them (enabled, on EL's cloud images), and a guest's first boot then writes kdump's
 initramfs under `/boot`, which an audit reports unless the recipe's `baselineSkip` names it. Container templates and
 the other families' images have no mask, so `check` refuses the flag there ([design](design.md#build)).
+
+**`agentPermissive`.** To drive a build, pvebakery lifts an AlmaLinux or Rocky Linux agent's packaged allow-list,
+which leaves out `guest-exec`, and makes its SELinux domain (`virt_qemu_ga_t`) permissive, and both stay in the image,
+since a launch and a refresh drive every guest through its agent too ([threat model](threat-model.md)). A recipe whose
+guests nothing drives that way can set `agentPermissive: false`: the seal then puts the package's allow-list back and
+removes the permissive module (without reloading the policy, so the rest of the build still runs), so the image's
+guests boot with the agent as the package ships it. The build's test instance lifts both again for its own phases, as
+the build instance did, so the test stage is unchanged. Every launch template that starts guests runs its health
+check through `guest-exec`, so `check` refuses the flag with a `two-slots`, `same-identity` or `warm-pool` launch
+template; a `template` one, whose Proxmox templates are never started, may use it.
 
 **`keepCockpit`.** Rocky Linux 10's GenericCloud image ships Cockpit with `cockpit.socket` enabled, so every guest
 would listen on 9090/tcp for a web console that takes PAM logins. So the AlmaLinux and Rocky Linux VM seal disables
@@ -717,6 +728,7 @@ one, [examples/labgate-gateway](../examples/labgate-gateway/), whose hook import
 - A launch template's recipe has a pipeline (enabled or not).
 - `two-slots`, `warm-pool` and `template` launch templates use a `vm` recipe; a container's is `same-identity`.
 - A warm pool's `dispatcher` is a `two-slots` launch template of the same recipe.
+- Only a `template` launch template uses a recipe any version of which sets `agentPermissive: false`.
 - No VMID is used by two launch templates (including warm-pool workers and template rows), and none is inside an
   infrastructure's `vmidRange`.
 - No two containers share a `hostname`.

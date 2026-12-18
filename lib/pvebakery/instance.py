@@ -29,14 +29,17 @@ from pvebakery import common, config, pve
 # Ubuntu's agents have them); and with SELinux enforcing, what the agent runs stays in the agent's own domain
 # (virt_qemu_ga_t), confined to far less than a build's steps do, so that one domain is made permissive (a policy
 # module, CIL's typepermissive; the rest of the system stays enforcing), where semodule is there. Both stay in the
-# image: a launch and a refresh drive the guest through the same agent. Only while the list isn't empty yet (once, in
-# a build instance: never in a test instance or a guest, never on Debian or Ubuntu), and then the agent is restarted
+# image (unless the recipe sets agentPermissive: false, AGENT_CONFINED): a launch and a refresh drive the guest
+# through the same agent. Only while the list isn't empty yet (once, in a build instance: never in a guest, nor in a
+# test instance but one of an agentPermissive: false image, never on Debian or Ubuntu), and then the agent is restarted
 # to read it: at boot (bootcmd, before the package installs, for an image that ships the agent) and again before the
 # agent is started (runcmd, for one the packages just installed). The module is loaded before the list is emptied,
 # so a failed load leaves the list as it was: it's reported (logger -s: the journal, and cloud-init's output) and the
 # script fails, and the runcmd copy or the next boot tries again; the agent keeps refusing guest-exec meanwhile, so
 # the build fails at wait_agent (its message points at the console) rather than running steps the agent's confined
-# domain would refuse. With no semodule at all (no SELinux tooling), the list is still lifted. The restart is
+# domain would refuse. With no semodule at all (no SELinux tooling), the list is still lifted. The package's list is
+# kept in the file as a comment (`#pvebakery: FILTER_RPC_ARGS=...`) above the emptied one, so a recipe with
+# agentPermissive: false can put it back at the seal (AGENT_CONFINED). The restart is
 # queued (--no-block), not waited for: bootcmd runs early in boot, where waiting for a unit ordered after it could
 # hang the boot. An agent restarted while it refuses guest-exec has nothing running to lose: a ping can answer before
 # the restart, so Instance.wait_agent waits until guest-exec runs a command, and the first step's exec never meets it.
@@ -51,7 +54,7 @@ EL_AGENT = (
     " > /run/permissive_qemu_ga.cil && semodule -i /run/permissive_qemu_ga.cil; }; then"
     " logger -s -t pvebakery 'semodule -i /run/permissive_qemu_ga.cil failed: qemu-ga allow-list left as it is,"
     " so guest-exec stays refused'; exit 1; fi;"
-    " sed -i 's/^FILTER_RPC_ARGS=.*/FILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
+    " sed -i 's/^FILTER_RPC_ARGS=.*/#pvebakery: &\\\\nFILTER_RPC_ARGS=/' /etc/sysconfig/qemu-ga;"
     " systemctl --no-block restart qemu-guest-agent; fi")
 # The agent enabled and started by the init system the image runs: systemd's (Debian, Ubuntu, AlmaLinux, Rocky Linux)
 # or OpenRC's (Alpine, whose qemu-guest-agent-openrc subpackage, installed with the agent, holds its service of the
@@ -944,11 +947,48 @@ mv "$p.new" "$p"
 """
 
 
+# agentPermissive: false (an AlmaLinux or Rocky Linux VM recipe, for an image whose guests nothing drives through the
+# agent: check refuses it with a launch template that starts guests, every one of which runs its health check through
+# guest-exec; a template one only makes Proxmox templates): the seal puts back what EL_AGENT changed, so the image's
+# agent is the package's again. The package's allow-list comes back from EL_AGENT's comment (the emptied line
+# removed), and the permissive module is removed with -n (--noreload): the policy store and the policy file under
+# /etc/selinux are rewritten, so the baseline records the image as it boots, but the running policy isn't reloaded, so
+# the rest of the seal and the baseline, which still run through this agent, aren't confined mid-build. The image's
+# own first boot then runs the agent confined, with the package's allow-list (no guest-exec). The build's test
+# instance boots from the image with pvebakery's user data, whose EL_AGENT finds the package's list again and lifts it
+# (the module loaded, the list emptied), as in the build instance, so the test stage runs as before. A list EL_AGENT
+# never touched (no comment) is left as it is.
+AGENT_CONFINED = """conf=/etc/sysconfig/qemu-ga
+if grep -q '^#pvebakery: FILTER_RPC_ARGS=' "$conf" 2>/dev/null; then
+  sed -i -e '/^FILTER_RPC_ARGS=$/d' -e 's/^#pvebakery: //' "$conf"
+  echo "qemu-guest-agent: the package's FILTER_RPC_ARGS put back (no guest-exec in the image's guests)"
+fi
+if ! grep -q '^FILTER_RPC_ARGS=..' "$conf" 2>/dev/null; then   # emptied without the comment: a component rewrote it
+  echo "qemu-guest-agent: $conf has no allow-list (FILTER_RPC_ARGS): its guests would accept guest-exec" >&2
+  exit 1
+fi
+if command -v semodule >/dev/null; then
+  modules=$(semodule -l)   # its own failure fails the seal, rather than reading as "no module"
+  if printf '%s\n' "$modules" | grep -qx permissive_qemu_ga; then
+    semodule -n -r permissive_qemu_ga
+    echo "qemu-guest-agent: the permissive_qemu_ga module removed (agentPermissive: false)"
+  fi
+  if semodule -l | grep -qx permissive_qemu_ga; then
+    echo "qemu-guest-agent: the permissive_qemu_ga module is still installed" >&2
+    exit 1
+  fi
+fi
+"""
+
+
 def vm_seal(seal, recipe):
     """<seal>, a package family's VM seal (integrity.FAMILIES' `seal`), for <recipe> (its document): with
     keepCockpit: true, the rpm family's cockpit.socket mask (MASK_COCKPIT) replaced by a line saying it's kept
-    (KEEP_COCKPIT); with keepKdump: true, its kdump mask and crashkernel= removal (MASK_KDUMP) likewise (KEEP_KDUMP).
-    Any other seal has neither, and check refuses the flags on its parents."""
+    (KEEP_COCKPIT); with keepKdump: true, its kdump mask and crashkernel= removal (MASK_KDUMP) likewise (KEEP_KDUMP);
+    with agentPermissive: false, the agent's allow-list and SELinux domain put back as the package has them
+    (AGENT_CONFINED). Any other seal has none of them, and check refuses the flags on its parents."""
+    if recipe.get("agentPermissive") is False:   # before the labels are set back (RESTORECON, the seal's own)
+        seal = seal.replace(RESTORECON, AGENT_CONFINED + RESTORECON)
     if recipe.get("keepCockpit"):
         seal = seal.replace(MASK_COCKPIT, KEEP_COCKPIT)
     if recipe.get("keepKdump"):

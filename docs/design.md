@@ -118,7 +118,9 @@ A source is somewhere a version is resolved from:
   kernel's command line through `grubby`, so no memory is reserved for it, both unless the recipe sets
   `keepKdump: true`,
   `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
-  guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes))
+  guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes)), the guest agent's
+  allow-list and SELinux domain put back as the package has them if the recipe sets `agentPermissive: false`
+  (`instance.AGENT_CONFINED`),
   and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
   and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and
@@ -257,7 +259,8 @@ guest agent's
 RPC allow-list (`/etc/sysconfig/qemu-ga`, which leaves out `guest-exec`) and makes the agent's own domain,
 `virt_qemu_ga_t`, permissive, so the steps it runs aren't confined to what the agent alone may do; the rest of the
 system stays enforcing, and both stay in the image, since a launch drives the guest through the same agent (the
-maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)). The
+maintainer's choice; why not EL's `virt_qemu_ga_run_unconfined` boolean: [threat model](threat-model.md#a3-controls-a-running-guest)).
+A recipe that sets `agentPermissive: false` ([tree.md](tree.md#recipes)) gets neither in its image. The
 module is loaded before the list is emptied: if `semodule` fails, the list stays (logged in the guest, to its journal
 and console, and tried again by cloud-init's later copy), so the build fails waiting for its agent, its message
 pointing at the console, rather than running steps in a confined domain; a guest with no `semodule` at all has the

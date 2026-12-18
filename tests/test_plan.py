@@ -852,9 +852,11 @@ class Sources(unittest.TestCase):
             el_list = '# x\nFILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info"\n'
             self.assertEqual(run(None), (0, "", None), "Debian, Ubuntu: nothing")
             loaded = f"semodule -i {cil} (typepermissive virt_qemu_ga_t) list={el_list[4:-1]}\n"
-            self.assertEqual(run(el_list), (0, loaded + "systemctl --no-block restart qemu-guest-agent\n",
-                                            "# x\nFILTER_RPC_ARGS=\n"),
-                             "EL's list lifted once, after the module loaded, and the restart queued")
+            lifted = '# x\n#pvebakery: FILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info"\nFILTER_RPC_ARGS=\n'
+            self.assertEqual(run(el_list), (0, loaded + "systemctl --no-block restart qemu-guest-agent\n", lifted),
+                             "EL's list lifted once, after the module loaded, and the restart queued; the package's "
+                             "list kept as a comment")
+            self.assertEqual(run(lifted), (0, "", lifted), "lifted, the comment beside it: nothing")
             self.assertEqual(run("# x\nFILTER_RPC_ARGS=\n"), (0, "", "# x\nFILTER_RPC_ARGS=\n"),
                              "already lifted: nothing")
             code, ran, after = run(el_list, semodule_exit=1)
@@ -863,8 +865,91 @@ class Sources(unittest.TestCase):
             self.assertNotIn("systemctl", ran, "no restart")
             self.assertIn(f"logger -s -t pvebakery semodule -i {cil} failed", ran, "reported")
             self.assertEqual(run(el_list, script=el.replace("semodule", "no-such-semodule")),
-                             (0, "systemctl --no-block restart qemu-guest-agent\n", "# x\nFILTER_RPC_ARGS=\n"),
+                             (0, "systemctl --no-block restart qemu-guest-agent\n", lifted),
                              "no semodule (no SELinux tooling): the list is still lifted")
+            # agentPermissive: false's seal step puts the package's file back as it was, byte for byte
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(el_list)
+            self.assertEqual(run(None)[0], 0)
+            with open(conf, encoding="utf-8") as f:
+                self.assertEqual(f.read(), lifted)
+            back = pk.AGENT_CONFINED.replace("/etc/sysconfig/qemu-ga", conf)
+            self.assertEqual(run(None, script="set -eu\n" + back)[2], el_list, "EL_AGENT undone")
+
+    def test_agent_confined_removes_the_module_without_a_reload(self):
+        """AGENT_CONFINED under bash with a fake semodule: the permissive module, where it's loaded, removed with -n (no
+        reload: the seal and the baseline still run through the agent), and only then; no semodule, nothing; a file
+        EL_AGENT never touched is left as it is. A failing `semodule -l`, or the module still listed after the
+        removal, fails the seal rather than leaving the agent permissive unsaid."""
+        with tempfile.TemporaryDirectory() as d:
+            bindir = os.path.join(d, "fakebin")
+            os.makedirs(bindir)
+            log, conf = os.path.join(d, "fake.log"), os.path.join(d, "qemu-ga")
+            with open(os.path.join(bindir, "semodule"), "w", encoding="utf-8") as f:
+                f.write('#!/bin/sh\nif [ "$1" = -l ]; then\n  [ -z "${FAKE_LIST_FAILS:-}" ] || exit 1\n'
+                        '  for m in $FAKE_MODULES; do\n'
+                        '    if [ "$m" = permissive_qemu_ga ] && [ -e "$FAKE_LOG.removed" ] &&\n'
+                        '       [ -z "${FAKE_STUCK:-}" ]; then\n'
+                        '      continue\n    fi\n    echo "$m"\n  done\n  exit 0\nfi\n'
+                        'echo "semodule $*" >> "$FAKE_LOG"\ntouch "$FAKE_LOG.removed"\n')
+            os.chmod(os.path.join(bindir, "semodule"), 0o755)
+            script = "set -eu\n" + pk.AGENT_CONFINED.replace("/etc/sysconfig/qemu-ga", conf)
+            untouched = 'FILTER_RPC_ARGS="--allow-rpcs=guest-ping"\n'
+            for modules, want in (("selinux permissive_qemu_ga", "semodule -n -r permissive_qemu_ga\n"),
+                                  ("selinux permissive_qemu_ga_x", "")):
+                with self.subTest(modules=modules):
+                    for stale in (log, log + ".removed"):
+                        if os.path.exists(stale):
+                            os.remove(stale)
+                    with open(conf, "w", encoding="utf-8") as f:
+                        f.write(untouched)
+                    env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log,
+                               FAKE_MODULES=modules)
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    ran = ""
+                    if os.path.exists(log):
+                        with open(log, encoding="utf-8") as f:
+                            ran = f.read()
+                    self.assertEqual(ran, want)
+                    with open(conf, encoding="utf-8") as f:
+                        self.assertEqual(f.read(), untouched, "no comment of EL_AGENT's: left as it is")
+            r = subprocess.run(["bash", "-c", script.replace("semodule", "no-such-semodule")], capture_output=True,
+                               text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for emptied in ("FILTER_RPC_ARGS=\n", "# rewritten by a component\n"):
+                with self.subTest(conf=emptied):
+                    with open(conf, "w", encoding="utf-8") as f:
+                        f.write(emptied)
+                    env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log,
+                               FAKE_MODULES="selinux")
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                    self.assertNotEqual(r.returncode, 0, "no allow-list left: the seal fails")
+                    self.assertIn("would accept guest-exec", r.stderr)
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(untouched)
+            for extra in ({"FAKE_LIST_FAILS": "1"}, {"FAKE_STUCK": "1"}):
+                with self.subTest(**extra):
+                    for stale in (log, log + ".removed"):
+                        if os.path.exists(stale):
+                            os.remove(stale)
+                    env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], FAKE_LOG=log,
+                               FAKE_MODULES="selinux permissive_qemu_ga", **extra)
+                    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+                    self.assertNotEqual(r.returncode, 0, "the module may still be loaded: the seal fails")
+
+    def test_agent_permissive_false_confines_the_agent_in_the_rpm_vm_seal(self):
+        """vm_seal: agentPermissive: false adds AGENT_CONFINED to the rpm VM seal, before the labels are set back, and
+        nothing else; true or unset, the seal is as it is; with keepCockpit too, both apply."""
+        seal = pk.vm_seal(pk.SEAL_DNF, {"agentPermissive": False})
+        self.assertIn(pk.AGENT_CONFINED, seal)
+        self.assertLess(seal.index(pk.AGENT_CONFINED), seal.index(pk.RESTORECON))
+        self.assertEqual(seal.replace(pk.AGENT_CONFINED, ""), pk.SEAL_DNF, "only that is added")
+        for recipe in ({}, {"agentPermissive": True}):
+            self.assertEqual(pk.vm_seal(pk.SEAL_DNF, recipe), pk.SEAL_DNF, recipe)
+        both = pk.vm_seal(pk.SEAL_DNF, {"agentPermissive": False, "keepCockpit": True})
+        self.assertIn(pk.AGENT_CONFINED, both)
+        self.assertIn(pk.KEEP_COCKPIT, both)
 
     def test_the_rpm_package_list_and_owned_check_under_bash(self):
         """RPM_PACKAGE_LIST with a fake rpm: "name EVR" lines, sorted; rpm failing fails the step. OWNED_CHECK_RPM
