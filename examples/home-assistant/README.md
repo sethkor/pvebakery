@@ -1,7 +1,8 @@
-# home-assistant
+# home-assistant (VM)
 
-[Home Assistant](https://www.home-assistant.io/) as a VM image: Home Assistant Container on Debian 13, built from
-a recipe and tested before it's published. The guest keeps its identity, with `/config` on a data volume, so a new
+[Home Assistant](https://www.home-assistant.io/) as a VM image: Home Assistant's official Docker image (the install
+method Home Assistant calls "Home Assistant Container") on Docker Engine in a Debian 13 VM, not in an LXC container.
+Built from a recipe and tested before it's published. The guest keeps its identity, with `/config` on a data volume, so a new
 release or a Debian security fix replaces the whole root disk and loses nothing. A complete tree of its own.
 
 OS: Debian 13 (the genericcloud image); not built on Ubuntu.
@@ -42,8 +43,8 @@ yourself (a second unit in a component of your own) if you move.
 
 ## Updates
 
-Home Assistant updates by a new recipe version, never in the guest: the guest has no way to pull an image, and
-`--pull=never` means a start uses only the one baked in. For a new release:
+Home Assistant updates by a new recipe version, never in the guest: the unit runs with `--pull=never`, so it only
+ever starts the image baked in, whatever else is pulled in the guest. For a new release:
 
 1. Get its index digest, from any machine with Docker:
    `docker buildx imagetools inspect ghcr.io/home-assistant/home-assistant:2026.12.3`, the `Digest:` line.
@@ -67,7 +68,10 @@ the root disk (`scsi0`) and keeps the rest of the VM's config.
 2. In the launch template's `files`, hand the device to the container, by its stable name inside the guest:
 
    ```yaml
-   HA_DOCKER_ARGS=--device /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_0001-if00-port0
+   files:
+     - path: /etc/pvebakery/homeassistant.env
+       content: |
+         HA_DOCKER_ARGS=--device /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_0001-if00-port0
    ```
 
    then `pvebakery refresh home-assistant`, which rewrites the file in the guest. The unit reads it when it
