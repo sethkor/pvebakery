@@ -11,7 +11,8 @@ import os
 import re
 from dataclasses import dataclass
 
-# The signing keys of the parents' checksum files (Parent.keyring), shipped beside this module, binary (dearmored)
+# The signing keys of the parents' checksum files (Parent.keyring), shipped beside this module, binary (dearmored),
+# and Alpine's APKINDEX signing keys (integrity.APK_KEYS), DER
 KEYS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys")
 
 # The checksum algorithms a parent's upstream may publish, each with its digest's length in hex digits.
