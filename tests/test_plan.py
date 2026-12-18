@@ -1708,7 +1708,7 @@ class Sources(unittest.TestCase):
                 (4, b"\1", "padding not zero"), (8, b"\1", "iChange"), (12, b"\0", "not initialised"),
                 (13, b"\1", "big-endian checksums"), (14, b"\0\x10", "a page size"),
                 (16, b"\1", "a frame in the WAL"), (20, b"\1", "a page count"), (24, b"\1", "a frame checksum"),
-                (32, b"\1", "a salt"), (40, b"\0", "a bad checksum"), (60, b"\1", "the second copy differs"),
+                (32, b"\1", "a salt"), (40, b"\0", "a bad checksum"), (56, b"\1", "the second copy differs"),
                 (96, b"\1", "nBackfill"), (100, b"\1", "read mark 0"), (104, b"\1\0\0\0", "read mark 1 at frame 1"),
                 (116, b"\xfe", "read mark 4 neither 0 nor unused"), (120, b"\1", "a lock byte"),
                 (128, b"\1", "nBackfillAttempted"), (132, b"\1", "the reserved bytes"),
