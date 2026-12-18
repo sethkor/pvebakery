@@ -198,7 +198,8 @@ class ScriptsAreAscii(unittest.TestCase):
                      "instance.CT_READY", "integrity.ALMA_OVAL_SCAN", "integrity.NO_UPDATES_DNF",
                      "integrity.TEST_HOLD_DNF", "integrity.OWNED_CHECK_RPM", "integrity.RPM_PACKAGE_LIST",
                      "instance.SEAL_DNF", "instance.SEAL_LXC_DNF", "instance.UPGRADE_DNF", "instance.APK_BOOTSTRAP",
-                     "instance.UPGRADE_APK", "instance.KERNEL_BOOTS_APK", "instance.SEAL_APK", "instance.SEAL_LXC_APK",
+                     "instance.UPGRADE_APK", "instance.KERNEL_BOOTS_APK", "instance.KERNEL_BOOTS_DEB",
+                     "instance.OLD_KERNELS_DEB", "instance.SEAL_APK", "instance.SEAL_LXC_APK",
                      "integrity.OWNED_CHECK_APK", "integrity.APK_PACKAGE_LIST", "integrity.NO_UPDATES_APK",
                      "integrity.TEST_HOLD_APK"):
             self.assertIn("pvebakery." + name, found, "the sweep sees it")
