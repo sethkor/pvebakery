@@ -645,11 +645,15 @@ apt-get -o DPkg::Lock::Timeout=600 -y -o Dpkg::Options::=--force-confold full-up
 # 6.8.0-89; Ubuntu's flavourless headers, Debian's -common headers and kbuild), never a metapackage, with no autoremove,
 # and fails if the purge took any other package or left a kernel but the running one. An older kernel of the running
 # one's version (another flavour) is refused rather than guessed at.
+# Only a new release is caught: an upgrade that replaces the running release's own package in place (a rebuild
+# under the same name, rare, as Debian's and Ubuntu's names change with every kernel update) isn't restarted into.
+# Debug images (-dbg) and Debian's unsigned builds (-unsigned) aren't kernels of their own here.
 KERNEL_BOOTS_DEB = r"""set -eu
 export LC_ALL=C
 running=$(uname -r)
 boots=$({ dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null || true; } |
-  awk 'substr($1, 2, 1) == "i" && $2 !~ /-unsigned$/ { sub(/^linux-image-/, "", $2); print $2 }' | sort -V | tail -n 1)
+  awk 'substr($1, 2, 1) == "i" && $2 !~ /-(unsigned|dbg)$/ { sub(/^linux-image-/, "", $2); print $2 }' |
+  sort -V | tail -n 1)
 if [ -z "$boots" ]; then
   echo "no linux-image package installed" >&2
   exit 1
@@ -662,7 +666,7 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 running=$(uname -r)
 kernels() {
   { dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-image-[0-9]*' 2>/dev/null || true; } |
-    awk 'substr($1, 2, 1) == "i" && $2 !~ /-unsigned$/ { sub(/^linux-image-/, "", $2); print $2 }' | sort -V -u
+    awk 'substr($1, 2, 1) == "i" && $2 !~ /-(unsigned|dbg)$/ { sub(/^linux-image-/, "", $2); print $2 }' | sort -V -u
 }
 installed() {
   dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk 'substr($1, 2, 1) == "i" { print $2 }' | sort -u

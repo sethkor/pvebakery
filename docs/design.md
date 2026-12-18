@@ -105,7 +105,8 @@ A source is somewhere a version is resolved from:
   Debian's and Ubuntu's: `apt full-upgrade` (the guest agent's restart held back, [below](#build)) and, in a VM, one
   kernel, as rpm's below: their kernel packages are named for the kernel's release, so an upgraded kernel is installed
   beside the parent's; the build instance restarts into the newest and every package of an older kernel is purged
-  (`linux-image-*`, Ubuntu's `linux-modules-*` and `linux-headers-*`, never a metapackage;
+  (every `linux-*` package named for an older kernel's version, such as its `linux-image-*` and Ubuntu's
+  `linux-modules-*` and `linux-headers-*`, never a metapackage;
   https://github.com/sethkor/pvebakery/issues/140). `rpm` (dnf and rpm) is AlmaLinux's and Rocky Linux's: `dnf
   upgrade --refresh` (the guest agent last, [below](#build)), `rpm -qa` for the package list and the ownership check,
   rpm's own version order (epoch, then `rpmvercmp` on version and release, `~` and `^` included), dnf-automatic's and

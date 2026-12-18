@@ -807,9 +807,10 @@ class BuildMore(Helpers, bakery.BuildBase):
 
     def debian_two(self):
         """Debian 13's cloud image after an upgrade that brought a kernel: the parent's and the new one, signed
-        and the unsigned build beside one, the metapackage and the rest."""
+        and the unsigned build beside one, the new one's debug image (not a kernel of its own), the metapackage and
+        the rest."""
         return [f"linux-image-{self.DEB_OLD}", f"linux-image-{self.DEB_NEW}", f"linux-image-{self.DEB_OLD}-unsigned",
-                "linux-image-cloud-amd64", "linux-base", "linux-sysctl-defaults", "bash", "qemu-guest-agent"]
+                f"linux-image-{self.DEB_NEW}-dbg", "linux-image-cloud-amd64", "linux-base", "linux-sysctl-defaults", "bash", "qemu-guest-agent"]
 
     def ubuntu_two(self):
         """Ubuntu 24.04's: each kernel's image, modules, extra modules and headers (flavoured and flavourless),
@@ -875,10 +876,11 @@ class BuildMore(Helpers, bakery.BuildBase):
                 self.assertEqual(code, want, err)
                 self.assertIsNone(purged)
 
-    def upgrade_apt(self, existing=None, apt_fails=False):
+    def upgrade_apt(self, existing=None, apt_fails=False, executable=True, stale=False):
         """UPGRADE under bash with fake cloud-init and apt-get, its policy-rc.d written to a temporary path rather
         than /usr/sbin: apt-get's full-upgrade asks the policy as deb-systemd-invoke and invoke-rc.d would.
-        <existing>: an image's own policy-rc.d (a script body) there before. Returns (exit code, stderr, the
+        <existing>: an image's own policy-rc.d (a script body) there before, <executable> or not; <stale>: a
+        policy-rc.d.pvebakery left there before. Returns (exit code, stderr, the
         answers, the policy-rc.d after, NEEDRESTART_SUSPEND as apt-get saw it)."""
         d = os.path.join(self.d, f"apt-{len(os.listdir(self.d))}")
         os.makedirs(d)
@@ -886,7 +888,10 @@ class BuildMore(Helpers, bakery.BuildBase):
         if existing is not None:
             with open(pol, "w", encoding="utf-8") as f:
                 f.write("#!/bin/sh\n" + existing + "\n")
-            os.chmod(pol, 0o755)
+            os.chmod(pol, 0o755 if executable else 0o644)
+        if stale:
+            with open(pol + ".pvebakery", "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nexit 0\n")
         asks = ("qemu-guest-agent.service restart", "--quiet qemu-guest-agent restart", "ssh.service restart",
                 "cron restart")
         _, env = self.fake_tools({
@@ -898,6 +903,9 @@ class BuildMore(Helpers, bakery.BuildBase):
         script = pk.UPGRADE.replace("/usr/sbin/policy-rc.d", pol)
         self.assertNotEqual(script, pk.UPGRADE)
         r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        if stale:
+            self.assertFalse(os.path.exists(os.path.join(d, "asks")), "no upgrade")
+            return r.returncode, r.stderr, None, None, None
         with open(os.path.join(d, "asks"), encoding="utf-8") as f:
             answers = f.read().splitlines()
         after = None
@@ -931,6 +939,18 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(answers, ["qemu-guest-agent.service restart: 101", "--quiet qemu-guest-agent restart: 101",
                                    "ssh.service restart: 101", "cron restart: 0"])
         self.assertEqual(after, "#!/bin/sh\n" + own + "\n")
+        code, err, answers, after, nr = self.upgrade_apt(existing=own, executable=False)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(answers, ["qemu-guest-agent.service restart: 101", "--quiet qemu-guest-agent restart: 101",
+                                   "ssh.service restart: 0", "cron restart: 0"], "not executable: not asked")
+        self.assertEqual(after, "#!/bin/sh\n" + own + "\n")
+
+    def test_the_apt_upgrade_refuses_a_policy_left_beside_the_images(self):
+        """A policy-rc.d.pvebakery already there (an earlier step's, never put back): the upgrade refuses, changing
+        nothing, rather than lose the image's own policy-rc.d."""
+        code, err, *_ = self.upgrade_apt(existing="exit 0", stale=True)
+        self.assertEqual(code, 1)
+        self.assertIn("policy-rc.d.pvebakery is there already", err)
 
     def test_a_failed_kernel_check_fails_the_build(self):
         self.node(codes={"|| exit 10": 1})   # no kernel package, or uname failing: exit 1, not 10
