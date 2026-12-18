@@ -108,7 +108,9 @@ A source is somewhere a version is resolved from:
   PackageKit's offline update masked, a seal that sets SELinux labels back (`restorecon`, below) and, in a
   container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
-  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory)
+  that writes its own `/etc/systemd/system/kdump.service` fails the seal; `crashkernel=` still reserves its memory),
+  `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
+  guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes))
   and one kernel: when the upgrade installs a newer kernel beside the parent's, the build instance restarts into it
   and the parent's kernel packages are removed, so the image doesn't carry a kernel it never boots and the CVE scan doesn't
   count that kernel's fixed CVEs (build log `build-kernel`, `build-old-kernels`). `apk` (apk-tools, OpenRC and

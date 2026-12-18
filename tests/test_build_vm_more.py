@@ -370,13 +370,11 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(rc, 1)
         self.assertIn("failed at build (no in-place updates)", self.posts[-1][1])
 
-    def test_an_almalinux_vm_from_its_genericcloud_image(self):
-        """hello-almalinux: AlmaLinux's GenericCloud image as the parent, the rpm family's steps in a VM (dnf upgrade,
-        the kernel check and old kernels' removal, the hello component, dnf's no-updates step, the seal with its
-        restorecon, rpm's package list and owner check), the ALSA OVAL scan in the test instance, and the baseline
-        skipping what cloud-init and NetworkManager write at a guest's first boot
-        (https://github.com/sethkor/pvebakery/issues/115)."""
+    def run_almalinux(self, **recipe):
+        """hello-almalinux's pipeline enabled and run on the stub, its parent cached, its recipe with <recipe>'s keys
+        set; the test instance's OVAL scan and the baseline answered. Returns run_it's (rc, out)."""
         self.tree["pipelines"]["hello-almalinux"] = {**bakery.tree()["pipelines"]["hello-almalinux"], "enabled": True}
+        self.tree["recipes"]["hello-almalinux"]["1.0.0"].update(recipe)
         src = SOURCES["almalinux-10-genericcloud"]
         f = src["file"]
         with open(os.path.join(pk.IMPORT_DIR, f), "wb") as fh:
@@ -390,8 +388,19 @@ class BuildMore(Helpers, bakery.BuildBase):
                   baseline_sums=f"aaaa  /usr/bin/bash\ncccc  {rpmdb}\ndddd  {rpmdb}-wal\neeee  {rpmdb}-shm\n",
                   baseline_meta=f"f 755 0 0\0/usr/bin/bash\0\0f 644 0 0\0{rpmdb}\0\0f 644 0 0\0{rpmdb}-wal\0\0"
                                 f"f 644 0 0\0{rpmdb}-shm\0\0")
-        rc, out = self.run_it("hello-almalinux")
+        return self.run_it("hello-almalinux")
+
+    def test_an_almalinux_vm_from_its_genericcloud_image(self):
+        """hello-almalinux: AlmaLinux's GenericCloud image as the parent, the rpm family's steps in a VM (dnf upgrade,
+        the kernel check and old kernels' removal, the hello component, dnf's no-updates step, the seal with its
+        restorecon, rpm's package list and owner check), the ALSA OVAL scan in the test instance, and the baseline
+        skipping what cloud-init and NetworkManager write at a guest's first boot
+        (https://github.com/sethkor/pvebakery/issues/115)."""
+        rc, out = self.run_almalinux()
         self.assertEqual(rc, 0, out)
+        src = SOURCES["almalinux-10-genericcloud"]
+        f = src["file"]
+        rpmdb = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
         self.assertRegex(self.calls(), rf"qm create 99\d\d .*{re.escape(f)}")
         with open(pk.SNIPPET_FILE, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), pk.USER_DATA, "EL_AGENT's user data, as every VM build's")
@@ -409,6 +418,7 @@ class BuildMore(Helpers, bakery.BuildBase):
             self.assertNotIn(deb, nu)
         seal = next(sc for sc in build if "cloud-init clean" in sc)
         self.assertIn(rpm.seal, seal, "dnf's VM seal")
+        self.assertIn(pk.MASK_COCKPIT, seal, "cockpit.socket masked: no keepCockpit")
         self.assertIn("restorecon", seal)
         self.assertTrue(any(rpm.package_list in sc for sc in build), "rpm's package list")
         self.assertTrue(any(rpm.owned_check.split("@DIR@")[0] in sc for sc in build), "rpm's config dir owner check")
@@ -443,6 +453,17 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertEqual(self.state()["hello-almalinux"]["sources"]["almalinux-10-genericcloud"], src["version"])
         self.assertEqual(pk.security_name(self.tree, "hello-almalinux"), "almalinux-security")
         self.assertEqual(self.node()["vms"], {}, "both destroyed")
+
+    def test_keep_cockpit_leaves_the_socket_in_an_almalinux_image(self):
+        """keepCockpit: true on hello-almalinux: the seal is dnf's VM seal with the cockpit.socket mask said and left
+        out (https://github.com/sethkor/pvebakery/issues/186); kdump is still masked and the build passes."""
+        rc, out = self.run_almalinux(keepCockpit=True)
+        self.assertEqual(rc, 0, out)
+        seal = next(sc for sc in self.scripts("build") if "cloud-init clean" in sc)
+        self.assertIn(pk.vm_seal(pk.SEAL_DNF, {"keepCockpit": True}), seal)
+        self.assertIn(pk.KEEP_COCKPIT, seal)
+        self.assertNotIn("systemctl mask cockpit.socket", seal)
+        self.assertIn(pk.MASK_KDUMP, seal)
 
     def test_a_debian_parents_no_updates_step_is_unchanged(self):
         self.run_it()
