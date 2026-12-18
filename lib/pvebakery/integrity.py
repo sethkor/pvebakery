@@ -5,6 +5,7 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 import base64
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -1219,7 +1220,7 @@ def apkindex_signed(data):
         raise ValueError("an APKINDEX with nothing after its signatures")
     sigs = []
     try:
-        with tarfile.open(fileobj=io.BytesIO(head)) as t:
+        with tarfile.open(fileobj=io.BytesIO(head)) if head else contextlib.nullcontext(()) as t:
             for m in t:
                 parts = m.name.split(".", 3)   # "", "SIGN", type, key name
                 if not (m.isfile() and len(parts) == 4 and parts[:2] == ["", "SIGN"] and "/" not in m.name):
