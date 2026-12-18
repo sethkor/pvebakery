@@ -1,0 +1,43 @@
+# Launch template, same identity, for Home Assistant: VM 9091 keeps its VMID, MAC (so its DHCP address) and data
+# volume for good, which device integrations, mDNS and anything that bookmarked it expect. A refresh stops it, swaps
+# its root disk for the new image's and starts it again: Home Assistant is down for a few minutes (not measured yet),
+# so the refresh window is overnight. The old root disk is kept for rollback until the next refresh.
+#
+# The data volume is /config: configuration, the recorder database, backups and every integration's state. At every
+# launch and refresh it is mounted, then the launch command starts Home Assistant on it. Nothing else is kept: a
+# refresh replaces everything on the root disk.
+#
+# ha and replicate are off: a USB radio stick passed through to the VM (README.md, "USB sticks") ties it to one node.
+# Without one, set both to true and HA can restart it on another node, its data volume replicated there.
+name: home-assistant
+description: Home Assistant Container, same identity, /config on a data volume
+recipe: home-assistant
+refresh: same-identity
+vmids: [9091]
+node: node1
+cores: 2
+memoryMiB: 2048
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:91
+dataVolume:
+  sizeGiB: 16
+  mountPoint: /var/lib/homeassistant
+files:
+  # Extra `docker run` arguments, read by the unit at each start: a USB radio stick, for one (README.md, "USB sticks")
+  - path: /etc/pvebakery/homeassistant.env
+    content: |
+      HA_DOCKER_ARGS=
+secrets: []
+launchCommand: systemctl start homeassistant.service
+healthCheck:
+  # baked: true of the image alone: Docker runs and holds the pinned image, and the unit is enabled
+  baked: systemctl is-enabled -q homeassistant.service && /usr/local/sbin/homeassistant-check image
+  # command: Home Assistant runs on the data volume and answers on its port
+  command: /usr/local/sbin/homeassistant-check running
+ha: false
+replicate: false
+refreshWindow: "03:00-05:00"
+enabled: true

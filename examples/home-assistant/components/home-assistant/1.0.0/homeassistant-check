@@ -1,0 +1,25 @@
+#!/bin/sh
+# The launch template's health checks.
+#   image    the image alone: Docker holds the pinned image (the baked check)
+#   running  Home Assistant runs from that image on the mounted data volume, is the pinned version and answers on
+#            its port (the launch's check)
+set -eu
+# shellcheck source=/dev/null
+. /etc/default/homeassistant
+case "${1:-}" in
+  image)
+    docker image inspect "$HA_IMAGE" >/dev/null
+    ;;
+  running)
+    mountpoint -q /var/lib/homeassistant
+    systemctl is-active -q homeassistant.service
+    test "$(docker inspect -f '{{.Config.Image}}' homeassistant)" = "$HA_IMAGE"
+    curl -fsS -m 10 -o /dev/null http://127.0.0.1:8123/manifest.json
+    # Written by Home Assistant once it has started on this /config (or migrated an older one)
+    test "$(cat /var/lib/homeassistant/.HA_VERSION)" = "$HA_VERSION"
+    ;;
+  *)
+    echo "usage: $0 image|running" >&2
+    exit 2
+    ;;
+esac

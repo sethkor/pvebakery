@@ -1,0 +1,17 @@
+# The Home Assistant image: Debian 13 (the genericcloud image) with Docker Engine from Debian's packages and Home
+# Assistant's official container image pulled at build time, pinned here by its release tag and the digest of its
+# multi-arch index (the one `docker buildx imagetools inspect ghcr.io/home-assistant/home-assistant:<tag>` prints as
+# Digest). A new Home Assistant release is a new recipe version with both changed. The root disk holds nothing worth
+# keeping: Home Assistant's /config is on the launch template's data volume.
+name: home-assistant
+version: 1.0.0
+description: Debian 13 VM running the Home Assistant container from a pinned image, /config on a data volume
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: home-assistant
+    version: 1.0.0
+    parameters:
+      version: 2026.12.2
+      digest: sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
+rootDiskGiB: 12
