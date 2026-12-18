@@ -32,6 +32,8 @@ healthCheck:
   # baked: true of the image alone, so it's also the new slot's check before the data volume moves over
   baked: claude --version
   command: /usr/local/sbin/claude-remote-check
+  # Its stderr says why a pass didn't check the server (the API down, nobody logged in), and holds no secret
+  logPassing: true
 idleCheck:
   command: /usr/local/sbin/claude-remote-idle
   maxSkips: 7

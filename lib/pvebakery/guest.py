@@ -431,12 +431,14 @@ class Guest(instance.Instance):
         self.log.line(f"{self.name}: data volume mounted at {mp} (created {out.strip()})")
 
     def healthy(self, command=None):
-        """<command> (default: the template's whole health check) passes within HEALTH_TRIES tries. A passing check's
-        last line on stderr, if any, is logged: a check can pass and still say something an operator should read."""
+        """<command> (default: the template's whole health check) passes within HEALTH_TRIES tries. With the template's
+        healthCheck.logPassing, a passing check's last line on stderr, if any, is logged: a check can pass and still
+        say something an operator should read. Off by default, since a check may print a secret there."""
+        log_passing = ((self.lt or {}).get("healthCheck") or {}).get("logPassing") is True
         for _ in range(HEALTH_TRIES):
             code, _, err = self.exec(command or pipeline.health_command(self.lt), 60, "health check")
             if code == 0:
-                said = common.tail(err or "", 1).strip()
+                said = common.tail(err or "", 1).strip() if log_passing else ""
                 if said:
                     self.log.line(f"{self.name}: health check passed, and said: {said[:200]}")
                 return True
