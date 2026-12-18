@@ -189,6 +189,7 @@ service that only listens (like `hello`'s) needs neither: `After=network.target`
 | `baselineSkip` | no | A list of file patterns the integrity baseline leaves out (below) |
 | `keepSnapd` | no | `true` or `false` (default). Only for a parent whose images ship snapd (`ubuntu-24.04-server-cloudimg`, `ubuntu-26.04-server-cloudimg`); `check` refuses it on any other. Below |
 | `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
+| `keepCockpit` | no | `true` or `false` (default): keep Cockpit's web console socket as the parent and components leave it. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
 
 **Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
 `{resolve: <source>, pin: <version>}`:
@@ -266,6 +267,17 @@ components, so it masks a kdump a component installed or enabled too, and the bu
 own line. A component that writes its own `/etc/systemd/system/kdump.service` fails the seal, since that unit can't
 be masked. There's no flag to keep kdump yet, and `crashkernel=` stays on the kernel command line, so its memory stays
 reserved ([design](design.md#build)).
+
+**`keepCockpit`.** Rocky Linux 10's GenericCloud image ships Cockpit with `cockpit.socket` enabled, so every guest
+would listen on 9090/tcp for a web console that takes PAM logins. So the AlmaLinux and Rocky Linux VM seal disables
+and masks `cockpit.socket` (`cockpit.service` is started only by it), unless the recipe sets `keepCockpit: true`. A
+parent without Cockpit gets the mask too, so Cockpit installed in a guest later stays off until its admin runs
+`systemctl unmask cockpit.socket` (the login banner's `systemctl enable --now cockpit.socket` alone fails on a masked
+unit). Like kdump's, the mask runs after the components, so it also masks a Cockpit a component installed; a component
+that writes its own `/etc/systemd/system/cockpit.socket` fails the seal, since that unit can't be masked. With
+`keepCockpit: true` the socket stays as the parent and the components left it: enabled on Rocky Linux's image, and
+in the build's test instance too. Container templates and the other families' images don't ship Cockpit, so their
+seals have no mask and `check` refuses the flag there.
 
 ## Infrastructure
 
