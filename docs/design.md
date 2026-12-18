@@ -527,6 +527,11 @@ fingerprints it tried in the guest's `holds.json` entry (`rotation`, with no `te
 for an image's hold), and the check doesn't try those values again on that image. Applying a value in place, without
 a swap, is left out: it's patching, and with no old value kept there's no way back from a failed reload.
 
+**History.** Secret sources were designed and validated in [issue 32](https://github.com/sethkor/pvebakery/issues/32),
+which holds the plan and the live validation's results. The design pages it was built from (with what was deferred
+to later phases and the provider survey) were removed once phase 1 was validated; they're in the history at
+[docs/proposals/](https://github.com/sethkor/pvebakery/tree/46d2ced4b2caf807228c48e2f1b9e8ee0b0d9f19/docs/proposals).
+
 **Before a guest is made or refreshed from an image,** pvebakery checks that the file on that node is the published
 one: its sha512 must be what the image's manifest records. A file it didn't publish (planted in the storage, a pin
 with no manifest, a damaged copy) is refused, and the guest keeps running what it runs.
