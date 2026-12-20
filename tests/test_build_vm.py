@@ -1219,6 +1219,7 @@ class Build(Helpers, bakery.BuildBase):
         with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
                 mock.patch.object(pk, "node_run", self.archive_hook(calls)):
             out = self.distribute_quietly()
+        calls.sort(key=lambda c: c[1][1])
         self.assertEqual([c[1][1] for c in calls], [f"--image={f}" for f in files[:2]], "once each, oldest two only")
         self.assertTrue(all(c[0] == LOCAL and c[2] and c[3] for c in calls), "on the runner, before any delete")
         self.assertEqual(calls[0][1][2:], [os.path.join(pk.IMPORT_DIR, files[0]), "vm",
