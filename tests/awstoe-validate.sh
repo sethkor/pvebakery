@@ -5,18 +5,19 @@
 #
 # The binary is closed source: it never runs in a build instance or as root, so a bad release could at most lie
 # about validity. It is pinned, not whatever latest/ holds today: the S3 object versions of latest/'s files (the
-# bucket is versioned and serves a versionId to anyone; a version never changes) and the binary's sha256, and its
+# bucket is versioned; a version never changes) and the binary's sha256, and its
 # signature is checked against AWS's key (tests/fixtures/awstoe-key.gpg, binary, with the fingerprint FPR below, from
 # AWS's "Verify the signature of the AWSTOE installation download" page) before it runs. To move to a newer release:
 # `curl -sI $BASE/awstoe` and `$BASE/awstoe.sig` give each one's x-amz-version-id; download that awstoe, take its
-# sha256, and let this script check the signature.
+# sha256, and let this script check the signature. A version stops being served once AWS replaces it (the earlier
+# pin answered 403 after AWS's release of 2026-12-15): then this job fails on its download until it's moved on.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 FPR=F6DDE01C869FD63915E55742DEBDC156F5AEBC52
 BASE=https://awstoe-us-east-1.s3.us-east-1.amazonaws.com/latest/linux/amd64
-AWSTOE_VERSION=pNogo5k9O_oHgiCQ0Z2d363moD123w63
-SIG_VERSION=VVFvzOD6YiCCsvB0yOC5yqjYz6jwHbGJ
-SHA256=16a2f1873a22c68e1398f135c48240839f0d98311371006ec8beb66f835a255f
+AWSTOE_VERSION=D_9RAAv_sp41MWETtCdgN6VBGHHE4cEZ
+SIG_VERSION=M_tM2wWKzlcPkVw46KPh4OeWdEkDT60Y
+SHA256=65f256b2887c8198e87b220929a5593d126e07708036a7ed3554c681dbf9aeb0
 
 bin=${AWSTOE:-}
 if [[ -z $bin ]]; then
