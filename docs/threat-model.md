@@ -339,9 +339,8 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   exact bytes come from SQLite's format and its own `-shm` for a read-only open over an empty WAL, not yet from a
   guest, so a guest whose SQLite writes the index otherwise reports the file (noise, never a pass). An audit written
   to v4's rule as v0.7.0 to v0.9.0 published it (no content check, same format number) still passes any bytes there
-  until it's updated ([design](design.md)). A file of that
-  name elsewhere, the database and its WAL stay audited. Without the rule, every such guest reported the file, noise
-  that hid nothing an auditor could act on.
+  until it's updated ([design](design.md)). A file of that name elsewhere, the database and its WAL stay audited.
+  Without the rule, every such guest reported the file, noise that hid nothing an auditor could act on.
   `config_dir` must be `/etc/<name>`, not one of the system's own directories (`config.NEVER_SKIP`), and a build fails
   if a package in the image owns it or anything under it (`dpkg -S`; it fails closed if it can't tell). A directory
   no package owns but that root's own hooks or services read is still the site's responsibility: files planted there
