@@ -516,6 +516,33 @@ wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties 
 - **Limit:** the bin is the runner's. If another node becomes the runner, the old runner's bin stays where it is
   and is expired only when that node is the runner again; delete it by hand (root) if it won't be.
 
+### The archive
+
+`lifecycle.keep` trades rollback depth for node disk, and the recycle bin only holds a pruned image for days. An
+archive keeps rollback depth without the disk on every node: the nodes hold the newest few, the archive the rest.
+pvebakery stays backend-neutral: two optional hooks in the site config ([config.md](config.md#hooks)) do the
+storing. Proxmox Backup Server suits it: `proxmox-backup-client backup <name>.img:<path>` into a namespace of its own
+deduplicates across versions, and its own prune job decides how long they stay.
+
+- **`hooks.archive`:** before the lifecycle deletes a recipe image (an image a launch template pins, or a guest
+  runs, is never pruned, so never archived), it runs the hook once for that image in the distribute, on the runner,
+  where the image is in its storage or its recycle bin (on the node pruning it only if the runner has no copy). The
+  image is deleted on any node only once the hook exits 0; until then every node keeps it, the log says
+  `lifecycle: <file> kept on <node>: not archived (<why>); the next run tries again`, a ⚠️ alert says so at most
+  once a day, and each distribute tries again. An image with no manifest on the runner can't be checked on its way
+  back, so it isn't archived and is kept. With no hook set, the lifecycle is as above.
+- **`pvebakery restore-image <image>`:** on the runner, `hooks.restore` writes the image and its baseline to `.part`
+  files; the image's sha512 and the baseline's sha256 must match the image's manifest (manifests are never
+  removed), or both are deleted and nothing is restored. Then the image is in the runner's storage, as a
+  published one: pin it in a launch template before the next distribute, which copies it to every node. Unpinned,
+  that distribute prunes it again (giving it to `hooks.archive` again, which already has it). An image still in the
+  recycle bin needs no restore: pin it.
+- **Limits:** the hook runs as root, as every hook does. Each archive gets what's left of the distribute's 15 minutes
+  (at least 30 s, at most 10 minutes), so a first archive of a large image to a slow backend can time out and be
+  tried again at the next run; an archive that keeps failing keeps every image it can't take, and storage grows
+  until it works. Images already in the recycle bin when `hooks.archive` is first set were pruned without it: they
+  are deleted for good when the bin expires them.
+
 ## Launch templates and guests
 
 A launch template describes a guest. The image says *what* runs; the template says *where and as whom*: VMIDs, node,

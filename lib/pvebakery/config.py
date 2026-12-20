@@ -21,7 +21,8 @@ from pvebakery import parentdefs
 # ---- the site config: pvebakery.yaml ----------------------------------------------------------------------------
 # What belongs to this cluster rather than to the pipeline: where the tree is, storage and state paths, names and
 # tags, the zone refreshWindow is read in, and the ties to the rest of a site (which node runs the jobs, a command
-# after a key is read back, the journal export before a disk is deleted, where notifications go), as hooks and
+# after a key is read back, the journal export before a disk is deleted, an archive for pruned images, where
+# notifications go), as hooks and
 # commands. Every key is optional; one left out takes the default below. The file: --config PATH (first on the
 # command line), else $PVEBAKERY_CONFIG, else the first of CONFIG_DEFAULTS that exists, else none (every default):
 # CONFIG_DEFAULT, in the cluster filesystem (one file for every node), then CONFIG_OLD, the per-node path of releases
@@ -240,10 +241,14 @@ CONFIG = {
     # after_readback: run (as root, retried every 30 s while it exits 75) after a refresh read a key back from a guest,
     # so whatever consumes that key picks it up; exit 76: someone else will. export_journal: before a refresh deletes
     # a guest's disk, on the disk's node, to copy its journal out; prune_journals: the lifecycle's prune of those, on
-    # each node. Null (the default): not run.
+    # each node. archive: once per image the lifecycle is about to delete, on one node, which then deletes it
+    # everywhere only once the hook exits 0; restore: `restore-image` fetches an archived image back ({dest} and
+    # {baseline} required: where it writes the image and its baseline). Null (the default): not run.
     "hooks.after_readback": (None, ("argv", None, ())),
     "hooks.export_journal": (None, ("argv", None, ("vol", "guest", "image"))),
     "hooks.prune_journals": (None, ("argv", None, ())),
+    "hooks.archive": (None, ("argv", None, ("image", "path", "kind", "manifest", "baseline"))),
+    "hooks.restore": (None, ("argv", None, ("image", "dest", "kind", "manifest", "baseline"), ("dest", "baseline"))),
     # What messages tell an operator to run.
     "hints.refresh": ("pvebakery refresh {name}", ("hint", "name")),
     "hints.refresh_force": ("pvebakery refresh --force {name}", ("hint", "name")),
@@ -340,7 +345,13 @@ def _cfg_check(path, key, node, value):
             raise _cfg_err(path, node, f"{key}: an IANA zone name (Europe/Berlin, UTC), not {value!r}") from None
         return value
     if kind == "argv":
-        return _cfg_argv(path, key, node, value, check[2], "or null")
+        _cfg_argv(path, key, node, value, check[2], "or null")
+        required = check[3] if len(check) > 3 else ()
+        missing = [f for f in required if not any("{" + f + "}" in a for a in value)]
+        if missing:
+            raise _cfg_err(path, node, f"{key}: the command needs the field(s) "
+                                       f"{', '.join('{' + f + '}' for f in missing)}")
+        return value
     if kind == "no_line":
         try:
             rx = re.compile(value) if isinstance(value, str) else None

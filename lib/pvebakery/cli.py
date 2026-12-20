@@ -21,6 +21,9 @@
     pvebakery distribute                         root on the runner node: every published image (the newest per
                                                  recipe, as its distribution keeps) on every online node; old builds
                                                  pruned (the runner's into its recycle bin)
+    pvebakery restore-image IMAGE                root on the runner node: an image the lifecycle archived
+                                                 (hooks.archive), fetched back by hooks.restore and checked against
+                                                 its manifest (sha512), into this node's storage, to pin again
     pvebakery refresh [GUEST ...]                root on the runner node: each enabled launch template's guest onto its
                                                  target image (newest build, or its pin); exit 0, 1 if any
                                                  failed, 3 if none failed but a GUEST named wasn't refreshed
@@ -127,6 +130,9 @@ def main(argv=None):
     r.add_argument("--now", help="YYYY-MM-DDTHH:MMZ, or without the Z the node's local time (tests)")
     r.add_argument("pipelines", nargs="*")
     sub.add_parser("distribute")
+    ri = sub.add_parser("restore-image", help="an archived image back from hooks.restore, to pin again")
+    ri.add_argument("image", help="its file name, as its manifest records it "
+                                  "(<prefix>-<recipe>-<version>-<build>.qcow2 or .tar.zst)")
     sub.add_parser("daily")
     sub.add_parser("summary")
     rf = sub.add_parser("refresh")
@@ -299,7 +305,7 @@ def main(argv=None):
                 common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} didn't run: {why}",
                       alert=True)
             return 1
-    if a.cmd in ("refresh", "distribute", "cache") and jobs.not_runner(a.cmd):
+    if a.cmd in ("refresh", "distribute", "cache", "restore-image") and jobs.not_runner(a.cmd):
         return 1
     if a.cmd in ("daily", "summary"):   # stopped by systemd (its TimeoutStartSec, a shutdown): said, not silent
         def stopped(signum, frame):
@@ -396,6 +402,16 @@ def main(argv=None):
         if fails:
             print(f"{config.LOG_PREFIX}: distribute: {fails} node(s) failed", file=sys.stderr)
         return 1 if fails else 0
+    if a.cmd == "restore-image":   # under run.lock, so no distribute prunes it while it's written
+        os.makedirs(config.LIB, exist_ok=True)
+        with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f"{config.LOG_PREFIX}: restore-image: a build, refresh or distribute is running; try again "
+                      "when it's done", file=sys.stderr)
+                return 1
+            return distribution.restore_image(a.image)
     if a.cmd == "cache":
         fails = parents.cache(tree, a.parents, times.utc_now())
         if fails:
