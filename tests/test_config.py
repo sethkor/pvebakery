@@ -47,6 +47,7 @@ DEFAULTS = {
     "notify.backend": "none", "notify.slack.dir": "/etc/pvebakery", "notify.slack.webhook_file": "slack-webhook",
     "notify.slack.alerts_webhook_file": "slack-webhook-alerts", "notify.command": None,
     "hooks.after_readback": None, "hooks.export_journal": None, "hooks.prune_journals": None,
+    "hooks.archive": None, "hooks.restore": None,
     "hints.refresh": "pvebakery refresh {name}", "hints.refresh_force": "pvebakery refresh --force {name}",
     "hints.redeploy": "run hooks.after_readback again",
     "hints.ha_stop": "ha-manager set vm:{vmid} --state stopped",
@@ -190,7 +191,8 @@ class Config(ConfigBase):
                        "naming:\n  image_prefix: os\n  note_prefix: bake\n  tags: {build: bake-build}\n"
                        "timezone: UTC\nrunner: {check: [/usr/local/sbin/leader], no_line: null}\n"
                        "notify: {backend: command, command: [/usr/local/bin/notify, --to, ops]}\n"
-                       "hooks: {after_readback: [/usr/local/sbin/apply], prune_journals: [/usr/local/sbin/audit, -p]}\n"
+                       "hooks: {after_readback: [/usr/local/sbin/apply], prune_journals: [/usr/local/sbin/audit, -p],\n"
+                       "        archive: [/usr/local/sbin/keep, '{path}'], restore: [/a/get, '{dest}', '{baseline}']}\n"
                        "hints: {refresh: 'bake refresh {name}'}\njobs: {max_minutes: 570}\n")
         self.assertEqual(570 * 60, m.JOB_MAX, "the site's maximum")
         self.assertEqual(600 * 60 + m.STOP_LIMIT, m.job_stale_after(),
@@ -213,6 +215,8 @@ class Config(ConfigBase):
         self.assertEqual(("command", ("/usr/local/bin/notify", "--to", "ops")), (m.NOTIFY, m.NOTIFY_COMMAND))
         self.assertEqual((("/usr/local/sbin/apply",), (), ("/usr/local/sbin/audit", "-p")),
                          (m.AFTER_READBACK, m.JOURNAL_EXPORT, m.JOURNAL_PRUNE))
+        self.assertEqual((("/usr/local/sbin/keep", "{path}"), ("/a/get", "{dest}", "{baseline}")),
+                         (m.ARCHIVE_HOOK, m.RESTORE_HOOK))
 
     def test_strict(self):
         self.fails("storage:\n  datset: x/y\n", "unknown key storage.datset (known: base, dataset, disk", 2)
@@ -245,6 +249,12 @@ class Config(ConfigBase):
         self.fails("notify: {backend: email}\n", "notify.backend: one of none, slack, command")
         self.fails("notify: {backend: command}\n", "notify.backend command needs notify.command")
         self.fails("hooks: {export_journal: [/a, '{disk}']}\n", "unknown field(s) disk (known: vol, guest, image)")
+        self.fails("hooks: {archive: [/a, '{dest}']}\n",
+                   "unknown field(s) dest (known: image, path, kind, manifest, baseline)")
+        self.fails("hooks: {restore: [/a, '{image}', '--to={dest}']}\n",
+                   "hooks.restore: the command needs the field(s) {baseline}")
+        self.fails("hooks: {restore: [/a, '{image}']}\n",
+                   "hooks.restore: the command needs the field(s) {dest}, {baseline}")
         self.fails("hints: {refresh: 'refresh {guest}'}\n",
                    "hints.refresh: one line of text whose fields are only {name}")
         self.fails("hints: {redeploy: 'oops {'}\n", "hints.redeploy")

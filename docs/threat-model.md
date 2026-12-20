@@ -284,6 +284,11 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   `cache` takes no lock. The runner rule is what keeps jobs to one node.
 - **Hooks get guest-written data as root.** `hooks.export_journal` runs as root on the node against a volume the guest
   wrote: treat that input as hostile in the hook.
+- **An archived image comes back only as its manifest records it.** `restore-image` checks the image `hooks.restore`
+  wrote against the sha512 in its manifest on the runner (and its baseline against the manifest's sha256), so a
+  tampered archive can't put a different image into distribution; the manifests themselves are as trusted as the
+  runner's `<storage.base>/lib`. `hooks.archive` hands the archive each image and its manifest, so whoever can read
+  the archive can read every image in it, secrets baked in included (none should be: secrets go in at launch).
 - **Secrets' modes in guests are what a new file gets.** A secret is written with umask 077 (a new `config_dir`
   above it 0755, a new `secrets` 0700); an existing file or directory in the image keeps its mode, so an image that
   ships `<config_dir>/secrets` with loose modes loosens them. Every step and launch-template command pvebakery runs

@@ -35,6 +35,13 @@ COPY_TIMEOUT = 600
 # copy step get the same deadline, so a stuck node costs COPY_FLOOR per step, not COPY_TIMEOUT.
 DISTRIBUTE_BUDGET = 900
 COPY_FLOOR = 30
+# The archive (hooks.archive, hooks.restore; empty: not set). The lifecycle hands an image it is about to delete to
+# hooks.archive, once per image and run, on one node, and deletes it on every node only once the hook has exited 0;
+# `restore-image` gets one back through hooks.restore, its sha512 checked against its manifest. Each archive gets
+# copy_time(deadline), as a copy does; a restore, run by hand, RESTORE_TIMEOUT.
+ARCHIVE_HOOK = tuple(config.CFG["hooks.archive"] or ())
+RESTORE_HOOK = tuple(config.CFG["hooks.restore"] or ())
+RESTORE_TIMEOUT = 3600
 
 
 def image_dir(name):
@@ -252,6 +259,135 @@ def verify_image(node, name):
     _VERIFIED.add(key)
 
 
+def manifest_file(m):
+    """Where manifest <m> is, in LIB on every node (sync_manifests copies them)."""
+    return os.path.join(config.LIB, "images", m["recipe"], f"{m['version']}-{m['build']}.json")
+
+
+def baseline_file(m):
+    """Where image <m>'s baseline is kept (LIB/baselines/), whether or not it's there."""
+    return os.path.join(config.LIB, "baselines", m["image"] + ".files.gz")
+
+
+def image_kind(f, m):
+    """vm or lxc: image <f>'s manifest <m> says, else its extension."""
+    return m.get("kind") or ("lxc" if f.endswith(LXC_EXT) else "vm")
+
+
+def hook_argv(hook, fields):
+    """<hook>'s words with each {field} of <fields> filled in (the config check allows only those)."""
+    return [re.sub(r"{([a-z]+)}", lambda x: fields.get(x.group(1), x.group(0)), a) for a in hook]
+
+
+def archive_image(f, m, n, local, deadline, log):
+    """hooks.archive given image <f> (manifest <m>): on the runner if it holds the image (in its storage, or in its
+    recycle bin), else on node <n>, whose lifecycle is pruning it and so holds it. Returns None once the hook exited
+    0, else why not: the caller then keeps the image on every node, and the next run tries again. Fails closed: no
+    manifest, no time left, a timeout or any exit but 0 is "not archived", never "archived"."""
+    if m is None:
+        return "no manifest on the runner records it, so it can't be archived (or restored)"
+    if time.monotonic() > deadline:
+        return f"the step's {DISTRIBUTE_BUDGET} s are used up"
+    stored = os.path.join(image_dir(f), f)
+    binned = os.path.join(recycle.BIN, f)
+    where, path = ((local, stored) if os.path.exists(stored) else (local, binned) if os.path.exists(binned)
+                   else (n, stored))
+    if m.get("baseline") and where == local and not os.path.exists(baseline_file(m)):
+        return f"its baseline isn't in {os.path.dirname(baseline_file(m))}, so it couldn't be restored"
+    fields = {"image": f, "path": path, "kind": image_kind(f, m), "manifest": manifest_file(m),
+              "baseline": baseline_file(m)}
+    try:
+        r = launch.node_run(where, hook_argv(ARCHIVE_HOOK, fields), copy_time(deadline))
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return f"hooks.archive on {where}: {type(e).__name__}"
+    if r.returncode != 0:
+        why = " ".join(common.tail(r.stderr or r.stdout or "", 2).split())[-300:]
+        return f"hooks.archive on {where} exited {r.returncode}" + (f": {why}" if why else "")
+    out = common.tail(r.stdout, 1).strip()
+    log(f"lifecycle: {f} archived from {where}" + (f": {out[-300:]}" if out else ""))
+    return None
+
+
+def archive_warning(failed, log, now=None):
+    """Images kept because hooks.archive didn't take them: a ⚠️ at most once a day (schedule.daily_warn), on top of
+    each node's log line; every run tries them again."""
+    first = min(failed)
+    schedule.daily_warn("lifecycle", "lifecycle:archive", now or times.utc_now(),
+                        f":warning: lifecycle: {len(failed)} image(s) not archived, so kept on every node, the next "
+                        f"run trying again: {first}: {failed[first]}", types.SimpleNamespace(line=log))
+
+
+def restore_image(name, log=print):
+    """`pvebakery restore-image <name>`: an image the lifecycle archived (hooks.archive), fetched back by
+    hooks.restore into this node's storage, with its baseline. Each is written to a .part file first and checked
+    against the image's manifest (the image's sha512, the baseline's sha256); a mismatch, a missing file or a failed
+    hook deletes the .part files and restores nothing. Returns the exit status (2: not something it can restore)."""
+    def fail(text, code=1):
+        print(f"{config.LOG_PREFIX}: restore-image: {text}", file=sys.stderr)
+        return code
+    if not IMAGE_RE.fullmatch(name):
+        return fail(f"{name!r} isn't an image's file name (<prefix>-<recipe>-<version>-<build>.qcow2 or .tar.zst)", 2)
+    if not RESTORE_HOOK:
+        return fail("hooks.restore isn't set in the site config; nothing to restore from", 2)
+    m = next((m for ms in newest_manifests(None).values() for m in ms if m.get("file") == name), None)
+    if not m or not re.fullmatch(r"[0-9a-f]{128}", str(m.get("sha512", ""))):
+        return fail(f"no manifest of a published image records {name}'s sha512; not restoring it")
+    dst = os.path.join(image_dir(name), name)
+    if os.path.exists(dst):
+        log(f"restore-image: {name} is in {config.STORAGE} on {pve.here()} already; nothing restored")
+        return 0
+    if name in recycle.in_bin():
+        log(f"restore-image: {name} is in the recycle bin on {pve.here()}: pin it in a launch template, and the next "
+            "distribute takes it out; nothing restored")
+        return 0
+    base = m.get("baseline") or {}
+    bdst = baseline_file(m)
+    have_baseline = not base or (os.path.exists(bdst) and common.digest(bdst, "sha256") == base.get("sha256"))
+    part, bpart = dst + ".part", bdst + ".part"
+
+    def clean():
+        for p in (part, bpart):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+    try:
+        free = pve.free_gib(pve.here())
+        if free < config.MIN_FREE_GIB + m.get("size", 0) / 2**30:
+            return fail(f"only {free:.1f} GiB free in {config.STORAGE}; {name} not restored")
+        os.makedirs(os.path.dirname(bdst), exist_ok=True)
+        clean()   # a .part left by an earlier restore that was stopped
+        fields = {"image": name, "dest": part, "baseline": bpart, "kind": image_kind(name, m),
+                  "manifest": manifest_file(m)}
+        r = launch.node_run(pve.here(), hook_argv(RESTORE_HOOK, fields), RESTORE_TIMEOUT)
+        if r.returncode != 0:
+            why = " ".join(common.tail(r.stderr or r.stdout or "", 2).split())[-300:]
+            return fail(f"hooks.restore exited {r.returncode}" + (f": {why}" if why else "") + f"; {name} not restored")
+        if not os.path.isfile(part):
+            return fail(f"hooks.restore exited 0 but wrote no {part}; {name} not restored")
+        got = common.sha512(part)
+        if got != m["sha512"]:
+            return fail(f"the image hooks.restore wrote has sha512 {got[:12]}…, not its manifest's "
+                        f"{m['sha512'][:12]}…; {name} not restored")
+        if not have_baseline:
+            if not os.path.isfile(bpart):
+                return fail(f"hooks.restore exited 0 but wrote no baseline {bpart}; {name} not restored")
+            bgot = common.digest(bpart, "sha256")
+            if bgot != base.get("sha256"):
+                return fail(f"the baseline hooks.restore wrote has sha256 {bgot[:12]}…, not its manifest's "
+                            f"{str(base.get('sha256'))[:12]}…; {name} not restored")
+            os.replace(bpart, bdst)
+        os.replace(part, dst)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
+        return fail(f"{type(e).__name__}: {e}; {name} not restored")
+    finally:
+        clean()
+    log(f"restore-image: {name} restored into {config.STORAGE} on {pve.here()}, its sha512 checked against its "
+        f"manifest. Pin it in a launch template (pin: {name}) before the next distribute, which then copies it to "
+        "every node; unpinned, the lifecycle deletes it again (it's still in the archive)")
+    return 0
+
+
 DEFAULT_KEEP = 5   # lifecycle.keep when no distribution file sets it
 
 
@@ -305,7 +441,8 @@ def distribute(tree, log=print):
     """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
     of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py),
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
-    no recipe in <tree> names (parentdefs.named_parents).
+    no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
+    only once the hook has taken it (archive_image); until then it's kept everywhere.
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
     previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
@@ -354,6 +491,8 @@ def distribute(tree, log=print):
         return pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl")
 
     told = set()   # (node, line): prune runs again after a copy; each line once per node
+    by_file = {m["file"]: m for ms in manifests.values() for m in ms}
+    archived = {}   # file -> None once hooks.archive took it this run, else why not (tried once per run)
     cleared = set()   # unnamed parents whose recorded builds are being deleted: one line each, not one per node
     held_on = {}   # node -> images held past keep because the guests' images can't be read
 
@@ -388,6 +527,12 @@ def distribute(tree, log=print):
                 if in_use(f):
                     tell(n, f"lifecycle: {f} kept on {n}: a guest still runs it")
                     continue
+                if ARCHIVE_HOOK:   # deleted anywhere only once the archive has it
+                    if f not in archived:
+                        archived[f] = archive_image(f, by_file.get(f), n, local, deadline, log)
+                    if archived[f] is not None:
+                        tell(n, f"lifecycle: {f} kept on {n}: not archived ({archived[f]}); the next run tries again")
+                        continue
                 remove_file(n, local, f, log, to_bin=days > 0)
         if held:   # one line per node, not one per file
             held_on[n] = max(held_on.get(n, 0), len(held))
@@ -440,7 +585,9 @@ def distribute(tree, log=print):
                 copied = True
             if copied:
                 prune(n)
-            sync_baselines(n, local, wanted, log, running, manifests, deadline)
+            # An image kept because the archive didn't take it keeps its baseline too, for the archive's next try
+            unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
+            sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
             sync_manifests(n, local, log, deadline)
         except errors as e:
             failed(n, e)
@@ -455,6 +602,9 @@ def distribute(tree, log=print):
                 log(f"distribute: {CLUSTER_RECORDS}/{rn}.json not written ({e})")
     if held_on:
         held_warning(held_on, keep, log)
+    not_archived = {f: why for f, why in archived.items() if why is not None}
+    if not_archived:
+        archive_warning(not_archived, log)
     # Only the nodes whose distribution went through (a failed one may lack the image)
     ok = [n for n in nodes if n not in failed_nodes]
     for rn, ms in manifests.items():
