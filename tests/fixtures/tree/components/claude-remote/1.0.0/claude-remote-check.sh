@@ -28,12 +28,13 @@ if ! curl -sS -o /dev/null --max-time 10 https://api.anthropic.com/; then
   fi
   # A default gateway (IPv4 or IPv6, whichever the API try used) that answered just now: its neighbour entry, which
   # that try refreshed, confirmed or being confirmed (no ping in the image). STALE isn't: it may predate the try.
-  # || true: one family failing (a kernel booted with IPv6 off) mustn't end the check under set -e with nothing said
+  # || true: the last command's status is the assignment's, so an `ip -6` that fails (a kernel booted with IPv6 off)
+  # would end the check under set -e with nothing said; both get it, so neither order matters
   gws=$(ip -4 route show default || true; ip -6 route show default || true)
   gws=$(awk '$2 == "via" {printf "%s%s", sep, $3; sep = " "}' <<<"$gws")
   reached=''
   for gw in $gws; do
-    if grep -qE ' (REACHABLE|DELAY|PROBE|PERMANENT)$' <<<"$(ip neigh show "$gw" || true)"; then reached=$gw; break; fi
+    if grep -qE ' (REACHABLE|DELAY|PROBE|PERMANENT)$' <<<"$(ip neigh show "$gw")"; then reached=$gw; break; fi
   done
   if [[ -z $reached ]]; then
     echo "claude-remote-check: api.anthropic.com didn't answer, and no default gateway of this slot" \
@@ -47,10 +48,14 @@ fi
 # Its JSON on stdout whatever it exits (1 when logged out); no answer, or one without these fields, isn't logged out
 auth=$(runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 timeout 10 claude auth status --json 2>/dev/null) || true
 # Its fields as the CLI prints them, one a line or all on one; a field that isn't there matches nothing
-expires=$(grep -oE '"loginExpiresAt": *"[^"]+"' <<<"$auth" || true) expires=${expires%\"} expires=${expires##*\"}
+expires=$(grep -oE '"loginExpiresAt": *"[^"]+"' <<<"$auth" || true)   # null (logged out) doesn't match
+expires=${expires%\"}
+expires=${expires##*\"}
 out=''
 if grep -qE '"loggedIn": *false|"authMethod": *"none"' <<<"$auth"; then
   out='says nobody is logged in'
+# loginExpiresAt: the login's own end, weeks out (read from Claude Code 2.1.353), past which logging in again is
+# needed whatever loggedIn says. A slot clock far ahead could pass early here, as a logged-out answer would
 elif [[ -n $expires ]] && ends=$(date -d "$expires" +%s 2>/dev/null) && (( ends <= $(date +%s) )); then
   out="says the login ended at $expires"
 fi
