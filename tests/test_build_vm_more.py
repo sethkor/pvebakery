@@ -429,6 +429,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         with open(os.path.join(pk.LIB, "images", "hello-almalinux", "1.0.0-1.json"), encoding="utf-8") as fh:
             m = json.load(fh)
         self.assertEqual(m["kind"], "vm")
+        self.assertNotIn("agentPermissive", m, "the default (permissive) isn't recorded")
         self.assertEqual(m["parent"], {"source": "almalinux-10-genericcloud", "version": src["version"], "file": f,
                                        "sha512": hashlib.sha512(b"ALMA").hexdigest()})
         for x in ("bash 5.2.26-6.el10", "python3 3.12.11-2.el10"):
@@ -485,6 +486,8 @@ class BuildMore(Helpers, bakery.BuildBase):
         seal = next(sc for sc in self.scripts("build") if "cloud-init clean" in sc)
         self.assertIn(pk.vm_seal(pk.SEAL_DNF, {"agentPermissive": False}), seal)
         self.assertIn(pk.AGENT_CONFINED, seal)
+        with open(os.path.join(pk.LIB, "images", "hello-almalinux", "1.0.0-1.json"), encoding="utf-8") as fh:
+            self.assertIs(json.load(fh)["agentPermissive"], False, "recorded in the manifest, for an audit")
 
     def test_a_debian_parents_no_updates_step_is_unchanged(self):
         self.run_it()
@@ -902,7 +905,8 @@ class BuildMore(Helpers, bakery.BuildBase):
         and the unsigned build beside one, the new one's debug image (not a kernel of its own), the metapackage and
         the rest."""
         return [f"linux-image-{self.DEB_OLD}", f"linux-image-{self.DEB_NEW}", f"linux-image-{self.DEB_OLD}-unsigned",
-                f"linux-image-{self.DEB_NEW}-dbg", "linux-image-cloud-amd64", "linux-base", "linux-sysctl-defaults", "bash", "qemu-guest-agent"]
+                f"linux-image-{self.DEB_NEW}-dbg", "linux-image-cloud-amd64", "linux-base", "linux-sysctl-defaults",
+                "bash", "qemu-guest-agent"]
 
     def ubuntu_two(self):
         """Ubuntu 24.04's: each kernel's image, modules, extra modules and headers (flavoured and flavourless),

@@ -580,6 +580,8 @@ def build(tree, name, state, now, commit=""):
             manifest["reset"] = reset
         if recipe.get("expectsSecrets"):   # for an audit: what the image's software reads from the guest's secrets
             manifest["expectsSecrets"] = list(recipe["expectsSecrets"])
+        if recipe.get("agentPermissive") is False:   # its guests' agent is the package's: no guest-exec, confined
+            manifest["agentPermissive"] = False
         manifest["packages"] = [x for x in manifest["packages"] if x]
         bdir = os.path.join(config.LIB, "baselines")
         os.makedirs(bdir, exist_ok=True)

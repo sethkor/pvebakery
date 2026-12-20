@@ -191,7 +191,7 @@ service that only listens (like `hello`'s) needs neither: `After=network.target`
 | `keepAutoUpdates` | no | `true` or `false` (default): keep the parent's own automatic updates. Below |
 | `keepCockpit` | no | `true` or `false` (default): keep Cockpit's web console socket as the parent and components leave it. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
 | `keepKdump` | no | `true` or `false` (default): keep kdump and the kernel command line's `crashkernel=` as the parent and components leave them. Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other. Below |
-| `agentPermissive` | no | `true` (default) or `false`: with `false`, the image's guest agent is the package's again (its allow-list, without `guest-exec`, and its confined SELinux domain). Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other, and refuses `false` with any launch template but a `template` one. Below |
+| `agentPermissive` | no | `true` (default) or `false`: with `false`, the image's guest agent is the package's again (its allow-list, without `guest-exec`, and its confined SELinux domain). Only for an AlmaLinux or Rocky Linux VM parent (`almalinux-10-genericcloud`, `rocky-10-genericcloud`); `check` refuses it on any other, and refuses `false` with any launch template but a `template` one. The image's manifest records `agentPermissive: false`. Below |
 | `expectsSecrets` | no | A list of the secrets the image's software reads, each the name a launch template's `secrets` gives it in `<guest.config_dir>/secrets/` (letters, digits, `_ . -`, starting with a letter, digit or `_`; none named like a directory of code), each once. `check` fails a `two-slots` or `same-identity` launch template that runs this version and doesn't supply each one ([Expected secrets](#expected-secrets)), so a new version that needs a new secret is caught before any refresh. Recorded in each image's manifest. Not compared with a pipeline's `testSecrets` (the test phase checks what the image alone makes true), nor with a `warm-pool` or `template` launch template (neither has `secrets`) |
 
 **Resolved parameters.** A parameter value may be `{resolve: <source>}`, `{resolve: <source>, field: <field>}` or
@@ -272,18 +272,23 @@ seal runs after the components, so it masks a kdump a component installed or ena
 only in the seal's own lines. A component that writes its own `/etc/systemd/system/kdump.service` fails the seal,
 since that unit can't be masked. With `keepKdump: true` neither happens: kdump and `crashkernel=` stay as the parent
 and the components left them (enabled, on EL's cloud images), and a guest's first boot then writes kdump's
-initramfs under `/boot`, which an audit reports unless the recipe's `baselineSkip` names it. Container templates and
+initramfs under `/boot`, which every guest's audit then reports: no recipe setting skips it, since `baselineSkip`
+takes only paths under `guest.config_dir`. Container templates and
 the other families' images have no mask, so `check` refuses the flag there ([design](design.md#build)).
 
 **`agentPermissive`.** To drive a build, pvebakery lifts an AlmaLinux or Rocky Linux agent's packaged allow-list,
 which leaves out `guest-exec`, and makes its SELinux domain (`virt_qemu_ga_t`) permissive, and both stay in the image,
 since a launch and a refresh drive every guest through its agent too ([threat model](threat-model.md)). A recipe whose
-guests nothing drives that way can set `agentPermissive: false`: the seal then puts the package's allow-list back and
+guests nothing drives that way can set `agentPermissive: false`: the seal then puts the package's allow-list back
+(the upgraded package's, from its `.rpmnew`, when the build's upgrade changed it; the build log says so) and
 removes the permissive module (without reloading the policy, so the rest of the build still runs), so the image's
 guests boot with the agent as the package ships it. The build's test instance lifts both again for its own phases, as
 the build instance did, so the test stage is unchanged. Every launch template that starts guests runs its health
 check through `guest-exec`, so `check` refuses the flag with a `two-slots`, `same-identity` or `warm-pool` launch
-template; a `template` one, whose Proxmox templates are never started, may use it.
+template; a `template` one, whose Proxmox templates are never started, may use it. The guests made from those
+templates, such as a runner manager's linked clones, do boot, and with the package's agent: no `guest-exec`, and
+`virt_qemu_ga_t` confined. A manager that drives its clones through `guest-exec` needs the default,
+`agentPermissive: true`.
 
 **`keepCockpit`.** Rocky Linux 10's GenericCloud image ships Cockpit with `cockpit.socket` enabled, so every guest
 would listen on 9090/tcp for a web console that takes PAM logins. So the AlmaLinux and Rocky Linux VM seal disables

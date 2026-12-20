@@ -606,7 +606,10 @@ sync
 # would restart services after the upgrade; NEEDRESTART_SUSPEND turns its apt hook off (needrestart 3.6's and 3.11's
 # apt-pinvoke). The build instance goes on with the agent it started with until it next boots (the kernel restart
 # after this step, when there is one); the image boots the new one. In a container (no agent) the policy-rc.d is
-# harmless and gone with the step.
+# harmless and gone with the step. The suspension covers this step and the old kernels' purge only: a component's
+# own apt runs needrestart's hook unsuspended, which can't restart the agent under it either, since Ubuntu noble's
+# needrestart (since 3.6-7ubuntu4.1, LP 2067482's 0002-defer-restarting-the-service-that-called-needrestart patch)
+# defers the unit whose cgroup called it, and a step's commands run under guest-exec in qemu-guest-agent.service's.
 UPGRADE = """set -eu
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 cloud-init status --wait >/dev/null || true
@@ -993,11 +996,21 @@ mv "$p.new" "$p"
 # own first boot then runs the agent confined, with the package's allow-list (no guest-exec). The build's test
 # instance boots from the image with pvebakery's user data, whose EL_AGENT finds the package's list again and lifts it
 # (the module loaded, the list emptied), as in the build instance, so the test stage runs as before. A list EL_AGENT
-# never touched (no comment) is left as it is.
+# never touched (no comment) is left as it is. The comment holds the list of the agent package the guest booted with:
+# an upgrade whose package changed the file (a %config(noreplace) file, which EL_AGENT had edited) leaves the new one
+# beside it as .rpmnew, so that one's FILTER_RPC_ARGS line, where it has one and it differs, replaces the line put back,
+# and the build log says so. The .rpmnew itself stays, as rpm leaves it.
 AGENT_CONFINED = """conf=/etc/sysconfig/qemu-ga
 if grep -q '^#pvebakery: FILTER_RPC_ARGS=' "$conf" 2>/dev/null; then
   sed -i -e '/^FILTER_RPC_ARGS=$/d' -e 's/^#pvebakery: //' "$conf"
   echo "qemu-guest-agent: the package's FILTER_RPC_ARGS put back (no guest-exec in the image's guests)"
+  new=$(grep '^FILTER_RPC_ARGS=..' "$conf.rpmnew" 2>/dev/null || true)
+  if [ -n "$new" ] && [ "$new" != "$(grep '^FILTER_RPC_ARGS=' "$conf" || true)" ]; then
+    { grep -v '^FILTER_RPC_ARGS=' "$conf" || true; printf '%s\n' "$new"; } > "$conf.pvebakery"
+    cat "$conf.pvebakery" > "$conf"   # in place: the file keeps its mode and owner
+    rm -f "$conf.pvebakery"
+    echo "qemu-guest-agent: FILTER_RPC_ARGS from $conf.rpmnew (the upgraded package's), not the one saved before"
+  fi
 fi
 if ! grep -q '^FILTER_RPC_ARGS=..' "$conf" 2>/dev/null; then   # emptied without the comment: a component rewrote it
   echo "qemu-guest-agent: $conf has no allow-list (FILTER_RPC_ARGS): its guests would accept guest-exec" >&2
@@ -1009,7 +1022,8 @@ if command -v semodule >/dev/null; then
     semodule -n -r permissive_qemu_ga
     echo "qemu-guest-agent: the permissive_qemu_ga module removed (agentPermissive: false)"
   fi
-  if semodule -l | grep -qx permissive_qemu_ga; then
+  modules=$(semodule -l)   # captured again: a failed listing fails the seal, never reads as "removed"
+  if printf '%s\n' "$modules" | grep -qx permissive_qemu_ga; then
     echo "qemu-guest-agent: the permissive_qemu_ga module is still installed" >&2
     exit 1
   fi

@@ -875,6 +875,22 @@ class Sources(unittest.TestCase):
                 self.assertEqual(f.read(), lifted)
             back = pk.AGENT_CONFINED.replace("/etc/sysconfig/qemu-ga", conf)
             self.assertEqual(run(None, script="set -eu\n" + back)[2], el_list, "EL_AGENT undone")
+            # an upgrade changed the package's file: rpm left the new one as .rpmnew, whose list is the one put back
+            newer = '# y\nFILTER_RPC_ARGS="--allow-rpcs=guest-ping,guest-info,guest-get-osinfo"\n'
+            for rpmnew, want in ((newer, "# x\n" + newer.split("\n")[1] + "\n"), (el_list, el_list),
+                                 ("# y\n#FILTER_RPC_ARGS=\n", el_list)):
+                with self.subTest(rpmnew=rpmnew):
+                    with open(conf, "w", encoding="utf-8") as f:
+                        f.write(lifted)
+                    with open(conf + ".rpmnew", "w", encoding="utf-8") as f:
+                        f.write(rpmnew)
+                    r = subprocess.run(["bash", "-c", "set -eu\n" + back.replace("semodule", "no-such-semodule")],
+                                       capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    with open(conf, encoding="utf-8") as f:
+                        self.assertEqual(f.read(), want)
+                    self.assertEqual("from " + conf + ".rpmnew" in r.stdout, want != el_list, r.stdout)
+            os.remove(conf + ".rpmnew")
 
     def test_agent_confined_removes_the_module_without_a_reload(self):
         """AGENT_CONFINED under bash with a fake semodule: the permissive module, where it's loaded, removed with -n (no
@@ -887,6 +903,7 @@ class Sources(unittest.TestCase):
             log, conf = os.path.join(d, "fake.log"), os.path.join(d, "qemu-ga")
             with open(os.path.join(bindir, "semodule"), "w", encoding="utf-8") as f:
                 f.write('#!/bin/sh\nif [ "$1" = -l ]; then\n  [ -z "${FAKE_LIST_FAILS:-}" ] || exit 1\n'
+                        '  [ -z "${FAKE_LIST_FAILS_AFTER:-}" ] || [ ! -e "$FAKE_LOG.removed" ] || exit 1\n'
                         '  for m in $FAKE_MODULES; do\n'
                         '    if [ "$m" = permissive_qemu_ga ] && [ -e "$FAKE_LOG.removed" ] &&\n'
                         '       [ -z "${FAKE_STUCK:-}" ]; then\n'
@@ -928,7 +945,7 @@ class Sources(unittest.TestCase):
                     self.assertIn("would accept guest-exec", r.stderr)
             with open(conf, "w", encoding="utf-8") as f:
                 f.write(untouched)
-            for extra in ({"FAKE_LIST_FAILS": "1"}, {"FAKE_STUCK": "1"}):
+            for extra in ({"FAKE_LIST_FAILS": "1"}, {"FAKE_STUCK": "1"}, {"FAKE_LIST_FAILS_AFTER": "1"}):
                 with self.subTest(**extra):
                     for stale in (log, log + ".removed"):
                         if os.path.exists(stale):
