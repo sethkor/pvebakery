@@ -348,8 +348,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                                rotation=rotating):
         return None
     # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle
-    # slot's destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read fails
-    # with the guest that runs now untouched, and a guest left alone isn't failed for it.
+    # slot's destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read
+    # fails with the guest that runs now untouched, and a guest left alone isn't failed for it.
     t0 = time.monotonic()
     written = False
     if lxc:
@@ -541,8 +541,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                     raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on {g.node}, where "
                                       f"VM {vmid} is now, yet")
                 log.line(f"{g.name}: on {g.node}, not the template's {lt['node']} (HA moved it); swapped there")
-            # Where it runs now (HA may have moved it), before anything else here: a refusal comes ahead of a busy runner,
-            # unreadable secrets, the marker and the stop.
+            # Where it runs now (HA may have moved it), before anything else here: a refusal comes ahead of a busy
+            # runner, unreadable secrets, the marker and the stop.
             check_image(g.node, image)
             if lt.get("githubRunner") and g.status() == "running":
                 # Never in the middle of a job: the next refresh run tries again. Not
