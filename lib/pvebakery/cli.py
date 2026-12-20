@@ -411,7 +411,21 @@ def main(argv=None):
                 print(f"{config.LOG_PREFIX}: restore-image: a build, refresh or distribute is running; try again "
                       "when it's done", file=sys.stderr)
                 return 1
-            return distribution.restore_image(a.image)
+            other = jobs.other_job()
+            if other:
+                print(f"{config.LOG_PREFIX}: restore-image: an image job runs on {other}; try again when it's done",
+                      file=sys.stderr)
+                return 1
+            try:   # in run.json too, so another node's job (and purge) sees it
+                jobs.mark_job("restore-image")
+            except OSError as e:
+                print(f"{config.LOG_PREFIX}: restore-image: {config.CLUSTER_LIB}/run.json not written ({e})",
+                      file=sys.stderr)
+                return 1
+            try:
+                return distribution.restore_image(a.image)
+            finally:
+                jobs.clear_job()
     if a.cmd == "cache":
         fails = parents.cache(tree, a.parents, times.utc_now())
         if fails:

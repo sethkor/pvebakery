@@ -1198,7 +1198,8 @@ class Build(Helpers, bakery.BuildBase):
 
     def archive_hook(self, calls, fails=()):
         """A node_run standing in for hooks.archive (other commands, the journal prune, exit 0): records (node,
-        argv, whether the image was still on the runner and on node3), and exits 1 for an image in <fails>."""
+        argv, whether the image was still on the runner and on node3, whether its baseline was on the runner), and
+        exits 1 for an image in <fails>, or raises it if it's an exception."""
         real = pk.node_run
 
         def run(node, argv, timeout):
@@ -1206,7 +1207,9 @@ class Build(Helpers, bakery.BuildBase):
                 return real(node, argv, timeout)
             f = argv[1].removeprefix("--image=")
             calls.append((node, argv, os.path.exists(os.path.join(pk.IMPORT_DIR, f)),
-                          os.path.exists(os.path.join(self.remote("node3"), f))))
+                          os.path.exists(os.path.join(self.remote("node3"), f)), os.path.exists(argv[-1])))
+            if isinstance(fails, BaseException):
+                raise fails
             return subprocess.CompletedProcess(argv, 1 if f in fails else 0, "stored", "backend down")
         return run
 
@@ -1245,8 +1248,53 @@ class Build(Helpers, bakery.BuildBase):
                 mock.patch.object(pk, "node_run", self.archive_hook(calls)):
             self.distribute_quietly()
         self.assertEqual([c[1][1] for c in calls], [f"--image={files[0]}"], "tried again, and only that one")
+        self.assertTrue(calls[0][4], "its baseline was kept on the runner for the retry")
         self.assertEqual(self.binned(), files[:2])
         self.assertNotIn(files[0], os.listdir(self.remote("node3")))
+
+    def test_the_archive_runs_where_the_image_is(self):
+        """The runner's recycle bin holds it: archived from there. The runner has no copy at all: from the node
+        pruning it, with that node's path."""
+        files = self.old_hello_with_manifests()
+        os.replace(os.path.join(pk.IMPORT_DIR, files[0]), os.path.join(pk.BIN, files[0]))
+        os.remove(os.path.join(pk.IMPORT_DIR, files[1]))
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+            self.distribute_quietly()
+        self.assertEqual(sorted((c[0], c[1][1], c[1][2]) for c in calls),
+                         [(LOCAL, f"--image={files[0]}", os.path.join(pk.BIN, files[0])),
+                          ("node3", f"--image={files[1]}", os.path.join(pk.IMPORT_DIR, files[1]))])
+        self.assertEqual(sorted(os.listdir(self.remote("node3"))), files[2:])
+
+    def test_an_archive_that_cant_run_or_has_no_time_left_keeps_the_image(self):
+        files = self.old_hello_with_manifests()
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls, fails=OSError("no such file"))):
+            out = self.distribute_quietly()
+        self.assertIn(f"lifecycle: {files[0]} kept on node3: not archived (hooks.archive on {LOCAL}: OSError); the "
+                      "next run tries again", out)
+        calls.clear()
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)), \
+                mock.patch.object(pk, "DISTRIBUTE_BUDGET", -1):
+            out = self.distribute_quietly()
+        self.assertEqual(calls, [], "no archive starts past the budget")
+        self.assertIn(f"lifecycle: {files[0]} kept on node3: not archived (the step's -1 s are used up); the next run "
+                      "tries again", out)
+        self.assertTrue(all(f in os.listdir(self.remote("node3")) for f in files))
+
+    def test_an_image_whose_baseline_the_runner_lost_isnt_archived(self):
+        files = self.old_hello_with_manifests()
+        os.remove(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"))
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+            out = self.distribute_quietly()
+        self.assertEqual([c[1][1] for c in calls], [f"--image={files[1]}"])
+        self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, files[0])))
+        self.assertTrue(any(f"{files[0]} kept on {LOCAL}: not archived (its baseline isn't in" in x for x in out), out)
 
     def test_an_image_with_no_manifest_isnt_archived_so_is_kept(self):
         r = self.node3_with_old_builds()   # no manifests; keep-two's keep: 2
@@ -1335,6 +1383,35 @@ class Build(Helpers, bakery.BuildBase):
             self.assertFalse(os.path.exists(os.path.join(pk.IMPORT_DIR, f)), why)
             self.assertFalse(os.path.exists(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")), why)
             self.assertEqual(self.leftovers(), [], why)
+
+    def test_restore_image_with_its_baseline_already_there_or_none_recorded(self):
+        f = self.archived_first_image()
+        bl = os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")
+        with open(bl, "wb") as fh:
+            fh.write(b"baseline 1")
+        rc, err, _ = self.restore(f, self.restore_hook(baseline=None))
+        self.assertEqual(rc, 0, err)
+        os.remove(os.path.join(pk.IMPORT_DIR, f))
+        os.remove(bl)
+        mf = os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json")
+        with open(mf, encoding="utf-8") as fh:
+            m = json.load(fh)
+        del m["baseline"]
+        with open(mf, "w", encoding="utf-8") as fh:
+            json.dump(m, fh)
+        rc, err, _ = self.restore(f, self.restore_hook(baseline=None))
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, f)))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_restore_image_refuses_without_room(self):
+        f = self.archived_first_image()
+        err = io.StringIO()
+        with mock.patch.object(pk, "RESTORE_HOOK", self.RESTORE), \
+                mock.patch.object(pk, "node_run", lambda *a: self.fail("the hook isn't run")), \
+                mock.patch.object(pk, "free_gib", lambda n: 1), mock.patch.object(sys, "stderr", err):
+            self.assertEqual(pk.restore_image(f, log=[].append), 1)
+        self.assertIn("only 1.0 GiB free", err.getvalue())
 
     def test_restore_image_needs_the_hook_a_manifest_and_an_image_name(self):
         f = self.archived_first_image()

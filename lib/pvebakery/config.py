@@ -21,8 +21,7 @@ from pvebakery import parentdefs
 # ---- the site config: pvebakery.yaml ----------------------------------------------------------------------------
 # What belongs to this cluster rather than to the pipeline: where the tree is, storage and state paths, names and
 # tags, the zone refreshWindow is read in, and the ties to the rest of a site (which node runs the jobs, a command
-# after a key is read back, the journal export before a disk is deleted, an archive for pruned images, where
-# notifications go), as hooks and
+# after a key is read back, the journal export before a disk is deleted, where notifications go), as hooks and
 # commands. Every key is optional; one left out takes the default below. The file: --config PATH (first on the
 # command line), else $PVEBAKERY_CONFIG, else the first of CONFIG_DEFAULTS that exists, else none (every default):
 # CONFIG_DEFAULT, in the cluster filesystem (one file for every node), then CONFIG_OLD, the per-node path of releases

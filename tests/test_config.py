@@ -253,6 +253,8 @@ class Config(ConfigBase):
                    "unknown field(s) dest (known: image, path, kind, manifest, baseline)")
         self.fails("hooks: {restore: [/a, '{image}', '--to={dest}']}\n",
                    "hooks.restore: the command needs the field(s) {baseline}")
+        self.fails("hooks: {restore: [/a, '{image}']}\n",
+                   "hooks.restore: the command needs the field(s) {dest}, {baseline}")
         self.fails("hints: {refresh: 'refresh {guest}'}\n",
                    "hints.refresh: one line of text whose fields are only {name}")
         self.fails("hints: {redeploy: 'oops {'}\n", "hints.redeploy")

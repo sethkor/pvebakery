@@ -529,8 +529,9 @@ deduplicates across versions, and its own prune job decides how long they stay.
   where the image is in its storage or its recycle bin (on the node pruning it only if the runner has no copy). The
   image is deleted on any node only once the hook exits 0; until then every node keeps it, the log says
   `lifecycle: <file> kept on <node>: not archived (<why>); the next run tries again`, a ⚠️ alert says so at most
-  once a day, and each distribute tries again. An image with no manifest on the runner can't be checked on its way
-  back, so it isn't archived and is kept. With no hook set, the lifecycle is as above.
+  once a day, and each distribute tries again; its baseline stays on the runner meanwhile. An image with no manifest
+  on the runner can't be checked on its way back, nor one whose baseline the runner has lost be audited, so neither
+  is archived, and each is kept. With no hook set, the lifecycle is as above.
 - **`pvebakery restore-image <image>`:** on the runner, `hooks.restore` writes the image and its baseline to `.part`
   files; the image's sha512 and the baseline's sha256 must match the image's manifest (manifests are never
   removed), or both are deleted and nothing is restored. Then the image is in the runner's storage, as a
@@ -538,10 +539,11 @@ deduplicates across versions, and its own prune job decides how long they stay.
   that distribute prunes it again (giving it to `hooks.archive` again, which already has it). An image still in the
   recycle bin needs no restore: pin it.
 - **Limits:** the hook runs as root, as every hook does. Each archive gets what's left of the distribute's 15 minutes
-  (at least 30 s, at most 10 minutes), so a first archive of a large image to a slow backend can time out and be
-  tried again at the next run; an archive that keeps failing keeps every image it can't take, and storage grows
-  until it works. Images already in the recycle bin when `hooks.archive` is first set were pruned without it: they
-  are deleted for good when the bin expires them.
+  (at least 30 s, at most 10 minutes), and the archives run in the prune, before that run's copies, so a slow
+  archive delays copying a new image to the other nodes until the next distribute, and a first archive of a large
+  image to a slow backend can time out and be tried again at the next run; an archive that keeps failing keeps
+  every image it can't take, and storage grows until it works. Images already in the recycle bin when
+  `hooks.archive` is first set were pruned without it: they are deleted for good when the bin expires them.
 
 ## Launch templates and guests
 

@@ -269,6 +269,11 @@ def baseline_file(m):
     return os.path.join(config.LIB, "baselines", m["image"] + ".files.gz")
 
 
+def image_kind(f, m):
+    """vm or lxc: image <f>'s manifest <m> says, else its extension."""
+    return m.get("kind") or ("lxc" if f.endswith(LXC_EXT) else "vm")
+
+
 def hook_argv(hook, fields):
     """<hook>'s words with each {field} of <fields> filled in (the config check allows only those)."""
     return [re.sub(r"{([a-z]+)}", lambda x: fields.get(x.group(1), x.group(0)), a) for a in hook]
@@ -287,8 +292,10 @@ def archive_image(f, m, n, local, deadline, log):
     binned = os.path.join(recycle.BIN, f)
     where, path = ((local, stored) if os.path.exists(stored) else (local, binned) if os.path.exists(binned)
                    else (n, stored))
-    fields = {"image": f, "path": path, "kind": m.get("kind") or ("lxc" if f.endswith(LXC_EXT) else "vm"),
-              "manifest": manifest_file(m), "baseline": baseline_file(m)}
+    if m.get("baseline") and where == local and not os.path.exists(baseline_file(m)):
+        return f"its baseline isn't in {os.path.dirname(baseline_file(m))}, so it couldn't be restored"
+    fields = {"image": f, "path": path, "kind": image_kind(f, m), "manifest": manifest_file(m),
+              "baseline": baseline_file(m)}
     try:
         r = launch.node_run(where, hook_argv(ARCHIVE_HOOK, fields), copy_time(deadline))
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -350,7 +357,7 @@ def restore_image(name, log=print):
             return fail(f"only {free:.1f} GiB free in {config.STORAGE}; {name} not restored")
         os.makedirs(os.path.dirname(bdst), exist_ok=True)
         clean()   # a .part left by an earlier restore that was stopped
-        fields = {"image": name, "dest": part, "baseline": bpart, "kind": m.get("kind", ""),
+        fields = {"image": name, "dest": part, "baseline": bpart, "kind": image_kind(name, m),
                   "manifest": manifest_file(m)}
         r = launch.node_run(pve.here(), hook_argv(RESTORE_HOOK, fields), RESTORE_TIMEOUT)
         if r.returncode != 0:
@@ -578,7 +585,9 @@ def distribute(tree, log=print):
                 copied = True
             if copied:
                 prune(n)
-            sync_baselines(n, local, wanted, log, running, manifests, deadline)
+            # An image kept because the archive didn't take it keeps its baseline too, for the archive's next try
+            unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
+            sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
             sync_manifests(n, local, log, deadline)
         except errors as e:
             failed(n, e)
