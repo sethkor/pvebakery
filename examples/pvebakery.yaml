@@ -88,6 +88,9 @@ hooks:                              # all optional: a command (argv list, absolu
   after_readback: null              # after a refresh reads a key back from a guest; exit 75 = busy, retried for 30 min
   export_journal: null              # before a guest's old disk is deleted; {vol} {guest} {image} substituted
   prune_journals: null              # the lifecycle's prune of those exports, on each node
+  archive: null                     # each image the lifecycle prunes, before it's deleted anywhere; {image} {path}
+                                    # {kind} {manifest} {baseline}; exit 0 = archived (else kept, tried next run)
+  restore: null                     # `pvebakery restore-image`: write {image} to {dest}, its baseline to {baseline}
 
 hints:                              # what messages tell an operator to run
   refresh: "pvebakery refresh {name}"
