@@ -1290,26 +1290,29 @@ class Build(Helpers, bakery.BuildBase):
         self.assertTrue(any(f"{files[0]} kept on node3: not archived (its baseline isn't in" in x for x in out), out)
 
     def test_an_archive_whose_baseline_cant_be_copied_to_the_node_isnt_run(self):
-        """Archived from node3 (the runner has no copy): a baseline that doesn't check against its manifest on node3
-        is refused before the hook runs, and the image is kept there."""
+        """Archived from node3 (the runner has no copy): a copy of the runner's baseline that fails (a broken
+        transfer, a sha256 that doesn't check) refuses the archive before the hook runs, and the image is kept."""
         files = self.old_hello_with_manifests()
         os.remove(os.path.join(pk.IMPORT_DIR, files[0]))
-        mf = os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json")
-        with open(mf, encoding="utf-8") as fh:
-            m = json.load(fh)
-        m["baseline"]["sha256"] = "0" * 64
-        with open(mf, "w", encoding="utf-8") as fh:
-            json.dump(m, fh)
+        real, broke = pk.put_file, []
+
+        def put_file(node, src, dst, *a, **kw):
+            if dst.endswith("img-hello-1.0.0-1.files.gz") and not broke:
+                broke.append(node)
+                raise RuntimeError("img-hello-1.0.0-1.files.gz on node3: sha256 doesn't check")
+            return real(node, src, dst, *a, **kw)
         calls = []
         with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
-                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)), \
+                mock.patch.object(pk, "put_file", put_file):
             out = self.distribute_quietly()
+        self.assertEqual(broke, ["node3"])
         self.assertNotIn(f"--image={files[0]}", [c[1][1] for c in calls], "the hook isn't run")
         self.assertIn(files[0], os.listdir(self.remote("node3")), "kept on node3")
         self.assertTrue(any(f"{files[0]} kept on node3: not archived (its baseline couldn't be copied to node3 "
                             "(RuntimeError)" in x for x in out), out)
-        self.assertFalse(os.path.exists(os.path.join(self.d, "nodes", "node3", "lib", "baselines",
-                                                     "img-hello-1.0.0-1.files.gz")), "nor left there")
+        self.assertTrue(os.path.exists(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")),
+                        "the runner keeps it for the next try")
 
     def test_an_archive_that_times_out_is_not_archived(self):
         """timeout's 124 (TERM sent to the hook's process group) or 137 (KILL after it): kept, the log says so."""

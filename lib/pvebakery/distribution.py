@@ -580,6 +580,7 @@ def distribute(tree, log=print):
               TypeError, OSError)
     deadline = time.monotonic() + DISTRIBUTE_BUDGET
     fails, failed_nodes = 0, []
+    runner_synced = False
     for n in nodes:
         if time.monotonic() < deadline:   # inside the step's budget too; the next apply catches up
             launch.prune_journals(n, log)   # exported journals after 90 days; never fails the node
@@ -606,13 +607,25 @@ def distribute(tree, log=print):
             if copied:
                 prune(n)
             # An image kept because the archive didn't take it keeps its baseline too, for the archive's next try
-            unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
-            sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
+            if n == local:   # after every node's prune (below): a later node's archive copies the runner's baseline
+                runner_synced = True
+            else:
+                unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
+                sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
             sync_manifests(n, local, log, deadline)
         except errors as e:
             failed(n, e)
             fails += 1
             failed_nodes.append(n)
+    if runner_synced:   # the runner's clean-up, once no node's archive can still need a baseline it would remove
+        try:
+            unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
+            sync_baselines(local, local, {**wanted, **unarchived}, log, running, manifests, deadline)
+        except errors as e:
+            failed(local, e)
+            fails += 1
+            if local not in failed_nodes:
+                failed_nodes.append(local)
     for rn, ms in manifests.items():
         if ms:
             try:
