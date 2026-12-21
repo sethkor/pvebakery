@@ -530,7 +530,7 @@ deduplicates across versions, and its own prune job decides how long they stay.
   where the image is in its storage or its recycle bin (on the node pruning it only if the runner has no copy). The
   image is deleted on any node only once the hook exits 0; until then every node keeps it, the log says
   `lifecycle: <file> kept on <node>: not archived (<why>); the next run tries again`, a ⚠️ alert says so at most
-  once a day, and each distribute tries again; its baseline stays on the runner meanwhile. An image with no manifest
+  once a day, and each distribute tries again; its baseline stays on the runner meanwhile, and is copied from there to the node first when the hook runs on one. An image with no manifest
   on the runner can't be checked on its way back, nor one whose baseline the runner has lost be audited, so neither
   is archived, and each is kept. With no hook set, the lifecycle is as above.
 - **`pvebakery restore-image <image>`:** on the runner, `hooks.restore` writes the image and its baseline to `.part`
@@ -542,7 +542,9 @@ deduplicates across versions, and its own prune job decides how long they stay.
 - **Limits:** the hook runs as root, as every hook does. Each archive gets what's left of the distribute's 15 minutes
   (at least 30 s, at most 10 minutes), and the archives run in the prune, before that run's copies, so a slow
   archive delays copying a new image to the other nodes until the next distribute, and a first archive of a large
-  image to a slow backend can time out and be tried again at the next run; an archive that keeps failing keeps
+  image to a slow backend can time out and be tried again at the next run. A timeout stops the hook's whole process
+  group (coreutils' `timeout` on its node), so a backup client it started doesn't race the retry; one that leaves the
+  group isn't stopped. An archive that keeps failing keeps
   every image it can't take, and storage grows until it works. Images already in the recycle bin when
   `hooks.archive` is first set were pruned without it: they are deleted for good when the bin expires them.
 

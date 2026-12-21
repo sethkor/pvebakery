@@ -448,6 +448,18 @@ class Sources(unittest.TestCase):
             self.assertIn(f"mask {s}", ran)
         self.assertEqual(left, [])
 
+    def test_rpm_vm_seal_removes_rpmdb_shm(self):
+        """SEAL_DNF removes rpm's SQLite -shm (RPMDB_SHM), left by the build's own reads of the database
+        (https://github.com/sethkor/pvebakery/issues/189), after the last command that opens it (dnf clean all), so
+        the image holds none; the path is the skip-shm rule's. A container's seal leaves it (not measured)."""
+        line = f"rm -f {pk.RPMDB_SHM}\n"
+        self.assertIn(line, pk.SEAL_DNF)
+        self.assertLess(pk.SEAL_DNF.index("dnf clean all"), pk.SEAL_DNF.index(line))
+        after = pk.SEAL_DNF[pk.SEAL_DNF.index(line) + len(line):]
+        self.assertIsNone(re.search(r"\b(rpm|dnf)\b", after), "nothing after it opens the database")
+        self.assertEqual(pk.BASELINE_SKIP_SHM_VM_DISTRO["almalinux"], (pk.RPMDB_SHM,))
+        self.assertNotIn("sqlite-shm", pk.SEAL_LXC_DNF)
+
     def test_rpm_vm_seal_masks_kdump(self):
         """SEAL_DNF masks kdump.service (MASK_KDUMP), so a guest's first boot doesn't write kdump's initramfs under
         /boot (https://github.com/sethkor/pvebakery/issues/168): disabled and masked, its wants link gone, and a
