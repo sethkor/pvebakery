@@ -485,6 +485,22 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.10.0**: nothing to change in the site config or the tree. The new hooks are optional, and without them the
+  lifecycle prunes as before. If your tree has a copy of the `claude-remote` example, update it (below).
+  - **An archive for the images the lifecycle prunes.** Two new optional hooks, `hooks.archive` and `hooks.restore`
+    ([hooks](#hooks); [design](design.md#the-archive)), and a new command, `pvebakery restore-image <image>`. With
+    `hooks.archive` set, an image the lifecycle prunes is deleted only once the hook has exited 0 for it; until then
+    every node keeps it and the next distribute tries again. The hook runs under coreutils' `timeout` on its node,
+    with its image's baseline on that node.
+  - **AlmaLinux and Rocky Linux VM images hold no `rpmdb.sqlite-shm`.** The seal removes the one the build's own reads
+    of rpm's database left. A guest's first `rpm` makes it again, which the v4 baseline's `# skip-shm:` rule passes as
+    before.
+  - **`agentPermissive: false` is recorded in the manifest.** A VM image built with the flag has
+    `"agentPermissive": false` in its manifest; one built without it has no such key. A tool that reads manifests
+    with a fixed set of keys should accept it.
+  - **`examples/claude-remote`'s health check reads `claude auth status --json`.** It passes without checking the
+    server only on an explicit "not logged in" or an expired login, and a failing `ip route` no longer ends it. A copy
+    in your tree keeps the old check until you copy `claude-remote-check.sh` again.
 - **v0.9.1**: nothing to change in the site config or the tree. An outside audit of v4 baselines should take the new
   `-shm` content check (below).
   - **rpm's `-shm` passes an audit only with an empty WAL index's bytes.** The v4 baseline's `# skip-shm:` rule (rpm's
