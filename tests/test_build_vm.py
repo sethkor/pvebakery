@@ -1315,9 +1315,10 @@ class Build(Helpers, bakery.BuildBase):
                         "the runner keeps it for the next try")
 
     def test_an_archive_that_times_out_is_not_archived(self):
-        """timeout's 124 (TERM sent to the hook's process group) or 137 (KILL after it): kept, the log says so."""
+        """timeout's 124 (TERM sent to the hook's process group), or its KILL after it (-9, 137 from a shell): kept,
+        the log says so."""
         files = self.old_hello_with_manifests()
-        for code in (124, 137):
+        for code in (124, 137, -9):
             calls = []
             with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
                     mock.patch.object(pk, "node_run", self.archive_hook(calls, code=code)):

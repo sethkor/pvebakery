@@ -318,7 +318,9 @@ def archive_image(f, m, n, local, deadline, log):
         r = launch.node_run(where, ["timeout", "-k", "15", str(t), *hook_argv(ARCHIVE_HOOK, fields)], t + 30)
     except (subprocess.TimeoutExpired, OSError) as e:
         return f"hooks.archive on {where}: {type(e).__name__}"
-    if r.returncode in (124, 137):   # timeout's: TERM sent at <t>, or KILL after it (or the hook's own 124 or 137)
+    # timeout's 124: TERM sent at <t>. Its KILL 15 s on reaches timeout itself too (the whole group): -9 here, 137 from
+    # a shell. Over ssh that's the ssh client's 255, which a lost connection gives too, so it stays an exit
+    if r.returncode in (124, 137, -9):   # (or the hook's own 124 or 137)
         return f"hooks.archive on {where}: timed out after {t} s (or exited {r.returncode})"
     if r.returncode != 0:
         why = " ".join(common.tail(r.stderr or r.stdout or "", 2).split())[-300:]

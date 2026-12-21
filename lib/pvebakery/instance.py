@@ -949,7 +949,7 @@ fi
 # /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back.
 # The rpm database's SQLite shared-memory file (integrity.RPMDB_SHM) goes too. rpm's last write leaves its WAL
 # checkpointed and empty, but the build's later reads of it (the package list, dnf clean all) leave rpmdb.sqlite-shm
-# behind (homelab-hello-almalinux-1.0.0-5 held one, https://github.com/sethkor/pvebakery/issues/189). Nothing after
+# behind (a published AlmaLinux 10 image held one, https://github.com/sethkor/pvebakery/issues/189). Nothing after
 # that rm opens the database (nor does the baseline), so the image holds none and a guest's -shm is always its own
 # SQLite's (the baseline leaves the path out either way, integrity.BASELINE_SKIP_SHM_VM_DISTRO). Safe with no
 # connection open: SQLite rebuilds the index from the WAL.
