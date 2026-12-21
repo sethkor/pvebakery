@@ -455,8 +455,10 @@ class Sources(unittest.TestCase):
         line = f"rm -f {pk.RPMDB_SHM}\n"
         self.assertIn(line, pk.SEAL_DNF)
         self.assertLess(pk.SEAL_DNF.index("dnf clean all"), pk.SEAL_DNF.index(line))
-        after = pk.SEAL_DNF[pk.SEAL_DNF.index(line) + len(line):]
-        self.assertIsNone(re.search(r"\b(rpm|dnf)\b", after), "nothing after it opens the database")
+        for recipe in ({}, {"agentPermissive": False}, {"keepKdump": True, "keepCockpit": True}):
+            seal = pk.vm_seal(pk.SEAL_DNF, recipe)
+            after = seal[seal.index(line) + len(line):]
+            self.assertIsNone(re.search(r"\b(rpm|dnf)\b", after), f"nothing after it opens the database: {recipe}")
         self.assertEqual(pk.BASELINE_SKIP_SHM_VM_DISTRO["almalinux"], (pk.RPMDB_SHM,))
         self.assertNotIn("sqlite-shm", pk.SEAL_LXC_DNF)
 
