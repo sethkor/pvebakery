@@ -1196,21 +1196,27 @@ class Build(Helpers, bakery.BuildBase):
         self.node(nodes={LOCAL: "online", "node3": "online"})
         return files
 
-    def archive_hook(self, calls, fails=()):
+    def archive_hook(self, calls, fails=(), code=None):
         """A node_run standing in for hooks.archive (other commands, the journal prune, exit 0): records (node,
-        argv, whether the image was still on the runner and on node3, whether its baseline was on the runner), and
-        exits 1 for an image in <fails>, or raises it if it's an exception."""
+        the hook's argv, whether the image was still on the runner and on node3, whether its baseline was on the
+        runner, whether it was on node3), and exits 1 for an image in <fails> (or the code <code> gives), or raises
+        it if it's an exception. The hook runs under coreutils' timeout, its own timeout 30 s past timeout's."""
         real = pk.node_run
 
         def run(node, argv, timeout):
-            if argv[0] != self.ARCHIVE[0]:
+            if argv[:3] != ["timeout", "-k", "15"] or argv[4] != self.ARCHIVE[0]:
                 return real(node, argv, timeout)
+            self.assertEqual(timeout, int(argv[3]) + 30)
+            argv = argv[4:]
             f = argv[1].removeprefix("--image=")
             calls.append((node, argv, os.path.exists(os.path.join(pk.IMPORT_DIR, f)),
-                          os.path.exists(os.path.join(self.remote("node3"), f)), os.path.exists(argv[-1])))
+                          os.path.exists(os.path.join(self.remote("node3"), f)), os.path.exists(argv[-1]),
+                          os.path.exists(os.path.join(self.d, "nodes", "node3", "lib", "baselines",
+                                                      os.path.basename(argv[-1])))))
             if isinstance(fails, BaseException):
                 raise fails
-            return subprocess.CompletedProcess(argv, 1 if f in fails else 0, "stored", "backend down")
+            return subprocess.CompletedProcess(argv, code if code is not None else 1 if f in fails else 0, "stored",
+                                               "backend down")
         return run
 
     def test_with_hooks_archive_each_image_is_archived_once_before_any_delete(self):
@@ -1267,6 +1273,60 @@ class Build(Helpers, bakery.BuildBase):
                          [(LOCAL, f"--image={files[0]}", os.path.join(pk.BIN, files[0])),
                           ("node3", f"--image={files[1]}", os.path.join(pk.IMPORT_DIR, files[1]))])
         self.assertEqual(sorted(os.listdir(self.remote("node3"))), files[2:])
+        self.assertTrue([c[5] for c in calls if c[0] == "node3"][0], "node3 had the runner's baseline before the hook")
+
+    def test_an_archive_from_a_node_without_the_runners_baseline_isnt_run(self):
+        """The runner has no copy of the image and has lost its baseline: not archived from the node either, whose
+        own copy of the baseline may be gone (https://github.com/sethkor/pvebakery/issues/220)."""
+        files = self.old_hello_with_manifests()
+        os.remove(os.path.join(pk.IMPORT_DIR, files[0]))
+        os.remove(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz"))
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+            out = self.distribute_quietly()
+        self.assertNotIn(f"--image={files[0]}", [c[1][1] for c in calls])
+        self.assertIn(files[0], os.listdir(self.remote("node3")), "kept on node3")
+        self.assertTrue(any(f"{files[0]} kept on node3: not archived (its baseline isn't in" in x for x in out), out)
+
+    def test_an_archive_whose_baseline_cant_be_copied_to_the_node_isnt_run(self):
+        """Archived from node3 (the runner has no copy): a copy of the runner's baseline that fails (a broken
+        transfer, a sha256 that doesn't check) refuses the archive before the hook runs, and the image is kept."""
+        files = self.old_hello_with_manifests()
+        os.remove(os.path.join(pk.IMPORT_DIR, files[0]))
+        real, broke = pk.put_file, []
+
+        def put_file(node, src, dst, *a, **kw):
+            if dst.endswith("img-hello-1.0.0-1.files.gz") and not broke:
+                broke.append(node)
+                raise RuntimeError("img-hello-1.0.0-1.files.gz on node3: sha256 doesn't check")
+            return real(node, src, dst, *a, **kw)
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)), \
+                mock.patch.object(pk, "put_file", put_file):
+            out = self.distribute_quietly()
+        self.assertEqual(broke, ["node3"])
+        self.assertNotIn(f"--image={files[0]}", [c[1][1] for c in calls], "the hook isn't run")
+        self.assertIn(files[0], os.listdir(self.remote("node3")), "kept on node3")
+        self.assertTrue(any(f"{files[0]} kept on node3: not archived (its baseline couldn't be copied to node3 "
+                            "(RuntimeError)" in x for x in out), out)
+        self.assertTrue(os.path.exists(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")),
+                        "the runner keeps it for the next try")
+
+    def test_an_archive_that_times_out_is_not_archived(self):
+        """timeout's 124 (TERM sent to the hook's process group), or its KILL after it (-9, 137 from a shell): kept,
+        the log says so."""
+        files = self.old_hello_with_manifests()
+        for code in (124, 137, -9):
+            calls = []
+            with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                    mock.patch.object(pk, "node_run", self.archive_hook(calls, code=code)):
+                out = self.distribute_quietly()
+            self.assertTrue(calls, code)
+            self.assertTrue(any(f"{files[0]} kept on node3: not archived (hooks.archive on {LOCAL}: timed out after "
+                                in x for x in out), out)
+            self.assertTrue(all(f in os.listdir(self.remote("node3")) for f in files), code)
 
     def test_an_archive_that_cant_run_or_has_no_time_left_keeps_the_image(self):
         files = self.old_hello_with_manifests()

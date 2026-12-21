@@ -947,9 +947,16 @@ fi
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
 # (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
 # /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back.
+# The rpm database's SQLite shared-memory file (integrity.RPMDB_SHM) goes too. rpm's last write leaves its WAL
+# checkpointed and empty, but the build's later reads of it (the package list, dnf clean all) leave rpmdb.sqlite-shm
+# behind (a published AlmaLinux 10 image held one, https://github.com/sethkor/pvebakery/issues/189). Nothing after
+# that rm opens the database (nor does the baseline), so the image holds none and a guest's -shm is always its own
+# SQLite's (the baseline leaves the path out either way, integrity.BASELINE_SKIP_SHM_VM_DISTRO). Safe with no
+# connection open: SQLite rebuilds the index from the WAL.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
+rm -f /usr/lib/sysimage/rpm/rpmdb.sqlite-shm
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
 """ + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + """\

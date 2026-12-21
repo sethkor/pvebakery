@@ -283,7 +283,8 @@ def archive_image(f, m, n, local, deadline, log):
     """hooks.archive given image <f> (manifest <m>): on the runner if it holds the image (in its storage, or in its
     recycle bin), else on node <n>, whose lifecycle is pruning it and so holds it. Returns None once the hook exited
     0, else why not: the caller then keeps the image on every node, and the next run tries again. Fails closed: no
-    manifest, no time left, a timeout or any exit but 0 is "not archived", never "archived"."""
+    manifest, no baseline on the runner (when the manifest records one) or none copied to <n>, no time left, a timeout
+    or any exit but 0 is "not archived", never "archived"."""
     if m is None:
         return "no manifest on the runner records it, so it can't be archived (or restored)"
     if time.monotonic() > deadline:
@@ -292,14 +293,35 @@ def archive_image(f, m, n, local, deadline, log):
     binned = os.path.join(recycle.BIN, f)
     where, path = ((local, stored) if os.path.exists(stored) else (local, binned) if os.path.exists(binned)
                    else (n, stored))
-    if m.get("baseline") and where == local and not os.path.exists(baseline_file(m)):
-        return f"its baseline isn't in {os.path.dirname(baseline_file(m))}, so it couldn't be restored"
-    fields = {"image": f, "path": path, "kind": image_kind(f, m), "manifest": manifest_file(m),
-              "baseline": baseline_file(m)}
+    bl = baseline_file(m)
+    if m.get("baseline"):
+        # The runner keeps it until the archive has taken the image; a node may have removed its copy, so one archived
+        # from a node gets the runner's first, checked against the manifest (else the hook could exit 0 without it)
+        if not os.path.exists(bl):
+            return f"its baseline isn't in {os.path.dirname(bl)}, so it couldn't be restored"
+        if where != local:
+            try:
+                pve.run(pve.node_ssh(where, f"root@{where}", shlex.join(["mkdir", "-p", os.path.dirname(bl)])),
+                        timeout=min(300, copy_time(deadline)))
+                put_file(where, bl, bl, "sha256", m["baseline"].get("sha256", ""), os.path.basename(bl), deadline)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, OSError) as e:
+                return f"its baseline couldn't be copied to {where} ({type(e).__name__}), so it couldn't be restored"
+            if time.monotonic() > deadline:   # the copy used it up: no hook past the step's budget
+                return f"the step's {DISTRIBUTE_BUDGET} s are used up"
+    fields = {"image": f, "path": path, "kind": image_kind(f, m), "manifest": manifest_file(m), "baseline": bl}
+    # Under coreutils' timeout on that node, which signals the hook's whole process group (TERM, then KILL 15 s on):
+    # Python's own timeout kills only its child (the hook, or the ssh client, whose remote command would run on), and a
+    # backup client the hook started would then race the next run's retry of the same image. A process that leaves the
+    # group (setsid, a daemon) isn't reached: the hook must not leave one running (docs/config.md).
+    t = int(copy_time(deadline))
     try:
-        r = launch.node_run(where, hook_argv(ARCHIVE_HOOK, fields), copy_time(deadline))
+        r = launch.node_run(where, ["timeout", "-k", "15", str(t), *hook_argv(ARCHIVE_HOOK, fields)], t + 30)
     except (subprocess.TimeoutExpired, OSError) as e:
         return f"hooks.archive on {where}: {type(e).__name__}"
+    # timeout's 124: TERM sent at <t>. Its KILL 15 s on reaches timeout itself too (the whole group): -9 here, 137 from
+    # a shell. Over ssh that's the ssh client's 255, which a lost connection gives too, so it stays an exit
+    if r.returncode in (124, 137, -9):   # (or the hook's own 124 or 137)
+        return f"hooks.archive on {where}: timed out after {t} s (or exited {r.returncode})"
     if r.returncode != 0:
         why = " ".join(common.tail(r.stderr or r.stdout or "", 2).split())[-300:]
         return f"hooks.archive on {where} exited {r.returncode}" + (f": {why}" if why else "")
@@ -560,6 +582,7 @@ def distribute(tree, log=print):
               TypeError, OSError)
     deadline = time.monotonic() + DISTRIBUTE_BUDGET
     fails, failed_nodes = 0, []
+    runner_synced = False
     for n in nodes:
         if time.monotonic() < deadline:   # inside the step's budget too; the next apply catches up
             launch.prune_journals(n, log)   # exported journals after 90 days; never fails the node
@@ -586,13 +609,25 @@ def distribute(tree, log=print):
             if copied:
                 prune(n)
             # An image kept because the archive didn't take it keeps its baseline too, for the archive's next try
-            unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
-            sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
+            if n == local:   # after every node's prune (below): a later node's archive copies the runner's baseline
+                runner_synced = True
+            else:
+                unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
+                sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
             sync_manifests(n, local, log, deadline)
         except errors as e:
             failed(n, e)
             fails += 1
             failed_nodes.append(n)
+    if runner_synced:   # the runner's clean-up, once no node's archive can still need a baseline it would remove
+        try:
+            unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
+            sync_baselines(local, local, {**wanted, **unarchived}, log, running, manifests, deadline)
+        except errors as e:
+            failed(local, e)
+            fails += 1
+            if local not in failed_nodes:
+                failed_nodes.append(local)
     for rn, ms in manifests.items():
         if ms:
             try:

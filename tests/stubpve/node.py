@@ -428,6 +428,8 @@ elif me == "ssh":
             os.remove(w[2])
     elif w[0] == "mv":
         os.replace(w[2], w[3])
+    elif w[:2] == ["mkdir", "-p"]:   # an archive's baseline directory, before its copy
+        os.makedirs(w[2], exist_ok=True)
     st.setdefault("ssh", []).append(host + " " + cmd)
     save()
 elif me == "pvesm" and a[1].startswith(f"{IMG}:vztmpl/"):

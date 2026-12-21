@@ -121,8 +121,9 @@ BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections
                                       "/etc/udev/rules.d/70-persistent-net.rules")}
 # A VM's SQLite shared-memory files, by distribution (`# skip-shm:`, format v4): the WAL index SQLite keeps beside a
 # database in WAL mode, `<database>-shm`. rpm's database on AlmaLinux and Rocky Linux 10 is SQLite in WAL mode: the
-# image holds rpmdb.sqlite-wal (empty) but no -shm, and the first time anything in a guest opens the database (any `rpm
-# -q`), SQLite makes rpmdb.sqlite-shm. Its bytes are the WAL's index and lock state, which SQLite rebuilds and rewrites
+# image holds rpmdb.sqlite-wal (empty) but no -shm (the seal removes the one the build's own reads left,
+# instance.SEAL_DNF), and the first time anything in a guest opens the database (any `rpm -q`), SQLite makes
+# rpmdb.sqlite-shm. Its bytes are the WAL's index and lock state, which SQLite rebuilds and rewrites
 # as it uses the database, so the seal can't be relied on to leave bytes a guest's first open reproduces; a path skip
 # does nothing there (it's under /usr/lib, and match_skip's code rule never skips a path there), and weakening the code
 # rule would hide code. Measured on Rocky Linux 10 (its first real build, 2026-12-17,
