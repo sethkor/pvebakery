@@ -84,9 +84,10 @@ and any tag pushed from a coding agent's session.
 
 ## Releasing (maintainers)
 
-Versions follow [semver](https://semver.org/): in 0.x a minor version may break something and a patch version never
-does; from 1.0 only a major version does. The version number is the breaking-change signal, so there is no separate
-notice in the release notes. What a user has to do about a breaking change goes in `docs/config.md`'s "Upgrading".
+Versions follow [semver](https://semver.org/), where only a major version may break something from 1.0. For 0.x, where
+semver promises nothing, the rule here is that a minor version may and a patch version never does. The version number
+is the breaking-change signal, so there is no separate notice in the release notes. What a user has to do about a
+breaking change goes in `docs/config.md`'s "Upgrading".
 
 Releases come only from `main`, and only the repository owner makes one: a signed version tag on `main`'s head,
 then **Actions → Release → Run workflow** on `main` with that version. `.github/workflows/release.yml` does the
