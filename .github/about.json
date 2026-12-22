@@ -1,0 +1,22 @@
+{
+  "description": "An image pipeline for Proxmox VE, modelled on EC2 Image Builder: build, test and distribute VM and container images, then refresh the guests that run them",
+  "homepage": "https://github.com/sethkor/pvebakery/releases/latest",
+  "topics": [
+    "awstoe",
+    "bakery",
+    "container",
+    "containers",
+    "debian",
+    "golden-image",
+    "homelab",
+    "image-builder",
+    "images",
+    "infrastructure-as-code",
+    "lxc",
+    "proxmox",
+    "proxmox-ve",
+    "pve",
+    "qemu",
+    "ubuntu"
+  ]
+}
