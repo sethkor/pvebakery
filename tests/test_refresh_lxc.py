@@ -932,6 +932,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.orphaned()
         st = self.node()
         st["cts"]["9011"]["node"] = "node3"
+        st["vols"]["node3"] = ["subvol-9011-disk-3"]   # one of the same name there, which isn't this swap's
         self.node(st)
         fails, out, c = self.resume()
         self.assert_resumed(fails, out, f"{self.OLD} was still in place; {self.NEW} (never swapped in) may be left on "
@@ -979,7 +980,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertNotIn("/lxc/9011/status/start", c)
         self.assertNotIn("/lxc/9011/status/shutdown", c)
         self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER], "recorded as the rollback, not freed")
-        self.assertEqual(len(self.node()["hooks"]), hooks + 1, "the new one's launch hook ran: the old one's again")
+        self.assertEqual(len(self.node()["hooks"]), hooks + 1, "the put-back's rerun wasn't recorded: once more")
 
     def test_a_good_ct_swap_that_cant_be_recorded_is_put_back_by_the_next_run(self):
         self.pinned_back()
