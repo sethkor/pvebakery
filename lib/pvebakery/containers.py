@@ -208,7 +208,7 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_chan
     g.values = secretsrc.read_secrets(lt, log)
     g.create_from(image, disk)
     try:
-        g.restore_cron(image)
+        g.restore_etc(image)
         g.push_identity()
         g.start()
         g.prepare()

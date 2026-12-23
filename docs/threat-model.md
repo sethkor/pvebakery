@@ -185,8 +185,8 @@ A component, or something it installed, misbehaves. **Mitigation:**
   (`instance.Instance.exec_large`),
   a baseline's lists to 512 MiB each decompressed (`integrity.gunzip_capped`); qemu-guest-agent caps a VM's.
 - Component files are unpacked under `/tmp` or `/var/tmp` (`naming.component_dir` must be), which the seal empties.
-- The image's cron files written back into a new container go in as its mapped root too, only into real
-  directories, never through a symlink (`instance.restore_cron`).
+- The image's cron and shadow files written back into a new container go in as its mapped root too, only into real
+  directories, never through a symlink (`instance.restore_etc`).
 
 **Not covered:** a component that is malicious by design (it ships in the image); a failed instance kept for
 inspection (`terminateOnFailure: false`) runs on until the next build sweeps it; the baseline and the

@@ -208,12 +208,17 @@ elif me == "lxc-usernsexec":   # -m u:… -m g:… -- <command>: as the containe
     cmd = a[a.index("--") + 1:]
     st.setdefault("mapped", []).append(" ".join(cmd))
     save()
-    if cmd[0] == "tar" and "-tf" in cmd:   # restore_cron's listing of the image: image_names, one per line
+    if cmd[0] == "tar" and "-tf" in cmd:   # restore_etc's listing of the image: image_names, one per line
         sys.stdin.read()
         sys.stdout.write(st.get("image_names", "./\n./etc/\n./etc/crontab\n./etc/cron.d/\n./etc/cron.d/e2scrub_all\n"
-                                               "./etc/cron.d/sub/\n./etc/cron.d/sub/x\n./etc/cron.daily/apt\n"))
+                                               "./etc/cron.d/sub/\n./etc/cron.d/sub/x\n./etc/cron.daily/apt\n"
+                                               "./etc/shadow\n./etc/shadow-\n"))
         sys.exit(0)
-    if cmd[0] == "tar" and "--no-recursion" in cmd:   # restore_cron's extract: the names after --, into -C's tree
+    if cmd[0] == "tar" and "-xOf" in cmd:   # restore_etc's look at the image's /etc/shadow: image_shadow
+        sys.stdin.read()
+        sys.stdout.write(st.get("image_shadow", "root:*:20803:0:99999:7:::\ndaemon:*:20803:0:99999:7:::\n"))
+        sys.exit(0)
+    if cmd[0] == "tar" and "--no-recursion" in cmd:   # restore_etc's extract: the names after --, into -C's tree
         sys.stdin.read()
         st.setdefault("cron_restored", []).append([cmd[cmd.index("-C") + 1], cmd[cmd.index("--") + 1:]])
         save()

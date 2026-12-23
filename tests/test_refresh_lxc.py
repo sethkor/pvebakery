@@ -330,8 +330,9 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         first_write = next(i for i, x in enumerate(lines) if x.startswith("lxc-usernsexec"))
         start = next(i for i, x in enumerate(lines) if "/lxc/9011/status/start" in x)
         self.assertLess(first_write, start, "the identity goes in before the first start")
-        # the image's cron files back over the ones pct create randomised, into its root filesystem, before then too
-        self.assertIn([self.rootfs(), ["./etc/crontab", "./etc/cron.d/e2scrub_all"]], self.node()["cron_restored"])
+        # the image's cron and shadow files back over pct create's, into its root filesystem, before then too
+        self.assertIn([self.rootfs(), ["./etc/crontab", "./etc/cron.d/e2scrub_all", "./etc/shadow"]],
+                      self.node()["cron_restored"])
         cron = next(i for i, x in enumerate(lines) if "--no-recursion" in x and self.rootfs() in x)
         self.assertLess(cron, start)
         self.assertIn("root@node2 <script>\nlxc-usernsexec -m u:0:100000:65536 -m g:0:100000:65536 -- /bin/sh -c "
@@ -669,7 +670,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.run_it()
         alert, text = self.posts[-1]
         self.assertTrue(alert)
-        self.assertIn("hello-ct-9011: the image's cron files not written back: exit 2", text)
+        self.assertIn("hello-ct-9011: the image's cron and shadow files not written back: exit 2", text)
         self.assertIn("CT 9011 is left stopped, out of HA", text)
         self.assertEqual(self.ct()["status"], "stopped", "parked, as any failed launch")
         self.assertEqual(self.node().get("ha", {}), {})

@@ -727,12 +727,12 @@ class CtGuest(Guest):
                  timeout=900)
         self.log.line(f"{self.name}: CT {self.vmid} created from {image_file}")
 
-    def restore_cron(self, image_file):
-        """Before the first start of a container create_from made: the image's cron files back over the ones the
-        create randomised, so it matches its baseline (instance.restore_cron). A same-identity refresh extracts the
-        image itself, with no create, so its files are the image's already."""
-        instance.restore_cron(self.node, self.path_of(f"{config.STORAGE}:vztmpl/{image_file}"),
-                              self.path_of(self.disk()), self.name, "refresh", self.log)
+    def restore_etc(self, image_file):
+        """Before the first start of a container create_from made: the image's cron and shadow files back over the
+        create's, so it matches its baseline (instance.restore_etc). A same-identity refresh extracts the image itself,
+        with no create, so its files are the image's already."""
+        instance.restore_etc(self.node, self.path_of(f"{config.STORAGE}:vztmpl/{image_file}"),
+                             self.path_of(self.disk()), self.name, "refresh", self.log)
 
     def disk(self):
         return self.config()["rootfs"].split(",", 1)[0]

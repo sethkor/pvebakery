@@ -531,7 +531,7 @@ def build(tree, name, state, now, commit=""):
         t = time.monotonic()
         tv = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-test", log)
         instances.append(tv)
-        tv.create(out_file, infra, recipe["rootDiskGiB"], image=True)   # a container: the image's cron files back
+        tv.create(out_file, infra, recipe["rootDiskGiB"], image=True)   # a container: its cron and shadow files back
         if recipe.get("keepAutoUpdates"):   # apt's (dnf's) timers live in the image: held here, before any test runs
             code, out, err = tv.exec(fam.test_hold, 1200, "test-hold-apt")
             log.step("test-hold-apt", out, err)

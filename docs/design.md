@@ -615,15 +615,18 @@ service generates on first boot); `hooks.after_readback` then hands it to whatev
 container** can have a **launch hook**: a script from `launch-hooks/` run as root on its node, with its VMID, after
 every launch or refresh starts it and before its health check, for credentials only the cluster may hold.
 
-**A container made with `pct create`** (a launch, and the build's test container) gets the image's own `/etc/crontab`
-and `/etc/cron.d` files back before its first start: Proxmox's create randomises the minutes of root's entries in
-them, which would show as drift from the image's baseline. Only the files the image has, at those paths (not in
-`/etc/cron.d`'s subdirectories), extracted from the image file on the node as the container's mapped root, so they're
-root's with the image's modes (`instance.restore_cron`), and only into real directories (a symlink there is refused); a
-launch whose write-back fails is parked like any failed launch. A same-identity refresh extracts the image itself, with
-no create, so its files are already the image's. The trade-off: every guest from one image runs root's cron entries
-(`cron.hourly`, `cron.daily` and the rest) at the same minutes, the ones Proxmox picked for the build container, so the
-spread Proxmox gives the containers on one node is lost; an image is rebuilt often enough that they move with it.
+**A container made with `pct create`** (a launch, and the build's test container) gets the image's own `/etc/shadow`,
+`/etc/crontab` and `/etc/cron.d` files back before its first start: Proxmox's create dates root's (locked) password
+entry that day and randomises the minutes of root's cron entries, which would show as drift from the image's baseline.
+The shadow file only if root's entry in the image is `*`, as Proxmox writes it: with any other, Proxmox's stays and an
+audit reports it, so an image that sets a root password never unlocks root through this. Only the files the image has,
+at those paths (not in `/etc/cron.d`'s subdirectories), extracted from the image file on the node as the container's
+mapped root, so they're root's with the image's modes (`instance.restore_etc`), and only into real directories (a
+symlink there is refused); a launch whose write-back fails is parked like any failed launch. A same-identity refresh
+extracts the image itself, with no create, so its files are already the image's. The trade-off: every guest from one
+image runs root's cron entries (`cron.hourly`, `cron.daily` and the rest) at the same minutes, the ones Proxmox picked
+for the build container, so the spread Proxmox gives the containers on one node is lost; an image is rebuilt often
+enough that they move with it.
 
 ## Instance refresh
 
