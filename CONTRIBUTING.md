@@ -39,6 +39,8 @@ When they do open:
   file's header shows). The entry applies to the whole repository and its history, later commits and `--denylist`
   matches included, not only to that binary: before merging one, the reviewer confirms the value isn't an address
   or MAC the site really uses.
+- **The repository's About text** (description, website, topics) is edited in `.github/about.json`: an edit made in
+  GitHub's settings is put back to what that file says.
 - **CI must pass:** shellcheck, Python compile and lint (Python 3.11 and 3.13), the tests (`tests/run.sh`) in Debian
   12 and 13 containers, AWS's own validator on every component (`awstoe`), the site-data scan, and zizmor on the
   workflows and `dependabot.yml` (`.github/workflows/zizmor.yml`). CodeQL (`.github/workflows/codeql.yml`) also
