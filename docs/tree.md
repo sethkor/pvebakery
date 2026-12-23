@@ -385,7 +385,7 @@ picks one of four strategies, and the strategy decides which keys the template t
 |---|---|---|
 | `two-slots` | VMs. Two VMIDs used in turn. The new image starts in the free slot; once healthy, the old slot is stopped and kept for rollback. No downtime, except with a `dataVolume` (which moves to the new slot): down for the old slot's shutdown, the new slot's own shutdown (it booted for its baked check) and its boot and health check, plus a few seconds for the move; the MAC and address change | [hello/launch-templates/hello.yml](../examples/hello/launch-templates/hello.yml), [claude-remote.yml](../examples/claude-remote/launch-templates/claude-remote.yml) |
 | `same-identity` | One VMID, MAC and data volume for good. The root disk (VM) or root filesystem (container) is swapped in place; a failed health check puts the old one back | [hello-same.yml](../examples/hello/launch-templates/hello-same.yml), [hello-ct.yml](../examples/hello-ct/launch-templates/hello-ct.yml), [runner-persistent.yml](../examples/github-actions-runner/launch-templates/runner-persistent.yml), [labgate.yml](../examples/labgate/launch-templates/labgate.yml), [pve-nested.yml](../examples/pve-nested/launch-templates/pve-nested.yml), [home-assistant.yml](../examples/home-assistant/launch-templates/home-assistant.yml) |
-| `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [tests/fixtures/tree/launch-templates/hello-pool.yml](../tests/fixtures/tree/launch-templates/hello-pool.yml) |
+| `warm-pool` | VM workers, each snapshotted `clean`, handed out and rolled back by a dispatcher the site writes | [warm-pool.yml](../examples/warm-pool/launch-templates/warm-pool.yml) |
 | `template` | Per node, two VMIDs used in turn, each a Proxmox template VM that is never started, for something else to make linked clones from | [runner-ephemeral.yml](../examples/github-actions-runner/launch-templates/runner-ephemeral.yml) |
 
 A container's recipe (`kind: lxc`) takes `same-identity` only; `two-slots`, `warm-pool` and `template` need a `vm`
@@ -647,7 +647,8 @@ at a time, so the pool never empties.
 
 **The dispatcher is the site's software**, running in the guests of another launch template. pvebakery only writes a
 worker list into it and waits for it to let a worker go. Handing out jobs, rolling a worker back to `clean` after each
-one, and reporting which workers it holds are the dispatcher's job. The contract:
+one, and reporting which workers it holds are the dispatcher's job. [examples/warm-pool](../examples/warm-pool/) has a
+small one to start from. The contract:
 
 - pvebakery writes `pool.file` in the dispatcher's active slot: JSON
   `{"workers": [{"vmid", "address", "hostKey"}, …]}`, the workers ready to use. The dispatcher should re-read it.
