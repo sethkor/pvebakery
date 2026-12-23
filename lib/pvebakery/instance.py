@@ -1222,7 +1222,7 @@ def restore_etc(node, archive, root, who, stage, log):
         out = out.replace("shadow left\n", "", 1)
     out = out.strip()
     log.line(f"{who}: the image's cron and shadow files written back over pct create's ({out})" if out else
-             f"{who}: no cron or shadow files in the image to write back")
+             f"{who}: no cron or shadow files written back")
 
 
 def stdout_cut(inst):
