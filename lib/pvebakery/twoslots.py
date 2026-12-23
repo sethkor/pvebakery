@@ -349,9 +349,9 @@ def put_data_back(old, new, log, h=None, note=None):
 def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
     """The data volume from slot <old> (running or not) to the new slot <new> (running, baked check passed, not yet
     active): <old>'s replicas dropped while it still runs, so a replication target that's offline fails it before
-    anything stops (then <old> is replicated again and still runs, <new> is stopped, held); then <old> retired (out of
-    HA, not started at boot, shut down), <new> stopped, the volume moved, <new> started with it and checked in full
-    (start_with_data). Returns the seconds the guest was down.
+    anything stops (then <old> is replicated again and still runs, <new> is stopped, held, a stop kept waiting
+    meanwhile); then <old> retired (out of HA, not started at boot, shut down), <new> stopped, the volume moved, <new>
+    started with it and checked in full (start_with_data). Returns the seconds the guest was down.
     A marker in guests.json first (with <row>, the guests.json row the caller records once this returns, for a resume
     that finds the handover done) (none, no stop: a refresh that can't record it changes nothing), so a run cut off
     here is put back by the next one (resume_handover). Anything failing after the marker puts the volume back
@@ -375,26 +375,28 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
     try:
         old.drop_replicas()
     except BaseException as e:
-        if lt.get("replicate"):
-            try:
-                old.replicate(True)
-            except Exception as e2:
-                log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
-        raise give_up(e, f"VM {old.vmid}'s replication jobs couldn't be removed "
-                         f"({getattr(e, 'detail', None) or type(e).__name__}): nothing stopped, VM {old.vmid} runs "
-                         f"{cur.get('image')} as before, VM {new.vmid} stopped") from None
+        with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+            if lt.get("replicate"):
+                try:
+                    old.replicate(True)
+                except Exception as e2:
+                    log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
+            raise give_up(e, f"VM {old.vmid}'s replication jobs couldn't be removed "
+                             f"({getattr(e, 'detail', None) or type(e).__name__}): nothing stopped, VM {old.vmid} "
+                             f"runs {cur.get('image')} as before, VM {new.vmid} stopped") from None
     state[name] = dict(cur, handover={"from": old.vmid, "to": new.vmid, "image": image, "at": times.stamp(now),
                                       **({"row": row} if row else {})})
     try:
         common.write_json(guest.guests_path(), state)
     except OSError as e:
-        state[name] = cur
-        if lt.get("replicate"):
-            try:
-                old.replicate(True)
-            except Exception as e2:
-                log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
-        raise give_up(e, None) from None
+        with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+            state[name] = cur
+            if lt.get("replicate"):
+                try:
+                    old.replicate(True)
+                except Exception as e2:
+                    log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
+            raise give_up(e, None) from None
     note = marker_note(state, name, log)
     down = time.monotonic()
     try:
