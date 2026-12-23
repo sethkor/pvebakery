@@ -349,12 +349,13 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertIn("debsecan", tst[5])
         mapped = [m for m in st["mapped"] if " -cpf " in m]
         self.assertEqual(len(mapped), 1, "only the export's tar: nothing deleted from the node")
-        self.assertEqual(len(st["mapped"]), 3, "and the test container's cron files: a listing and an extract")
+        self.assertEqual(len(st["mapped"]), 4, "and the test container's cron and shadow files: a listing, a look at "
+                         "the shadow file and an extract")
         self.assertIn("tar -C", mapped[0])
-        # the test container gets the image's /etc/crontab and /etc/cron.d entries back, over pct create's, before
+        # the test container gets the image's /etc/crontab, /etc/cron.d and /etc/shadow back, over pct create's, before
         # its start; nothing below /etc/cron.d and no other directory; the build container, from the parent, doesn't
         (root, names), = st["cron_restored"]
-        self.assertEqual(names, ["./etc/crontab", "./etc/cron.d/e2scrub_all"])
+        self.assertEqual(names, ["./etc/crontab", "./etc/cron.d/e2scrub_all", "./etc/shadow"])
         self.assertTrue(re.fullmatch(r".*/disk-subvol-99\d\d-disk-0", root), root)
         self.assertIn("tar -xpf - -C " + root + " --numeric-owner", " ".join(st["mapped"]))
         lines = c.splitlines()
@@ -753,15 +754,30 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.node(cron_fail="disk-subvol-99")
         rc, _ = self.run_it()
         self.assertEqual(rc, 1)
-        self.assertIn("failed at test (cron)", self.posts[-1][1])
-        self.assertIn("the image's cron files not written back: exit 2", self.posts[-1][1])
+        self.assertIn("failed at test (create)", self.posts[-1][1])
+        self.assertIn("the image's cron and shadow files not written back: exit 2", self.posts[-1][1])
         self.assertEqual(self.node()["cts"], {}, "destroyed")
 
-    def test_an_image_without_cron_files_writes_none_back(self):
+    def test_an_image_without_cron_or_shadow_files_writes_none_back(self):
         self.node(image_names="./\n./etc/\n./etc/cron.d/\n./etc/cron.daily/apt\n")
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
         self.assertNotIn("cron_restored", self.node(), "no extract at all")
+
+    def test_an_images_shadow_file_goes_back_only_with_root_locked(self):
+        """An image that sets a root password never unlocks root: pct create's locked entry stays."""
+        rest = ":20803:0:99999:7:::"
+        for entry in (f"root:$6$salt$hash{rest}", f"root:{rest}", f"root:!*{rest}", f"xroot:*{rest}",
+                      f"root:$6$salt$hash{rest}\nroot:*{rest}", f"root:*{rest}\nroot:$6$salt$hash{rest}"):
+            with self.subTest(entry):
+                self.node(image_shadow="daemon:*:20803:0:99999:7:::\n" + entry + "\n", cron_restored=[])
+                rc, out = self.run_it()
+                self.assertEqual(rc, 0, out)
+                (_, names), = self.node()["cron_restored"]
+                self.assertEqual(names, ["./etc/crontab", "./etc/cron.d/e2scrub_all"])
+                self.assertIn("root's entry in the image's /etc/shadow isn't `*`", out)
+                self.assertIn("written back over pct create's (./etc/crontab ./etc/cron.d/e2scrub_all)", out)
+                self.assertNotIn("$6$salt", out, "the hash is never logged")
 
     def test_a_cron_file_name_with_a_backslash_is_left_out(self):
         self.node(image_names="./etc/\n./etc/crontab\n./etc/cron.d/\n./etc/cron.d/a\\b\n./etc/cron.d/ok\n")

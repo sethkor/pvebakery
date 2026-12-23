@@ -1150,25 +1150,41 @@ sync
 """
 
 # Proxmox's `pct create` randomises the minutes of root's entries in /etc/crontab and every file in /etc/cron.d
-# (pve-container's Setup/Base.pm, randomize_crontab), so a container made from an image would differ from its
-# baseline there. Run as root on the container's node before its first start: the image's own copies of exactly those
-# files (/etc/crontab and the entries directly in /etc/cron.d, only those the image has) extracted from the image
-# over what the create wrote, as the container's mapped root (so they come out root's, with the image's modes, as
+# (pve-container's Setup/Base.pm, randomize_crontab), and sets root's password entry in /etc/shadow again
+# (set_user_password, for every distribution: `*` with no password given, as here, and today as its last change), so a
+# container made from an image would differ from its baseline there. The shadow file goes back only if every `root:`
+# entry in it is `*` too, as the build container's create left it: with any other (a password, or a lock of another
+# kind, `!`) the create's stays, so an image that sets a root password never unlocks root here, and an audit reports
+# it. Run as root on the container's node before its first start: the image's own copies of exactly those files
+# (/etc/shadow, /etc/crontab and the entries directly in /etc/cron.d, only those the image has) extracted from the
+# image over what the create wrote, as the container's mapped root (so they come out root's, with the image's modes, as
 # `pct create` extracts them), by name, nothing else, and only into real directories (exit 3: refused). Names as the
-# export packs them (`tar -C <root> ... .`: each starts ./), listed literally; a name with a backslash is left out
-# (one with a newline, which no cron file has, fails the step). @ZSTD@ and @USERNS@: the tools as the node runs them.
-CRON_RESTORE = r"""set -euo pipefail
+# export packs them (`tar -C <root> ... .`: each starts ./), listed literally; a name with a backslash is left out (one
+# with a newline, which no cron file has, fails the step). @ZSTD@ and @USERNS@: the tools as the node runs them.
+ETC_RESTORE = r"""set -euo pipefail
 archive=$1 root=$2
 names=$(cat -- "$archive" | @ZSTD@ -q -dc | @USERNS@ tar --quoting-style=literal -tf -)
-want=()
+want=() shadow=0
 while IFS= read -r n; do
   case $n in
     *\\*) ;;
+    ./etc/shadow) shadow=1 ;;
     ./etc/crontab) want+=("$n") ;;
     ./etc/cron.d/*/*) ;;
     ./etc/cron.d/?*) want+=("$n") ;;
   esac
 done <<<"$names"
+if [ "$shadow" = 1 ]; then
+  entries=$(cat -- "$archive" | @ZSTD@ -q -dc | @USERNS@ tar -xOf - -- ./etc/shadow)
+  locked=
+  while IFS= read -r n; do
+    case $n in
+      'root:*:'*) locked=${locked:-1} ;;
+      root:*) locked=0 ;;
+    esac
+  done <<<"$entries"
+  if [ "$locked" = 1 ]; then want+=(./etc/shadow); else echo "shadow left"; fi
+fi
 if [ ${#want[@]} -eq 0 ]; then exit 0; fi
 # The container's tree is its mapped root's, and GNU tar follows a symlink already in the destination for a
 # directory: each directory written into must be a real one, never a link (as the refresh's EXTRACT and ROOTFS check).
@@ -1184,23 +1200,29 @@ cat -- "$archive" | @ZSTD@ -q -dc | @USERNS@ tar -xpf - -C "$root" --numeric-own
   --xattrs-include='user.*' --xattrs-include='security.capability' --acls --no-recursion --no-wildcards -- "${want[@]}"
 echo "${want[*]}"
 """
-CRON_RESTORE_WAIT = 900   # seconds: the image is read twice
+ETC_RESTORE_WAIT = 900   # seconds: the image is read three times
 
 
-def restore_cron(node, archive, root, who, stage, log):
-    """CRON_RESTORE on <node> for the stopped container <who> (its name, for messages): <archive>, the image file it
+def restore_etc(node, archive, root, who, stage, log):
+    """ETC_RESTORE on <node> for the stopped container <who> (its name, for messages): <archive>, the image file it
     was made from (a path on that node), over its root filesystem <root>. BuildFailed (<stage>) if it fails."""
     userns = shlex.join([pve.tool(node, pve.LXC_USERNSEXEC), *ID_MAP, "--"])
-    script = CRON_RESTORE.replace("@ZSTD@", shlex.quote(pve.tool(node, pve.ZSTD))).replace("@USERNS@", userns)
+    script = ETC_RESTORE.replace("@ZSTD@", shlex.quote(pve.tool(node, pve.ZSTD))).replace("@USERNS@", userns)
     try:
-        out = pve.run_on(node, ["bash", "-c", script, "bash", archive, root], CRON_RESTORE_WAIT)
+        out = pve.run_on(node, ["bash", "-c", script, "bash", archive, root], ETC_RESTORE_WAIT)
     except subprocess.CalledProcessError as e:
-        raise BuildFailed(stage, "cron", f"{who}: the image's cron files not written back: exit {e.returncode}: "
+        raise BuildFailed(stage, "create", f"{who}: the image's cron and shadow files not written back: exit "
+                          f"{e.returncode}: "
                           + common.tail(e.stderr or e.stdout or "", 3)) from None
     except subprocess.TimeoutExpired:
-        raise BuildFailed(stage, "cron", f"{who}: the image's cron files not written back: timed out") from None
-    log.line(f"{who}: the image's cron files written back over pct create's ({out.strip()})" if out.strip() else
-             f"{who}: no cron files in the image to write back")
+        raise BuildFailed(stage, "create", f"{who}: the image's cron and shadow files not written back: timed "
+                          "out") from None
+    if "shadow left" in out.splitlines():
+        log.line(f"{who}: root's entry in the image's /etc/shadow isn't `*`: that file stays as pct create wrote it")
+        out = out.replace("shadow left\n", "", 1)
+    out = out.strip()
+    log.line(f"{who}: the image's cron and shadow files written back over pct create's ({out})" if out else
+             f"{who}: no cron or shadow files in the image to write back")
 
 
 def stdout_cut(inst):
@@ -1239,9 +1261,9 @@ class Container(Instance):
         return pve.pvesh_json("get", f"/nodes/{self.node}/lxc/{self.vmid}/config")
 
     def create(self, source, infra, disk_gib_want, image=False, bootstrap=""):
-        """<image>: <source> is our image, a path on the node (the test container), whose cron files are written
-        back over pct create's before the first start (restore_cron). <bootstrap>: as Instance.create's, run before
-        the readiness check, which is bash's."""
+        """<image>: <source> is our image, a path on the node (the test container), whose cron and shadow files are
+        written back over pct create's before the first start (restore_etc). <bootstrap>: as Instance.create's, run
+        before the readiness check, which is bash's."""
         net = infra["network"]
         self.run([pve.PCT, "create", str(self.vmid), source, "--hostname", self.name, "--tags", TAG,
              "--unprivileged", "1", "--features", "nesting=1",
@@ -1250,8 +1272,8 @@ class Container(Instance):
              "--net0", f"name=eth0,bridge={net['bridge']},ip=dhcp" + (f",tag={net['vlan']}" if net["vlan"] else ""),
              "--onboot", "0"], timeout=900)
         if image:
-            restore_cron(self.node, source, self.run([pve.PVESM, "path", self.disk()]).strip(), self.name, "test",
-                         self.log)
+            restore_etc(self.node, source, self.run([pve.PVESM, "path", self.disk()]).strip(), self.name, "test",
+                        self.log)
         self.run([pve.PCT, "start", str(self.vmid)], timeout=120)
         self.log.line(f"{self.name}: CT {self.vmid} created from {source}, started")
         self.run_bootstrap(bootstrap)
