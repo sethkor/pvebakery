@@ -7,7 +7,7 @@ import json
 import subprocess
 import time
 
-from pvebakery import common, config, guest, instance, launch, pipeline, pve, times
+from pvebakery import common, config, guest, instance, launch, pipeline, pve, recovery, times
 
 POOL_RELEASE_TIMEOUT = 3600   # the longest job a worker runs, and its reset, before it may be replaced
 POOL_POLL = 10
@@ -110,12 +110,13 @@ def setup_worker(tree, lt, row, image, d, key_line, log):
         pve.pvesh("set", "/access/acl", "--path", f"/vms/{g.vmid}", "--users", lt["acl"]["user"],
               "--roles", lt["acl"]["role"], "--propagate", "0")
     except Exception:
-        try:
-            if g.exists():
-                g.destroy()
-        except Exception as e:
-            log.line(f"couldn't destroy VM {g.vmid}: {type(e).__name__}: {e}")
-        raise
+        with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+            try:
+                if g.exists():
+                    g.destroy()
+            except Exception as e:
+                log.line(f"couldn't destroy VM {g.vmid}: {type(e).__name__}: {e}")
+            raise
     log.line(f"{g.name}: ready from {image}, snapshot clean")
     return host_key
 

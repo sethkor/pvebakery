@@ -434,14 +434,15 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             if not busy:
                 log.read_back.extend(g.read_back())
         except Exception as e:
-            try:
-                if g.exists():
-                    g.destroy()
-            except Exception as e2:   # the next refresh retries; the active guest is untouched either way
-                log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
-            if active is None:   # no slot ran before this one
-                raise first_creation_failed(e, f"VM {idle}") from None
-            raise
+            with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                try:
+                    if g.exists():
+                        g.destroy()
+                except Exception as e2:   # the next refresh retries; the active guest is untouched either way
+                    log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
+                if active is None:   # no slot ran before this one
+                    raise first_creation_failed(e, f"VM {idle}") from None
+                raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
             try:
                 g.retire()
@@ -517,12 +518,13 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             except Exception as e:
                 # A first creation that didn't finish is removed (there's nothing on it yet), so the next run
                 # creates it whole instead of taking the swap path without a data volume.
-                try:
-                    if g.exists():
-                        g.destroy()
-                except Exception as e2:
-                    log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
-                raise first_creation_failed(e, f"VM {vmid}") from None
+                with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                    try:
+                        if g.exists():
+                            g.destroy()
+                    except Exception as e2:
+                        log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
+                    raise first_creation_failed(e, f"VM {vmid}") from None
             state[name] = {"active": vmid, "image": image, "at": times.stamp(now), "previous": None,
                            **secretprints.secret_record(lt, g.values, log)}
             summary = f"{name} created: VM {vmid} runs {image}"
@@ -770,13 +772,14 @@ def refresh_template_node(tree, name, row, image, now, log):
         g.create_from(image, recipe_disk(tree, image, lt), onboot=False)
         pve.api_task(node, "create", f"/nodes/{node}/qemu/{idle}/template")
     except Exception:
-        try:   # only ours: the VMID may have been taken by something else since remove_template looked
-            if g.exists() and guest_node(idle) == node and g.ours():
-                pve.api_task(node, "delete", f"/nodes/{node}/qemu/{idle}", "--purge", "1",
-                         "--destroy-unreferenced-disks", "1", "--skiplock", "1")
-        except Exception as e:   # the next refresh removes it (remove_template) before it makes one there
-            log.line(f"couldn't destroy VM {idle}: {type(e).__name__}: {e}")
-        raise
+        with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+            try:   # only ours: the VMID may have been taken by something else since remove_template looked
+                if g.exists() and guest_node(idle) == node and g.ours():
+                    pve.api_task(node, "delete", f"/nodes/{node}/qemu/{idle}", "--purge", "1",
+                             "--destroy-unreferenced-disks", "1", "--skiplock", "1")
+            except Exception as e:   # the next refresh removes it (remove_template) before it makes one there
+                log.line(f"couldn't destroy VM {idle}: {type(e).__name__}: {e}")
+            raise
     rec = {"active": idle, "image": image, "at": times.stamp(now),
            "previous": {"vmid": active, "image": cur.get("image")} if active else None}
     save(rec)
