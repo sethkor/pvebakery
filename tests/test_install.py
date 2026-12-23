@@ -844,6 +844,7 @@ class Units(unittest.TestCase):
                 stop = int(u[name].split("TimeoutStopSec=")[1].split("min")[0])
                 self.assertGreaterEqual(start * 60, pk.JOB_MAX + pk.LOCK_WAIT)
                 self.assertGreaterEqual(stop * 60, pk.PUT_BACK_WORST)
+                self.assertIn("\nKillMode=mixed\n", u[name], "a stop never signals the put-back's own calls")
 
     def test_a_unit_pvebakery_didnt_write_is_never_overwritten(self):
         with tempfile.TemporaryDirectory() as d:

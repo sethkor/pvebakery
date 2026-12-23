@@ -27,6 +27,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -274,6 +275,34 @@ class RefreshBase(BuildBase):
 
     def vm(self, v):
         return self.node()["vms"].get(str(v))
+
+    def stopped_at(self, match=None, line=None):
+        """refresh_all as a run under systemd, whose stop (one SIGTERM to this process) lands just before the first
+        call whose argv has <match>, or at the first journal line that has <line>. Returns the BuildFailed the run
+        ended with; fails the test if the stop never came or was lost (the run went on to its end)."""
+        real, sent = pk.subprocess.run, []
+
+        def stop():
+            sent.append(1)
+            signal.raise_signal(signal.SIGTERM)
+
+        def run(argv, *a, **kw):
+            if match and not sent and match in " ".join(map(str, argv)):
+                stop()
+            return real(argv, *a, **kw)
+
+        def journal(text):
+            if line and not sent and line in text:
+                stop()
+        previous = signal.signal(signal.SIGTERM, pk.stopped)
+        try:
+            with mock.patch.object(pk.subprocess, "run", run), self.assertRaises(pk.BuildFailed) as cm:
+                pk.refresh_all(self.tree, NOW, log_print=journal)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertTrue(sent, "the stop was planted")
+        self.assertEqual(cm.exception.stage, "stopped")
+        return cm.exception
 
     def guests(self):
         with open(pk.GUESTS, encoding="utf-8") as f:

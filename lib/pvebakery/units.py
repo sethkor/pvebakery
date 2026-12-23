@@ -20,7 +20,10 @@ from pvebakery import config, jobs, pipeline
 # lock's wait, so systemd stops only a run that hung or ran past what the
 # cluster allows; a component step may set a longer timeoutSeconds, and a build that long is stopped here and alerts. A
 # stop limit of the worst-case put-back (jobs.STOP_LIMIT, from instance.PUT_BACK_WORST), rounded up, so systemd never
-# kills one half done; a run record counts as held through both (jobs.job_stale_after).
+# kills one half done. KillMode=mixed: a stop's SIGTERM goes to pvebakery alone, never to the ssh, pvesh and qm calls a
+# put-back is making (recovery.stop_deferred keeps the stop until it's done); anywhere else pvebakery itself
+# kills the call a stop cuts short, and systemd SIGKILLs whatever is left once it has exited. A run record counts as
+# held through both (jobs.job_stale_after).
 def job_start_min():
     """The build and refresh units' TimeoutStartSec, in minutes: JOB_MAX plus the lock's wait, rounded up."""
     return -(-(jobs.JOB_MAX + pipeline.LOCK_WAIT) // 60)
@@ -57,7 +60,7 @@ def render(prefix=None, bin_path=None, config_file=False):
     def service(desc, args, start, stop=None, heavy=False, after=AFTER):
         return (f"{head}[Unit]\nDescription=pvebakery: {desc}\n{after}\n[Service]\nType=oneshot\n{env}"
                 f"ExecStart=/usr/bin/python3 -I {exe} {args}\nTimeoutStartSec={start}\n"
-                + (f"TimeoutStopSec={stop}\n" if stop else "")
+                + (f"KillMode=mixed\nTimeoutStopSec={stop}\n" if stop else "")
                 + ("Nice=10\nIOSchedulingClass=idle\n" if heavy else ""))
 
     def timer(desc, *when, extra=""):

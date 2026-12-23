@@ -8,7 +8,6 @@ import itertools
 import os
 import re
 import shlex
-import signal
 import subprocess
 import time
 
@@ -356,7 +355,7 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
     A marker in guests.json first (with <row>, the guests.json row the caller records once this returns, for a resume
     that finds the handover done) (none, no stop: a refresh that can't record it changes nothing), so a run cut off
     here is put back by the next one (resume_handover). Anything failing after the marker puts the volume back
-    (put_data_back), SIGTERM ignored until it's done, and raises BuildFailed step `handover` (held); the marker is
+    (put_data_back), a stop kept waiting until it's done, and raises BuildFailed step `handover` (held); the marker is
     cleared only once that put-back worked. A put-back that fails too raises step `restore` (not held: the marker
     makes the next run try it again), or the stop it was, so the run still ends."""
     def give_up(e, why):
@@ -404,9 +403,8 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
         move_data(old, new, log)
         start_with_data(new, note=note)
     except BaseException as e:
-        log.line(f"{name}: the data volume's handover failed ({e}); putting it back on VM {old.vmid}")
-        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
-        try:
+        with recovery.stop_deferred():   # a stop now waits until the put-back is done
+            log.line(f"{name}: the data volume's handover failed ({e}); putting it back on VM {old.vmid}")
             note("failed", new.vmid)   # a resume then puts it back, never keeps the slot that failed
             try:
                 done = put_data_back(old, new, log, state[name].get("handover"), note)
@@ -422,12 +420,10 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
                 common.write_json(guest.guests_path(), state)
             except OSError as e3:   # the next run finds the volume on the old slot and only says so
                 log.line(f"{name}: the handover's marker not cleared ({type(e3).__name__})")
-        finally:
-            signal.signal(signal.SIGTERM, previous)
-        if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
-            raise
-        raise instance.BuildFailed("refresh", "handover", f"VM {new.vmid} on {image}: "
-                                   f"{getattr(e, 'detail', None) or type(e).__name__}; {done}") from None
+            if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
+                raise
+            raise instance.BuildFailed("refresh", "handover", f"VM {new.vmid} on {image}: "
+                                       f"{getattr(e, 'detail', None) or type(e).__name__}; {done}") from None
     return round(time.monotonic() - down)
 
 
@@ -509,21 +505,19 @@ def resume_handover(lt, name, cur, state, log):
         kept = keep_handover(lt, name, cur, state, old, new, h, note, log)
         if kept:
             return kept
-    log.line(f"{name}: a data volume handover onto {h.get('image')} ({times.shown_time(h.get('at'))}) was cut off; "
-             f"putting it back on VM {old.vmid}")
-    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
-    try:
-        done = put_data_back(old, new, log, h, note)
-    except Exception as e:
-        raise instance.BuildFailed("refresh", "resume", "the cut-off handover not put back: "
-                                   f"{getattr(e, 'detail', None) or type(e).__name__}") from None
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-    state[name] = {k: v for k, v in cur.items() if k != "handover"}
-    state[name]["active"] = old.vmid
-    try:
-        common.write_json(guest.guests_path(), state)
-    except OSError as e:
-        done += f"; the marker not cleared ({type(e).__name__}), so the next run checks again"
-    raise instance.BuildFailed("refresh", "resume", f"a handover onto {h.get('image')} was cut off: {done}; the next "
-                               "refresh tries the image again")
+    with recovery.stop_deferred():   # a stop now waits until the put-back is done
+        log.line(f"{name}: a data volume handover onto {h.get('image')} ({times.shown_time(h.get('at'))}) was cut "
+                 f"off; putting it back on VM {old.vmid}")
+        try:
+            done = put_data_back(old, new, log, h, note)
+        except Exception as e:
+            raise instance.BuildFailed("refresh", "resume", "the cut-off handover not put back: "
+                                       f"{getattr(e, 'detail', None) or type(e).__name__}") from None
+        state[name] = {k: v for k, v in cur.items() if k != "handover"}
+        state[name]["active"] = old.vmid
+        try:
+            common.write_json(guest.guests_path(), state)
+        except OSError as e:
+            done += f"; the marker not cleared ({type(e).__name__}), so the next run checks again"
+        raise instance.BuildFailed("refresh", "resume", f"a handover onto {h.get('image')} was cut off: {done}; the "
+                                   "next refresh tries the image again")

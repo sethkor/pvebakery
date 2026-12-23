@@ -4,11 +4,43 @@ swap resumed from guests.json's marker, and the old disks a swap recorded droppe
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import contextlib
 import re
 import signal
 import subprocess
 
 from pvebakery import common, config, configdrift, containers, guest, instance, launch, pve, times
+
+
+@contextlib.contextmanager
+def stop_deferred():
+    """A put-back that a systemd stop mustn't cut short: a SIGTERM during the block is kept, and once the block is done
+    (or has failed) the handler from before it runs, so the stop ends the run there instead of being lost and the run
+    going on to the next guest. That handler raises (pipeline.stopped): what the block was raising goes into the
+    stop's detail, so the ❌ still says what the guest runs (a failure that would have held the image isn't recorded as
+    a hold then: the next run tries it once more). Where a stop already came (SIGTERM is ignored since: the
+    block is that stop's own put-back) or no handler is set, SIGTERM is ignored for the block, and nothing is kept.
+    Only this process is spared: the units' KillMode=mixed keeps systemd from signalling the block's own ssh and pvesh
+    calls (units.render). A stop in the instant before the block begins still skips it; the marker covers that."""
+    got = []
+    previous = signal.signal(signal.SIGTERM, lambda signum, frame: got.append((signum, frame)))
+    if not callable(previous):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    failed = None
+    try:
+        yield
+    except BaseException as e:
+        failed = e
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if got and callable(previous):
+            try:
+                previous(*got[0])
+            except instance.BuildFailed as s:
+                if failed is None:
+                    raise
+                raise restore_failed(s, failed) from None
 
 
 def restore_identity(g, old_disk, log, config=None):
@@ -31,14 +63,19 @@ def restore_identity(g, old_disk, log, config=None):
                           f"{old_disk} back failed too ({type(e).__name__}); see the journal") from None
 
 
-def restore_failed(e, r):
-    """What a same-identity swap's failure or stop <e> raises when its put-back failed too (<r>, step restore): a stop
-    stays a stop, so the run still ends there, its detail naming the put-back's failure;
-    any other failure becomes the put-back's, naming the first."""
-    if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
-        return instance.BuildFailed("stopped", e.step, f"{e.detail}. And {r.detail}")
-    first = e.detail if isinstance(e, instance.BuildFailed) else \
+def failure_text(e):
+    """A failure in a few words: a BuildFailed's detail, else its type and last line."""
+    return e.detail if isinstance(e, instance.BuildFailed) else \
         f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 1)}"
+
+
+def restore_failed(e, r):
+    """What a same-identity swap's failure or stop <e> raises when its put-back failed too (<r>, step restore), or a
+    stop kept during a put-back (stop_deferred) when that ends in <r>: a stop stays a stop, so the run still ends
+    there, its detail naming <r>; any other failure becomes the put-back's, naming the first."""
+    if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
+        return instance.BuildFailed("stopped", e.step, f"{e.detail}. And {failure_text(r)}")
+    first = failure_text(e)
     return instance.BuildFailed("refresh", "restore", f"{r.detail}. The refresh had failed first: {first}")
 
 
@@ -83,8 +120,7 @@ def resume_swap(lt, name, cur, state, log):
     found, status = g.disk(), g.status()
     log.line(f"{name}: a refresh onto {sw['image']} ({times.shown_time(sw['at'])}) was cut off; VM {vmid} is {status} "
              f"on {found}")
-    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
-    try:
+    with stop_deferred():   # a stop now waits until the put-back is done
         if found != old or status != "running":   # the swap's config went in with its disk: back with old
             restore_identity(g, old, log, sw.get("config"))
         # Any other new disk (a put-back killed between its scsi0 and its delete, an import that finished late):
@@ -118,18 +154,17 @@ def resume_swap(lt, name, cur, state, log):
             common.write_json(guest.guests_path(), state)
         except OSError as e:   # harmless: the next run finds old in place, running, and only says so again
             log.line(f"{name}: the swap's marker not cleared ({type(e).__name__})")
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-    what = (f"the new disk {found} was in, so {old} is back and {found} deleted" if found != old else
-            f"{old} was still in place" + ("" if status == "running" else f" ({status}): started again"))
-    raise instance.BuildFailed("refresh", "resume", f"a refresh of VM {vmid} onto {sw['image']} ({times.shown_time(sw['at'])}) was "
-                      f"cut off (killed, or its node went down): {what}. VM {vmid} runs {cur.get('image')} again; " + (
-                      "the next refresh tries the new image again" if sw["image"] != cur.get("image")
-                      and not lt.get("onDemand") else   # onDemand: only a refresh by name swaps it
-                      f"`{config.hint('refresh', name=name)}` tries the new image again"
-                      if sw["image"] != cur.get("image") else
-                      f"nothing tries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` "
-                      "again"))
+        what = (f"the new disk {found} was in, so {old} is back and {found} deleted" if found != old else
+                f"{old} was still in place" + ("" if status == "running" else f" ({status}): started again"))
+        raise instance.BuildFailed("refresh", "resume", f"a refresh of VM {vmid} onto {sw['image']} "
+                          f"({times.shown_time(sw['at'])}) was cut off (killed, or its node went down): {what}. "
+                          f"VM {vmid} runs {cur.get('image')} again; " + (
+                          "the next refresh tries the new image again" if sw["image"] != cur.get("image")
+                          and not lt.get("onDemand") else   # onDemand: only a refresh by name swaps it
+                          f"`{config.hint('refresh', name=name)}` tries the new image again"
+                          if sw["image"] != cur.get("image") else
+                          f"nothing tries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` "
+                          "again"))
 
 
 def resume_ct(lt, name, cur, state, log):
@@ -165,8 +200,7 @@ def resume_ct(lt, name, cur, state, log):
     # unused0 the new one: a put-back that swapped back and was cut off before its start (its note records it)
     kept = found == old and new in {str(v).split(",", 1)[0] for v in cfg.values()}
     hook = bool(lt.get("launchHook")) and (found == new or kept)   # the new one may have replaced its credentials
-    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
-    try:
+    with stop_deferred():   # a stop now waits until the put-back is done
         if found == new:
             g.hooked = hook
             try:   # stopped, swapped back (its config too, if the swap set some), started, the hook again
@@ -209,13 +243,13 @@ def resume_ct(lt, name, cur, state, log):
             what = (f"{old} was still in place" + ("" if status == "running" else f" ({status}): started again")
                     + (f", {new} kept as unused0" if kept else "") + freed)
         containers.clear_swap(name, {k: v for k, v in cur.items() if k != "swap"}, state, log)
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-    raise instance.BuildFailed("refresh", "resume", f"a refresh of CT {vmid} onto {sw['image']} ({times.shown_time(sw['at'])}) was "
-                      f"cut off (killed, or its node went down): {what}. CT {vmid} runs "
-                      f"{cur.get('image') or sw['was']} again; " + (
-                      "the next refresh tries the new image again" if sw["image"] != cur.get("image") else
-                      f"nothing tries a swap onto the same image by itself: `{config.hint('refresh', name=name)}` again"))
+        raise instance.BuildFailed("refresh", "resume", f"a refresh of CT {vmid} onto {sw['image']} "
+                          f"({times.shown_time(sw['at'])}) was cut off (killed, or its node went down): {what}. "
+                          f"CT {vmid} runs "
+                          f"{cur.get('image') or sw['was']} again; " + (
+                          "the next refresh tries the new image again" if sw["image"] != cur.get("image") else
+                          "nothing tries a swap onto the same image by itself: "
+                          f"`{config.hint('refresh', name=name)}` again"))
 
 
 def drop_recorded(g, name, state, log):

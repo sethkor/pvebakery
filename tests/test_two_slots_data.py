@@ -319,6 +319,35 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertEqual(self.guests()["hello"]["active"], 9002)
         self.assertIn("guest refresh stopped at hello", self.posts[-1][1])
 
+    def assert_back_on(self, old, new, *says):
+        self.assertEqual(self.node()["moves"][-2:], [f"{old} scsi1 -> {new} scsi1", f"{new} scsi1 -> {old} scsi1"])
+        self.assertTrue(self.data(old))
+        self.assertEqual((self.vm(old)["status"], self.vm(new)["status"]), ("running", "stopped"))
+        self.assertNotIn("handover", self.guests()["hello"], "the marker cleared")
+        self.assertEqual(self.guests()["hello"]["active"], old)
+        self.assertIn("guest refresh stopped at hello: systemd stopped the run", self.posts[-1][1])
+        for s in says:
+            self.assertIn(s, self.posts[-1][1])
+
+    def test_a_stop_during_the_put_back_after_a_failure_ends_the_run_once_its_done(self):
+        self.run_it()
+        self.run_it()   # 9002 has the volume
+        self.tree["launch-templates"]["hello"]["pin"] = IMG1   # the next refresh hands it to 9001
+        self.node(fail=[f"9001|{MOUNT}"])   # 9001's whole check, after the move: an ordinary failure
+        self.stopped_at(line="hello: the data volume's handover failed (")
+        self.assert_back_on(9002, 9001, "the data volume back on VM 9002, which runs again")
+
+    def test_a_stop_during_a_resumed_put_back_ends_the_run_once_its_done(self):
+        self.run_it()
+        self.run_it()   # 9002 has the volume; as if the run was killed before it recorded that:
+        st = self.guests()
+        st["hello"] = {"active": 9001, "image": IMG1, "at": "2026-10-16T01:00Z", "previous": None,
+                       "handover": {"from": 9001, "to": 9002, "image": IMG2, "at": "2026-10-16T01:00Z"}}
+        pk.write_json(pk.guests_path(), st)
+        self.node(fail=[f"9002|{MOUNT}"])   # the new slot fails its whole check there: not kept
+        self.stopped_at(line="was cut off; putting it back on VM 9001")
+        self.assert_back_on(9001, 9002, "a handover onto", "the data volume back on VM 9001")
+
     def test_the_old_slot_busy_when_asked_again_isnt_stopped(self):
         # https://github.com/sethkor/pvebakery/issues/106: the gate asked before the new slot was made; a session
         # started since is seen just before the handover would stop the old slot
