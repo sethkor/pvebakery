@@ -3,14 +3,18 @@
 # tree, so components stay true AWSTOE documents, plus one document it must refuse. Runs in CI (its own job,
 # ci.yml) or wherever AWSTOE names a binary you already trust; elsewhere it says it skipped and passes.
 #
-# The binary is closed source: it never runs in a build instance or as root, so a bad release could at most lie
-# about validity. It is pinned, not whatever latest/ holds today: the S3 object versions of latest/'s files (the
-# bucket is versioned; a version never changes) and the binary's sha256, and its
-# signature is checked against AWS's key (tests/fixtures/awstoe-key.gpg, binary, with the fingerprint FPR below, from
-# AWS's "Verify the signature of the AWSTOE installation download" page) before it runs. To move to a newer release:
-# `curl -sI $BASE/awstoe` and `$BASE/awstoe.sig` give each one's x-amz-version-id; download that awstoe, take its
-# sha256, and let this script check the signature. A version stops being served once AWS replaces it (the earlier
-# pin answered 403 after AWS's release of 2026-12-15): then this job fails on its download until it's moved on.
+# The binary is closed source: it never runs in a build instance or as root, so a bad release could at most lie about
+# validity. It is pinned while AWS serves that version, not whatever latest/ holds: the S3 object versions of latest/'s
+# files (the bucket is versioned; a version never changes) and the binary's sha256, and its signature is checked
+# against AWS's key (tests/fixtures/awstoe-key.gpg, binary, with the fingerprint FPR below, from AWS's "Verify the
+# signature of the AWSTOE installation download" page) before it runs. To move to a newer release: `curl -sI
+# $BASE/awstoe` and `$BASE/awstoe.sig` give each one's x-amz-version-id; download that awstoe, take its sha256, let
+# this script check the signature, and see that the job's log says "as pinned" (a mistyped version falls back to
+# latest/ too, below). A version stops being served once AWS replaces it (the earlier pin answered 403 after AWS's
+# release of 2026-12-15). Then (403 or 404 for either file) both files come from latest/ instead, so a required check
+# doesn't fail every PR: the binary runs only if AWS's signature on it checks out, its sha256 is printed, not compared,
+# and a warning says to move the pin. Any other failed download, a pinned file with another sha256 and a bad signature
+# still fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 FPR=F6DDE01C869FD63915E55742DEBDC156F5AEBC52
@@ -27,14 +31,33 @@ if [[ -z $bin ]]; then
   fi
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
-  curl -fsS --retry 3 -o "$work/awstoe" "$BASE/awstoe?versionId=$AWSTOE_VERSION"
-  curl -fsS --retry 3 -o "$work/awstoe.sig" "$BASE/awstoe.sig?versionId=$SIG_VERSION"
-  got=$(sha256sum "$work/awstoe" | cut -d' ' -f1)
-  if [[ $got != "$SHA256" ]]; then
-    echo "awstoe: sha256 $got isn't the pinned $SHA256; not running it" >&2
-    exit 1
+  # get FILE URL: FILE downloaded. Returns 1 if S3 doesn't serve it (403 or 404); any other failure ends the script.
+  get() {
+    local code
+    code=$(curl -sS --retry 3 -o "$1" -w '%{http_code}' "$2") || { echo "awstoe: $2: download failed" >&2; exit 1; }
+    case $code in
+      200) ;;
+      403|404) echo "awstoe: $2: HTTP $code"; return 1;;
+      *) echo "awstoe: $2: HTTP $code" >&2; exit 1;;
+    esac
+  }
+  if get "$work/awstoe" "$BASE/awstoe?versionId=$AWSTOE_VERSION" &&
+     get "$work/awstoe.sig" "$BASE/awstoe.sig?versionId=$SIG_VERSION"; then
+    got=$(sha256sum "$work/awstoe" | cut -d' ' -f1)
+    if [[ $got != "$SHA256" ]]; then
+      echo "awstoe: sha256 $got isn't the pinned $SHA256; not running it" >&2
+      exit 1
+    fi
+    echo "awstoe: sha256 $got, as pinned"
+  else   # both from latest/: a signature fits only its own release's binary
+    if ! get "$work/awstoe" "$BASE/awstoe" || ! get "$work/awstoe.sig" "$BASE/awstoe.sig"; then
+      echo "awstoe: neither the pinned version nor latest/ is served" >&2
+      exit 1
+    fi
+    got=$(sha256sum "$work/awstoe" | cut -d' ' -f1)
+    echo "::warning file=tests/awstoe-validate.sh::AWS no longer serves the pinned awstoe; using latest/ (sha256" \
+         "$got) if AWS's signature on it checks out. Move the pin: this file's header says how"
   fi
-  echo "awstoe: sha256 $got, as pinned"
   export GNUPGHOME=$work/gnupg
   mkdir -m 700 "$GNUPGHOME"
   gpg -q --import tests/fixtures/awstoe-key.gpg

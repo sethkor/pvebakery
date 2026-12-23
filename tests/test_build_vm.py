@@ -1325,7 +1325,7 @@ class Build(Helpers, bakery.BuildBase):
                 out = self.distribute_quietly()
             self.assertTrue(calls, code)
             self.assertTrue(any(f"{files[0]} kept on node3: not archived (hooks.archive on {LOCAL}: timed out after "
-                                in x for x in out), out)
+                                in x and f"(or exited {code}): backend down); " in x for x in out), out)
             self.assertTrue(all(f in os.listdir(self.remote("node3")) for f in files), code)
 
     def test_an_archive_that_cant_run_or_has_no_time_left_keeps_the_image(self):
