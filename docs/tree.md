@@ -264,17 +264,17 @@ separate (`keepSnapd`). dnf's timers are held the same way, and on Alpine apk's 
 timer that can only be stopped, not masked (a unit file of a component's own in `/etc/systemd/system`), is said in
 the build log (`test-hold-apt`); a periodic job that stays executable fails the test stage.
 
-**kdump on AlmaLinux and Rocky Linux VMs (`keepKdump`).** Their seal disables and masks `kdump.service`, so a
-guest's first boot doesn't build a kdump initramfs under `/boot`, which the integrity baseline would report, and
-removes `crashkernel=` from every kernel's command line (each boot entry, `GRUB_CMDLINE_LINUX` and
-`/etc/kernel/cmdline`, through `grubby`), so a guest doesn't reserve memory for a crash kernel it never loads. The
-seal runs after the components, so it masks a kdump a component installed or enabled too, and the build log says so
-only in the seal's own lines. A component that writes its own `/etc/systemd/system/kdump.service` fails the seal,
-since that unit can't be masked. With `keepKdump: true` neither happens: kdump and `crashkernel=` stay as the parent
-and the components left them (enabled, on EL's cloud images), and a guest's first boot then writes kdump's
-initramfs under `/boot`, which every guest's audit then reports: no recipe setting skips it, since `baselineSkip`
-takes only paths under `guest.config_dir`. Container templates and
-the other families' images have no mask, so `check` refuses the flag there ([design](design.md#build)).
+**kdump on AlmaLinux and Rocky Linux VMs (`keepKdump`).** Their seal disables and masks `kdump.service`, so a guest's
+first boot doesn't build a kdump initramfs under `/boot`, which the integrity baseline would report, and removes
+`crashkernel=` from every kernel's command line (each boot entry, `GRUB_CMDLINE_LINUX` and `/etc/kernel/cmdline`,
+through `grubby`; `GRUB_CMDLINE_LINUX_DEFAULT`, which `grubby` leaves alone, directly), so a guest doesn't reserve
+memory for a crash kernel it never loads. The seal runs after the components, so it masks a kdump a component installed
+or enabled too, and the build log says so only in the seal's own lines. A component that writes its own
+`/etc/systemd/system/kdump.service` fails the seal, since that unit can't be masked. With `keepKdump: true` neither
+happens: kdump and `crashkernel=` stay as the parent and the components left them (enabled, on EL's cloud images), and a
+guest's first boot then writes kdump's initramfs under `/boot`, which every guest's audit then reports: no recipe
+setting skips it, since `baselineSkip` takes only paths under `guest.config_dir`. Container templates and the other
+families' images have no mask, so `check` refuses the flag there ([design](design.md#build)).
 
 **`agentPermissive`.** To drive a build, pvebakery lifts an AlmaLinux or Rocky Linux agent's packaged allow-list,
 which leaves out `guest-exec`, and makes its SELinux domain (`virt_qemu_ga_t`) permissive, and both stay in the image,
@@ -585,6 +585,25 @@ refresh fails naming it, before anything changed, and says what to do for its ca
 `dataVolume`; the other slot already holds the guest's volume; neither does), with the same rule: reassign with `qm
 disk move`, never `qm set` onto a VMID the volume isn't named for. The refusal holds the template, so once it's
 settled, `pvebakery refresh <name>` tries again.
+
+**If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
+before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new
+slot. Neither slot runs, and each refresh fails the same way until it's put right. Check with `pvesm list <storage>`
+that a `vm-<new vmid>-disk-N` is there that neither config names, and destroy neither slot: destroying the new one
+deletes the data. Then, as root on their node:
+
+```sh
+qm rescan --vmid NEW                    # adds the volume to the new slot as unused0
+qm set OLD --delete scsi1               # the old slot's line, which names a volume that's gone
+qm set NEW --scsi1 STORAGE:vm-NEW-disk-N
+pvebakery refresh NAME                  # back to the old slot, which starts; exits 1: the new image isn't in yet
+pvebakery refresh NAME                  # tries the image again
+```
+
+In between, the old slot lists the missing volume as `unused0`. Leave that line: Proxmox drops it when the volume comes
+back under its old name, and deleting it by hand after that would delete the data. A failure one step later leaves the
+volume in neither config, and the ❌ says how to find it. Both were tried on Proxmox VE 9.3.1 (2026-12-23) by making the
+reassign fail at each point; the data came through.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
