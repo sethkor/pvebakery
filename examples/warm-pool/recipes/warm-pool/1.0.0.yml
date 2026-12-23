@@ -1,0 +1,16 @@
+# The warm pool's one image, for the dispatcher and the workers alike: Debian 13 (the genericcloud image), Claude Code
+# at the version the claude-code-stable source resolves (pvebakery.yaml's `sources`), so a new stable release makes the
+# pipeline due; then both roles' programs.
+name: warm-pool
+version: 1.0.0
+description: Debian 13 VM with Claude Code, for a warm pool's dispatcher and its one-shot workers
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: claude-code
+    version: 1.0.0
+    parameters:
+      version: {resolve: claude-code-stable}
+  - name: warm-pool
+    version: 1.0.0
+rootDiskGiB: 16
