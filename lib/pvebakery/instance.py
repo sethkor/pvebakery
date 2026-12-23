@@ -130,6 +130,7 @@ class BuildFailed(Exception):
         super().__init__(f"{stage}: {step}: {detail}")
         self.stage, self.step, self.detail = stage, step, detail
         self.recorded = False   # record_failure() sets it: the same inputs aren't built again (plan() says 'failed')
+        self.published = None   # build() sets it on a stop after a good build: the published image's manifest
 
 
 class OutputCut(Exception):

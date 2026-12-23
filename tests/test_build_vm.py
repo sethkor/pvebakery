@@ -608,6 +608,51 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(self.state()["hello"]["failed"]["stage"], "stopped signal 15")
         self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back")
 
+    def test_a_stop_while_a_failed_build_is_cleaned_up_waits_for_it_and_ends_the_run(self):
+        self.node(fail=[f"build|> '{PAGE}'"])
+        with self.stop_at(" destroy 99"):   # the failed build instance's
+            rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.node()["vms"], {}, "the destroy ran to its end")
+        text = self.posts[-1][1]
+        self.assertIn("image pipeline hello failed at stopped (signal 15)", text)
+        self.assertIn(". And exit ", text, "the build's own failure too")
+        self.assertIn("Retries when an input changes", text, "as recorded")
+        self.assertTrue(self.state()["hello"]["failed"]["stage"].startswith("build "), "the failure, not the stop")
+
+    def test_a_stop_just_after_a_good_build_is_recorded_keeps_it(self):
+        real = pk.Log.line
+
+        def line(log, text):
+            if "built and tested in" in text:
+                stop()
+            return real(log, text)
+        with self.stop_at() as stop, mock.patch.object(pk.Log, "line", line), \
+                mock.patch.object(pk, "distribute") as distribute:
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        distribute.assert_not_called()
+        self.assertEqual(self.state()["hello"]["image"], "img-hello-1.0.0-1")
+        self.assertNotIn("failed", self.state()["hello"])
+        self.assertIn("systemd stopped the run", self.posts[-1][1])
+
+    def test_a_stop_while_a_good_build_is_cleaned_up_keeps_the_image_and_goes_no_further(self):
+        self.on_other()
+        staged = os.path.join(os.path.dirname(pk.IMPORT_DIR), "staging", "img-hello-1.0.0-1.qcow2")
+        with self.stop_at(f"rm -f {staged} {staged}.part"), \
+                mock.patch.object(pk, "distribute") as distribute, mock.patch.object(pk, "refresh_all") as refresh:
+            self.tree["launch-templates"]["hello"]["enabled"] = True   # a guest the build would have refreshed
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        distribute.assert_not_called()
+        refresh.assert_not_called()
+        self.assertEqual(self.state()["hello"]["image"], "img-hello-1.0.0-1", "recorded: not built again")
+        self.assertNotIn("failed", self.state()["hello"])
+        self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, "img-hello-1.0.0-1.qcow2")), "published")
+        self.assertIn("img-hello-1.0.0-1 built and tested", self.posts[-2][1])
+        self.assertIn("not copied to every node", self.posts[-1][1])
+        self.assertIn("systemd stopped the run", self.posts[-1][1])
+
     def test_agent_never_answering_fails_boot_and_cleans_up(self):
         self.node(agent_dead=True)
         self.patch("AGENT_WAIT", 0)

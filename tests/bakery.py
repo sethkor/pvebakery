@@ -33,7 +33,7 @@ import tempfile
 import time
 import types
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from unittest import mock
 
 import yaml
@@ -237,6 +237,25 @@ class BuildBase(unittest.TestCase):
             rc = pk.run_pipeline(self.tree, name, NOW, "abc1234def")
         return rc, out.getvalue()
 
+    @contextmanager
+    def stop_at(self, match=None):
+        """systemd's stop (one SIGTERM to this process) just before the first call whose argv has <match>, or when the
+        block calls what this yields; fails the test if it never came. The block's run sets the handler."""
+        real, sent = pk.subprocess.run, []
+
+        def stop():
+            if not sent:
+                sent.append(1)
+                signal.raise_signal(signal.SIGTERM)
+
+        def run(argv, *a, **kw):
+            if match and match in " ".join(map(str, argv)):
+                stop()
+            return real(argv, *a, **kw)
+        with mock.patch.object(pk.subprocess, "run", run):
+            yield stop
+        self.assertTrue(sent, "the stop was planted")
+
     def state(self):
         with open(pk.STATE, encoding="utf-8") as f:
             return json.load(f)
@@ -280,27 +299,12 @@ class RefreshBase(BuildBase):
         """refresh_all as a run under systemd, whose stop (one SIGTERM to this process) lands just before the first
         call whose argv has <match>, or at the first journal line that has <line>. Returns the BuildFailed the run
         ended with; fails the test if the stop never came or was lost (the run went on to its end)."""
-        real, sent = pk.subprocess.run, []
-
-        def stop():
-            sent.append(1)
-            signal.raise_signal(signal.SIGTERM)
-
-        def run(argv, *a, **kw):
-            if match and not sent and match in " ".join(map(str, argv)):
-                stop()
-            return real(argv, *a, **kw)
-
-        def journal(text):
-            if line and not sent and line in text:
-                stop()
         previous = signal.signal(signal.SIGTERM, pk.stopped)
         try:
-            with mock.patch.object(pk.subprocess, "run", run), self.assertRaises(pk.BuildFailed) as cm:
-                pk.refresh_all(self.tree, NOW, log_print=journal)
+            with self.stop_at(match) as stop, self.assertRaises(pk.BuildFailed) as cm:
+                pk.refresh_all(self.tree, NOW, log_print=lambda text: stop() if line and line in text else None)
         finally:
             signal.signal(signal.SIGTERM, previous)
-        self.assertTrue(sent, "the stop was planted")
         self.assertEqual(cm.exception.stage, "stopped")
         return cm.exception
 

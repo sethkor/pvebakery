@@ -7,6 +7,7 @@ import base64
 import io
 import os
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -96,6 +97,22 @@ class ChunkedUpload(unittest.TestCase):
         self.assertIn("timed out at chunk 2 of", e.exception.detail)
         self.assertEqual(len(inst.calls), 3, "chunks 1 and 2, then the staging removed; no chunk after the failure")
         self.assertEqual(self.tree(), ["hello/old"])
+
+    def test_a_stop_while_the_staging_is_removed_ends_the_run_once_its_gone(self):
+        class Stopped(self.Inst):
+            def exec(self, script, timeout, step="exec"):
+                if len(self.calls) == 2:   # the removal, after chunk 2 failed
+                    signal.raise_signal(signal.SIGTERM)
+                return super().exec(script, timeout, step)
+
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, pk.stopped))
+        self.old_copy()
+        with self.assertRaises(pk.BuildFailed) as e:
+            pk.upload_files(Stopped(stop_at=2), "hello", self.archive(a=os.urandom(300).hex()), self.log,
+                            "build-hello-files")
+        self.assertEqual(e.exception.stage, "stopped")
+        self.assertIn("And timed out at chunk 2 of", e.exception.detail)
+        self.assertEqual(self.tree(), ["hello/old"], "the staging gone")
 
     def test_a_call_over_the_agent_limit_is_refused_before_it_runs(self):
         g = pk.Instance.__new__(pk.Instance)
