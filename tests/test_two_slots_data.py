@@ -1,6 +1,7 @@
 """A two-slots template's data volume on the stub cluster: a blank one at the first launch, handed from the old slot to
 the new one at each refresh, put back when the new slot fails with it or the move fails (or the old slot fails its
-check too, or systemd stops the run, as that put-back begins included), never started on either slot when it can't be found, a handover cut off and
+check too, or systemd stops the run, as that put-back begins included), never started on either slot when it can't be
+found, a handover cut off and
 put back by the next run (the old slot's launch command run again exactly when the marker says it hasn't run), one
 that finished but wasn't recorded kept, the old slot asked again whether it's idle, a volume on both slots refused, a
 slot holding any other volume never destroyed, and the volume's slot moved by HA to another node (the new slot made

@@ -22,7 +22,8 @@ def stop_deferred():
     block is that stop's own put-back) or no handler is set, SIGTERM is ignored for the block, and nothing is kept.
     Only this process is spared, so whatever unit runs a refresh or a build needs KillMode=mixed, as pvebakery's have
     (units.render): under systemd's default, control-group, a stop also signals the block's own ssh and pvesh calls,
-    and the put-back fails (its marker makes the next run try again). A stop in the instant before the block begins still skips it; the marker covers that."""
+    and the put-back fails (its marker makes the next run try again). A stop in the instant before the block
+    begins still skips it; the marker covers that."""
     got = []
     previous = signal.signal(signal.SIGTERM, lambda signum, frame: got.append((signum, frame)))
     if not callable(previous):
