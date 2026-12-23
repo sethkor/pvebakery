@@ -5,7 +5,8 @@
 # A session process alone isn't busy: the server creates one as it starts (--create-session-in-dir, on by default) and
 # keeps each one, a claude process, long after its last message, so counting them would never say idle. What a session
 # starts with itself (its MCP servers) isn't a command either, hence the 5 minutes: a command begun in a session's
-# first 5 minutes that then writes nothing for 60 is missed, and an MCP server started later counts as busy.
+# first 5 minutes that then writes nothing for 60 is missed, and an MCP server started later counts as busy. A
+# command detached from its session (`nohup ... &`, its shell gone): missed too, and a refresh ends it.
 # A server that isn't running has nothing to interrupt: idle.
 set -u
 home=/data/rc
@@ -21,7 +22,7 @@ if ! procs=$(ps -eo pid=,ppid=,etimes=,comm=); then
   exit 1
 fi
 # The server's children are the sessions; everything below one belongs to it
-running=$(awk -v server="$pid" '
+if ! running=$(awk -v server="$pid" '
   { parent[$1] = $2; age[$1] = $3; name[$1] = $4 }
   END {
     for (p in parent) {
@@ -29,7 +30,10 @@ running=$(awk -v server="$pid" '
       while (s in parent && parent[s] != server) s = parent[s]
       if (s in parent && s != p && age[s] - age[p] > 300) print name[p] "[" p "]"
     }
-  }' <<<"$procs")
+  }' <<<"$procs"); then
+  echo "busy: can't read the process list"
+  exit 1
+fi
 if [[ -n $running ]]; then
   echo "busy: a session is running ${running//$'\n'/ }"
   exit 1

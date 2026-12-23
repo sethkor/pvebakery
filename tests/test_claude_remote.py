@@ -32,7 +32,9 @@ class Idle(unittest.TestCase):
             bindir = os.path.join(d, "bin")
             os.makedirs(bindir)
             listing = "".join(f"{p} {pp} {age} {name}\n" for p, pp, age, name in procs)
-            for name, body in (("systemctl", f"echo {pid}\n"), ("ps", f"cat <<'E'\n{listing}E\nexit {ps_exit}\n")):
+            ps = (f"[ \"$*\" = '-eo pid=,ppid=,etimes=,comm=' ] || exit 9\n"
+                  f"cat <<'E'\n{listing}E\nexit {ps_exit}\n")
+            for name, body in (("systemctl", f"echo {pid}\n"), ("ps", ps)):
                 with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
                     f.write("#!/bin/sh\n" + body)
                 os.chmod(os.path.join(bindir, name), 0o755)
@@ -56,6 +58,12 @@ class Idle(unittest.TestCase):
         self.assertEqual(self.idle(SERVER + shell), (1, "busy: a session is running bash[120]\n"))
         code, out = self.idle(SERVER + [(110, 101, 6 * DAY - 9, "sh"), (121, 110, 7200, "make")])
         self.assertEqual((code, out), (1, "busy: a session is running make[121]\n"))
+
+    def test_five_minutes_after_its_session(self):
+        """What starts within 5 minutes of its session came with it; later, it's a command."""
+        for after, busy in ((299, 0), (300, 0), (301, 1)):
+            with self.subTest(after=after):
+                self.assertEqual(self.idle(SERVER + [(110, 101, 6 * DAY - 4 - after, "sh")])[0], busy)
 
     def test_other_processes_dont_count(self):
         self.assertEqual(self.idle(SERVER + [(50, 1, 60, "cron"), (51, 50, 5, "sh")]), (0, ""))

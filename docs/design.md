@@ -402,7 +402,7 @@ know rather than skip by other rules.
 **SQLite shared-memory files** (format v4): an AlmaLinux or Rocky Linux VM's rpm database is SQLite in WAL mode, and the
 first `rpm` a guest runs makes `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm` beside it, the WAL's index and lock state, which
 SQLite rewrites as it uses the database (measured on Rocky Linux 10, 2026-12-17; AlmaLinux 10 has the same rpm and
-database, its first boot still to verify; [issue 168](https://github.com/sethkor/pvebakery/issues/168)). A path skip
+database; [issue 168](https://github.com/sethkor/pvebakery/issues/168)). A path skip
 can't reach it (the code rule above), and loosening the code rule would hide code, so such a file has a rule of its own,
 narrower than a skip (`integrity.BASELINE_SKIP_SHM_VM_DISTRO`): its exact path, no wildcards, an absolute path ending
 `-shm` (`integrity.SHM_RULE`), recorded in the baseline's `# skip-shm:` header line (after `# skip-link:`,
@@ -419,8 +419,9 @@ only index a guest's rpm leaves while the database and its `-wal` match the base
 close truncates the file and rebuilds the index from the WAL, which the image holds empty (no frames; one with old
 frames would give every guest an index with their salts and count, reported), and a write changes the database or its
 WAL, which an audit reports anyway. So root can't keep data there: the bytes are fixed but for four read marks, each
-one of two values. Checked 2026-12-18 against SQLite 3.55's own `-shm` for a read-only open over an empty WAL, not
-yet on a guest, whose SQLite is older: a guest whose index differs reports it, as before the rule. An audit reads the
+one of two values. Checked 2026-12-18 against SQLite 3.55's own `-shm` for a read-only open over an empty WAL,
+and 2026-12-21 on an AlmaLinux 10 guest, whose audit passed the file its image's own, older SQLite had written in the
+build. A guest whose index differs reports it, as before the rule. An audit reads the
 file's bytes for this, and only a regular file (its first 32 KiB and one byte are enough). **This tightens v4's rule
 after v0.7.0 to v0.9.0 published it without the content check; the baseline's bytes and its format number are
 unchanged.** An audit written to the earlier rule still reads v4 and passes the file on its type, mode, owner and
@@ -430,10 +431,10 @@ of that name anywhere else, the database itself and its `-wal`.
 Containers have no rule, and need none: an AlmaLinux 10 container's image holds the file (the container seal leaves the
 one the build's reads made), and a guest's first `rpm -q` rewrote it with the same bytes, which an audit passed
 (measured 2026-12-21). Nor do other distributions: Debian's and Ubuntu's dpkg database is under `/var`, outside the
-baseline, and Alpine's apk database isn't SQLite. A baseline with skip-shm rules is format v4 (its first line says
-`v4`, the manifest's `baseline.format` 4): v3's layout and rules, and that line. An audit that knows only v3 refuses it, as above,
-rather than report the `-shm` by v3's rules or misread the new line; it needs updating to accept v4 and apply the rule.
-Every other baseline stays v3, exactly as before.
+baseline, and Alpine's apk database isn't SQLite. A baseline with skip-shm rules is format v4 (its first line says `v4`,
+the manifest's `baseline.format` 4): v3's layout and rules, and that line. An audit that knows only v3 refuses it, as
+above, rather than report the `-shm` by v3's rules or misread the new line; it needs updating to accept v4 and apply the
+rule. Every other baseline stays v3, exactly as before.
 
 **Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips,
 the recipe's `expectsSecrets` if it has any, and `agentPermissive: false` when the recipe sets it, so an audit can

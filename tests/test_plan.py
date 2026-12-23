@@ -451,7 +451,7 @@ class Sources(unittest.TestCase):
     def test_rpm_vm_seal_removes_rpmdb_shm(self):
         """SEAL_DNF removes rpm's SQLite -shm (RPMDB_SHM), left by the build's own reads of the database
         (https://github.com/sethkor/pvebakery/issues/189), after the last command that opens it (dnf clean all), so
-        the image holds none; the path is the skip-shm rule's. A container's seal leaves it (not measured)."""
+        the image holds none; the path is the skip-shm rule's. A container's seal leaves it."""
         line = f"rm -f {pk.RPMDB_SHM}\n"
         self.assertIn(line, pk.SEAL_DNF)
         self.assertLess(pk.SEAL_DNF.index("dnf clean all"), pk.SEAL_DNF.index(line))

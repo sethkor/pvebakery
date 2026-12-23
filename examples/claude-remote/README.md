@@ -3,7 +3,7 @@
 A headless VM running Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) server, so
 claude.ai/code, the Claude apps and Claude Desktop can start and continue sessions on it. pvebakery keeps it current:
 a new Claude Code stable release or Debian fix builds a new image, and the guest moves to it at night, only when no
-session is running, with its login and transcripts carried over on a data volume. A complete tree of its own.
+session is in use, with its login and transcripts carried over on a data volume. A complete tree of its own.
 
 OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 
@@ -56,10 +56,11 @@ server runs.
 That happens only when `claude-remote-idle` (the `idleCheck`) exits 0, asked before the new slot is made and again once
 it's up, before the old slot stops (up to a few minutes before): nothing under `~/.claude/projects` or
 `~/.claude/child-logs` written in the last 60 minutes, and no session with a command running (a process that started
-over 5 minutes after its session did; what starts with the session, such as its MCP servers, doesn't count). A
-session's own process isn't a sign of work: the server creates one as it starts, and keeps each one after its last
-message. Remote Control has no documented status interface, so that's what idle means here. Busy, the refresh waits
-for the next night's window; after 7 nights a warning says so, and it is never forced. `pvebakery refresh --force claude-remote` refreshes it now,
+over 5 minutes after its session did; what starts with the session, such as its MCP servers, doesn't count, nor does a
+command detached from its session). A session's own process isn't a sign of work: the server creates one as it starts,
+and keeps each one after its last message. Remote Control has no documented status interface, so that's what idle means
+here. Busy, the refresh waits for the next night's window; after 7 nights a warning says so, and it is never forced.
+`pvebakery refresh --force claude-remote` refreshes it now,
 cutting off whatever runs.
 
 ## Log in once

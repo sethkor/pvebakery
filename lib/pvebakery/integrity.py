@@ -122,21 +122,22 @@ BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections
 # A VM's SQLite shared-memory files, by distribution (`# skip-shm:`, format v4): the WAL index SQLite keeps beside a
 # database in WAL mode, `<database>-shm`. rpm's database on AlmaLinux and Rocky Linux 10 is SQLite in WAL mode: the
 # image holds rpmdb.sqlite-wal (empty) but no -shm (the seal removes the one the build's own reads left,
-# instance.SEAL_DNF), and the first time anything in a guest opens the database (any `rpm -q`), SQLite makes
-# rpmdb.sqlite-shm. Its bytes are the WAL's index and lock state, which SQLite rebuilds and rewrites
-# as it uses the database, so the seal can't be relied on to leave bytes a guest's first open reproduces; a path skip
-# does nothing there (it's under /usr/lib, and match_skip's code rule never skips a path there), and weakening the code
-# rule would hide code. Measured on Rocky Linux 10 (its first real build, 2026-12-17,
+# instance.SEAL_DNF, unless a process still has the database open), and the first time anything in a guest opens the
+# database (any `rpm -q`), SQLite makes rpmdb.sqlite-shm. Its bytes are the WAL's index and lock state, which SQLite
+# rebuilds and rewrites as it uses the database, so the seal can't be relied on to leave bytes a guest's first open
+# reproduces; a path skip does nothing there (it's under /usr/lib, and match_skip's code rule never skips a path there),
+# and weakening the code rule would hide code. Measured on Rocky Linux 10 (its first real build, 2026-12-17,
 # https://github.com/sethkor/pvebakery/issues/168); AlmaLinux 10 has the same rpm and the same database, so it's the
 # same rule (a guest's audit passed with it, 2026-12-21). The -shm's mode, owner and group being its database's is
 # SQLite's own behaviour (unixOpenSharedMemory), and that guest's file passed on it. An exact path, no wildcards
-# (SHM_RULE), so it can't reach an executable or a library, and narrower than a skip: the baseline leaves that one path out, and an audit passes it
-# only while it's a regular file whose mode, owner and group are exactly its database's as the baseline recorded them
-# (SQLite gives the -shm its database's mode and, as root, its owner and group), and that mode has no execute, setuid,
-# setgid or sticky bit, and its content is exactly the WAL index SQLite makes over an empty WAL (wal_index_empty), the
-# only one a guest's rpm leaves while the database and its WAL match the baseline (match_skip_shm). Anything else there
-# (a symlink, a directory, an executable, another owner or mode, other bytes, or no database in the baseline) is
-# reported as usual. So root can't keep data there: the bytes are fixed but for four read marks, each one of two values.
+# (SHM_RULE), so it can't reach an executable or a library, and narrower than a skip: the baseline leaves that one path
+# out, and an audit passes it only while it's a regular file whose mode, owner and group are exactly its database's as
+# the baseline recorded them (SQLite gives the -shm its database's mode and, as root, its owner and group), and that
+# mode has no execute, setuid, setgid or sticky bit, and its content is exactly the WAL index SQLite makes over an empty
+# WAL (wal_index_empty), the only one a guest's rpm leaves while the database and its WAL match the baseline
+# (match_skip_shm). Anything else there (a symlink, a directory, an executable, another owner or mode, other bytes, or
+# no database in the baseline) is reported as usual. So root can't keep data there: the bytes are fixed but for four
+# read marks, each one of two values.
 # No container's: its image keeps the build's -shm (instance.SEAL_LXC_DNF doesn't remove it), and an AlmaLinux 10
 # container's first `rpm -q` rewrote it with the same bytes, which an audit passed (measured 2026-12-21,
 # https://github.com/sethkor/pvebakery/issues/189).
@@ -181,7 +182,7 @@ def wal_index_empty(data):
     reported anyway): the first open after the last close truncates the file and recovers the index from the WAL,
     which must be empty in the image (no frames: one holding old frames gives an index with their salts and count,
     so every guest would report the file). Checked 2026-12-18 against SQLite 3.55's own -shm (a read-only open over
-    an empty WAL), not yet on a guest, whose SQLite is older. None, or anything else, is False."""
+    an empty WAL), and 2026-12-21 on what AlmaLinux 10's older SQLite wrote. None, or anything else, is False."""
     if not isinstance(data, bytes) or len(data) != WAL_INDEX_SIZE:
         return False
     marks = struct.unpack_from("<4I", data, 104)
