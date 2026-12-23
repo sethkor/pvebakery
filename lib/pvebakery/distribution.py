@@ -320,11 +320,11 @@ def archive_image(f, m, n, local, deadline, log):
         return f"hooks.archive on {where}: {type(e).__name__}"
     # timeout's 124: TERM sent at <t>. Its KILL 15 s on reaches timeout itself too (the whole group): -9 here, 137 from
     # a shell. Over ssh that's the ssh client's 255, which a lost connection gives too, so it stays an exit
-    if r.returncode in (124, 137, -9):   # (or the hook's own 124 or 137)
-        return f"hooks.archive on {where}: timed out after {t} s (or exited {r.returncode})"
     if r.returncode != 0:
         why = " ".join(common.tail(r.stderr or r.stdout or "", 2).split())[-300:]
-        return f"hooks.archive on {where} exited {r.returncode}" + (f": {why}" if why else "")
+        return f"hooks.archive on {where}" + (
+            f": timed out after {t} s (or exited {r.returncode})" if r.returncode in (124, 137, -9)   # or its own
+            else f" exited {r.returncode}") + (f": {why}" if why else "")
     out = common.tail(r.stdout, 1).strip()
     log(f"lifecycle: {f} archived from {where}" + (f": {out[-300:]}" if out else ""))
     return None

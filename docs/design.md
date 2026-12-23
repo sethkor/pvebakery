@@ -541,13 +541,19 @@ deduplicates across versions, and its own prune job decides how long they stay.
   that distribute prunes it again (giving it to `hooks.archive` again, which already has it). An image still in the
   recycle bin needs no restore: pin it.
 - **Limits:** the hook runs as root, as every hook does. Each archive gets what's left of the distribute's 15 minutes
-  (at least 30 s, at most 10 minutes, plus 15 s before `timeout` kills it), and the archives run in the prune, before
-  that run's copies, so a slow archive delays copying a new image to the other nodes until the next distribute, and a
-  first archive of a large image to a slow backend can time out and be tried again at the next run. A timeout stops
-  the hook's whole process group (coreutils' `timeout` on its node), so a backup client it started doesn't race the
-  retry; one that leaves the group isn't stopped. An archive that keeps failing keeps every image it can't take, and
-  storage grows until it works. Images already in the recycle bin when `hooks.archive` is first set were pruned
-  without it: they are deleted for good when the bin expires them.
+  (at least 30 s, at most 10 minutes, plus 15 s before `timeout` kills it; pvebakery stops waiting 30 s after the time
+  is up), and the archives run in the prune, before that run's copies, so a slow archive delays copying a new image to
+  the other nodes until the next distribute, and a first archive of a large image to a slow backend can time out and be
+  tried again at the next run. A timeout stops the hook's whole process group (coreutils' `timeout` on its node), so a
+  backup client it started doesn't race the retry; one that leaves the group isn't stopped. An archive that keeps
+  failing keeps every image it can't take, and storage grows until it works. An image whose baseline the runner has
+  lost is kept the same way, with the daily ⚠️, until you put the baseline back: if another node still has
+  `<storage.base>/lib/baselines/<image>.files.gz` (`<image>` without its `.qcow2` or `.tar.zst`), check that its sha256
+  is `baseline.sha256` in the image's manifest (`<storage.base>/lib/images/<recipe>/<version>-<build>.json`) and copy
+  it to the same path on the runner. The next distribute with every node that holds the image online then archives it.
+  If no node has the baseline, the image can't be archived: delete it from each node by hand if you don't need it.
+  Images already in the recycle bin when `hooks.archive` is first set were pruned without it: they are deleted for good
+  when the bin expires them.
 
 ## Launch templates and guests
 
