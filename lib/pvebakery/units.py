@@ -22,8 +22,9 @@ from pvebakery import config, jobs, pipeline
 # stop limit of the worst-case put-back (jobs.STOP_LIMIT, from instance.PUT_BACK_WORST), rounded up, so systemd never
 # kills one half done. KillMode=mixed: a stop's SIGTERM goes to pvebakery alone, never to the ssh, pvesh and qm calls a
 # put-back is making (recovery.stop_deferred keeps the stop until it's done); anywhere else pvebakery itself
-# kills the call a stop cuts short, and systemd SIGKILLs whatever is left once it has exited. A run record counts as
-# held through both (jobs.job_stale_after).
+# kills the command a stop cuts short, but not what that command had started on this node (an extract's tar), which runs
+# on until systemd SIGKILLs whatever is left once pvebakery has exited: a cleanup that meets it (a volume still busy)
+# leaves the volume to the next run. A run record counts as held through both (jobs.job_stale_after).
 def job_start_min():
     """The build and refresh units' TimeoutStartSec, in minutes: JOB_MAX plus the lock's wait, rounded up."""
     return -(-(jobs.JOB_MAX + pipeline.LOCK_WAIT) // 60)
