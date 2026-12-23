@@ -944,6 +944,14 @@ NM_DROPIN_DNF = f"""if [ -d /etc/NetworkManager/conf.d ] && [ ! -e {NM_IP6_DROPI
   chmod 0600 {NM_IP6_DROPIN}
 fi
 """
+# SEAL_DNF's removal of the rpm database's -shm (below). /proc/<pid>/fd's links name each open file; one that goes away
+# meanwhile is skipped.
+RPMDB_SHM_RM = """if ls -l /proc/[0-9]*/fd 2>/dev/null | grep -q ' -> /usr/lib/sysimage/rpm/rpmdb[.]sqlite'; then
+  echo "rpm's database is still open in a running process: its rpmdb.sqlite-shm stays in the image"
+else
+  rm -f /usr/lib/sysimage/rpm/rpmdb.sqlite-shm
+fi
+"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
 # (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
@@ -952,12 +960,13 @@ fi
 # checkpointed and empty, but the build's later reads of it (the package list, dnf clean all) leave rpmdb.sqlite-shm
 # behind (a published AlmaLinux 10 image held one, https://github.com/sethkor/pvebakery/issues/189). Nothing after
 # that rm opens the database (nor does the baseline), so the image holds none and a guest's -shm is always its own
-# SQLite's (the baseline leaves the path out either way, integrity.BASELINE_SKIP_SHM_VM_DISTRO). Safe with no
-# connection open: SQLite rebuilds the index from the WAL.
+# SQLite's (the baseline leaves the path out either way, integrity.BASELINE_SKIP_SHM_VM_DISTRO). Safe only with no
+# connection open (SQLite then rebuilds the index from the WAL), so a build instance where something still holds the
+# database (a component's daemon, PackageKit say) keeps the file, and the build log says so.
 SEAL_DNF = """set -eu
 dnf clean all
 rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
-rm -f /usr/lib/sysimage/rpm/rpmdb.sqlite-shm
+""" + RPMDB_SHM_RM + """\
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
 """ + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + """\

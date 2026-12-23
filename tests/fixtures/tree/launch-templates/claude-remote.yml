@@ -1,9 +1,9 @@
 # Launch template, two slots with a data volume, for Claude Code's Remote Control server: VMs 9071 and 9072 in turn.
-# A new image boots in the free slot from its root disk alone and passes the baked check (Claude Code runs); then,
-# when the idle check says no session is running or was active in the last hour, the old slot is shut down, the data
-# volume (/data: rc's home with the claude.ai login, transcripts and clones, and the server's debug log) moves over,
-# and the new slot starts the server with it. The old slot stays stopped for rollback. A busy guest waits for the next
-# night's window; after 7 nights a warning says so, and it's never forced (`refresh --force` does that).
+# A new image boots in the free slot from its root disk alone and passes the baked check (Claude Code runs); then, when
+# the idle check says no session is running a command or was active in the last hour, the old slot is shut down, the
+# data volume (/data: rc's home with the claude.ai login, transcripts and clones, and the server's debug log) moves
+# over, and the new slot starts the server with it. The old slot stays stopped for rollback. A busy guest waits for the
+# next night's window; after 7 nights a warning says so, and it's never forced (`refresh --force` does that).
 name: claude-remote
 description: Claude Code Remote Control, refreshed only when idle
 recipe: claude-remote

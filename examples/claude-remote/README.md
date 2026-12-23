@@ -3,7 +3,7 @@
 A headless VM running Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) server, so
 claude.ai/code, the Claude apps and Claude Desktop can start and continue sessions on it. pvebakery keeps it current:
 a new Claude Code stable release or Debian fix builds a new image, and the guest moves to it at night, only when no
-session is running, with its login and transcripts carried over on a data volume. A complete tree of its own.
+session is in use, with its login and transcripts carried over on a data volume. A complete tree of its own.
 
 OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 
@@ -54,10 +54,13 @@ ended needs you either way ([Log in once](#log-in-once)); `systemctl status clau
 server runs.
 
 That happens only when `claude-remote-idle` (the `idleCheck`) exits 0, asked before the new slot is made and again once
-it's up, before the old slot stops (up to a few minutes before): no session processes under the server, and
-nothing under `~/.claude/projects` or `~/.claude/child-logs` written in the last 60 minutes. Remote Control has no
-documented status interface, so that's what idle means here. Busy, the refresh waits for the next night's window;
-after 7 nights a warning says so, and it is never forced. `pvebakery refresh --force claude-remote` refreshes it now,
+it's up, before the old slot stops (up to a few minutes before): nothing under `~/.claude/projects` or
+`~/.claude/child-logs` written in the last 60 minutes, and no session with a command running (a process that started
+over 5 minutes after its session did; what starts with the session, such as its MCP servers, doesn't count, nor does a
+command detached from its session). A session's own process isn't a sign of work: the server creates one as it starts,
+and keeps each one after its last message. Remote Control has no documented status interface, so that's what idle means
+here. Busy, the refresh waits for the next night's window; after 7 nights a warning says so, and it is never forced.
+`pvebakery refresh --force claude-remote` refreshes it now,
 cutting off whatever runs.
 
 ## Log in once
@@ -79,16 +82,17 @@ qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t login 'CODE' Enter
 ```
 
-`claude remote-control` asks whether to trust its working directory, and exits with `Workspace not trusted` when it
-can't ask (as under systemd), so answer it once the same way: read the prompt, answer it (`y` for `Trust
-/data/rc/work? [y/N]`, or whatever the prompt you see asks for), read the pane again until the server says it's
-ready, then stop it and start the service:
+`claude remote-control` asks two questions the first time, each a line you answer with `y`: whether to trust its working
+directory (`Trust /data/rc/work? [y/N]`) and `Enable Remote Control? (y/n)`. Under systemd it can't ask: it exits
+(`Workspace not trusted`, or `Remote Control did not start: "Enable Remote Control?" got no answer`) and the unit
+restarts for ever. So answer both once the same way: read the pane, answer the question it shows, read it again, until
+it says `Connected`, then stop it and start the service:
 
 ```sh
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc DISABLE_UPDATES=1 tmux new-session -d -s trust -c /data/rc/work 'claude remote-control --name NAME --spawn same-dir'
-qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t trust   # the trust prompt
-qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t trust y Enter
-qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t trust   # ready?
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t trust   # which question?
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux send-keys -t trust y Enter         # these two for each
+qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux capture-pane -pJ -t trust   # Connected?
 qm guest exec VMID -- runuser -u rc -- env HOME=/data/rc tmux kill-session -t trust
 qm guest exec VMID -- systemctl restart claude-remote.service
 ```
