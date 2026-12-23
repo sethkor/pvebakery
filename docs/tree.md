@@ -596,8 +596,8 @@ leaves the volume on its slot: the next refresh refuses to destroy that slot onc
 volume is moved or deleted by hand.
 
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
-its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins
-and as a resumed one does, a move that fails,
+its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins,
+as a resumed one does and as a handover is given up before anything stopped, a move that fails,
 a volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
 slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
 the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
