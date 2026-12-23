@@ -13,8 +13,9 @@
 # latest/ too, below). A version stops being served once AWS replaces it (the earlier pin answered 403 after AWS's
 # release of 2026-12-15). Then (403 or 404 for either file) both files come from latest/ instead, so a required check
 # doesn't fail every PR: the binary runs only if AWS's signature on it checks out, its sha256 is printed, not compared,
-# and a warning says to move the pin. Any other failed download, a pinned file with another sha256 and a bad signature
-# still fail.
+# and a warning says to move the pin. A run for a push (ci.yml: main's own, after a merge) then fails once everything is
+# checked, so a stale pin shows as main's red CI and stops no pull request or release. Any other failed download, a
+# pinned file with another sha256 and a bad signature still fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 FPR=F6DDE01C869FD63915E55742DEBDC156F5AEBC52
@@ -24,6 +25,7 @@ SIG_VERSION=M_tM2wWKzlcPkVw46KPh4OeWdEkDT60Y
 SHA256=65f256b2887c8198e87b220929a5593d126e07708036a7ed3554c681dbf9aeb0
 
 bin=${AWSTOE:-}
+stale=
 if [[ -z $bin ]]; then
   if [[ ${GITHUB_ACTIONS:-} != true ]]; then
     echo "awstoe-validate: skipped: CI only (set AWSTOE=/path/to/awstoe to run it here)"
@@ -54,6 +56,7 @@ if [[ -z $bin ]]; then
       echo "awstoe: neither the pinned version nor latest/ is served" >&2
       exit 1
     fi
+    stale=1
     got=$(sha256sum "$work/awstoe" | cut -d' ' -f1)
     echo "::warning file=tests/awstoe-validate.sh::AWS no longer serves the pinned awstoe; using latest/ (sha256" \
          "$got) if AWS's signature on it checks out. Move the pin: this file's header says how"
@@ -97,6 +100,11 @@ elif grep -qi "action" <<<"$out"; then
 else
   echo "   $bad: refused, but not for the missing step type:"
   printf '%s\n' "$out" | sed 's/^/     /'
+  rc=1
+fi
+if [[ -n $stale && ${GITHUB_EVENT_NAME:-} == push ]]; then
+  echo "::error file=tests/awstoe-validate.sh::the pinned awstoe is gone: move the pin (this file's header says how)." \
+       "Only a push's run fails for this, never a pull request's or a release's"
   rc=1
 fi
 exit "$rc"

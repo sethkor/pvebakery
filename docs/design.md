@@ -448,10 +448,12 @@ tell, `{error, unknown, scanner}`:
 `unknown` says why (`no-scanner`, with no `scanner`; `failed`; `unparsed`) and `error` gives the detail. A manifest
 written before `unknown` existed has only `error`, read as `failed`.
 
-**A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances
-are destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is
-always destroyed. A failure that fixes itself (no free space, a parent download, an unreachable build node, a
-`testSecrets` source that's down) isn't recorded but backed off for 6 hours.
+**A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances are
+destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is always
+destroyed. A systemd stop during that cleanup ends the run once it's done; one just after a good build leaves the image
+recorded and published on the runner, and the next `distribute` copies it. A failure that fixes itself (no free space, a
+parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed off for 6
+hours.
 
 **Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`, and
 `{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
@@ -531,9 +533,14 @@ deduplicates across versions, and its own prune job decides how long they stay.
   deleted on any node only once the hook exits 0; until then every node keeps it, the log says `lifecycle: <file> kept
   on <node>: not archived (<why>); the next run tries again`, a ⚠️ alert says so at most once a day, and each
   distribute tries again; its baseline stays on the runner meanwhile, and is copied from there to the node first when
-  the hook runs on one (a copy that fails, or checks wrong, is not archived). An image with no manifest on the runner
-  can't be checked on its way back, nor one whose baseline the runner has lost be audited, so neither is archived, and
-  each is kept. With no hook set, the lifecycle is as above.
+  the hook runs on one (a copy that fails, or checks wrong, is not archived). The runner keeps the baseline of every
+  image any node still holds, and removes no baseline in a distribute where a node was offline or failed, since that
+  node may hold an image not archived yet. The other nodes then keep their old baselines too, as one of them may be the
+  next runner, except those distributed to before the node that failed. A node that is gone for good, or fails every
+  time, blocks that clean-up until it's removed from the cluster (`pvecm delnode`) or works again. A node that becomes
+  the runner has only the baselines it holds itself (Limits, below, says how to put one back). An image with no
+  manifest on the runner can't be checked on its way back, nor one whose baseline the runner has lost be audited, so
+  neither is archived, and each is kept. With no hook set, the lifecycle is as above.
 - **`pvebakery restore-image <image>`:** on the runner, `hooks.restore` writes the image and its baseline to `.part`
   files; the image's sha512 and the baseline's sha256 must match the image's manifest (manifests are never
   removed), or both are deleted and nothing is restored. Then the image is in the runner's storage, as a

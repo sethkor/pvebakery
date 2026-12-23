@@ -17,7 +17,8 @@
 # trees' tests (including `pvebakery check` on each), the README's Try it walkthrough (tests/test_walkthrough.py), and
 # first `pvebakery check` on each example as a reader would run it.
 # The awstoe job runs AWS's `awstoe validate` on every component: pinned, its sha256 and AWS's
-# signature checked, or once AWS drops that version, latest/ with its signature checked.
+# signature checked, or once AWS drops that version, latest/ with its signature checked (and main's own run then fails,
+# so the stale pin is seen).
 name: CI
 
 on:
