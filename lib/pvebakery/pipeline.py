@@ -21,7 +21,7 @@ import tarfile
 import time
 
 from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
-                       parents, pve, recycle, schedule, schema, secretsrc, times, upstream)
+                       parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream)
 
 
 def component_entry(tree, c, resolved):
@@ -65,13 +65,14 @@ def upload_files(inst, name, b64, log, step):
         code, out, err = inst.exec(script, 300 if i == len(chunks) - 1 else 60, step)
         log.step(step, out, err)
         if code != 0:
-            try:   # best effort: the next upload starts by removing it anyway, and the seal empties /tmp
-                inst.exec(f"rm -rf '{stage}'\n", 60, step)
-            except Exception as e:
-                log.line(f"{step}: staging not removed ({type(e).__name__})")
-            raise instance.BuildFailed(step.split("-", 1)[0], f"{name} files",
-                              ("timed out" if code is None else f"exit {code}")
-                              + f" at chunk {i + 1} of {len(chunks)}\n" + common.tail(err or out))
+            with recovery.stop_deferred():   # a stop now waits until the staging is removed
+                try:   # best effort: the next upload starts by removing it anyway, and the seal empties /tmp
+                    inst.exec(f"rm -rf '{stage}'\n", 60, step)
+                except Exception as e:
+                    log.line(f"{step}: staging not removed ({type(e).__name__})")
+                raise instance.BuildFailed(step.split("-", 1)[0], f"{name} files",
+                                  ("timed out" if code is None else f"exit {code}")
+                                  + f" at chunk {i + 1} of {len(chunks)}\n" + common.tail(err or out))
     log.line(f"{step}: unpacked in {d} ({len(chunks)} chunk(s), sha256 {sha[:12]})")
 
 
@@ -245,7 +246,8 @@ def next_build(rn, prev):
 
 def build(tree, name, state, now, commit=""):
     """Build, test and publish one image of pipeline <name>; updates <state> in place. Returns the manifest.
-    Raises BuildFailed (the instances are gone and nothing is published) or another error."""
+    Raises BuildFailed (the instances are gone and nothing is published, unless its `published` has the manifest: a
+    stop during the cleanup after a good build) or another error."""
     p = tree["pipelines"][name]
     rn, _, rv = p["recipe"].partition("/")
     recipe = tree["recipes"][rn][rv]
@@ -422,6 +424,7 @@ def build(tree, name, state, now, commit=""):
             secretsrc.report_sources(log, now)
     out_file = os.path.join(staging, image + ext)
     instances = []
+    published = None   # the manifest, once the build is good and in <state>
     stage = "setup"
     try:
         # Everything from here is recorded when it fails, so the next run doesn't start the same inputs again.
@@ -592,6 +595,7 @@ def build(tree, name, state, now, commit=""):
                        "image": image,
                        "securityTried": integrity.security_tried(manifest["packages"], index,
                                                                  prev.get("securityTried"), seen, fam.name)}
+        published = manifest
         log.line(f"pipeline {name}: {image} built and tested in {round(time.monotonic() - started)} s, "
                  f"{config.STORAGE}:{store}/{image}{ext} on {runner}"
                  + (f", built on {node}" if node != runner else ""))
@@ -609,26 +613,42 @@ def build(tree, name, state, now, commit=""):
         record_failure(state, name, p, versions, fixes, now, failure, log, baked=baked)
         raise failure from None
     except instance.BuildFailed as e:
+        if published:   # a stop once the image was in <state>: not a failed build
+            e.published = published
+            raise
         if e.stage != "stopped" and node_lost(node, runner):
             raise lost_failure(node, e, log) from None
         record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
         raise
     finally:
-        # A test instance that was given testSecrets holds them on its tmpfs: never kept, whatever the infrastructure.
-        for inst in instances:
-            if infra["terminateOnFailure"] or (test_secrets and inst.name.endswith("-test")):
-                try:
-                    inst.destroy()
-                except Exception as e:   # report, keep going: the next run's leftover sweep retries
-                    log.line(f"couldn't destroy {'VM' if vm else 'CT'} {inst.vmid}: {type(e).__name__}: {e}")
-        for f in (out_file, out_file + ".part", out_file + ".fetch"):
-            if os.path.exists(f):
-                os.remove(f)
-        if node != runner:
-            try:   # the next build there empties its staging anyway
-                pve.run_on(node, ["rm", "-f", out_file, out_file + ".part"], timeout=60)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
-                log.line(f"{node}: staging not emptied ({type(e).__name__}); its next build does it")
+        failed = None if published else sys.exc_info()[1]   # what is ending the build
+        try:
+            with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                # A test instance that was given testSecrets holds them on its tmpfs: never kept, whatever the
+                # infrastructure.
+                for inst in instances:
+                    if infra["terminateOnFailure"] or (test_secrets and inst.name.endswith("-test")):
+                        try:
+                            inst.destroy()
+                        except Exception as e:   # report, keep going: the next run's leftover sweep retries
+                            log.line(f"couldn't destroy {'VM' if vm else 'CT'} {inst.vmid}: {type(e).__name__}: {e}")
+                for f in (out_file, out_file + ".part", out_file + ".fetch"):
+                    if os.path.exists(f):
+                        os.remove(f)
+                if node != runner:
+                    try:   # the next build there empties its staging anyway
+                        pve.run_on(node, ["rm", "-f", out_file, out_file + ".part"], timeout=60)
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                        log.line(f"{node}: staging not emptied ({type(e).__name__}); its next build does it")
+        except instance.BuildFailed as e:   # that stop: it ends the run, and says what the build came to
+            if failed is None:
+                e.published = published
+                raise
+            if isinstance(failed, instance.BuildFailed):
+                stop = recovery.restore_failed(e, failed)
+                stop.recorded = failed.recorded
+                raise stop from None
+            log.line(f"{e.detail}, after {type(failed).__name__}")   # a bug here: it ends the run, as itself
 
 
 def build_node(infra, runner, need, log):
@@ -775,7 +795,7 @@ def stopped(signum, frame):
     """systemd stopping the run (the unit's TimeoutStartSec, which is the run's overall limit, or `systemctl stop`):
     raise into whatever runs now, so build()'s cleanup, record_failure() and the ❌ happen as for any failure. A
     second signal during that cleanup is ignored; the unit's TimeoutStopSec gives it the time. During a put-back
-    or a failed refresh's cleanup it's called once that is done (recovery.stop_deferred)."""
+    or a build's or failed refresh's cleanup it's called once that is done (recovery.stop_deferred)."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise instance.BuildFailed("stopped", f"signal {signum}",
                       "systemd stopped the run (its time limit, or systemctl stop); instances destroyed")
@@ -826,8 +846,14 @@ def build_locked(tree, name, p, now, commit, state_path):
     t = time.monotonic()
     result = {"event": "pipeline", "pipeline": name, "recipe": p["recipe"], "commit": commit,
               "at": times.stamp(now)}
+    stop = None
     try:
-        m = build(tree, name, state, now, commit)
+        try:
+            m = build(tree, name, state, now, commit)
+        except instance.BuildFailed as e:
+            if e.published is None:
+                raise
+            m, stop = e.published, e   # stopped after a good build: recorded below, then not copied nor refreshed
     except instance.BuildFailed as e:
         if e.recorded:
             retry = "Retries when an input changes"
@@ -874,8 +900,10 @@ def build_locked(tree, name, p, now, commit, state_path):
             pass
         print(x, flush=True)
     try:
+        if stop:
+            raise stop
         dist_fails = distribution.distribute(tree, log=dist_log)
-    except instance.BuildFailed as e:   # systemd stopped the run while copying: the image is published; say so
+    except instance.BuildFailed as e:   # systemd stopped the run before or while copying: it's published; say so
         lines.append(f"distribute: stopped: {e.detail}: FAILED: the next run copies it")
         dist_fails = 1
     nodes_line = next((x for x in lines if x.startswith(f"{config.LOG_PREFIX}: {m['image']} on ")), "")

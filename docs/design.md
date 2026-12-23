@@ -448,10 +448,12 @@ tell, `{error, unknown, scanner}`:
 `unknown` says why (`no-scanner`, with no `scanner`; `failed`; `unparsed`) and `error` gives the detail. A manifest
 written before `unknown` existed has only `error`, read as `failed`.
 
-**A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances
-are destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is
-always destroyed. A failure that fixes itself (no free space, a parent download, an unreachable build node, a
-`testSecrets` source that's down) isn't recorded but backed off for 6 hours.
+**A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances are
+destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is always
+destroyed. A systemd stop during that cleanup ends the run once it's done; one just after a good build leaves the image
+recorded and published on the runner, and the next `distribute` copies it. A failure that fixes itself (no free space, a
+parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed off for 6
+hours.
 
 **Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`, and
 `{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
