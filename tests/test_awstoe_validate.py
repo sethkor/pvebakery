@@ -63,8 +63,8 @@ class AwstoeDownload(unittest.TestCase):
             os.chmod(os.path.join(self.bin, name), 0o755)
         with open(os.path.join(HERE, "awstoe-validate.sh"), encoding="utf-8") as f:
             script = f.read()
-        self.fpr = re.search(r"^FPR=(\w+)$", script, re.M).group(1)
-        script, n = re.subn(r"^SHA256=\w+$", "SHA256=" + sha(AWSTOE), script, flags=re.M)
+        self.fpr = re.search(r"^FPR=(\w+)$", script, re.MULTILINE).group(1)
+        script, n = re.subn(r"^SHA256=\w+$", "SHA256=" + sha(AWSTOE), script, flags=re.MULTILINE)
         self.assertEqual(n, 1)
         self.script = os.path.join(self.d, "tests", "awstoe-validate.sh")
         self.put(self.script, script)
