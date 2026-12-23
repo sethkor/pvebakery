@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shlex
-import signal
 import subprocess
 import time
 
@@ -911,16 +910,13 @@ class CtGuest(Guest):
 
     def park(self):
         """A launch that didn't finish: out of HA, not started at boot, stopped; kept with its data volume for a
-        look. Errors are logged, not raised over the launch's own."""
-        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish even if systemd stops the run now
-        try:
-            for step in (lambda: self.ha(False), lambda: self.onboot(False), self.stop):
-                try:
-                    step()
-                except Exception as e:
-                    self.log.line(f"{self.name}: parking it: {type(e).__name__}: {e}")
-        finally:
-            signal.signal(signal.SIGTERM, previous)
+        look. Errors are logged, not raised over the launch's own. Its caller keeps a stop waiting meanwhile
+        (recovery.stop_deferred)."""
+        for step in (lambda: self.ha(False), lambda: self.onboot(False), self.stop):
+            try:
+                step()
+            except Exception as e:
+                self.log.line(f"{self.name}: parking it: {type(e).__name__}: {e}")
 
     # ---- the same-identity refresh: a root filesystem swap ------------------------------------------------------
     def volumes(self, node=None):

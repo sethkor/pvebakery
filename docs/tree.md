@@ -567,7 +567,7 @@ marker doesn't say it already failed, it's checked there in full (the volume mou
 marker says a run started the slot and the command hasn't run since, the whole health check): passing, it's kept and recorded as
 the active slot, the handover done (a ✅). Otherwise the volume goes back the same way, and the refresh after that tries
 again. A put-back that systemd stops is given the units' stop limit (`TimeoutStopSec`, sized for the longest put-back)
-to finish, with SIGTERM ignored; a SIGKILL anyway (a node reboot)
+to finish: the stop waits until the volume is back, then ends the run; a SIGKILL anyway (a node reboot)
 inside the move itself can leave the volume renamed but in neither config. Then (root): `pvesm list <storage>` shows
 it as `vm-<vmid>-disk-N`, named for one slot; `qm rescan --vmid <vmid>` adds it to that slot as `unusedN`, and `qm set
 <vmid> --scsi1 <volume>` attaches it to that same slot, the one its name names; the next run's resume then keeps it
@@ -596,7 +596,8 @@ leaves the volume on its slot: the next refresh refuses to destroy that slot onc
 volume is moved or deleted by hand.
 
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
-its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, a move that fails,
+its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins
+and as a resumed one does, a move that fails,
 a volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
 slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
 the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with

@@ -5,7 +5,6 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 import re
-import signal
 import subprocess
 import time
 
@@ -118,17 +117,14 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
         g.start()
         g.prepare()
     except BaseException as e:   # anything after the stop, a SIGTERM included: the old root filesystem back, up again
-        log.line(f"{name}: refresh failed ({e}); putting {old} back")
-        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
-        try:
+        with recovery.stop_deferred():   # a stop now waits until the put-back is done
+            log.line(f"{name}: refresh failed ({e}); putting {old} back")
             try:
                 g.swap_back(old, new, gib, was, log, before)
             except instance.BuildFailed as r:   # the marker stays: the next run puts it back
                 raise recovery.restore_failed(e, r) from None
             clear_swap(name, cur, state, log)
-        finally:
-            signal.signal(signal.SIGTERM, previous)   # the next guest stoppable again
-        raise
+            raise
     downtime = round(time.monotonic() - down)
     # It passed its check: recorded first (the marker cleared), so nothing after this can make the next run put old
     # back or swap again (and free this rollback). Nothing between the check and this write calls Proxmox.
@@ -218,15 +214,16 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_chan
         g.prepare()
         g.activate()
     except BaseException as e:   # a SIGTERM included: never left running half-made, nor in HA
-        log.line(f"{name}: launch failed ({e}); CT {g.vmid} left stopped and out of HA")
-        g.park()
-        if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
-            raise
-        detail = e.detail if isinstance(e, instance.BuildFailed) else \
-            f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 3)}"
-        raise instance.BuildFailed("refresh", "launch", f"{detail}. CT {g.vmid} is left stopped, out of HA and not started "
-                          "at boot, with its data volume, for a look; nothing launches it again until it's "
-                          "destroyed (root)") from None
+        with recovery.stop_deferred():   # a stop now waits until it is parked
+            log.line(f"{name}: launch failed ({e}); CT {g.vmid} left stopped and out of HA")
+            g.park()
+            if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
+                raise
+            detail = e.detail if isinstance(e, instance.BuildFailed) else \
+                f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 3)}"
+            raise instance.BuildFailed("refresh", "launch", f"{detail}. CT {g.vmid} is left stopped, out of HA and not "
+                              "started at boot, with its data volume, for a look; nothing launches it again until "
+                              "it's destroyed (root)") from None
     state[name] = {"active": g.vmid, "image": image, "at": times.stamp(now), "previous": None,
                    **secretprints.secret_record(lt, g.values, log)}
     return f"{name} created: CT {g.vmid} runs {image}"

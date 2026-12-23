@@ -1021,6 +1021,55 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
                                         "as unused0")
         self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER], "recorded as the rollback, not freed")
 
+    def assert_stopped_on_old(self, *says):
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["status"]), (self.OLD + ",size=4G", "running"),
+                         "the put-back finished")
+        self.assertNotIn("swap", self.guests()["hello-ct"], "the marker cleared")
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest refresh stopped at hello-ct: systemd stopped the run", text)
+        for s in says:
+            self.assertIn(s, text)
+
+    def test_a_stop_during_the_put_back_after_a_failure_ends_the_run_once_its_done(self):
+        self.pinned_back()
+        self.node(fail=["9011|ssh-keygen -yf"])   # the new root filesystem's health check: an ordinary failure
+        self.stopped_at(f"--rootfs {self.OLD}")   # the put-back's own swap
+        self.assert_stopped_on_old("didn't pass in 2 tries")
+
+    def test_a_stop_as_the_put_back_begins_doesnt_skip_it(self):
+        self.pinned_back()
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.stopped_at(line="hello-ct: refresh failed (")
+        self.assert_stopped_on_old("didn't pass in 2 tries")
+
+    def test_a_stop_during_a_resume_ends_the_run_once_its_done(self):
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: "/lxc/9011/status/start" in argv)
+        self.stopped_at(f"--rootfs {self.OLD}")
+        self.assert_stopped_on_old("was cut off (killed, or its node went down)",
+                                   f"the new root filesystem {self.NEW} was in, so {self.OLD} is back")
+
+    def test_stop_deferred_keeps_a_stop_only_for_a_run_that_can_be_stopped(self):
+        previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # as in a stop's own put-back
+        try:
+            with pk.stop_deferred():
+                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+                signal.raise_signal(signal.SIGTERM)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, pk.stopped)
+            with pk.stop_deferred():
+                pass
+            self.assertIs(signal.getsignal(signal.SIGTERM), pk.stopped, "no stop: the handler back, nothing raised")
+            done = []
+            with self.assertRaises(pk.BuildFailed) as cm, pk.stop_deferred():
+                signal.raise_signal(signal.SIGTERM)
+                done.append(1)
+            self.assertEqual((cm.exception.stage, done), ("stopped", [1]), "raised after the block")
+            self.assertNotIn(". And ", cm.exception.detail)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
     def test_a_ct_stop_whose_put_back_fails_says_both_and_ends_the_run(self):
         self.pinned_back()
         self.node(sigterm_on="ssh-keygen -yf")
@@ -1153,6 +1202,17 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertEqual(self.ct()["status"], "stopped")
         self.assertEqual(self.node().get("ha", {}), {})
         self.assertIn("guest refresh stopped at hello-ct", self.posts[-1][1])
+
+    def test_a_stop_while_a_failed_launch_is_parked_ends_the_run_once_its_parked(self):
+        self.tree["launch-templates"]["hello-ct"]["enabled"] = False
+        self.run_it()   # the image only
+        self.enable("hello-ct")
+        self.node(fail=["9011|ssh-keygen -yf /etc/ssh"])
+        self.stopped_at("/lxc/9011/status/shutdown")
+        self.assertEqual(self.ct()["status"], "stopped")
+        self.assertEqual(self.node().get("ha", {}), {})
+        self.assertIn("guest refresh stopped at hello-ct: systemd stopped the run", self.posts[-1][1])
+        self.assertIn("CT 9011 is left stopped", self.posts[-1][1])
 
     def test_a_pin_launches_the_pinned_image(self):
         self.tree["launch-templates"]["hello-ct"]["enabled"] = False

@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shlex
-import signal
 import subprocess
 import time
 
@@ -589,20 +588,15 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 g.start()
                 g.prepare()
             except BaseException as e:   # anything after the stop, a SIGTERM included: the old disk back, up again
-                log.line(f"{name}: refresh failed ({e}); putting {old_disk} back")
-                previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # finish the put-back even if stopped now
-                try:
+                with recovery.stop_deferred():   # a stop now waits until the put-back is done
+                    log.line(f"{name}: refresh failed ({e}); putting {old_disk} back")
                     recovery.put_back(g, old_disk, e, log, before)
                     state[name] = cur   # put back: the marker goes
                     try:
                         common.write_json(guest.guests_path(), state)
                     except OSError as e2:   # harmless: the next run finds old_disk in place and only says so
                         log.line(f"{name}: the swap's marker not cleared ({type(e2).__name__})")
-                finally:
-                    # Back to what it was (the run's stop handler, or SIG_IGN if this failure was that stop), so the
-                    # next guest is stoppable again.
-                    signal.signal(signal.SIGTERM, previous)
-                raise
+                    raise
             downtime = round(time.monotonic() - down)
             # It passed its check: recorded first (the marker cleared), so nothing after this can make the next run
             # put old_disk back or swap again. The old root disks before old_disk are recorded too, until deleted.

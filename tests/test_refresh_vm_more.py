@@ -126,6 +126,33 @@ class RefreshMore(bakery.RefreshBase):
         fails, out, _ = self.resume()
         self.assert_put_back(disk, fails, out, "is back")
 
+    def assert_stopped_on(self, disk, *says):
+        self.assertEqual((self.disk_of(), self.vm(SAME)["status"]), (disk, "running"), "the put-back finished")
+        self.assertNotIn("swap", self.guests()["hello-same"], "the marker cleared")
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest refresh stopped at hello-same: systemd stopped the run", text)
+        for s in says:
+            self.assertIn(s, text)
+
+    def test_a_stop_during_the_put_back_after_a_failure_ends_the_run_once_its_done(self):
+        disk = self.swapped_twice()
+        self.node(fail=[f"{SAME}|mountpoint -q /srv/data"])   # the new disk's health check: an ordinary failure
+        self.stopped_at(f"--scsi0 {disk},discard=on")   # the put-back's own swap
+        self.assert_stopped_on(disk, "didn't pass in 2 tries")
+
+    def test_a_stop_as_the_put_back_begins_doesnt_skip_it(self):
+        disk = self.swapped_twice()
+        self.node(fail=[f"{SAME}|mountpoint -q /srv/data"])
+        self.stopped_at(line="hello-same: refresh failed (")
+        self.assert_stopped_on(disk, "didn't pass in 2 tries")
+
+    def test_a_stop_during_a_resume_ends_the_run_once_its_done(self):
+        disk = self.swapped_twice()
+        self.killed_at(at=lambda argv, data: f"qemu/{SAME}/status/start" in argv)
+        self.stopped_at(f"--scsi0 {disk},discard=on")
+        self.assert_stopped_on(disk, f"a refresh of VM {SAME} onto {IMG1}", "was cut off")
+
     def test_a_cut_off_swap_is_put_back_outside_its_window_and_when_disabled(self):
         # NOW is 12:00: a guest whose window is 03:00-04:00 would wait until 03:00 tomorrow, down all that time
         disk = self.swapped_twice()
