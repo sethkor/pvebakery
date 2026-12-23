@@ -330,14 +330,14 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   trade. `/etc/inittab` isn't skipped: Alpine rewrites its serial getty line at every boot, so an audit reports it in
   every guest, and any other change to it is tampering an auditor can see. An AlmaLinux or Rocky Linux VM's baseline
   also leaves out rpm's SQLite shared-memory file, `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm` (its exact path only, a
-  `# skip-shm:` rule, format v4; measured on Rocky Linux, AlmaLinux's still to verify). It's passed only while it's a
-  regular file with exactly its database's recorded mode, owner and group and no execute, setuid, setgid or sticky
-  bit, and its bytes are exactly the WAL index SQLite makes over an empty WAL (`integrity.wal_index_empty`): fixed
-  but for four read marks, each one of two values, so root can't keep data there or hand SQLite a crafted index, and
-  it can't be executable or a symlink. What it still can't see: an audit reads a snapshot, so bytes root puts there
+  `# skip-shm:` rule, format v4; measured on Rocky Linux; an AlmaLinux guest's audit passed). It's passed only while
+  it's a regular file with exactly its database's recorded mode, owner and group and no execute, setuid, setgid or
+  sticky bit, and its bytes are exactly the WAL index SQLite makes over an empty WAL (`integrity.wal_index_empty`):
+  fixed but for four read marks, each one of two values, so root can't keep data there or hand SQLite a crafted index,
+  and it can't be executable or a symlink. What it still can't see: an audit reads a snapshot, so bytes root puts there
   and puts back between two audits go unseen, as for any audited file; the four read marks carry four bits; and the
-  exact bytes come from SQLite's format and its own `-shm` for a read-only open over an empty WAL, not yet from a
-  guest, so a guest whose SQLite writes the index otherwise reports the file (noise, never a pass). An audit written
+  exact bytes come from SQLite's format and its own `-shm` for a read-only open over an empty WAL (EL 10's SQLite writes
+  the same), so a guest whose SQLite writes the index otherwise reports the file (noise, never a pass). An audit written
   to v4's rule as v0.7.0 to v0.9.0 published it (no content check, same format number) still passes any bytes there
   until it's updated ([design](design.md)). A file of that name elsewhere, the database and its WAL stay audited.
   Without the rule, every such guest reported the file, noise that hid nothing an auditor could act on.
