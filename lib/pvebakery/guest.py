@@ -179,8 +179,9 @@ class Guest(instance.Instance):
     def ha_keep_running(self):
         """This guest runs, but HA may still be stopping it: a run killed while it waited in stop() leaves HA's
         requested state `stopped`, and HA then finishes the shutdown and leaves it down. Set to `started` if so: HA
-        starts it again even once a shutdown under way is done. Returns whether it was set; False for a guest not in
-        HA (nothing here sees a shutdown still running then)."""
+        starts it again even once a shutdown under way is done. Returns whether it was set. Not seen: a stop HA's
+        manager has queued but not taken up yet (its state is still `started`; normally a few seconds), and, for a
+        guest not in HA, a shutdown still running."""
         sid = f"{self.sid_prefix}:{self.vmid}"
         if not any(r.get("sid") == sid and r.get("state") == "stopped"
                    for r in pve.pvesh_json("get", "/cluster/ha/resources")):
