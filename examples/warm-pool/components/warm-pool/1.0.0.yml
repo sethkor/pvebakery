@@ -1,0 +1,67 @@
+# Both roles of the warm pool, in one image: a warm pool's dispatcher must be a launch template of the workers' own
+# recipe. The dispatcher: the `warm-pool` program and its service, as the unprivileged user warmpool. A worker: sshd for
+# the unprivileged user job, and the script that runs one job. Which one a guest is depends only on the files its launch
+# template writes (the units' conditions). The programs are beside this file. Nothing here holds a credential.
+name: warm-pool
+description: A toy warm pool dispatcher and its workers' job runner; the launch template picks the role
+schemaVersion: 1.0
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            # git is for the jobs; the rest is what the two roles run
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends openssh-server openssh-client python3 ca-certificates git
+      - name: Users
+        action: ExecuteBash
+        inputs:
+          commands:
+            # A fixed UID and GID: the job files on the dispatcher's data volume move from image to image
+            - getent group 651 >/dev/null || groupadd --system --gid 651 warmpool
+            - id warmpool >/dev/null 2>&1 || useradd --system --uid 651 --gid warmpool --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin warmpool
+            - id job >/dev/null 2>&1 || useradd --create-home --shell /bin/bash job
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            - c=/tmp/pvebakery-components/warm-pool
+            - install -m 0755 -o root -g root "$c/warm-pool.py" /usr/local/bin/warm-pool
+            - install -m 0755 -o root -g root "$c/warm-pool-job.sh" /usr/local/bin/warm-pool-job
+            - install -m 0755 -o root -g root "$c/warm-pool-launch.sh" /usr/local/sbin/warm-pool-launch
+            - install -m 0644 -o root -g root "$c/warm-pool.service" /etc/systemd/system/warm-pool.service
+            # 10-: before cloud-init's 50-cloud-init.conf, as sshd keeps the first value it reads
+            - install -m 0644 -o root -g root "$c/sshd-worker.conf" /etc/ssh/sshd_config.d/10-warm-pool.conf
+            - install -d -m 0755 /etc/systemd/system/ssh.service.d
+            - install -m 0644 -o root -g root "$c/ssh-worker-only.conf" /etc/systemd/system/ssh.service.d/worker-only.conf
+            - systemctl daemon-reload
+            - systemctl enable warm-pool.service ssh.service
+            - systemctl stop ssh.service
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(id -u warmpool):$(id -g warmpool)" = 651:651
+            # A job must not be able to become root by itself
+            - test "$(id -nG job)" = job
+            - systemctl is-enabled -q warm-pool.service
+            - systemctl is-enabled -q ssh.service
+            - test -x /usr/local/bin/warm-pool-job
+            - test -x /usr/local/sbin/warm-pool-launch
+            - warm-pool idle
+  - name: test
+    steps:
+      - name: NoRole
+        action: ExecuteBash
+        timeoutSeconds: 60
+        inputs:
+          commands:
+            # A fresh guest from the image is neither role yet: no dispatcher, and nothing listening on port 22
+            - if systemctl is-active -q warm-pool.service; then exit 1; fi
+            - if systemctl is-active -q ssh.service; then exit 1; fi
+            - warm-pool idle

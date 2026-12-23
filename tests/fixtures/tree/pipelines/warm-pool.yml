@@ -1,0 +1,13 @@
+# Rebuilt when the Debian parent or Claude Code's stable channel has a new version, when a Debian security fix is out
+# for a package in the image, or at 14 days at the latest. The dispatcher moves to the new image in its refresh window
+# and only when no job is running, and the workers are then made again for it, one at a time. They have no window, so
+# when the dispatcher has to wait they move first, and once more after it (README.md, "How a job runs").
+name: warm-pool
+description: A warm pool's dispatcher and workers
+recipe: warm-pool/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 14
+enabled: true

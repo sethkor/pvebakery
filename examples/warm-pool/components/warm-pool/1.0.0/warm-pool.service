@@ -1,0 +1,30 @@
+# The toy dispatcher. Starts only in a dispatcher slot (its config file) that holds the data volume, so a worker, a new
+# slot before the handover and an old slot started again by hand never run it.
+[Unit]
+Description=Warm pool dispatcher
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/data
+ConditionPathIsMountPoint=/data
+ConditionPathExists=/etc/pvebakery/warm-pool.json
+
+[Service]
+Type=exec
+User=warmpool
+Group=warmpool
+ExecStart=/usr/local/bin/warm-pool run
+# The secrets are root's (0600); systemd hands the service its own copies, in memory
+LoadCredential=pve-token:/etc/pvebakery/secrets/pve-token
+LoadCredential=claude-token:/etc/pvebakery/secrets/claude-token
+# state.json is here, so it's gone when the service stops
+RuntimeDirectory=warm-pool
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/data/jobs
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
