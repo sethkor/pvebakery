@@ -25,7 +25,7 @@
 #
 # The subnet on vmbr0 (198.51.100.0/24 here) is a documentation range as a placeholder: change it in the files vmbr0
 # and pve-nested-vmbr0.conf and in this file's checks to a private /24 your network doesn't use (a new component
-# version). The files come from 1.0.1/ beside this file.
+# version). The files come from 1.0.2/ beside this file.
 name: pve-nested
 description: Proxmox VE (no-subscription) on Debian 13, hostname on the DHCP address, NAT bridge vmbr0, fresh identity per guest
 schemaVersion: 1.0
@@ -107,7 +107,7 @@ phases:
             # to postfix's default, the running system's hostname (with .localdomain added when it has no domain),
             # and myorigin and mydestination follow it. Nothing is rewritten at boot, so the integrity audit sees no
             # drift. /etc/mailname, which postfix then no longer reads, says localhost (delivered locally) rather
-            # than the build's name
+            # than the build's name, or isn't written at all
             - echo 'postfix postfix/main_mailer_type select Local only' | debconf-set-selections
             - echo 'postfix postfix/mailname string localhost' | debconf-set-selections
             - apt-get -o DPkg::Lock::Timeout=600 install -y -q proxmox-ve postfix open-iscsi chrony
@@ -238,7 +238,8 @@ phases:
             - postconf -n > /tmp/pve-nested-postfix
             - if grep -q '^myhostname' /tmp/pve-nested-postfix; then echo "main.cf sets myhostname" >&2; exit 1; fi
             - test "$(postconf -h myorigin)" = '$myhostname'
-            - test "$(cat /etc/mailname)" = localhost
+            # Debian 13's postfix writes /etc/mailname only for a name with a dot in it, so there may be none
+            - if [ -e /etc/mailname ] && [ "$(cat /etc/mailname)" != localhost ]; then echo "/etc/mailname says $(cat /etc/mailname), not localhost" >&2; exit 1; fi
             # No node identity in the image. pmxcfs is down (no reboot since FreshIdentity), so this is the root
             # disk's own /etc/pve: empty
             - test ! -e /var/lib/pve-cluster/config.db

@@ -592,8 +592,8 @@ entry below says what to change; read it before you deploy that release.
     `/etc/systemd/system/kdump.service` fails the seal, since that unit can't be masked. There's no flag to keep kdump, and
     `crashkernel=` stays on the kernel command line, so its reserved memory isn't given back.
   - **The `pve-nested` example is now 1.0.1.** Its postfix no longer carries the build instance's name: `main.cf`
-    names no `myhostname`, so postfix uses the running guest's hostname, and `/etc/mailname` says `localhost`. A
-    tree copied from it keeps the old behaviour until you take the change.
+    names no `myhostname`, so postfix uses the running guest's hostname, and `/etc/mailname`, if postfix writes one,
+    says `localhost`. A tree copied from it keeps the old behaviour until you take the change.
 - **v0.6.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `pve-nested`
   example (below). The upgrade's `install.sh` rewrites the units.
   - **A new launch-template key, `onDemand`** (boolean, default `false`), for a same-identity VM that should stay off
