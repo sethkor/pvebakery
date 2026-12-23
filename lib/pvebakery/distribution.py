@@ -121,11 +121,12 @@ def running_images():
         return None
 
 
-def sync_baselines(node, local, wanted, log, running=None, manifests=None, deadline=None):
+def sync_baselines(node, local, wanted, log, running=None, manifests=None, deadline=None, clear=True):
     """The baseline (each file's sha256 and every entry's metadata) of each wanted image, and of every image a
     guest still runs (<running>, from running_images(): a guest stuck on an older image, say after failed refreshes,
     stays audited), in LIB/baselines/ on <node>, where an audit of running guests reads it for the guests
-    that run there; others' baselines removed, unless <running> is None (the guests couldn't be listed)."""
+    that run there; others' baselines removed, unless <running> is None (the guests couldn't be listed) or, on
+    another node than the runner, <clear> is False."""
     bdir = os.path.join(config.LIB, "baselines")
     want = {m["baseline"]["file"]: m["baseline"]["sha256"] for m in wanted.values() if m.get("baseline")}
     for ms in (manifests or {}).values():
@@ -153,7 +154,7 @@ def sync_baselines(node, local, wanted, log, running=None, manifests=None, deadl
             continue
         put_file(node, os.path.join(bdir, f), f"{bdir}/{f}", "sha256", digest, f, deadline)
         log(f"distribute: baseline {f} copied to {node}")
-    for f in sorted(have - set(want)) if running is not None else []:
+    for f in sorted(have - set(want)) if clear and running is not None else []:
         if re.fullmatch(re.escape(config.IMAGE_PREFIX) + r"-[a-z0-9.-]+\.files\.gz", f):
             pve.run(pve.node_ssh(node, f"root@{node}", shlex.join(["rm", "-f", f"{bdir}/{f}"])),
                     timeout=min(300, copy_time(deadline)))
@@ -583,6 +584,8 @@ def distribute(tree, log=print):
     deadline = time.monotonic() + DISTRIBUTE_BUDGET
     fails, failed_nodes = 0, []
     runner_synced = False
+    unseen = list(offline)   # nodes that may hold an image not in `holding`
+    holding = set()   # with hooks.archive: the files on each node this run went through, once pruned
     for n in nodes:
         if time.monotonic() < deadline:   # inside the step's budget too; the next apply catches up
             launch.prune_journals(n, log)   # exported journals after 90 days; never fails the node
@@ -592,6 +595,7 @@ def distribute(tree, log=print):
             failed(n, e)
             fails += 1
             failed_nodes.append(n)
+            unseen.append(n)
             continue
         try:
             have = ours(n)
@@ -608,21 +612,29 @@ def distribute(tree, log=print):
                 copied = True
             if copied:
                 prune(n)
+            if ARCHIVE_HOOK:
+                holding |= ours(n) if copied else have
             # An image kept because the archive didn't take it keeps its baseline too, for the archive's next try
             if n == local:   # after every node's prune (below): a later node's archive copies the runner's baseline
                 runner_synced = True
             else:
                 unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
-                sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline)
+                sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline,
+                               clear=not (ARCHIVE_HOOK and unseen))   # this node may be the runner next
             sync_manifests(n, local, log, deadline)
         except errors as e:
             failed(n, e)
             fails += 1
             failed_nodes.append(n)
-    if runner_synced:   # the runner's clean-up, once no node's archive can still need a baseline it would remove
+            unseen.append(n)
+    # The runner's clean-up, once no node's archive can still need a baseline it would remove. A node may hold an image
+    # this one no longer has, and its archive copies the baseline from here: so with an archive the baseline of every
+    # image on any node stays, and nothing goes in a run where a node was offline or failed.
+    if runner_synced and not (ARCHIVE_HOOK and unseen):
         try:
             unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
-            sync_baselines(local, local, {**wanted, **unarchived}, log, running, manifests, deadline)
+            held = {f: by_file[f] for f in holding if f in by_file}
+            sync_baselines(local, local, {**wanted, **unarchived, **held}, log, running, manifests, deadline)
         except errors as e:
             failed(local, e)
             fails += 1

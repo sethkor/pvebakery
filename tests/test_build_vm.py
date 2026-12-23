@@ -1314,6 +1314,76 @@ class Build(Helpers, bakery.BuildBase):
         self.assertTrue(os.path.exists(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")),
                         "the runner keeps it for the next try")
 
+    def assert_archived_from_node3_next_run(self, first_run):
+        """<first_run> distributes without node3, the only node still holding the oldest image, offering it to the
+        archive: its baseline stays on the runner, so the next run archives it from node3, then removes both."""
+        files = self.old_hello_with_manifests()
+        os.remove(os.path.join(pk.IMPORT_DIR, files[0]))
+        baseline = os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-1.files.gz")
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+            first_run()
+            self.assertNotIn(f"--image={files[0]}", [c[1][1] for c in calls], "not offered yet")
+            self.assertTrue(os.path.exists(baseline), "kept on the runner")
+            self.node(nodes={LOCAL: "online", "node3": "online"})
+            self.distribute_quietly()
+        self.assertIn(("node3", f"--image={files[0]}"), [(c[0], c[1][1]) for c in calls], "archived from node3")
+        self.assertNotIn(files[0], os.listdir(self.remote("node3")), "then deleted there")
+        self.assertFalse(os.path.exists(baseline), "no node holds it: cleaned up")
+
+    def test_an_offline_nodes_unarchived_image_keeps_its_baseline_on_the_runner(self):
+        def offline():
+            self.node(nodes={LOCAL: "online", "node3": "offline"})
+            self.distribute_quietly()
+        self.assert_archived_from_node3_next_run(offline)
+
+    def test_an_image_on_a_node_whose_prune_failed_keeps_its_baseline_on_the_runner(self):
+        real = pk.cached_files
+
+        def cached_files(node, content):
+            if node == "node3":
+                raise RuntimeError("storage not answering")
+            return real(node, content)
+
+        def prune_fails():
+            with mock.patch.object(pk, "cached_files", cached_files), \
+                    mock.patch.object(pk, "running_images", lambda: set()):
+                self.assertEqual(pk.distribute(self.tree, log=lambda x: None), 1)
+        self.assert_archived_from_node3_next_run(prune_fails)
+
+    def test_an_image_on_a_node_that_is_behind_and_whose_copy_fails_keeps_its_baseline(self):
+        def copy_fails():   # node3 back with only the two oldest: both within its newest two, so none is offered
+            for f in sorted(os.listdir(self.remote("node3")))[2:]:
+                os.remove(os.path.join(self.remote("node3"), f))
+            with mock.patch.object(pk, "copy_image", mock.Mock(side_effect=RuntimeError("no space"))), \
+                    mock.patch.object(pk, "running_images", lambda: set()):
+                self.assertEqual(pk.distribute(self.tree, log=lambda x: None), 1)
+        self.assert_archived_from_node3_next_run(copy_fails)
+
+    def test_an_image_within_another_nodes_keep_keeps_its_baseline_on_the_runner(self):
+        def keep_raised():
+            with mock.patch.object(pk, "lifecycle_keep", lambda tree: 4):
+                self.distribute_quietly()
+        self.assert_archived_from_node3_next_run(keep_raised)
+
+    def test_an_offline_node_keeps_the_other_nodes_old_baselines_too(self):
+        """Any of them may be the runner by the time it's back."""
+        self.old_hello_with_manifests()
+        bdir = os.path.join(self.d, "nodes", "node3", "lib", "baselines")
+        os.makedirs(bdir)
+        old = os.path.join(bdir, "img-hello-1.0.0-9.files.gz")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("x")
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook([])):
+            self.node(nodes={LOCAL: "online", "node3": "online", "node4": "offline"})
+            self.distribute_quietly()
+            self.assertTrue(os.path.exists(old), "kept")
+            self.node(nodes={LOCAL: "online", "node3": "online"})
+            self.distribute_quietly()
+        self.assertFalse(os.path.exists(old), "removed once every node is seen")
+
     def test_an_archive_that_times_out_is_not_archived(self):
         """timeout's 124 (TERM sent to the hook's process group), or its KILL after it (-9, 137 from a shell): kept,
         the log says so."""
