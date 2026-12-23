@@ -19,7 +19,6 @@ import subprocess
 import sys
 import tarfile
 import time
-import traceback
 
 from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
                        parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream)
@@ -645,11 +644,11 @@ def build(tree, name, state, now, commit=""):
             if failed is None:
                 e.published = published
                 raise
-            if not isinstance(failed, instance.BuildFailed):   # a bug here: the stop's ❌ has only its last line
-                traceback.print_exception(failed)
-            stop = recovery.restore_failed(e, failed)
-            stop.recorded = getattr(failed, "recorded", False)
-            raise stop from None
+            if isinstance(failed, instance.BuildFailed):
+                stop = recovery.restore_failed(e, failed)
+                stop.recorded = failed.recorded
+                raise stop from None
+            log.line(f"{e.detail}, after {type(failed).__name__}")   # a bug here: it ends the run, as itself
 
 
 def build_node(infra, runner, need, log):

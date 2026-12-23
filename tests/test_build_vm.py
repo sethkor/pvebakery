@@ -620,6 +620,13 @@ class Build(Helpers, bakery.BuildBase):
         self.assertIn("Retries when an input changes", text, "as recorded")
         self.assertTrue(self.state()["hello"]["failed"]["stage"].startswith("build "), "the failure, not the stop")
 
+    def test_a_bug_that_ended_the_build_isnt_hidden_by_a_stop_in_its_cleanup(self):
+        with self.stop_at(" destroy 99"), mock.patch.object(pk, "run_phase", mock.Mock(side_effect=TypeError("bug"))), \
+                self.assertRaisesRegex(TypeError, "bug"):
+            self.run_it()
+        self.assertEqual(self.node()["vms"], {}, "the destroy ran to its end")
+        self.assertIn("image pipeline hello errored on", self.posts[-1][1])
+
     def test_a_stop_just_after_a_good_build_is_recorded_keeps_it(self):
         real = pk.Log.line
 
