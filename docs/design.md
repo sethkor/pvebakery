@@ -533,11 +533,12 @@ deduplicates across versions, and its own prune job decides how long they stay.
   distribute tries again; its baseline stays on the runner meanwhile, and is copied from there to the node first when
   the hook runs on one (a copy that fails, or checks wrong, is not archived). The runner keeps the baseline of every
   image any node still holds, and removes no baseline in a distribute where a node was offline or failed, since that
-  node may hold an image not archived yet. A node that is gone for good, or fails every time, blocks that clean-up until
-  it's removed from the cluster (`pvecm delnode`) or works again. A node that becomes the runner has only the baselines
-  it holds itself (Limits, below, says how to put one back). An image with no manifest on the runner can't be checked on
-  its way back, nor one whose baseline the runner has lost be audited, so neither is archived, and each is kept. With no
-  hook set, the lifecycle is as above.
+  node may hold an image not archived yet. The other nodes then keep their old baselines too, as one of them may be the
+  next runner, except those distributed to before the node that failed. A node that is gone for good, or fails every
+  time, blocks that clean-up until it's removed from the cluster (`pvecm delnode`) or works again. A node that becomes
+  the runner has only the baselines it holds itself (Limits, below, says how to put one back). An image with no
+  manifest on the runner can't be checked on its way back, nor one whose baseline the runner has lost be audited, so
+  neither is archived, and each is kept. With no hook set, the lifecycle is as above.
 - **`pvebakery restore-image <image>`:** on the runner, `hooks.restore` writes the image and its baseline to `.part`
   files; the image's sha512 and the baseline's sha256 must match the image's manifest (manifests are never
   removed), or both are deleted and nothing is restored. Then the image is in the runner's storage, as a
