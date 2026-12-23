@@ -462,6 +462,25 @@ class Sources(unittest.TestCase):
         self.assertEqual(pk.BASELINE_SKIP_SHM_VM_DISTRO["almalinux"], (pk.RPMDB_SHM,))
         self.assertNotIn("sqlite-shm", pk.SEAL_LXC_DNF)
 
+    def test_rpm_vm_seal_keeps_an_open_databases_shm(self):
+        """RPMDB_SHM_RM under bash, /proc and the file in a temporary directory: removed when no process has the
+        database open, kept with a line for the build log when one does (removing it then isn't safe)."""
+        db = "/usr/lib/sysimage/rpm/rpmdb.sqlite"
+        for target, kept in ((db, True), (f"{db}-wal", True), ("/var/log/messages", False), (f"/srv{db}", False)):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as d:
+                os.makedirs(f"{d}/proc/42/fd")
+                os.symlink(target, f"{d}/proc/42/fd/3")
+                shm = f"{d}/shm"
+                with open(shm, "w", encoding="utf-8"):
+                    pass
+                script = pk.RPMDB_SHM_RM.replace("/proc/", f"{d}/proc/").replace(f"rm -f {pk.RPMDB_SHM}",
+                                                                                f"rm -f {shm}")
+                r = subprocess.run(["bash", "-c", "set -eu\n" + script], capture_output=True, text=True, timeout=30,
+                                   check=True)
+                self.assertEqual(os.path.exists(shm), kept)
+                self.assertEqual("still open" in r.stdout, kept)
+        self.assertIn(pk.RPMDB_SHM_RM, pk.SEAL_DNF)
+
     def test_rpm_vm_seal_masks_kdump(self):
         """SEAL_DNF masks kdump.service (MASK_KDUMP), so a guest's first boot doesn't write kdump's initramfs under
         /boot (https://github.com/sethkor/pvebakery/issues/168): disabled and masked, its wants link gone, and a

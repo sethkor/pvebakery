@@ -13,7 +13,7 @@ phases:
         action: ExecuteBash
         inputs:
           commands:
-            # git for the sessions' clones, tmux for the login, procps for pgrep (the idle check), logrotate for the log
+            # git for the sessions' clones, tmux for the login, procps for ps (the idle check), logrotate for the log
             - export DEBIAN_FRONTEND=noninteractive
             - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends git tmux procps curl ca-certificates logrotate
             # No sshd: nothing listens; the guest agent is the only way in

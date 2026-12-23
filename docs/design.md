@@ -427,17 +427,19 @@ unchanged.** An audit written to the earlier rule still reads v4 and passes the 
 group alone, any content included, until it adds `integrity.wal_index_empty` (copy that block unchanged). Anything
 else there, a symlink, a directory, an executable, another mode or owner, other bytes, is reported, and so is a file
 of that name anywhere else, the database itself and its `-wal`.
-Containers have no rule: not measured, so an AlmaLinux or Rocky Linux container whose first `rpm` makes the file still
-reports it. Nor do other distributions: Debian's and Ubuntu's dpkg database is under `/var`, outside the baseline, and
-Alpine's apk database isn't SQLite. A baseline with skip-shm rules is format v4 (its first line says `v4`, the
-manifest's `baseline.format` 4): v3's layout and rules, and that line. An audit that knows only v3 refuses it, as above,
+Containers have no rule, and need none: an AlmaLinux 10 container's image holds the file (the container seal leaves the
+one the build's reads made), and a guest's first `rpm -q` rewrote it with the same bytes, which an audit passed
+(measured 2026-12-21). Nor do other distributions: Debian's and Ubuntu's dpkg database is under `/var`, outside the
+baseline, and Alpine's apk database isn't SQLite. A baseline with skip-shm rules is format v4 (its first line says
+`v4`, the manifest's `baseline.format` 4): v3's layout and rules, and that line. An audit that knows only v3 refuses it, as above,
 rather than report the `-shm` by v3's rules or misread the new line; it needs updating to accept v4 and apply the rule.
 Every other baseline stays v3, exactly as before.
 
 **Publish:** the image and its JSON manifest (resolved versions, sha512, CVE counts or unknown, the baseline's skips,
 the recipe's `expectsSecrets` if it has any, and `agentPermissive: false` when the recipe sets it, so an audit can
-tell an image whose guests' agent is confined) go into the image store, named `<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's
-own sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
+tell an image whose guests' agent is confined) go into the image store, named
+`<image_prefix>-<recipe>-<x.y.z>-<build>`. The manifest's `parent.sha512` is pvebakery's own
+sha512 of the parent file it checked before the build, computed locally: for a sha512 upstream that's the digest
 it was checked against, and for a parent whose upstream publishes another algorithm the file is hashed once more, so
 the field keeps its name and meaning. Its `cves` is either the counts, `{fixable, high, remote, scanner}`
 (`scanner` a free string naming the scanner as run; `high` null where the scanner has no severity, Alpine's secdb, and

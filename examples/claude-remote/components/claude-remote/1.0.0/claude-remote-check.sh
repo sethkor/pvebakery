@@ -54,8 +54,9 @@ expires=${expires##*\"}
 out=''
 if grep -qE '"loggedIn": *false|"authMethod": *"none"' <<<"$auth"; then
   out='says nobody is logged in'
-# loginExpiresAt: the login's own end, weeks out (read from Claude Code 2.1.353), past which logging in again is
-# needed whatever loggedIn says. A slot clock far ahead could pass early here, as a logged-out answer would
+# loginExpiresAt: the login's own end, weeks out (read from Claude Code 2.1.353; 17 days out on a login in daily use
+# with 2.1.357, so not the hours-long access token's), past which logging in again is needed whatever loggedIn says.
+# A slot clock far ahead could pass early here, as a logged-out answer would
 elif [[ -n $expires ]] && ends=$(date -d "$expires" +%s 2>/dev/null) && (( ends <= $(date +%s) )); then
   out="says the login ended at $expires"
 fi

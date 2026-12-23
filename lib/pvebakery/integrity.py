@@ -128,17 +128,18 @@ BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections
 # does nothing there (it's under /usr/lib, and match_skip's code rule never skips a path there), and weakening the code
 # rule would hide code. Measured on Rocky Linux 10 (its first real build, 2026-12-17,
 # https://github.com/sethkor/pvebakery/issues/168); AlmaLinux 10 has the same rpm and the same database, so it's the
-# same rule (its first boot not yet checked). The -shm's mode, owner and group being its database's is SQLite's own
-# behaviour (unixOpenSharedMemory), not yet seen on a guest. An exact path, no wildcards (SHM_RULE), so it can't reach
-# an executable or a library, and narrower than a skip: the baseline leaves that one path out, and an audit passes it
+# same rule (a guest's audit passed with it, 2026-12-21). The -shm's mode, owner and group being its database's is
+# SQLite's own behaviour (unixOpenSharedMemory), and that guest's file passed on it. An exact path, no wildcards
+# (SHM_RULE), so it can't reach an executable or a library, and narrower than a skip: the baseline leaves that one path out, and an audit passes it
 # only while it's a regular file whose mode, owner and group are exactly its database's as the baseline recorded them
 # (SQLite gives the -shm its database's mode and, as root, its owner and group), and that mode has no execute, setuid,
 # setgid or sticky bit, and its content is exactly the WAL index SQLite makes over an empty WAL (wal_index_empty), the
 # only one a guest's rpm leaves while the database and its WAL match the baseline (match_skip_shm). Anything else there
 # (a symlink, a directory, an executable, another owner or mode, other bytes, or no database in the baseline) is
 # reported as usual. So root can't keep data there: the bytes are fixed but for four read marks, each one of two values.
-# No container's: not measured, and an EL container's first rpm would make the same file, still reported
-# (https://github.com/sethkor/pvebakery/issues/189).
+# No container's: its image keeps the build's -shm (instance.SEAL_LXC_DNF doesn't remove it), and an AlmaLinux 10
+# container's first `rpm -q` rewrote it with the same bytes, which an audit passed (measured 2026-12-21,
+# https://github.com/sethkor/pvebakery/issues/189).
 # Debian's and Ubuntu's dpkg database is plain files under /var/lib/dpkg, outside the baseline's paths, and Alpine's apk
 # database isn't SQLite; an Alpine VM's or container's first boot wrote nothing there
 # (https://github.com/sethkor/pvebakery/issues/173).
