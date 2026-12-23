@@ -999,6 +999,8 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertIn("swap", self.guests()["hello-ct"], "the marker is still on disk")
         fails, out, _ = self.resume()
         self.assert_resumed(fails, out, f"the new root filesystem {self.NEW} was in, so {self.OLD} is back")
+        self.assertEqual(self.ct()["cfg"]["unused0"], self.NEW, "the new volume kept for a look")
+        self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER])
 
     def test_a_ct_killed_after_the_stop_is_started_again_with_an_alert(self):
         # never taken for "stopped by hand" and left down without an alert

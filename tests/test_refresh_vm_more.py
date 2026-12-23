@@ -1204,6 +1204,51 @@ class RefreshMore(bakery.RefreshBase):
         self.assertFalse([n for n in later if n.startswith("hello-same")], "hello-same, next in line, not touched")
         self.assertIn("guest refresh stopped at hello", self.posts[-1][1])
 
+    # A stop during the cleanup after an ordinary failure (https://github.com/sethkor/pvebakery/issues/229): the
+    # cleanup is finished, then the run ends; it used to be logged as the cleanup's failure and the run went on
+
+    def assert_stopped_at(self, name, says):
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn(f"guest refresh stopped at {name}: systemd stopped the run", text)
+        self.assertIn(says, text, "the first failure is named too")
+
+    def test_a_stop_as_a_failed_new_slot_is_destroyed_ends_the_run_once_its_gone(self):
+        self.enable("hello")
+        self.run_it()
+        self.run_it()   # 9002 runs image 2
+        self.tree["launch-templates"]["hello"]["pin"] = IMG1   # the next refresh makes 9001 again
+        st = self.node()
+        del st["vms"]["9001"]   # no rollback slot, so the only destroy is the failed new slot's
+        self.node(st)
+        self.node(fail=["9001|systemctl is-active -q hello.service"])
+        self.stopped_at(f"delete /nodes/{OTHER}/qemu/9001 ")
+        self.assertIsNone(self.vm(9001), "destroyed despite the stop")
+        self.assertEqual(self.vm(9002)["status"], "running")
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+        self.assert_stopped_at("hello", "And hello-9001: ")
+
+    def test_a_stop_as_a_failed_first_creation_is_destroyed_ends_the_run_once_its_gone(self):
+        self.run_it()   # the image, with no guest enabled
+        self.enable("hello-same")
+        self.node(fail=[f"{SAME}|mountpoint -q /srv/data"])
+        self.stopped_at(f"delete /nodes/{OTHER}/qemu/{SAME} ")
+        self.assertIsNone(self.vm(SAME), "destroyed despite the stop")
+        self.assertNotIn("hello-same", pk.load_json(pk.guests_path()), "never recorded")
+        self.assert_stopped_at("hello-same", f"Nothing ran before it: the half-made VM {SAME} is removed")
+
+    def test_a_stop_as_a_failed_worker_is_destroyed_ends_the_run_once_its_gone(self):
+        self.pool()
+        self.tree["launch-templates"]["hello-pool"]["enabled"] = False
+        self.build()   # the dispatcher alone
+        self.enable("hello-pool")
+        self.patch("AGENT_FROZEN_WAIT", 0)
+        self.node(refuse={"9041": {"guest-exec": -1}})
+        self.stopped_at(f"delete /nodes/{LOCAL}/qemu/9041 ")
+        self.assertIsNone(self.vm(9041), "destroyed despite the stop")
+        self.assertIsNone(self.vm(9042), "the next worker isn't made")
+        self.assert_stopped_at("hello-pool", "worker.conf not written")
+
     def test_a_build_with_no_guests_of_its_recipe_refreshes_none(self):
         self.enable("hello")
         self.tree["launch-templates"]["hello"]["recipe"] = "other"   # hello's guest now belongs to another recipe
@@ -1514,6 +1559,21 @@ class RefreshMore(bakery.RefreshBase):
         self.node(template_fail=False)
         self.assertEqual(self.refresh_again(), 0)
         self.assertEqual(self.vm(9024)["image"], IMG2)
+
+    def test_a_stop_as_a_failed_template_is_destroyed_ends_the_run_once_its_gone(self):
+        # https://github.com/sethkor/pvebakery/issues/229
+        self.templates()
+        self.run_it()
+        self.run_it()   # 9024 from image 2; 9023 is gone
+        self.tree["launch-templates"]["runner-ephemeral"]["pin"] = IMG1
+        self.node(template_fail=["9023"])
+        self.stopped_at(f"delete /nodes/{OTHER}/qemu/9023 ")
+        self.assertIsNone(self.vm(9023), "destroyed despite the stop")
+        self.assertEqual(self.on()["active"], 9024)
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn("guest refresh stopped at runner-ephemeral: systemd stopped the run", text)
+        self.assertIn("template failed", text, "the first failure is named too")
 
     def test_each_node_has_its_own_pair_and_one_offline_waits_for_it(self):
         self.node(nodes={LOCAL: "online", OTHER: "online", "node3": "online", "node4": "offline"})

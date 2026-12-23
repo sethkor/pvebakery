@@ -1,11 +1,11 @@
 """A two-slots template's data volume on the stub cluster: a blank one at the first launch, handed from the old slot to
 the new one at each refresh, put back when the new slot fails with it or the move fails (or the old slot fails its
-check too, or systemd stops the run, as that put-back begins included), never started on either slot when it can't be
-found, a handover cut off and
-put back by the next run (the old slot's launch command run again exactly when the marker says it hasn't run), one
-that finished but wasn't recorded kept, the old slot asked again whether it's idle, a volume on both slots refused, a
-slot holding any other volume never destroyed, and the volume's slot moved by HA to another node (the new slot made
-beside it; the image missing there costs no rollback slot). Run: tests/run.sh tests/test_two_slots_data.py
+check too, or systemd stops the run, as that put-back begins or as a handover is given up included), never started on
+either slot when it can't be found, a handover cut off and put back by the next run (the old slot's launch command run
+again exactly when the marker says it hasn't run), one that finished but wasn't recorded kept, the old slot asked again
+whether it's idle, a volume on both slots refused, a slot holding any other volume never destroyed, and the volume's
+slot moved by HA to another node (the new slot made beside it; the image missing there costs no rollback slot). Run:
+tests/run.sh tests/test_two_slots_data.py
 
 hello's slots are VMs 9001/9002 on node2 (RefreshBase); this node is node1."""
 import io
@@ -348,6 +348,43 @@ class TwoSlotsData(bakery.RefreshBase):
         self.node(fail=[f"9002|{MOUNT}"])   # the new slot fails its whole check there: not kept
         self.stopped_at(line="was cut off; putting it back on VM 9001")
         self.assert_back_on(9001, 9002, "a handover onto", "the data volume back on VM 9001")
+
+    def assert_given_up(self, says):
+        """The stop ended the run after the handover was given up: 9002 as it was, with the volume, 9001 stopped."""
+        self.assertTrue(self.data(9002))
+        self.assertEqual((self.vm(9002)["status"], self.vm(9001)["status"]), ("running", "stopped"))
+        self.assertEqual(self.node()["ha"], {"vm:9002": "started"})
+        self.assertNotIn("handover", self.guests()["hello"])
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+        self.assertIn("guest refresh stopped at hello: systemd stopped the run", self.posts[-1][1])
+        self.assertIn(says, self.posts[-1][1], "the first failure is named too")
+
+    def test_a_stop_as_a_handover_that_cant_drop_the_replicas_is_given_up_ends_the_run(self):
+        # https://github.com/sethkor/pvebakery/issues/229
+        self.run_it()
+        self.run_it()   # 9002 has the volume
+        self.tree["launch-templates"]["hello"]["pin"] = IMG1   # the next refresh hands it to 9001
+        self.node(repl_lazy=True, repl_stuck=True)   # a replication target offline
+        self.patch("REPLICA_DROP_POLL", 0)
+        self.patch("REPLICA_DROP_WAIT", 0)
+        self.stopped_at("qemu/9001/status/shutdown")   # give_up stopping the new slot
+        self.assert_given_up("replication jobs couldn't be removed")
+
+    def test_a_stop_as_a_handover_that_cant_be_recorded_is_given_up_ends_the_run(self):
+        # https://github.com/sethkor/pvebakery/issues/229
+        self.run_it()
+        self.run_it()
+        self.tree["launch-templates"]["hello"]["pin"] = IMG1
+        real = pk.write_json
+
+        def write(path, state):
+            if path == pk.guests_path() and "handover" in state.get("hello", {}):
+                raise OSError(30, "Read-only file system")
+            return real(path, state)
+        self.patch("write_json", write)
+        self.stopped_at("create /cluster/replication ")   # the old slot's replication set up again
+        self.assertTrue([j for j in self.node()["repl"] if j["id"].startswith("9002-")], "set up despite the stop")
+        self.assert_given_up("guests.json not writable")
 
     def test_the_old_slot_busy_when_asked_again_isnt_stopped(self):
         # https://github.com/sethkor/pvebakery/issues/106: the gate asked before the new slot was made; a session
