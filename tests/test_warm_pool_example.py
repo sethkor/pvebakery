@@ -347,6 +347,14 @@ class Submit(Base):
         self.assertEqual(self.files(), [])
         self.queue.submit("one", b"x")
 
+    def test_a_submit_cut_off_says_which_file_to_remove(self):
+        with open(self.queue.file("one", "new"), "wb"):
+            pass
+        with self.assertRaisesRegex(ValueError, r"cut off.*one\.new"):
+            self.queue.submit("one", b"x")
+        os.unlink(self.queue.file("one", "new"))
+        self.queue.submit("one", b"x")
+
     def test_the_command(self):
         with mock.patch.object(wp, "Queue", lambda: self.queue), \
                 mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(b"hello"))):
