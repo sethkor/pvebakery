@@ -500,8 +500,8 @@ class Sources(unittest.TestCase):
     def crashkernel(self, entries, grubby_removes=True):
         """MASK_KDUMP's crashkernel= removal under bash, with its files (CRASHKERNEL_FILES) in a temporary directory
         holding <entries> ({name: content}: a boot entry `entries/<x>.conf`, `grub`, `cmdline`) and a fake grubby that
-        drops crashkernel=<value> from them (or, without <grubby_removes>, nothing). Returns (exit code, stdout,
-        stderr, grubby's arguments or None, the files after)."""
+        drops crashkernel=<value> from them, but not from GRUB_CMDLINE_LINUX_DEFAULT, as the real one (or, without
+        <grubby_removes>, nothing). Returns (exit code, stdout, stderr, grubby's arguments or None, the files after)."""
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "entries"))
             for name, text in entries.items():
@@ -513,14 +513,15 @@ class Sources(unittest.TestCase):
             fakes = {"systemctl": "#!/bin/sh\nexit 0\n",
                      "grubby": (f'#!/bin/sh\necho "$*" > {d}/grubby\n'
                                 + (f"for f in {files}; do [ -f \"$f\" ] && "
-                                   "sed -i -E 's/ ?crashkernel=[^ \"]*//' \"$f\"; done\n" if grubby_removes else "")
+                                   "sed -i -E '/^GRUB_CMDLINE_LINUX_DEFAULT=/!s/ ?crashkernel=[^ \"]*//' \"$f\"; "
+                                   "done\n" if grubby_removes else "")
                                 + "exit 0\n")}
             for name, body in fakes.items():
                 with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
                     f.write(body)
                 os.chmod(os.path.join(bindir, name), 0o755)
             script = "set -eu\n" + pk.MASK_KDUMP.replace(pk.CRASHKERNEL_FILES, files) \
-                .replace("/etc/systemd/system", os.path.join(d, "systemd"))
+                .replace("/etc/systemd/system", os.path.join(d, "systemd")).replace("/etc/default/grub", f"{d}/grub")
             self.assertIn(files, script)
             env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"])
             r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
@@ -547,6 +548,16 @@ class Sources(unittest.TestCase):
         self.assertNotIn("crashkernel", "".join(after.values()))
         self.assertIn("crashkernel= removed from the kernel command line", out)
         self.assertIn("kdump.service masked", out)
+        for before, want in (("console=ttyS0,115200n8 no_timer_check crashkernel=1G-4G:192M,64G-:512M",
+                              "console=ttyS0,115200n8 no_timer_check"),
+                             ("crashkernel=256M quiet", "quiet"), ("quiet crashkernel=1G:1M rhgb", "quiet rhgb"),
+                             ("crashkernel=256M", "")):
+            with self.subTest(default=before):   # Rocky Linux 10's image has it in both lines
+                code, _, err, _, after = self.crashkernel(dict(entries, grub=(
+                    f'{entries["grub"]}GRUB_CMDLINE_LINUX_DEFAULT="{before}"\nGRUB_TIMEOUT=0\n')))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(after["grub"], 'GRUB_CMDLINE_LINUX="console=ttyS0"\n'
+                                 f'GRUB_CMDLINE_LINUX_DEFAULT="{want}"\nGRUB_TIMEOUT=0\n')
         code, out, err, called, after = self.crashkernel({"entries/a.conf": "options root=UUID=x ro\n"})
         self.assertEqual((code, called), (0, None), err)
         self.assertNotIn("crashkernel= removed", out)
