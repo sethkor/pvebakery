@@ -16,7 +16,8 @@
 # job per Debian version so the required checks keep their names), the stubs' own tests, the example and fixture
 # trees' tests (including `pvebakery check` on each), the README's Try it walkthrough (tests/test_walkthrough.py), and
 # first `pvebakery check` on each example as a reader would run it.
-# The awstoe job runs AWS's `awstoe validate` (pinned, its sha256 and AWS's signature checked) on every component.
+# The awstoe job runs AWS's `awstoe validate` on every component: pinned, its sha256 and AWS's
+# signature checked, or once AWS drops that version, latest/ with its signature checked.
 name: CI
 
 on:
