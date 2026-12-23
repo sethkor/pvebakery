@@ -1,0 +1,44 @@
+# Launch template, two slots with a data volume, for the warm pool's dispatcher: VMs 9101 and 9102 in turn. It holds
+# every secret of the pool: the Proxmox API token that rolls workers back, the model token each job is lent, and its
+# own SSH key to the workers, made in the slot at launch. The jobs and their results are on the data volume, which each
+# refresh hands to the new slot, so only the slot that has it dispatches.
+name: warm-pool-dispatcher
+description: Hands jobs to the warm pool's workers and resets each one afterwards
+recipe: warm-pool
+refresh: two-slots
+vmids: [9101, 9102]
+node: node1
+cores: 1
+memoryMiB: 1024
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  # Reserve an address for each in your DHCP server: warm-pool.yml's fromAddresses
+  macs: ["00:00:5E:00:53:A1", "00:00:5E:00:53:A2"]
+dataVolume:
+  sizeGiB: 4
+  mountPoint: /data
+files:
+  # The API of any node of the cluster, by a name or address its certificate has, and the API token's ID (not secret).
+  # Also what makes this guest a dispatcher
+  - path: /etc/pvebakery/warm-pool.json
+    content: |
+      {"api": "https://192.0.2.10:8006", "tokenId": "warm-pool@pve!dispatcher"}
+  # Your cluster's CA certificate (public): the contents of /etc/pve/pve-root-ca.pem
+  - path: /etc/pvebakery/pve-root-ca.pem
+    content: |
+      replace this line with the contents of /etc/pve/pve-root-ca.pem
+secrets:
+  - {from: warm-pool-pve-token, as: pve-token}
+  - {from: warm-pool-claude-token, as: claude-token}
+launchCommand: /usr/local/sbin/warm-pool-launch dispatcher
+healthCheck:
+  baked: claude --version
+  # Running, and passing over the pool: its state file is rewritten every 2 seconds
+  command: systemctl is-active -q warm-pool.service && test -n "$(find /run/warm-pool/state.json -mmin -1)"
+idleCheck:
+  command: /usr/local/bin/warm-pool idle
+  maxSkips: 7
+refreshWindow: "01:00-05:00"
+enabled: false

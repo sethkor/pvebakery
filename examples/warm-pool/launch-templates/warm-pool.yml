@@ -1,0 +1,34 @@
+# Launch template, a warm pool: two one-shot workers, VMs 9111 and 9112, on two nodes. pvebakery makes each one from the
+# image, starts it, snapshots it `clean` and lists it in the dispatcher's pool file; the dispatcher rolls it back to
+# `clean` after every job. A worker is given no secret: it holds a public key and, while a job runs, the model token.
+name: warm-pool
+guestName: warm-pool-worker
+description: One-shot workers, rolled back after every job
+recipe: warm-pool
+refresh: warm-pool
+dispatcher: warm-pool-dispatcher
+workers:
+  # Reserve each address for its MAC in your DHCP server
+  - {vmid: 9111, node: node1, mac: "00:00:5E:00:53:B1", address: 192.0.2.111}
+  - {vmid: 9112, node: node2, mac: "00:00:5E:00:53:B2", address: 192.0.2.112}
+cores: 2
+memoryMiB: 4096
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+authorizedKey:
+  from: /etc/pvebakery/pool-key.pub
+  to: /etc/pvebakery/worker-key
+  fromAddresses: [192.0.2.101, 192.0.2.102]
+pool:
+  file: /etc/pvebakery/pool.json
+  state: /run/warm-pool/state.json
+acl:
+  user: warm-pool@pve
+  role: WarmPoolReset
+launchCommand: /usr/local/sbin/warm-pool-launch worker
+healthCheck:
+  baked: claude --version
+  command: systemctl is-active -q ssh.service
+enabled: false

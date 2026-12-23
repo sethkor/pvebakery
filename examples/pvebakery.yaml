@@ -114,7 +114,7 @@ sources:
     type: github-release            # tarball against the sha256 GitHub records for it
     repo: sethkor/labgate
     asset: labgate-v{version}.tar.gz
-  claude-code-stable:               # Claude Code's stable apt channel, for examples/claude-remote; the component
-    type: apt                       # installs it with apt and the repository's own signing key
+  claude-code-stable:               # Claude Code's stable apt channel, for examples/claude-remote and warm-pool; the
+    type: apt                       # component installs it with apt and the repository's own signing key
     index: https://downloads.claude.ai/claude-code/apt/stable/dists/stable/main/binary-amd64/Packages
     package: claude-code
