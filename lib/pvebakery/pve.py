@@ -20,7 +20,9 @@ def pvesh(*args, timeout=120):
     return subprocess.run([config.PVESH, *args], check=True, capture_output=True, text=True, timeout=timeout).stdout
 
 
-UPID = re.compile(r"UPID:[A-Za-z0-9:._@!-]+")
+# A task's ID, UPID:<node>:<pid>:<pstart>:<start>:<type>:<id>:<user>: with <id> anything but a colon, a slash or white
+# space, as Proxmox VE parses it (PVE::UPID::decode, 9.3.1): a data volume's reassign is `9001-scsi1>9002-scsi1`
+UPID = re.compile(r"UPID:(?:[^:\s/]*:){7}")
 
 
 def run_task(node, args, timeout):
