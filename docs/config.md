@@ -485,6 +485,18 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.11.0**: nothing to change in the site config or the tree. If you run `pvebakery run` or `pvebakery refresh` from
+  a systemd unit of your own, add `KillMode=mixed` to it before you upgrade, and check its `TimeoutStopSec` (below).
+  The upgrade's `install.sh` rewrites pvebakery's own units.
+  - **A unit of your own needs `KillMode=mixed`.** That goes for a transient one too (`systemd-run
+    --property=KillMode=mixed`). With systemd's default, a stop also signals the ssh and pvesh calls a put-back is
+    making, which used to ignore it and no longer do, so the put-back it lands in fails. As before, the unit also needs
+    the `TimeoutStopSec` pvebakery's own have ([install.md](install.md#a-unit-of-your-own)): systemd's default is
+    usually 90 seconds, and it kills a put-back that takes longer.
+  - **A stop during a put-back ends the run once the put-back is done,** and so does one while a container that failed
+    its first launch is being parked. It used to be lost: the run went on to the next guest until systemd killed it.
+    The stop's alert says what the put-back would have reported.
+  - **A failure whose put-back a stop lands in isn't recorded as a hold**, so the next run tries that image once more.
 - **v0.10.0**: nothing to change in the site config or the tree. The new hooks are optional, and without them the
   lifecycle prunes as before. If your tree has a copy of the `claude-remote` example, update it (below).
   - **An archive for the images the lifecycle prunes.** Two new optional hooks, `hooks.archive` and `hooks.restore`
