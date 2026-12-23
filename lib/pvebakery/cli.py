@@ -256,7 +256,9 @@ def main(argv=None):
             what = "guest refresh" if a.cmd == "refresh" else f"image pipeline {a.pipelines[0]}"
             common.slack(f":x: {what} not started on {pve.here()}: the tree doesn't pass its checks ({why[:300]})",
                   alert=True)
-        elif a.cmd in jobs.TIMER_RUNS and not jobs.not_runner(a.cmd):
+        elif a.cmd in jobs.TIMER_RUNS:
+            if jobs.not_runner(a.cmd):   # exit 0, as below: its tree is only the runner's concern, and may be an old one
+                return 0
             common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} didn't run: the tree doesn't "
                          f"pass its checks ({why[:300]})", alert=True)
         return 1
