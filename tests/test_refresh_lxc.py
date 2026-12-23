@@ -923,6 +923,83 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertIn([OTHER, self.NEW], self.node()["freed"])
         self.assert_no_new_volume()
 
+    def orphaned(self):
+        """Cut off with the new volume made and CT 9011 still running on its old root filesystem."""
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: "pvesm free local-zfs:subvol-9011-disk-0" in argv)
+
+    def test_a_ct_ha_moved_before_its_swap_says_where_the_new_volume_is(self):
+        self.orphaned()
+        st = self.node()
+        st["cts"]["9011"]["node"] = "node3"
+        st["vols"]["node3"] = ["subvol-9011-disk-3"]   # one of the same name there, which isn't this swap's
+        self.node(st)
+        fails, out, c = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place; {self.NEW} (never swapped in) may be left on "
+                                        f"{OTHER}: free it by hand (root)")
+        self.assertNotIn("pvesm free", c, "never freed by name on a node it wasn't made on")
+        self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER])
+
+    def test_a_new_volume_a_resume_cant_free_is_named_and_the_marker_cleared(self):
+        self.orphaned()
+        self.failing(f"pvesm free {self.NEW}")
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place; {self.NEW} (never swapped in) not deleted "
+                                        "(BuildFailed): free it by hand (root)")
+        self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER])
+
+    def test_a_ct_on_a_root_filesystem_the_marker_doesnt_name_isnt_touched(self):
+        self.orphaned()
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["rootfs"] = "local-zfs:subvol-9011-disk-7,size=4G"   # put there by hand
+        self.node(st)
+        before = self.ct()
+        for _ in range(2):   # and the marker stays, so every run says it
+            posts = len(self.posts)
+            fails, out, c = self.resume()
+            self.assertEqual((fails, len(self.posts)), (1, posts + 1), out)
+            self.assertIn(f"its rootfs is local-zfs:subvol-9011-disk-7, neither {self.OLD} nor {self.NEW}: not "
+                          "touching it", self.posts[-1][1])
+            self.assertEqual(self.ct(), before)
+            self.assertNotIn("/lxc/9011/status/", c.replace("/lxc/9011/status/current", ""))
+            self.assertNotIn("pvesm free", c)
+            self.assertIn("swap", self.guests()["hello-ct"])
+
+    def test_a_ct_killed_after_its_put_back_started_it_is_left_running(self):
+        self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"
+        self.pinned_back()
+        self.node(fail=["9011|ssh-keygen -yf"])   # the new one's health check: put back, then killed before the
+        self.killed_at(on_write=lambda st: "swap" not in st.get("hello-ct", {"swap": 1}))   # marker was cleared
+        self.node(fail=[])
+        cfg = self.ct()["cfg"]
+        self.assertEqual((cfg["rootfs"], cfg["unused0"], self.ct()["status"]),
+                         (self.OLD + ",size=4G", self.NEW, "running"))
+        hooks = len(self.node()["hooks"])
+        fails, out, c = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place, {self.NEW} kept as unused0")
+        self.assertNotIn("/lxc/9011/status/start", c)
+        self.assertNotIn("/lxc/9011/status/shutdown", c)
+        self.assertIn("subvol-9011-disk-3", self.node()["vols"][OTHER], "recorded as the rollback, not freed")
+        self.assertEqual(len(self.node()["hooks"]), hooks + 1, "the put-back's rerun wasn't recorded: once more")
+
+    def test_a_good_ct_swap_that_cant_be_recorded_is_put_back_by_the_next_run(self):
+        self.pinned_back()
+        real = pk.write_json
+
+        def write(path, state):
+            if path == pk.guests_path() and "swap" not in state.get("hello-ct", {}):
+                raise OSError(30, "Read-only file system")
+            return real(path, state)
+        with mock.patch.object(pk, "write_json", write):
+            fails, out = self.refresh()
+        self.assertEqual(fails, 1, out)
+        self.assertIn("(state): CT 9011 runs img-hello-ct-1.0.0-1.tar.zst and passed its check, but guests.json "
+                      "wasn't written (OSError)", self.posts[-1][1])
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["status"]), (self.NEW + ",size=4G", "running"))
+        self.assertIn("swap", self.guests()["hello-ct"], "the marker is still on disk")
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"the new root filesystem {self.NEW} was in, so {self.OLD} is back")
+
     def test_a_ct_killed_after_the_stop_is_started_again_with_an_alert(self):
         # never taken for "stopped by hand" and left down without an alert
         self.pinned_back()
