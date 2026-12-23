@@ -485,6 +485,40 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.11.1**: nothing to change in the site config or the tree, unless your tree has a copy of the `pve-nested` example
+  (below). The upgrade's `install.sh` rewrites the units.
+  - **The `pve-nested` example is now 1.0.2.** The build of a copy at 1.0.1 can fail its validate phase, because Debian
+    13's postfix may write no `/etc/mailname`. Take the component and recipe at 1.0.2, or make the same change to that
+    one check in a new version of your own component and recipe. Either way, name the new recipe version in your
+    pipeline.
+  - **A new container's `/etc/shadow` is the image's own.** Proxmox's `pct create` dates root's locked password entry
+    that day, so an audit reported the file on a container launched on a later day than its image was built. The image's
+    file now goes back before the first start, as its cron files do, but only if root's entry in it is `*`; otherwise
+    Proxmox's file stays and an audit still reports it. A container launched by an earlier release keeps the difference
+    until its next refresh.
+  - **A stop during a cleanup ends the run once the cleanup is done.** v0.11.0 did this for put-backs; now a failed
+    refresh's cleanup and a build's do it too. The exception is a container's refresh that fails before its swap: a stop
+    there still ends the run at once, and the next run finishes the cleanup. If you run `pvebakery run` or `pvebakery
+    refresh` from a unit of your own, this too needs the settings v0.11.0 asked for
+    ([install.md](install.md#a-unit-of-your-own)).
+    - A failed refresh that a stop interrupts this way isn't recorded as a hold, so the next run tries that image once
+      more.
+    - An image that was already built and tested stays recorded and published on the runner. That run copies it nowhere
+      and refreshes no guests; the next `distribute` copies it.
+  - **A cut-off same-identity refresh no longer leaves its guest to be stopped by HA.** If the run was killed while HA
+    was shutting the guest down, the next run asks HA to keep it started, and its alert says so. If it can't read or set
+    HA's state, it fails and the run after tries again.
+  - **`pvebakery daily` and `pvebakery summary` exit 0 on a node that isn't the runner, even when its tree doesn't pass
+    its checks.** They exited 1, so systemd showed a failed unit there. The problems are still printed to the journal,
+    and the runner still alerts and exits 1. A node that can't tell whether it's the runner, or a cluster with none set,
+    still alerts but now exits 0 too: watch for the alert, not a failed unit.
+  - **With `hooks.archive` set, the runner keeps the baseline of every image any node still holds,** and removes none in
+    a run where a node was offline or failed. Before, an image on such a node could lose its baseline and then never be
+    archived. A node that is gone for good blocks that clean-up until it's removed from the cluster. An image whose
+    baseline is already gone stays unarchived, with its daily alert, until you put the baseline back or delete the image
+    ([design](design.md#the-archive), "Limits").
+  - **An archive that times out says why:** the log and the alert include the hook's last stderr lines, as for any other
+    failure.
 - **v0.11.0**: nothing to change in the site config or the tree. If you run `pvebakery run` or `pvebakery refresh` from
   a systemd unit of your own, add `KillMode=mixed` to it before you upgrade, and check its `TimeoutStopSec` (below).
   The upgrade's `install.sh` rewrites pvebakery's own units.
