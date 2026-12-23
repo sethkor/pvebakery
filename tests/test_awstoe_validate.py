@@ -84,15 +84,15 @@ class AwstoeDownload(unittest.TestCase):
         except FileNotFoundError:
             return []
 
-    def run_it(self, s3=None):
-        """The script with S3 answering as self.good, <s3> over it: (exit status, output). What the last run asked for
-        and ran is forgotten first."""
+    def run_it(self, s3=None, event="pull_request"):
+        """The script with S3 answering as self.good, <s3> over it, in a run for GitHub's <event>: (exit status,
+        output). What the last run asked for and ran is forgotten first."""
         for name in ("ran", "asked"):
             self.put(os.path.join(self.d, name), "")
         self.put(os.path.join(self.d, "s3.json"), json.dumps({**self.good, **(s3 or {})}))
         env = {k: v for k, v in os.environ.items() if k != "AWSTOE"} | {
             "PATH": self.bin + os.pathsep + os.environ["PATH"], "GITHUB_ACTIONS": "true", "STUB_DIR": self.d,
-            "STUB_FPR": self.fpr}
+            "STUB_FPR": self.fpr, "GITHUB_EVENT_NAME": event}
         r = subprocess.run(["bash", self.script], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, timeout=120)
         return r.returncode, r.stdout
@@ -113,7 +113,7 @@ class AwstoeDownload(unittest.TestCase):
 
     def test_a_pinned_version_no_longer_served_gives_way_to_latest_with_a_warning(self):
         for gone in ({"awstoe?pinned": [403, "denied"]}, {"awstoe?pinned": [404, "none"]},
-                     {"awstoe.sig?pinned": [403, "denied"]}):
+                     {"awstoe.sig?pinned": [403, "denied"]}, {"awstoe.sig?pinned": [404, "none"]}):
             with self.subTest(gone):
                 rc, out = self.run_it(gone)
                 self.assertEqual(rc, 0, out)
@@ -123,13 +123,27 @@ class AwstoeDownload(unittest.TestCase):
                 self.assertEqual(self.read("asked")[-2:], ["awstoe?latest", "awstoe.sig?latest"], "both files")
                 self.assertTrue(self.read("ran"))
 
+    def test_a_pinned_version_no_longer_served_fails_a_pushs_run_once_all_is_checked(self):
+        gone = {"awstoe?pinned": [403, "denied"]}
+        rc, out = self.run_it(gone, event="push")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("::error file=tests/awstoe-validate.sh::the pinned awstoe is gone", out)
+        self.assertIn("tests/fixtures/awstoe-invalid.yml", self.read("ran"), "every document checked first")
+        rc, out = self.run_it(gone, event="workflow_dispatch")
+        self.assertEqual(rc, 0, "a release isn't stopped: " + out)
+        rc, out = self.run_it(event="push")
+        self.assertEqual(rc, 0, "pinned and served: " + out)
+
     def test_latest_with_a_bad_signature_isnt_run(self):
-        self.refused("signature check failed", {"awstoe?pinned": [403, "denied"],
-                                                "awstoe.sig?latest": [200, sha(AWSTOE)]})
+        # The two files from different releases: AWS published between the two downloads
+        for files in ({"awstoe.sig?latest": [200, sha(AWSTOE)]}, {"awstoe?latest": [200, AWSTOE]}):
+            with self.subTest(files):
+                self.refused("signature check failed", {"awstoe?pinned": [403, "denied"], **files})
 
     def test_latest_not_served_either_fails(self):
-        self.refused("neither the pinned version nor latest/", {"awstoe?pinned": [403, "x"],
-                                                                "awstoe?latest": [403, "x"]})
+        for f in ("awstoe?latest", "awstoe.sig?latest"):
+            with self.subTest(f):
+                self.refused("neither the pinned version nor latest/", {"awstoe?pinned": [403, "x"], f: [403, "x"]})
 
     def test_any_other_failed_download_fails_without_asking_latest(self):
         for status, says in ((500, "HTTP 500"), (0, "download failed")):
