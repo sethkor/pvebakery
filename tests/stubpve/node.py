@@ -637,6 +637,9 @@ elif me == "pvesh":
             out([{"sid": k, "state": v} for k, v in ha.items()])
         elif a[0] == "create":
             ha[a[a.index("--sid") + 1]] = a[a.index("--state") + 1]
+        elif a[0] == "set":
+            assert path.rsplit("/", 1)[1] in ha, path
+            ha[path.rsplit("/", 1)[1]] = a[a.index("--state") + 1]
         elif a[0] == "delete":
             ha.pop(path.rsplit("/", 1)[1], None)
         save()

@@ -176,6 +176,19 @@ class Guest(instance.Instance):
             pve.pvesh("delete", f"/cluster/ha/resources/{sid}")
             self.log.line(f"{self.name}: out of HA")
 
+    def ha_keep_running(self):
+        """This guest runs, but HA may still be stopping it: a run killed while it waited in stop() leaves HA's
+        requested state `stopped`, and HA then finishes the shutdown and leaves it down. Set to `started` if so: HA
+        starts it again even once a shutdown under way is done. Returns whether it was set; False for a guest not in
+        HA (nothing here sees a shutdown still running then)."""
+        sid = f"{self.sid_prefix}:{self.vmid}"
+        if not any(r.get("sid") == sid and r.get("state") == "stopped"
+                   for r in pve.pvesh_json("get", "/cluster/ha/resources")):
+            return False
+        pve.pvesh("set", f"/cluster/ha/resources/{sid}", "--state", "started")
+        self.log.line(f"{self.name}: HA had been asked to stop it; asked to keep it started")
+        return True
+
     def replicate(self, on):
         """A replication job to every other cluster node (local ZFS, every REPLICATE_SCHEDULE), so HA can start it
         anywhere; off: its jobs deleted (Proxmox removes the replicas)."""
