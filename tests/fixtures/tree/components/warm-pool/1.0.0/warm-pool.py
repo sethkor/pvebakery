@@ -196,18 +196,17 @@ class Queue:
             raise ValueError(f"there's a job {name} already: use another name, or remove its files")
         tmp = self.file(name, "new")   # renamed once whole, so the dispatcher never reads half a prompt
         try:
-            f = open(tmp, "xb")
+            with open(tmp, "xb") as f:
+                try:
+                    os.fchmod(f.fileno(), 0o644)   # submitted by root, read by the service (the directory is 0750)
+                    f.write(prompt)
+                    f.flush()
+                except OSError:
+                    os.unlink(tmp)   # a full disk, say: the name stays free
+                    raise
         except FileExistsError:
             raise ValueError(f"another submit of job {name} is running, or one was cut off: if none runs, remove "
                              f"{tmp}") from None
-        with f:
-            try:
-                os.fchmod(f.fileno(), 0o644)   # submitted by root, read by the service (the directory is 0750)
-                f.write(prompt)
-                f.flush()
-            except OSError:
-                os.unlink(tmp)   # a full disk, say: the name stays free
-                raise
         os.replace(tmp, self.file(name, "prompt"))
 
     def requeue(self):
