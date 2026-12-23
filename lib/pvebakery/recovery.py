@@ -99,12 +99,26 @@ def put_back(g, old_disk, e, log, config=None):
                      "remove the runner in GitHub and the next refresh registers it")
 
 
+def keep_running(g, sw, old):
+    """A resume that found the old root in place and running: HA, if the cut-off run had asked it to stop the guest,
+    asked to run it (Guest.ha_keep_running). Returns what to add to the resume's message, or "". Raises BuildFailed
+    (step resume), the marker kept, if HA's state can't be read or set: cleared, nothing would start the guest again
+    once HA had stopped it."""
+    try:
+        return "; HA, still asked to stop it, was asked to keep it running" if g.ha_keep_running() else ""
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:
+        raise instance.BuildFailed("refresh", "resume", f"{g.name}'s refresh onto {sw['image']} was cut off; it runs "
+                          f"on {old}, but whether HA is stopping it wasn't read or put right ({type(e).__name__}): it may "
+                          "go down. The next refresh tries again") from None
+
+
 def resume_swap(lt, name, cur, state, log):
     """guests.json still holds a same-identity VM's swap marker: the run that wrote it was cut
     off before it finished or put the old disk back (SIGKILL once TimeoutStopSec ran out, a node reboot, a crash).
     Whatever it got to (not yet stopped, stopped, the new disk imported, started, even through its check: none of it
     was recorded), the marker's disk goes back as scsi0, any new one is deleted and the VM runs again; a VM still
-    running on that disk is left as it is. Never taken as up to date, never swapped again in this run: always raises
+    running on that disk is left as it is, except that HA is asked to keep it running if it was still asked to stop it
+    (keep_running). Never taken as up to date, never swapped again in this run: always raises
     BuildFailed, so the ❌ says what was found; the next refresh (an onDemand guest's: only a refresh by name) tries
     the image again. A put-back that fails keeps the marker, so the run after tries again."""
     sw = cur["swap"]
@@ -123,8 +137,11 @@ def resume_swap(lt, name, cur, state, log):
     log.line(f"{name}: a refresh onto {sw['image']} ({times.shown_time(sw['at'])}) was cut off; VM {vmid} is {status} "
              f"on {found}")
     with stop_deferred():   # a stop now waits until the put-back is done
+        ha = ""
         if found != old or status != "running":   # the swap's config went in with its disk: back with old
             restore_identity(g, old, log, sw.get("config"))
+        else:
+            ha = keep_running(g, sw, old)
         # Any other new disk (a put-back killed between its scsi0 and its delete, an import that finished late):
         # only the disks attached before the swap stay.
         if "unused" in sw:
@@ -157,7 +174,7 @@ def resume_swap(lt, name, cur, state, log):
         except OSError as e:   # harmless: the next run finds old in place, running, and only says so again
             log.line(f"{name}: the swap's marker not cleared ({type(e).__name__})")
         what = (f"the new disk {found} was in, so {old} is back and {found} deleted" if found != old else
-                f"{old} was still in place" + ("" if status == "running" else f" ({status}): started again"))
+                f"{old} was still in place" + (ha if status == "running" else f" ({status}): started again"))
         raise instance.BuildFailed("refresh", "resume", f"a refresh of VM {vmid} onto {sw['image']} "
                           f"({times.shown_time(sw['at'])}) was cut off (killed, or its node went down): {what}. "
                           f"VM {vmid} runs {cur.get('image')} again; " + (
@@ -175,7 +192,8 @@ def resume_ct(lt, name, cur, state, log):
     (SIGKILL once TimeoutStopSec ran out, a node reboot, a crash). Whatever it got to (the new volume made or not,
     stopped, swapped, started, even through its check: none of it was recorded), the marker's root filesystem runs
     again: a new one swapped in is swapped back and kept as the recorded unused0 (as a failed check's, so the next
-    refresh frees it after its journal), one never swapped in is freed, a stopped container is started, and the
+    refresh frees it after its journal), one never swapped in is freed, a stopped container is started, a running one
+    that HA was still asked to stop is kept running (keep_running), and the
     launch hook runs again if the new one may have run it. Never taken as up to date, never swapped again in this run:
     always raises BuildFailed, so the ❌ says what was found; the next refresh tries the image again. A put-back that
     fails keeps the marker, so the run after tries again."""
@@ -213,6 +231,7 @@ def resume_ct(lt, name, cur, state, log):
                                   f"{r.detail}. The next refresh tries again") from None
             what = f"the new root filesystem {new} was in, so {old} is back and {new} kept as unused0"
         else:
+            ha = keep_running(g, sw, old) if status == "running" else ""
             freed = ""
             if not kept and sw["node"] != g.node:   # HA moved it before anything was swapped: the volume is there
                 freed = f"; {new} (never swapped in) may be left on {sw['node']}: free it by hand (root)"
@@ -242,7 +261,7 @@ def resume_ct(lt, name, cur, state, log):
                 except Exception as e:   # logged; what was found is what's raised
                     log.line(f"{name}: {old} runs again, but its launch hook failed ({type(e).__name__}); the next "
                              "refresh runs it again")
-            what = (f"{old} was still in place" + ("" if status == "running" else f" ({status}): started again")
+            what = (f"{old} was still in place" + (ha if status == "running" else f" ({status}): started again")
                     + (f", {new} kept as unused0" if kept else "") + freed)
         containers.clear_swap(name, {k: v for k, v in cur.items() if k != "swap"}, state, log)
         raise instance.BuildFailed("refresh", "resume", f"a refresh of CT {vmid} onto {sw['image']} "

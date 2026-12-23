@@ -115,6 +115,22 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(self.node()["images_of"][self.disk_of()], IMG1)
         self.assertEqual(self.guests()["hello-same"]["image"], IMG1)
 
+    def test_killed_while_ha_was_stopping_it_is_kept_running(self):
+        disk = self.swapped_twice()
+        self.killed_at(at=lambda argv, data: f"qemu/{SAME}/status/shutdown" in argv)
+        self.node(ha={f"vm:{SAME}": "stopped"})   # HA has the request, and hasn't got to it yet
+        self.failing("get /cluster/ha/resources")
+        fails, out, _ = self.resume()
+        self.assertEqual(fails, 1, out)
+        self.assertIn("whether HA is stopping it wasn't read or put right (CalledProcessError)", self.posts[-1][1])
+        self.assertIn("swap", self.guests()["hello-same"], "the marker stays: the next run tries again")
+        fails, out, c = self.resume()
+        self.assert_put_back(disk, fails, out, f"{disk} was still in place; HA, still asked to stop it, was asked to "
+                                               "keep it running")
+        self.assertEqual(self.node()["ha"], {f"vm:{SAME}": "started"})
+        self.assertNotIn(f"qemu/{SAME}/status/shutdown", c)
+        self.assertNotIn(f"qemu/{SAME}/status/start", c)
+
     def test_killed_mid_put_back_after_a_stop_is_put_back_by_the_next_run(self):
         # SIGTERM mid-swap, then SIGKILL (TimeoutStopSec, a reboot) before the put-back finished
         disk = self.swapped_twice()

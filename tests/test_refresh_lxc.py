@@ -897,6 +897,22 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assert_resumed(fails, out, f"{self.OLD} was still in place")
         self.assert_no_new_volume()
 
+    def test_a_ct_killed_while_ha_was_stopping_it_is_kept_running(self):
+        self.pinned_back()
+        self.killed_at(at=lambda argv, data: "/lxc/9011/status/shutdown" in argv)
+        self.node(ha={"ct:9011": "stopped"})   # HA has the request, and hasn't got to it yet
+        self.failing("/cluster/ha/resources/ct:9011 --state started")
+        fails, out, _ = self.resume()
+        self.assertEqual(fails, 1, out)
+        self.assertIn("whether HA is stopping it wasn't read or put right (CalledProcessError): it may go down",
+                      self.posts[-1][1])
+        self.assertIn("swap", self.guests()["hello-ct"], "the marker stays: the next run tries again")
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} was still in place; HA, still asked to stop it, was asked to keep "
+                                        "it running")
+        self.assertEqual(self.node()["ha"], {"ct:9011": "started"})
+        self.assert_no_new_volume()
+
     def test_a_ct_killed_after_its_identity_is_written_frees_the_orphaned_volume(self):
         self.pinned_back()
         self.killed_at(at=lambda argv, data: "pvesm free local-zfs:subvol-9011-disk-0" in argv)
