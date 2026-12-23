@@ -1129,12 +1129,17 @@ class BuildMore(Helpers, bakery.BuildBase):
             alert, text = self.posts[0]
             self.assertTrue(alert)
             self.assertIn(f":x: image pipeline's {what} on {LOCAL} didn't run: the tree doesn't pass its checks", text)
-        self.patch("RUNNER_NODE", "node3")   # another node's timer: quiet, as with a good tree
+        self.patch("RUNNER_NODE", "node3")   # another node's timer: quiet, exit 0, as with a good tree
         for cmd in ("daily", "summary"):
             self.posts.clear()
-            with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
-                self.assertEqual(pk.main(["--root", bad, cmd]), 1)
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", err):
+                self.assertEqual(pk.main(["--root", bad, cmd]), 0, "no failed unit on a node with nothing to do")
             self.assertEqual(self.posts, [], cmd)
+            self.assertIn("hello.yml", err.getvalue(), "the journal still names the problem")
+            self.assertIn(f"not running {cmd} here", err.getvalue())
+        with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(pk.main(["--root", bad, "check"]), 1, "anything but the timers still fails there")
 
     def test_run_honours_state(self):
         other = os.path.join(self.d, "other-state.json")
