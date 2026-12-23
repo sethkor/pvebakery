@@ -626,7 +626,11 @@ elif me == "pvesh":
             dst["cfg"][tdisk] = f"{DISK}:vm-{t}-disk-{dst['disks']}," + line.split(",", 1)[1]
             dst["disks"] += 1
         st.setdefault("moves", []).append(f"{v} {disk} -> {t} {tdisk}")
+        # as Proxmox VE 9.3.1 answers: the task's ID, its worker ID holding a ">"
+        upid = f"UPID:{path.split('/')[2]}:00002A0C:00024B7A:6B2BEA97:qmmove:{v}-{disk}>{t}-{tdisk}:root@pam:"
+        st.setdefault("tasks_done", []).append(upid)
         save()
+        out(upid)
     elif a[0] == "create" and path.endswith("/status/start"):
         vms[path.split("/")[4]]["status"] = "running"
         to = st.get("move_on_start", {}).pop(path.split("/")[4], None)   # HA's failback, as it starts
@@ -712,6 +716,11 @@ elif me == "pvesh":
         st.setdefault("acl", {})[a[a.index("--path") + 1]] = [a[a.index("--users") + 1], a[a.index("--roles") + 1],
                                                             a[a.index("--propagate") + 1]]
         save()
+    elif a[0] == "get" and "/tasks/" in path and path.endswith("/status"):   # a move's task, by its whole ID
+        if path.split("/")[4] not in st.get("tasks_done", []):
+            print("400 Parameter verification failed: upid: value does not look like a valid upid", file=sys.stderr)
+            sys.exit(2)
+        out({"status": "stopped", "exitstatus": "OK"})
     elif a[0] == "get" and path.endswith("/tasks"):   # running tasks (download_running): "tasks", a list, else none
         out(st.get("tasks", []))
     elif a[0] == "get" and path == "/nodes":
