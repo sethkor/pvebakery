@@ -637,7 +637,10 @@ for the new VM's job:
   Removing that job deleted both its volumes on the target.
 
 A refresh adds the two slots' shutdowns, the new slot's boot and health check, and up to 5 seconds' polling of the
-move. Not checked on a real node: a reassign that fails half-way.
+move. Whole refreshes first ran on Proxmox VE 9.3.1 on 2026-12-23, on a nested single node with a 1 GiB volume: the
+guest was down for 35 to 39 seconds each time, and a marker file came through. Up to v0.11.1 every such handover was
+taken as failed, though the volume had moved: the move's task ID holds a `>`, which pvebakery's pattern stopped at. A
+reassign made to fail before its rename was put back on the old slot, and the next refresh handed the volume over.
 
 ### warm-pool
 

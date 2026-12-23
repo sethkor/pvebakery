@@ -218,6 +218,16 @@ class Cache(unittest.TestCase):
         self.assertEqual(fails, 0, out)
         self.assertIn(f"get /nodes/node2/tasks/{upid}/status", self.calls())
 
+    def test_a_upid_is_read_whole(self):
+        """Whatever its worker ID holds: a cut-off one makes pvesh refuse the status call, so a move that worked was
+        taken as failed (a data volume's reassign on Proxmox VE 9.3.1, 2026-12-23)."""
+        for upid in ("UPID:node1:00002A0C:00024B7A:6B2BEA97:qmmove:9001-scsi1>9002-scsi1:root@pam:",
+                     "UPID:node1:00002A0C:00024B7A:6B2BEA97:vzcreate:9001:root@pam!token-1:",
+                     "UPID:node1:00002A0C:00024B7A:6B2BEA97:aptupdate::root@pam:"):
+            for out in (upid, f'"{upid}"\n', f"moving\n{upid}\nTASK OK\n"):
+                with self.subTest(out=out):
+                    self.assertEqual(pk.UPID.findall(out), [upid])
+
     def test_a_returned_upid_that_failed_fails_the_node(self):
         self.state(print="UPID:node2:1:2:3:download:x:root@pam:",
                    task={"status": "stopped", "exitstatus": "checksum mismatch"})
