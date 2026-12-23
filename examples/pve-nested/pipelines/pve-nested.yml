@@ -4,7 +4,7 @@
 # `pvebakery run pve-nested` builds it now.
 name: pve-nested
 description: Proxmox VE on Debian 13, a throwaway nested test node's image
-recipe: pve-nested/1.0.1
+recipe: pve-nested/1.0.2
 infrastructure: pve-nested
 distribution: every-node
 schedule:
