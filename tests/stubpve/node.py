@@ -712,6 +712,20 @@ elif me == "pvesh":
     elif a[0] == "create" and path.endswith("/agent/ping"):
         if st.get("agent_dead"):
             sys.exit(1)
+    elif a[0] == "get" and path.endswith("/agent/network-get-interfaces"):
+        # "addresses": {vmid: [answer, ...]}: the answers in turn, the last one kept: IPv4 addresses in a list, or
+        # null, the agent not answering. Loopback and an IPv6 address are always there, as in a real guest.
+        said = st["addresses"][path.split("/")[4]]
+        now = said.pop(0) if len(said) > 1 else said[0]
+        save()
+        if now is None:
+            print("QEMU guest agent is not running", file=sys.stderr)
+            sys.exit(255)
+
+        def iface(name, *addrs):
+            return {"name": name, "ip-addresses": [
+                {"ip-address": x, "ip-address-type": "ipv6" if ":" in x else "ipv4", "prefix": 8} for x in addrs]}
+        out({"result": [iface("lo", "127.0.0.1", "::1"), iface("ens18", *now, "2001:db8::1"), {"name": "sit0"}]})
     elif a[0] == "create" and path.endswith("/template"):   # qm template: never started from here on
         tf = st.get("template_fail")   # true: every VM; a list: those VMIDs
         if tf is True or (isinstance(tf, list) and path.split("/")[4] in tf):

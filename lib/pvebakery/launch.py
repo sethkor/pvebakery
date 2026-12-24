@@ -1035,7 +1035,8 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
                  and secretprints.set_rotation_hold(name, digest, target_image(tree, lt), e.step, now, log))
         common.slack(f":x: guest {name} not refreshed ({e.step}): {e.detail}" + (" (a secret rotation)" if rotation
                                                                                  else "") + (
-              "" if e.step in ("retire", "state", "launch", "create", "restore", "resume", "image check")
+              "" if e.step in ("retire", "state", "launch", "create", "restore", "resume", "image check",
+                               "address")
               else ". The current template stays."
               if lt["refresh"] == "template" else ". The guest that ran before still runs.") + (
               f" Held: not tried again on {target_image(tree, lt)} until it or the launch template changes "

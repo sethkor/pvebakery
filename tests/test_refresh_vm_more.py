@@ -696,7 +696,8 @@ class RefreshMore(bakery.RefreshBase):
         pool["workers"].append({"vmid": 9043, "node": OTHER, "mac": "00:00:5E:00:53:43", "address": "192.0.2.43"})
         self.node(reads={"/etc/hello/pool-key.pub": WKEY + " pool-key@x\n",
                          "/etc/ssh/ssh_host_ed25519_key.pub": HOSTK + " root@w\n",
-                         "/var/lib/hello/pool-state": '{"workers": {}}'})
+                         "/var/lib/hello/pool-state": '{"workers": {}}'},
+                  addresses={str(r["vmid"]): [[r["address"]]] for r in pool["workers"]})
         self.patch("POOL_POLL", 0)
         return pool
 
@@ -1046,6 +1047,36 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIsNone(self.vm(9041))
         self.assertIsNone(self.vm(9042), "the recreation stops at the first failure")
         self.assertEqual(self.listed(), [])
+
+    def test_a_worker_not_on_its_rows_address_is_removed_and_its_reservation_named(self):
+        """No DHCP reservation for the row's MAC: the worker comes up elsewhere and the dispatcher could never reach
+        it, so it's refused before its files go in, and never listed."""
+        self.pool()
+        self.patch("ADDRESS_WAIT", 0)
+        right = self.node()["addresses"]
+        for has, said in (([["192.0.2.141"]], "it has 192.0.2.141."), ([[]], "it has no IPv4 address."),
+                          ([None], "its addresses couldn't be read.")):
+            self.node(addresses=dict(right, **{"9041": has}))
+            _rc, out = self.build()
+            self.assertIn(f"not on its row's address 192.0.2.41 after 0 s: {said} Check the DHCP reservation of "
+                          "00:00:5E:00:53:41 to 192.0.2.41", out)
+            self.assertIn("00:00:5E:00:53:41", self.posts[-1][1], "the alert names it too")
+            self.assertNotIn("still runs", self.posts[-1][1], "no worker ran before, or it's gone by now")
+            self.assertIsNone(self.vm(9041), "the half-made worker is removed")
+            self.assertIsNone(self.vm(9042), "the rest wait")
+            self.assertNotIn("/etc/hello/worker.conf", self.node()["files"], "refused before its files")
+            self.assertEqual(self.listed(), [])
+        self.node(addresses=right)   # the reservation made: the next refresh makes the workers
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.listed(), list(self.WORKERS))
+
+    def test_a_worker_whose_lease_comes_after_its_agent_is_waited_for(self):
+        self.pool()
+        self.node(addresses=dict(self.node()["addresses"], **{"9041": [None, [], ["192.0.2.141"], ["192.0.2.41"]]}))
+        rc, out = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.listed(), list(self.WORKERS))
 
     # ---- secrets, guests that aren't ours, failed imports, stops ------------------------------------------------
 
