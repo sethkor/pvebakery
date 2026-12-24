@@ -620,8 +620,8 @@ volume is moved or deleted by hand.
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
 its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins,
 as a resumed one does and as a handover is given up before anything stopped, a move that fails,
-a volume found on neither slot (neither started), an old slot that won't start, a run cut off mid-handover and resumed (with and without the old
-slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
+a volume found on neither slot (neither started), an old slot that won't start, a run cut off mid-handover and resumed
+(with and without the old slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
 the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
 throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated

@@ -304,7 +304,7 @@ def start_with_data(g, activate=False, launched=False, note=None):
                                    f"in {guest.HEALTH_TRIES} tries with the data volume")
 
 
-def stopped(g):
+def known_stopped(g):
     """Whether <g> is known to be stopped: False too when its status can't be read."""
     try:
         return g.status() == "stopped"
@@ -353,7 +353,7 @@ def put_data_back(old, new, log, h=None, note=None):
     try:
         start_with_data(old, activate=True, launched=launched, note=note)
     except Exception as e:
-        if where != "old" or not stopped(old):
+        if where != "old" or not known_stopped(old):
             raise
         why = getattr(e, "detail", None) or str(getattr(e, "stderr", None) or e).strip()[-300:] or type(e).__name__
         raise instance.BuildFailed("refresh", "restore", f"VM {old.vmid} isn't running ({why}). If its start task says "
