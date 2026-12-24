@@ -485,6 +485,25 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.12.0**: nothing to change in the site config or the tree, unless a component leaves content under `/var/log` in a
+  VM image, or your tree has a copy of the `claude-remote` or `warm-pool` example (below). The upgrade's `install.sh`
+  rewrites the units.
+  - **VM images no longer carry their build's logs.** The Debian, Ubuntu, AlmaLinux and Rocky Linux VM seals now empty
+    every file under `/var/log` and delete the build's archived journals, which the seal meant to do before but didn't.
+    A file a component puts there is now empty in the image: keep it somewhere else. Alpine VM images and containers
+    already cleared theirs. An image built before the upgrade keeps its logs until it's rebuilt.
+  - **A two-slots guest with a `dataVolume` keeps its `haRule`.** When the guest was the rule's only member, each refresh
+    made Proxmox delete the rule, and a failed refresh could then leave the guest down. The rule now stays, naming the old
+    slot until the new one takes its place; until then Proxmox refuses other guests joining it. If a rule has already
+    gone, make it again by hand in Proxmox before the next refresh: a missing one still fails it.
+  - **An old slot that won't start when a failed refresh puts it back:** the alert now gives the reason, and points to the
+    steps in [tree.md](tree.md) if its data volume may be named for the other slot.
+  - **AlmaLinux and Rocky Linux VM images:** removing `crashkernel=` from a single-quoted `GRUB_CMDLINE_LINUX_DEFAULT` no
+    longer takes the closing quote with it.
+  - **The `claude-remote` example's idle check says busy when it can't tell**, instead of idle. In a copy, take
+    `claude-remote-idle.sh` from the example in a new version of your component and recipe.
+  - **The `warm-pool` example:** a job whose output can't be written (a full data volume, say) now ends as `.failed`,
+    holding its prompt, and isn't run again. In a copy, take `warm-pool.py` from the example the same way.
 - **v0.11.2**: nothing to change in the site config or the tree, unless your tree has a copy of the `claude-remote`
   example (below). **If you have a two-slots guest with a `dataVolume`, upgrade before its next refresh.** The upgrade's
   `install.sh` rewrites the units.
