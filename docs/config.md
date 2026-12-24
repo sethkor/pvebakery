@@ -485,6 +485,25 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.11.2**: nothing to change in the site config or the tree, unless your tree has a copy of the `claude-remote`
+  example (below). **If you have a two-slots guest with a `dataVolume`, upgrade before its next refresh.** The upgrade's
+  `install.sh` rewrites the units.
+  - **A two-slots refresh with a `dataVolume` can finish.** Earlier releases misread the ID of the task that moves the
+    volume, so they took a move that had worked as failed, and then the move back too. The image was never taken, and the
+    guest could be left with both slots stopped. The volume kept its data. If a guest is in that state, upgrade, then run
+    `pvebakery refresh NAME`: it puts the volume back and starts the old slot, and exits 1 because the new image isn't in
+    yet. Run it again to take the image.
+  - **Rocky Linux VM images build again.** Since v0.9.0 the seal failed on Rocky's current cloud image with
+    "crashkernel= still on the kernel command line after grubby's removal", unless the recipe had `keepKdump: true`. If
+    you set that only to get past the failure, you can take it out.
+  - **The `claude-remote` example's idle check can now say idle.** It always said busy once Remote Control was running,
+    so a scheduled refresh never ran. In a copy, take `claude-remote-idle.sh` from the example in a new version of your
+    component and recipe. The check that runs is the one in the guest's current image, so the first refresh onto the new
+    one still finds it busy: run `pvebakery refresh NAME --force`, which ends its open sessions.
+  - **A new example, `warm-pool`**: a dispatcher and one-shot worker VMs, each rolled back after its job. It hasn't been
+    run on a real node yet.
+  - An AlmaLinux or Rocky Linux VM image keeps `rpmdb.sqlite-shm` if a process still has rpm's database open when the
+    image is sealed. The build log says so, and audits pass the file as before.
 - **v0.11.1**: nothing to change in the site config or the tree, unless your tree has a copy of the `pve-nested` example
   (below). The upgrade's `install.sh` rewrites the units.
   - **The `pve-nested` example is now 1.0.2.** The build of a copy at 1.0.1 can fail its validate phase, because Debian
