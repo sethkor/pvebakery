@@ -259,7 +259,7 @@ class Guest(instance.Instance):
         in, is nothing to do; nor is a rule this guest is the only member of, which can't be left empty: that returns
         True, and ha() then has Proxmox keep or purge the rule. Two-slots: the new slot joins as activate() puts it in
         HA, the old one leaves as retire() takes it out, so the rule names the active slot (both for the minutes of a
-        swap; with a data volume, an only member stays named until the new slot joins). A join drops the template's
+        swap; an only member stays named until the next slot joins). A join drops the template's
         other slot if it's still named but out of HA: Proxmox refuses a write that names a guest not in HA."""
         sid, name = f"{self.sid_prefix}:{self.vmid}", self.lt["haRule"]
         if on:
