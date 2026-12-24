@@ -1277,8 +1277,8 @@ class Build(Helpers, bakery.BuildBase):
         with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
                 mock.patch.object(pk, "node_run", self.archive_hook(calls)):
             out = self.distribute_quietly()
-        calls.sort(key=lambda c: c[1][1])
-        self.assertEqual([c[1][1] for c in calls], [f"--image={f}" for f in files[:2]], "once each, oldest two only")
+        self.assertEqual([c[1][1] for c in calls], [f"--image={f}" for f in files[:2]],
+                         "once each, the oldest two only, oldest first")
         self.assertTrue(all(c[0] == LOCAL and c[2] and c[3] for c in calls), "on the runner, before any delete")
         self.assertEqual(calls[0][1][2:], [os.path.join(pk.IMPORT_DIR, files[0]), "vm",
                                            os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"),
@@ -1293,23 +1293,81 @@ class Build(Helpers, bakery.BuildBase):
         with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
                 mock.patch.object(pk, "node_run", self.archive_hook(calls, fails={files[0]})):
             out = self.distribute_quietly()
-        self.assertEqual(len(calls), 2, "tried once in the run, not once per node")
+        self.assertEqual([c[1][1] for c in calls], [f"--image={files[0]}"], "tried once in the run, not once per "
+                         "node, and the newer one not before it")
         self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, files[0])), "kept on the runner")
         self.assertIn(files[0], os.listdir(self.remote("node3")), "and on node3")
-        self.assertEqual(self.binned(), [files[1]], "the one archived goes")
+        self.assertEqual(self.binned(), [], "nothing deleted")
+        self.assertIn(files[1], os.listdir(self.remote("node3")))
+        self.assertIn(f"lifecycle: {files[1]} kept on {LOCAL}: not archived ({files[0]}, which is older, has to be "
+                      "archived first); the next run tries again", out)
         self.assertIn(f"lifecycle: {files[0]} kept on node3: not archived (hooks.archive on {LOCAL} exited 1: "
                       "backend down); the next run tries again", out)
         self.assertEqual([t for a, t in self.posts if a and "not archived" in t],
-                         [f":warning: lifecycle: 1 image(s) not archived, so kept on every node, the next run trying "
+                         [f":warning: lifecycle: 2 image(s) not archived, so kept on every node, the next run trying "
                           f"again: {files[0]}: hooks.archive on {LOCAL} exited 1: backend down"])
         calls.clear()
         with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
                 mock.patch.object(pk, "node_run", self.archive_hook(calls)):
             self.distribute_quietly()
-        self.assertEqual([c[1][1] for c in calls], [f"--image={files[0]}"], "tried again, and only that one")
-        self.assertTrue(calls[0][4], "its baseline was kept on the runner for the retry")
+        self.assertEqual([c[1][1] for c in calls], [f"--image={f}" for f in files[:2]], "both, oldest first")
+        self.assertTrue(all(c[4] for c in calls), "their baselines were kept on the runner for the retry")
         self.assertEqual(self.binned(), files[:2])
         self.assertNotIn(files[0], os.listdir(self.remote("node3")))
+
+    def test_several_waiting_images_are_archived_oldest_first_and_no_time_left_keeps_the_newer_ones(self):
+        files = self.old_hello_with_manifests()
+        calls, real = [], time.monotonic
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "lifecycle_keep", lambda tree: 1), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+            # The first archive uses up the distribute's time
+            with mock.patch.object(time, "monotonic", lambda: real() + (10 ** 6 if calls else 0)):
+                out = self.distribute_quietly()
+            self.assertEqual([c[1][1] for c in calls], [f"--image={files[0]}"], "the oldest only")
+            self.assertEqual(self.binned(), files[:1])
+            self.assertEqual(sorted(os.listdir(self.remote("node3"))), files[1:])
+            self.assertIn(f"lifecycle: {files[2]} kept on node3: not archived ({files[1]}, which is older, has to be "
+                          "archived first); the next run tries again", out)
+            calls.clear()
+            self.distribute_quietly()
+        self.assertEqual([c[1][1] for c in calls], [f"--image={f}" for f in files[1:3]], "the rest, in order")
+        self.assertEqual(sorted(os.listdir(self.remote("node3"))), files[3:])
+
+    def test_the_archive_order_holds_across_nodes(self):
+        """The runner, pruned first, holds the second oldest image; only node3 holds the oldest: that one is archived
+        first, from node3, and one the hook refuses there keeps the runner's newer one too."""
+        files = self.old_hello_with_manifests()
+        self.assertLess(LOCAL, "node3")
+        os.remove(os.path.join(pk.IMPORT_DIR, files[0]))
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls, fails={files[0]})):
+            self.distribute_quietly()
+        self.assertEqual([(c[0], c[1][1]) for c in calls], [("node3", f"--image={files[0]}")])
+        self.assertTrue(os.path.exists(os.path.join(pk.IMPORT_DIR, files[1])), "the runner's newer one waits")
+        calls.clear()
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls)):
+            self.distribute_quietly()
+        self.assertEqual([(c[0], c[1][1]) for c in calls],
+                         [("node3", f"--image={files[0]}"), (LOCAL, f"--image={files[1]}")])
+        self.assertEqual(sorted(os.listdir(self.remote("node3"))), files[2:])
+
+    def test_an_image_with_no_manifest_holds_no_newer_one_back_and_isnt_the_one_the_alert_names(self):
+        files = self.old_hello_with_manifests()
+        lost = "img-hello-0.9.0-1.qcow2"
+        with open(os.path.join(self.remote("node3"), lost), "w", encoding="utf-8") as fh:
+            fh.write("x")
+        calls = []
+        with mock.patch.object(pk, "ARCHIVE_HOOK", self.ARCHIVE), \
+                mock.patch.object(pk, "node_run", self.archive_hook(calls, fails={files[1]})):
+            self.distribute_quietly()
+        self.assertEqual([c[1][1] for c in calls], [f"--image={f}" for f in files[:2]], "both tried")
+        self.assertEqual(sorted(os.listdir(self.remote("node3"))), [lost, *files[1:]])
+        self.assertEqual([t for a, t in self.posts if a and "not archived" in t],
+                         [f":warning: lifecycle: 2 image(s) not archived, so kept on every node, the next run trying "
+                          f"again: {files[1]}: hooks.archive on {LOCAL} exited 1: backend down"])
 
     def test_the_archive_runs_where_the_image_is(self):
         """The runner's recycle bin holds it: archived from there. The runner has no copy at all: from the node

@@ -544,6 +544,15 @@ deduplicates across versions, and its own prune job decides how long they stay.
   the runner has only the baselines it holds itself (Limits, below, says how to put one back). An image with no
   manifest on the runner can't be checked on its way back, nor one whose baseline the runner has lost be audited, so
   neither is archived, and each is kept. With no hook set, the lifecycle is as above.
+- **Oldest first:** a recipe's waiting images are archived in the order they were built, whichever nodes hold them, so
+  a store that prunes by when a snapshot was made (Proxmox Backup Server's `keep-last`) keeps the newest images. One
+  the hook doesn't take, or the distribute has no time for, holds back the recipe's newer ones until the next
+  distribute; other recipes go on. An image that can't be archived until someone acts (no manifest on the runner, or a
+  lost baseline) holds nothing back, as that could be forever; a baseline on the runner that doesn't match its
+  manifest does, when the hook would run on another node, until you put the right one back. The order covers what a
+  distribute finds to prune when it starts, so an older image still comes after newer ones when it becomes prunable
+  later: a guest ran it or a template pinned it, its node was offline, couldn't be listed or was behind, or its lost
+  baseline was put back.
 - **`pvebakery restore-image <image>`:** on the runner, `hooks.restore` writes the image and its baseline to `.part`
   files; the image's sha512 and the baseline's sha256 must match the image's manifest (manifests are never
   removed), or both are deleted and nothing is restored. Then the image is in the runner's storage, as a
@@ -556,12 +565,13 @@ deduplicates across versions, and its own prune job decides how long they stay.
   the other nodes until the next distribute, and a first archive of a large image to a slow backend can time out and be
   tried again at the next run. A timeout stops the hook's whole process group (coreutils' `timeout` on its node), so a
   backup client it started doesn't race the retry; one that leaves the group isn't stopped. An archive that keeps
-  failing keeps every image it can't take, and storage grows until it works. An image whose baseline the runner has
-  lost is kept the same way, with the daily ⚠️, until you put the baseline back: if another node still has
-  `<storage.base>/lib/baselines/<image>.files.gz` (`<image>` without its `.qcow2` or `.tar.zst`), check that its sha256
-  is `baseline.sha256` in the image's manifest (`<storage.base>/lib/images/<recipe>/<version>-<build>.json`) and copy
-  it to the same path on the runner. The next distribute with every node that holds the image online then archives it.
-  If no node has the baseline, the image can't be archived: delete it from each node by hand if you don't need it.
+  failing, even for one image only, keeps that image and the recipe's newer ones past `keep`, and storage grows until
+  it works. An image whose baseline the runner has lost is kept too (its newer ones aren't), with the daily ⚠️, until
+  you put the baseline back: if another node still has `<storage.base>/lib/baselines/<image>.files.gz` (`<image>`
+  without its `.qcow2` or `.tar.zst`), check that its sha256 is `baseline.sha256` in the image's manifest
+  (`<storage.base>/lib/images/<recipe>/<version>-<build>.json`) and copy it to the same path on the runner. The next
+  distribute with every node that holds the image online then archives it. If no node has the baseline, the image
+  can't be archived: delete it from each node by hand if you don't need it.
   Images already in the recycle bin when `hooks.archive` is first set were pruned without it: they are deleted for good
   when the bin expires them.
 
