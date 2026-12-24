@@ -445,7 +445,7 @@ two-slots template may have.
 | `handoverCheck.command` | with `readBack` | A shell command run in the new slot every 20 s, for up to 15 minutes, after the keys are read back. The old slot is stopped only once it passes; if it never does, the old keys are put back, the new slot is stopped and the refresh is held. Required with `readBack` and refused without it |
 | `ha` | no | `true` or `false` (default). An HA resource for the guest, requested state `started`. Needs `replicate: true` |
 | `replicate` | no | `true` or `false` (default). A replication job to every other online node, on the site config's `refresh.replicate_schedule` |
-| `haRule` | no | `same-identity` or `two-slots`, with `ha: true`. The name of an HA rule (`[A-Za-z][A-Za-z0-9_-]{0,63}`) made by hand in Proxmox; pvebakery adds the guest's HA resource to it (for two-slots, the active slot) and takes it out on retire. A missing rule fails |
+| `haRule` | no | `same-identity` or `two-slots`, with `ha: true`. The name of an HA rule (`[A-Za-z][A-Za-z0-9_-]{0,63}`) made by hand in Proxmox; pvebakery adds the guest's HA resource to it (for two-slots, the active slot) and takes it out on retire (with a `dataVolume`, an only member stays named until the next slot joins: step 4 of the handover below). A missing rule fails, except in a data volume's put-back |
 | `replaces` | no | Same-identity VMs only. `vm:<vmid>` or `ct:<vmid>`, another guest's: this guest isn't started while that one runs or HA asks for it started (they share a MAC, say) |
 | `githubRunner.app` | with `githubRunner` | Same-identity VMs only. A name: `/usr/local/lib/<app>/github-app.sh` on the node, a GitHub App helper the site writes and installs, answering `registration-token` and `status` |
 | `githubRunner.register` | with `githubRunner` | An argv list run as root in the guest with a registration token on its stdin, after the launch command; the first item an absolute path; no spaces, quotes or `$`. The launch then waits up to a minute for GitHub to see the runner online. A refresh never stops a runner that is on a job |
@@ -536,7 +536,10 @@ plain two-slots can't. A refresh:
    once the job's removal has finished: each run that reaches the template (enabled, inside its `refreshWindow`)
    makes the missing job again, held or not.
 3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
-4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too.
+4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too. If the old slot
+   is its `haRule`'s only member, the rule is kept, still naming it, until the new slot takes its place in step 6
+   (Proxmox would otherwise delete the emptied rule). Until then Proxmox refuses any other guest joining that rule, as
+   it names one that isn't in HA.
 5. Moves the volume: `move_disk` with `target-vmid` (`qm disk move <old> scsi1 --target-vmid <new> --target-disk
    scsi1`), on the same node and storage. Proxmox renames it to the new VMID's.
 6. Starts the new slot with it: the volume mounted, the launch command, then the whole health check (`baked` and
@@ -556,7 +559,8 @@ point so a boot without it skips it.
 
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
-is held (step `handover`). An old slot found still running is given its launch command again only if the marker
+is held (step `handover`). A `haRule` the old slot can't join again is only a log line: the guest runs without it, and
+later runs try again. An old slot found still running is given its launch command again only if the marker
 says a put-back started it and doesn't say its launch command ran since (the marker records both as they happen): one
 never stopped, or started again by HA or at boot before the handover took it out, isn't, as any guest HA restarts.
 If the volume is on neither slot or both, or can't be moved back, neither slot is started (the volume is never in use
@@ -621,7 +625,9 @@ What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover
 its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins,
 as a resumed one does and as a handover is given up before anything stopped, a move that fails,
 a volume found on neither slot (neither started), an old slot that won't start, a run cut off mid-handover and resumed
-(with and without the old slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
+(with and without the old slot's launch command run), a handover that finished but wasn't recorded (kept), a `haRule`
+with the slot as its only member (kept through a handover, a put-back and a resumed one), the old slot busy when asked
+again,
 the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
 throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated

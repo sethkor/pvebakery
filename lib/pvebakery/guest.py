@@ -148,32 +148,46 @@ class Guest(instance.Instance):
 
     def retire(self):
         """Out of HA first (HA would start it again), then down, then its replicas dropped: a rollback copy stays
-        only on the node it ran on (after an HA move, not the template's node)."""
-        self.ha(False)
+        only on the node it ran on (after an HA move, not the template's node). A `haRule` it's the only member of
+        stays, for the slot that is active next."""
+        self.ha(False, keep_rule=True)
         self.onboot(False)
         self.stop()
         self.replicate(False)
 
-    def ha(self, on):
+    def ha(self, on, keep_rule=False):
         """HA resource vm:<vmid> (a container's ct:<vmid>), requested state started, as the installers add their
         containers. Off: out of the template's `haRule` first (ha_rule), so a retired or destroyed guest, a two-slots
         template's old slot above all, never stays a member of it. A leave that fails is only
         logged: the HA resource is still deleted, and Proxmox's purge on that delete takes it out of the rule anyway,
-        so a failed leave never keeps a retired or parked guest in HA."""
-        sid = f"{self.sid_prefix}:{self.vmid}"
+        so a failed leave never keeps a retired or parked guest in HA. That purge deletes a rule left without members:
+        with <keep_rule>, a rule this guest is the only member of is kept (`purge` 0), still naming it, until the
+        template's next active slot replaces it there (ha_rule). A data volume's handover needs that: its old slot
+        leaves HA before the new one is in. So with a data volume, a leave that fails keeps the rule too: this guest
+        may be its only member, and the slot that joins next takes its place either way."""
+        sid, alone = f"{self.sid_prefix}:{self.vmid}", False
         if not on and self.lt.get("haRule"):
             try:
-                self.ha_rule(False)
+                alone = self.ha_rule(False)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
+                alone = keep_rule and bool(self.lt.get("dataVolume"))   # it may be: not known
                 self.log.line(f"{self.name}: not taken out of HA rule {self.lt['haRule']} ({type(e).__name__}); "
-                              "Proxmox's purge does it as it leaves HA")
+                              + ("the next active slot takes its place" if alone
+                                 else "Proxmox's purge does it as it leaves HA"))
         have = any(r.get("sid") == sid for r in pve.pvesh_json("get", "/cluster/ha/resources"))
         if on and not have:
             pve.pvesh("create", "/cluster/ha/resources", "--sid", sid, "--state", "started", "--max_restart", "1",
                   "--max_relocate", "1", "--comment", f"{self.lt['name']} ({config.LOG_PREFIX} refresh)")
             self.log.line(f"{self.name}: in HA")
         elif not on and have:
-            pve.pvesh("delete", f"/cluster/ha/resources/{sid}")
+            path = f"/cluster/ha/resources/{sid}"
+            try:
+                pve.pvesh("delete", path, *(("--purge", "0") if keep_rule and alone else ()))
+            except subprocess.CalledProcessError as e:
+                # pve-ha-manager before 5.0.7 has no `purge`, and leaves the rules alone
+                if not (keep_rule and alone and "purge" in str(e.stderr)):
+                    raise
+                pve.pvesh("delete", path)
             self.log.line(f"{self.name}: out of HA")
 
     def ha_keep_running(self):
@@ -215,17 +229,24 @@ class Guest(instance.Instance):
                   "--schedule", REPLICATE_SCHEDULE, "--comment", f"{self.lt['name']} ({config.LOG_PREFIX} refresh)")
             self.log.line(f"{self.name}: replication {self.vmid}-{k} -> {n}")
 
-    def activate(self):
+    def activate(self, rule_required=True):
         """The guest is the template's now: started at boot, replicated and in HA exactly as the template asks
         (what it no longer asks for is removed: HA before replication, as HA needs the replicas). An `onDemand`
-        guest is never started at boot: it runs only when a refresh by name starts it, until it's stopped."""
+        guest is never started at boot: it runs only when a refresh by name starts it, until it's stopped.
+        <rule_required> False (a put-back): a `haRule` it can't join is only logged."""
         self.onboot(not self.lt.get("onDemand"))
         if self.lt.get("replicate"):
             self.replicate(True)
         if self.lt.get("ha"):
             self.ha(True)
             if self.lt.get("haRule"):
-                self.ha_rule()
+                try:
+                    self.ha_rule()
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as e:
+                    if rule_required:
+                        raise
+                    self.log.line(f"{self.name}: not in HA rule {self.lt['haRule']} ({type(e).__name__}); the next "
+                                  "run tries")
         else:
             self.ha(False)
         if not self.lt.get("replicate"):
@@ -235,28 +256,37 @@ class Guest(instance.Instance):
         """The template's `haRule` (a node-affinity rule, Proxmox config made by hand) lists this guest's
         HA resource (on) or doesn't (off), written with the rule's digest so a change made meanwhile isn't
         overwritten, and only when it differs. On: a missing rule fails. Off: a missing rule, or one this guest isn't
-        in, is nothing to do; nor is a rule this guest is the only member of, which can't be left empty (Proxmox's
-        purge as the HA resource is deleted takes it out). Two-slots: the new slot joins as activate() puts it in HA, the old one
-        leaves as retire() takes it out, so the rule names the active slot (both for the minutes of a swap)."""
+        in, is nothing to do; nor is a rule this guest is the only member of, which can't be left empty: that returns
+        True, and ha() then has Proxmox keep or purge the rule. Two-slots: the new slot joins as activate() puts it in
+        HA, the old one leaves as retire() takes it out, so the rule names the active slot (both for the minutes of a
+        swap; with a data volume, an only member stays named until the new slot joins). A join drops the template's
+        other slot if it's still named but out of HA: Proxmox refuses a write that names a guest not in HA."""
         sid, name = f"{self.sid_prefix}:{self.vmid}", self.lt["haRule"]
         if on:
             rule = pve.pvesh_json("get", f"/cluster/ha/rules/{name}")
         else:
             rule = next((r for r in pve.pvesh_json("get", "/cluster/ha/rules") if r.get("rule") == name), None)
             if rule is None:
-                return
+                return False
         have = [r for r in str(rule.get("resources", "")).split(",") if r]
         if (sid in have) == on:
-            return
+            return False
         if not on and have == [sid]:
-            self.log.line(f"{self.name}: {sid} is HA rule {name}'s only member; left to Proxmox's purge")
-            return
-        members = have + [sid] if on else [r for r in have if r != sid]
+            self.log.line(f"{self.name}: {sid} is HA rule {name}'s only member")
+            return True
+        if on:
+            slots = {f"{self.sid_prefix}:{v}" for v in self.lt.get("vmids") or ()}
+            if slots & set(have):
+                slots -= {r.get("sid") for r in pve.pvesh_json("get", "/cluster/ha/resources")}
+            members = [r for r in have if r not in slots] + [sid]
+        else:
+            members = [r for r in have if r != sid]
         args = ["set", f"/cluster/ha/rules/{name}", "--type", rule["type"], "--resources", ",".join(members)]
         if rule.get("digest"):
             args += ["--digest", rule["digest"]]
         pve.pvesh(*args)
         self.log.line(f"{self.name}: {sid} {'in' if on else 'out of'} HA rule {name}")
+        return False
 
     def stop(self, force=True):
         """A clean shutdown, forced after SHUTDOWN_TIMEOUT unless force=False (then a guest still up fails it)."""

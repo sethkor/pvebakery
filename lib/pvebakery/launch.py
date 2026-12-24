@@ -923,7 +923,8 @@ def held_upkeep(name, lt, log):
     """A held two-slots template with a dataVolume: its active slot's missing replication jobs made again. A handover
     whose replica drop timed out (a target offline) sets the old slot's jobs up again at once, but a job still waiting
     for its removal then counts as there, so that target gets none once the removal finishes; and while the template is
-    held, the up-to-date pass that would add it doesn't run. Best effort: a log line."""
+    held, the up-to-date pass that would add it doesn't run. Nor does the one that would put the slot back in its
+    `haRule`, if the put-back couldn't: that's tried here too. Best effort: a log line."""
     if lt["refresh"] != "two-slots" or not lt.get("dataVolume") or not lt.get("replicate"):
         return
     try:
@@ -935,12 +936,14 @@ def held_upkeep(name, lt, log):
         g.node = where
         if g.ours() and g.status() == "running":
             g.replicate(True)
+            if lt.get("ha") and lt.get("haRule"):
+                g.ha_rule()
     except instance.BuildFailed as e:
         if e.stage == "stopped":
             raise
-        log.line(f"refresh {name}: held; VM {active}'s replication not checked ({e.detail})")
+        log.line(f"refresh {name}: held; VM {active}'s replication or HA rule not checked ({e.detail})")
     except Exception as e:
-        log.line(f"refresh {name}: held; its active slot's replication not checked ({type(e).__name__})")
+        log.line(f"refresh {name}: held; its active slot's replication or HA rule not checked ({type(e).__name__})")
 
 
 def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=False):

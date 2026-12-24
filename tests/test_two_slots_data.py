@@ -164,6 +164,113 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertNotIn("handover", row)
         self.assertNotIn("hello", self.holds(), "a resume isn't held")
 
+    RULE = "hello-prefer-node3"
+
+    def in_rule(self, resources="vm:9001"):
+        """hello's slots in a hand-made node-affinity rule, by default with no other member."""
+        self.tree["launch-templates"]["hello"]["haRule"] = self.RULE
+        self.node(rules={self.RULE: {"rule": self.RULE, "type": "node-affinity", "resources": resources,
+                                     "nodes": "node2:2,node3:3", "digest": "d1"}})
+
+    def rule_members(self):
+        r = self.node()["rules"].get(self.RULE)
+        return r and r["resources"]
+
+    # https://github.com/sethkor/pvebakery/issues/253: the old slot leaves HA before the new one is in, and Proxmox's
+    # purge would delete a rule it's the only member of
+    def test_a_handover_keeps_a_rule_the_slot_is_the_only_member_of(self):
+        self.in_rule()
+        self.run_it()
+        for v in (9002, 9001):   # there and back
+            rc, out = self.run_it()
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("not in HA/replication yet", out)
+            self.assertEqual(self.node()["ha"], {f"vm:{v}": "started"})
+            self.assertEqual(self.rule_members(), f"vm:{v}", "the new slot in, the old one out")
+        self.assertEqual(self.node()["rules"][self.RULE]["nodes"], "node2:2,node3:3", "the same rule")
+
+    def test_a_handover_beside_another_member_leaves_only_the_new_slot_and_it(self):
+        self.in_rule("ct:9012,vm:9001")
+        self.run_it()
+        self.run_it()
+        self.assertEqual(self.rule_members(), "ct:9012,vm:9002")
+        self.assertNotIn("--purge 0", self.calls(), "it left the rule itself")
+
+    def test_a_handover_keeps_the_rule_on_a_proxmox_without_purge(self):
+        self.in_rule()
+        self.node(ha_no_purge=True)
+        self.run_it()
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual((self.node()["ha"], self.rule_members()), ({"vm:9002": "started"}, "vm:9002"))
+
+    def test_a_failed_handover_puts_the_old_slot_back_in_its_rule(self):
+        self.in_rule()
+        self.run_it()
+        self.node(fail=[f"9002|{MOUNT}"])
+        self.run_it()
+        self.assertEqual(self.holds()["hello"]["step"], "handover", "put back")
+        self.assertEqual(self.vm(9001)["status"], "running")
+        self.assertEqual((self.node()["ha"], self.rule_members()), ({"vm:9001": "started"}, "vm:9001"))
+
+    def test_a_put_back_runs_the_guest_without_a_rule_it_cant_join(self):
+        self.in_rule()
+        self.run_it()
+        st = self.node()
+        del st["rules"][self.RULE]   # deleted by hand
+        st["fail"] = [f"9002|{MOUNT}"]
+        self.node(st)
+        _rc, out = self.run_it()
+        self.assertIn(f"hello-9001: not in HA rule {self.RULE} (CalledProcessError)", out)
+        self.assertEqual(self.holds()["hello"]["step"], "handover", "the put-back worked, not step restore")
+        self.assertNotIn("handover", self.guests()["hello"], "the marker cleared")
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
+        self.assertEqual(self.node()["ha"], {"vm:9001": "started"})
+        self.in_rule("ct:9012")   # made again by hand: the held template's next run joins it
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 0)
+        self.assertIn("hello", self.holds(), "still held")
+        self.assertEqual(self.rule_members(), "ct:9012,vm:9001")
+
+    def handed_over_unread(self, members):
+        """A handover from 9001, in a rule with <members>, whose leave can't read the rules: the members after it."""
+        self.in_rule(members)
+        self.run_it()
+        real = pk.Guest.ha_rule
+
+        def ha_rule(g, on=True):
+            if not on and g.vmid == 9001:
+                raise pk.subprocess.CalledProcessError(255, "pvesh")
+            return real(g, on)
+        self.patch("Guest", type("G", (pk.Guest,), {"ha_rule": ha_rule}))
+        _rc, out = self.run_it()
+        self.assertIn("the next active slot takes its place", out)
+        self.assertEqual(self.node()["ha"], {"vm:9002": "started"})
+        return self.rule_members()
+
+    def test_a_handover_that_cant_read_the_rules_keeps_the_rule(self):
+        self.assertEqual(self.handed_over_unread("vm:9001"), "vm:9002")
+
+    def test_a_handover_that_cant_read_the_rules_leaves_no_stale_member(self):
+        self.assertEqual(self.handed_over_unread("ct:9012,vm:9001"), "ct:9012,vm:9002")
+
+    def test_a_cut_off_handover_put_back_restores_the_rule(self):
+        self.in_rule()
+        self.handed_twice()
+        self.assertEqual(self.rule_members(), "vm:9002", "killed after the new slot joined")
+        self.node(fail=[f"9002|{MOUNT}"])
+        self.resume()
+        self.assertEqual((self.node()["ha"], self.rule_members()), ({"vm:9001": "started"}, "vm:9001"))
+
+    def test_a_cut_off_handover_that_is_kept_joins_the_rule(self):
+        self.in_rule()
+        self.handed_twice(launched=9002)
+        st = self.node()   # killed before the new slot was active: the rule still names the old one, which left HA
+        st["ha"] = {}
+        st["rules"][self.RULE]["resources"] = "vm:9001"
+        self.node(st)
+        self.resume(fails=0)
+        self.assertEqual((self.node()["ha"], self.rule_members()), ({"vm:9002": "started"}, "vm:9002"))
+
     def test_a_volume_on_both_slots_is_refused_touching_neither(self):
         self.run_it()
         self.run_it()
