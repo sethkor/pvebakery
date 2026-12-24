@@ -583,15 +583,28 @@ journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 find /var/log -type f -delete
 sync
 """
+# The build's logs, out of a deb- or rpm-family VM image. Published images held the build's lines in dpkg's and apt's
+# logs, wtmp and the journal (Debian 13, 2026-12-24), and in the audit log, messages and dnf's own (Rocky Linux 10,
+# 2026-12-23), so every guest did. Emptied, not deleted, as SEAL_APK's: a daemon (auditd, rsyslog) still has its log
+# open and appends to it, and each file keeps its mode, owner and label. The journal's files aren't truncated under
+# journald: rotated, then the archived ones (their names have an @) deleted by name, since journalctl --vacuum-time
+# opens only the directory named for the machine ID (sd-journal.c, systemd 257), which cloud-init has just cleared, and
+# so deletes nothing. What the baseline and the shutdown that follow log stays in the image.
+SEAL_LOGS = """journalctl --rotate >/dev/null 2>&1 || echo "journal not rotated: the image may keep the build's"
+if [ -d /var/log/journal ]; then
+  find /var/log/journal -type f -name '*@*' -delete
+fi
+find /var/log -path /var/log/journal -prune -o -type f -exec truncate -c -s 0 {} +
+"""
 # A VM's seal: apt's cache and lists, temporary files, root's history and the host keys gone, and cloud-init's state,
-# logs and the machine-id cleaned, so a guest's first boot is cloud-init's first. The deb family's (integrity.FAMILIES).
+# logs and the machine-id cleaned, so a guest's first boot is cloud-init's first, then the logs emptied (SEAL_LOGS). The
+# deb family's (integrity.FAMILIES).
 SEAL = """set -eu
 apt-get clean
 rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /root/.bash_history
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-journalctl --rotate >/dev/null 2>&1 || true
-journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+""" + SEAL_LOGS + """\
 fstrim -a || true
 sync
 """
@@ -959,23 +972,11 @@ else
   rm -f /usr/lib/sysimage/rpm/rpmdb.sqlite-shm
 fi
 """
-# The build's logs out of an rpm-family VM image: the audit log, messages and dnf's own held thousands of lines of the
-# build's in every guest (a Rocky Linux 10 image, 2026-12-23). Emptied, not deleted, as SEAL_APK's: auditd and rsyslog
-# still have theirs open and append to them, and each file keeps its mode, owner and label. The journal's files aren't
-# truncated under journald: rotated, then the archived ones (their names have an @) deleted by name, since journalctl
-# --vacuum-time opens only the directory named for the machine ID (sd-journal.c, systemd 257), which cloud-init has
-# just cleared, and so deletes nothing. What the baseline and the shutdown that follow log stays in the image.
-LOGS_DNF = """journalctl --rotate >/dev/null 2>&1 || echo "journal not rotated: the image may keep the build's"
-if [ -d /var/log/journal ]; then
-  find /var/log/journal -type f -name '*@*' -delete
-fi
-find /var/log -path /var/log/journal -prune -o -type f -exec truncate -c -s 0 {} +
-"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
 # (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
 # /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back, the logs
-# emptied (LOGS_DNF).
+# emptied (SEAL_LOGS).
 # The rpm database's SQLite shared-memory file (integrity.RPMDB_SHM) goes too. rpm's last write leaves its WAL
 # checkpointed and empty, but the build's later reads of it (the package list, dnf clean all) leave rpmdb.sqlite-shm
 # behind (a published AlmaLinux 10 image held one, https://github.com/sethkor/pvebakery/issues/189). Nothing after
@@ -989,7 +990,7 @@ rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 """ + RPMDB_SHM_RM + """\
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + LOGS_DNF + """\
+""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + SEAL_LOGS + """\
 fstrim -a || true
 sync
 """
@@ -1153,8 +1154,8 @@ exit 10
 # there, apk-cache(5), apk-tools 3.0.12, checked 2026-12-17), temporary files, root's history (ash's and bash's) and the
 # host keys gone (cloud-init makes the guest's), cloud-init's state and logs cleaned: on a system without systemd its
 # --machine-id removes /etc/machine-id rather than writing "uninitialized" (cloud-init 26.2.1's cmd/clean.py, Alpine
-# 3.24's, checked 2026-12-17). BusyBox's syslogd logs to files in /var/log (no journal to vacuum): emptied, as
-# SEAL's journal vacuum empties the journal. BusyBox's fstrim takes one mount point, no -a.
+# 3.24's, checked 2026-12-17). BusyBox's syslogd logs to files in /var/log (no journal): emptied, as
+# SEAL_LOGS empties the others'. BusyBox's fstrim takes one mount point, no -a.
 SEAL_APK = """set -eu
 rm -rf /var/cache/apk/* /tmp/* /var/tmp/* /root/.ash_history /root/.bash_history
 rm -f /etc/ssh/ssh_host_*

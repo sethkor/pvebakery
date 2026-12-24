@@ -73,7 +73,8 @@ version. Before each phase that has steps (and again after a `Reboot`), pvebaker
 instance at `<naming.component_dir>/<name>/` (default `/tmp/pvebakery-components/<name>/`), owned by root, mode 0755
 if the owner could execute the file, else 0644. The seal empties `/tmp`, so they are not in the image unless a step
 installs them. Rules: plain files and directories only (no symbolic or hard links); the version must have its `.yml`;
-the archive must be at most 1 MiB as base64.
+the archive must be at most 1 MiB as base64. The seal clears
+`/var/log` too: a VM image's files there are emptied and a container's deleted, so don't put content there.
 
 ### Two things a component should get right
 
