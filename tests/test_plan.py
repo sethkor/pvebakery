@@ -552,12 +552,13 @@ class Sources(unittest.TestCase):
                               "console=ttyS0,115200n8 no_timer_check"),
                              ("crashkernel=256M quiet", "quiet"), ("quiet crashkernel=1G:1M rhgb", "quiet rhgb"),
                              ("crashkernel=256M", "")):
-            with self.subTest(default=before):   # Rocky Linux 10's image has it in both lines
-                code, _, err, _, after = self.crashkernel(dict(entries, grub=(
-                    f'{entries["grub"]}GRUB_CMDLINE_LINUX_DEFAULT="{before}"\nGRUB_TIMEOUT=0\n')))
-                self.assertEqual(code, 0, err)
-                self.assertEqual(after["grub"], 'GRUB_CMDLINE_LINUX="console=ttyS0"\n'
-                                 f'GRUB_CMDLINE_LINUX_DEFAULT="{want}"\nGRUB_TIMEOUT=0\n')
+            for q in "\"'":   # Rocky Linux 10's image has it in both lines, in double quotes
+                with self.subTest(default=before, quote=q):
+                    code, _, err, _, after = self.crashkernel(dict(entries, grub=(
+                        f'{entries["grub"]}GRUB_CMDLINE_LINUX_DEFAULT={q}{before}{q}\nGRUB_TIMEOUT=0\n')))
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(after["grub"], 'GRUB_CMDLINE_LINUX="console=ttyS0"\n'
+                                     f'GRUB_CMDLINE_LINUX_DEFAULT={q}{want}{q}\nGRUB_TIMEOUT=0\n')
         code, out, err, called, after = self.crashkernel({"entries/a.conf": "options root=UUID=x ro\n"})
         self.assertEqual((code, called), (0, None), err)
         self.assertNotIn("crashkernel= removed", out)
@@ -1783,6 +1784,28 @@ class Sources(unittest.TestCase):
         # the -shm's mode, owner and group still count with a genuine index
         self.assertFalse(pk.match_skip_shm(shm, "f 755 0 0", rules, self.RECORDED, self.INDEX), "executable")
 
+    def test_rpm_vm_seal_empties_the_builds_logs(self):
+        """LOGS_DNF: every log emptied but still there, archived journals gone, the live journal left to journald;
+        an image with no persistent journal is fine. Last in the seal, so the seal's own steps' lines go too."""
+        self.assertIn(pk.LOGS_DNF, pk.SEAL_DNF)
+        self.assertLess(pk.SEAL_DNF.index(pk.RESTORECON), pk.SEAL_DNF.index(pk.LOGS_DNF))
+        for journal in (True, False):
+            with self.subTest(journal=journal), tempfile.TemporaryDirectory() as d:
+                files = ["messages", "audit/audit.log", "dnf.rpm.log"]
+                live = ["journal/abc/system.journal"] if journal else []
+                old = ["journal/abc/system@1-2-3.journal", "journal/abc/user-1000@1-2.journal~"] if journal else []
+                for name in files + live + old:
+                    os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+                    with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                        f.write("a line of the build's\n")
+                script = "set -eu\njournalctl() { return 1; }\n" + pk.LOGS_DNF.replace("/var/log", d)
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                sizes = {os.path.relpath(os.path.join(p, n), d): os.path.getsize(os.path.join(p, n))
+                         for p, _, names in os.walk(d) for n in names}
+                self.assertEqual({n for n, s in sizes.items() if not s}, set(files))
+                self.assertEqual({n for n, s in sizes.items() if s}, set(live))
+
     def test_a_baseline_refuses_a_shm_rule_that_isnt_an_exact_shm_path(self):
         """record_baseline fails the build, before any baseline, for a skip-shm rule with a wildcard or not ending
         -shm (the rules are built in: a bad one is a bug, never something to record)."""
@@ -1814,6 +1837,17 @@ class Sources(unittest.TestCase):
         polls = [t for verb, t in seen if verb == "get"]   # not pvesh's own 120 s each: what's left (at least 1 s)
         self.assertGreater(len(polls), 2, seen)
         self.assertTrue(all(1 <= t <= 3 for t in polls) and polls[-1] < polls[0], seen)
+
+    def test_a_task_id_that_cant_be_read_isnt_a_finished_task(self):
+        """Output naming a task whose ID the pattern misses raises; output with none is a foreground run's log."""
+        for out, ok in (("downloading\ndone\n", True), ("UPID:node1:0001:root@pam\n", False)):
+            with self.subTest(out=out), mock.patch.object(pk, "pvesh", return_value=out), \
+                    mock.patch.object(pk, "pvesh_json", side_effect=AssertionError("nothing to poll")):
+                if ok:
+                    pk.run_task("node1", ("create", "/x"), 3)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "ID can't be read"):
+                        pk.run_task("node1", ("create", "/x"), 3)
 
     def test_the_proxmox_template_version_is_checked_too(self):
         rows = [{"package": "debian-13-standard", "version": "--help", "sha512sum": "e" * 128,

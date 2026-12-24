@@ -204,6 +204,25 @@ class Dispatch(Base):
         self.assertEqual(self.files(), ["one.failed"])
         self.assertEqual(self.fakes.events, [("rollback", 9111)] * 2)
 
+    def test_a_result_that_cant_be_written_fails_the_job(self):
+        """A full data volume: the job doesn't stay .running with nothing working on it, nor run again."""
+        self.write_pool(W1)
+        self.settle()
+        self.queue.submit("one", b"the prompt")
+        real = os.replace
+
+        def full(src, dst):
+            if src.endswith("one.result.tmp"):
+                raise OSError(28, "No space left on device")
+            real(src, dst)
+        with mock.patch.object(os, "replace", side_effect=full):
+            self.settle()
+        self.assertEqual(self.files(), ["one.failed"], "no half-written file either")
+        with open(self.queue.file("one", "failed"), "rb") as f:
+            self.assertEqual(f.read(), b"the prompt")
+        self.settle()
+        self.assertEqual(self.fakes.events, [("rollback", 9111), ("job", 9111), ("rollback", 9111)], "run once")
+
     def test_a_worker_that_went_down_since_its_reset_doesnt_cost_the_job(self):
         self.write_pool(W1)
         self.settle()

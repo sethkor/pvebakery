@@ -632,6 +632,9 @@ elif me == "pvesh":
         save()
         out(upid)
     elif a[0] == "create" and path.endswith("/status/start"):
+        if int(path.split("/")[4]) in st.get("start_fail", []):   # start_fail: [vmid]: its start task fails
+            print("volume does not exist", file=sys.stderr)
+            sys.exit(255)
         vms[path.split("/")[4]]["status"] = "running"
         to = st.get("move_on_start", {}).pop(path.split("/")[4], None)   # HA's failback, as it starts
         if to:

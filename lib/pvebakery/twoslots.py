@@ -304,6 +304,14 @@ def start_with_data(g, activate=False, launched=False, note=None):
                                    f"in {guest.HEALTH_TRIES} tries with the data volume")
 
 
+def stopped(g):
+    """Whether <g> is known to be stopped: False too when its status can't be read."""
+    try:
+        return g.status() == "stopped"
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError):
+        return False
+
+
 def put_data_back(old, new, log, h=None, note=None):
     """The handover undone: <new> retired (out of HA, not started at boot, stopped) and kept for a look, the volume
     back on <old> (from <new> if it got there), and <old> started, active again (onboot, HA, replication) and checked.
@@ -313,7 +321,8 @@ def put_data_back(old, new, log, h=None, note=None):
     Returns what it did; raises BuildFailed (step `restore`) when it can't: the volume found on neither or both of
     them (then <new> is stopped all the same, best effort, and <old> isn't started, so the volume is never in use
     twice), a move back that fails, or <old> failing to start or pass its check (then it's left as far as it got,
-    active). The guest may be down until someone looks; the caller keeps the marker."""
+    active; not started at all with the volume still in its config, the alert says where a reassign that failed
+    half-way may have left it). The guest may be down until someone looks; the caller keeps the marker."""
     where = data_on(old, new)
     if where is None:
         try:
@@ -341,7 +350,16 @@ def put_data_back(old, new, log, h=None, note=None):
         move_data(new, old, log)
     h = h or {}
     launched = where == "old" and not (h.get("started") == old.vmid and h.get("launched") != old.vmid)
-    start_with_data(old, activate=True, launched=launched, note=note)
+    try:
+        start_with_data(old, activate=True, launched=launched, note=note)
+    except Exception as e:
+        if where != "old" or not stopped(old):
+            raise
+        why = getattr(e, "detail", None) or str(getattr(e, "stderr", None) or e).strip()[-300:] or type(e).__name__
+        raise instance.BuildFailed("refresh", "restore", f"VM {old.vmid} isn't running ({why}). If its start task says "
+                                   f"its volume (scsi1) does not exist, the volume may now be named for VM {new.vmid}: "
+                                   "destroy neither slot, and follow docs/tree.md, \"If the old slot won't "
+                                   "start\"") from e
     log.line(f"{old.name}: active again with its data volume")
     return f"the data volume back on VM {old.vmid}, which runs again; VM {new.vmid} stopped, kept for a look"
 

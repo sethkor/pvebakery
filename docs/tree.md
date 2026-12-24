@@ -601,9 +601,12 @@ pvebakery refresh NAME                  # tries the image again
 ```
 
 In between, the old slot lists the missing volume as `unused0`. Leave that line: Proxmox drops it when the volume comes
-back under its old name, and deleting it by hand after that would delete the data. A failure one step later leaves the
-volume in neither config, and the ❌ says how to find it. Both were tried on Proxmox VE 9.3.1 (2026-12-23) by making the
-reassign fail at each point; the data came through.
+back under its old name, and deleting it by hand after that would delete the data. If the volume comes back under
+another disk number, the line stays, and a later refresh refuses that slot because of it. Remove it only once `qm
+config OLD` shows the data as `scsi1` under a different name from `unused0`'s.
+
+A reassign that fails one step later leaves the volume in neither config, and the ❌ says how to find it. Both were
+tried on Proxmox VE 9.3.1 (2026-12-23) by making the reassign fail at each point; the data came through.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
@@ -617,7 +620,7 @@ volume is moved or deleted by hand.
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
 its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins,
 as a resumed one does and as a handover is given up before anything stopped, a move that fails,
-a volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
+a volume found on neither slot (neither started), an old slot that won't start, a run cut off mid-handover and resumed (with and without the old
 slot's launch command run), a handover that finished but wasn't recorded (kept), the old slot busy when asked again,
 the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two

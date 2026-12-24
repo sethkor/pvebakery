@@ -871,8 +871,9 @@ fi
 # crashkernel=<anything> from each boot entry's options, GRUB_CMDLINE_LINUX in /etc/default/grub and
 # /etc/kernel/cmdline, writing that file if it isn't there (EL 10's grubby-bls, update_bls_fragment and update_args,
 # checked 2026-12-18). It leaves GRUB_CMDLINE_LINUX_DEFAULT alone, where Rocky Linux 10's image has crashkernel= too
-# (Rocky-10-GenericCloud-Base-10.3-20261112.0, whose build failed here, 2026-12-23), so sed drops it there. Only where
-# one of those names crashkernel=, so an image without it is left as it was; one left after the removal fails the seal.
+# (Rocky-10-GenericCloud-Base-10.3-20261112.0, whose build failed here, 2026-12-23), so sed drops it there, each value
+# up to a space or either quote (\x27: GNU sed's '). Only where one of those names crashkernel=, so an image without it
+# is left as it was; one left after the removal fails the seal.
 # kdump's own reset of crashkernel= when a kernel is installed runs only while kdump.service is enabled (kexec-tools'
 # changelog, CentOS Stream 10), which the mask rules out. The build instance keeps its reservation until it shuts down;
 # the image boots without it. grubenv's kernelopts isn't read: EL 10's boot entries carry their options themselves
@@ -884,7 +885,8 @@ rm -f /etc/systemd/system/*.wants/kdump.service
 if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
   grubby --update-kernel=ALL --remove-args=crashkernel
   if [ -f /etc/default/grub ]; then
-    sed -i -E '/^GRUB_CMDLINE_LINUX_DEFAULT=/{{s/ +crashkernel=[^ "]*//g; s/"crashkernel=[^ "]* */"/g}}' /etc/default/grub
+    sed -i -E -e '/^GRUB_CMDLINE_LINUX_DEFAULT=/s/ +crashkernel=[^ "\\x27]*//g' \\
+      -e '/^GRUB_CMDLINE_LINUX_DEFAULT=/s/(["\\x27])crashkernel=[^ "\\x27]* */\\1/g' /etc/default/grub
   fi
   if grep -qs 'crashkernel=' {CRASHKERNEL_FILES}; then
     grep -s 'crashkernel=' {CRASHKERNEL_FILES} >&2 || true
@@ -957,10 +959,23 @@ else
   rm -f /usr/lib/sysimage/rpm/rpmdb.sqlite-shm
 fi
 """
+# The build's logs out of an rpm-family VM image: the audit log, messages and dnf's own held thousands of lines of the
+# build's in every guest (a Rocky Linux 10 image, 2026-12-23). Emptied, not deleted, as SEAL_APK's: auditd and rsyslog
+# still have theirs open and append to them, and each file keeps its mode, owner and label. The journal's files aren't
+# truncated under journald: rotated, then the archived ones (their names have an @) deleted by name, since journalctl
+# --vacuum-time opens only the directory named for the machine ID (sd-journal.c, systemd 257), which cloud-init has
+# just cleared, and so deletes nothing. What the baseline and the shutdown that follow log stays in the image.
+LOGS_DNF = """journalctl --rotate >/dev/null 2>&1 || echo "journal not rotated: the image may keep the build's"
+if [ -d /var/log/journal ]; then
+  find /var/log/journal -type f -name '*@*' -delete
+fi
+find /var/log -path /var/log/journal -prune -o -type f -exec truncate -c -s 0 {} +
+"""
 # A VM's seal, as SEAL: dnf's cache, temporary files, root's history and the host keys gone (sshd-keygen@.service
 # makes the guest's at its first boot), cloud-init's state, logs and the machine-id cleaned, kdump masked
 # (MASK_KDUMP), Cockpit's socket masked unless the recipe keeps it (MASK_COCKPIT, vm_seal), cloud-init's default
-# /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back.
+# /etc/locale.conf and NetworkManager drop-in written (LOCALE_DNF, NM_DROPIN_DNF), the labels set back, the logs
+# emptied (LOGS_DNF).
 # The rpm database's SQLite shared-memory file (integrity.RPMDB_SHM) goes too. rpm's last write leaves its WAL
 # checkpointed and empty, but the build's later reads of it (the package list, dnf clean all) leave rpmdb.sqlite-shm
 # behind (a published AlmaLinux 10 image held one, https://github.com/sethkor/pvebakery/issues/189). Nothing after
@@ -974,9 +989,7 @@ rm -rf /var/cache/dnf/* /tmp/* /var/tmp/* /root/.bash_history
 """ + RPMDB_SHM_RM + """\
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
-""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + """\
-journalctl --rotate >/dev/null 2>&1 || true
-journalctl --vacuum-time=1s >/dev/null 2>&1 || true
+""" + MASK_KDUMP + MASK_COCKPIT + LOCALE_DNF + NM_DROPIN_DNF + RESTORECON + LOGS_DNF + """\
 fstrim -a || true
 sync
 """

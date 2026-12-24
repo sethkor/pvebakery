@@ -151,8 +151,11 @@ qm guest exec VMID -- cat /data/jobs/first.result
 qm guest exec VMID -- cat /run/warm-pool/state.json   # what each worker is doing
 ```
 
-`qm guest exec` prints JSON, with the text in `out-data`. Results stay until you delete them. The service's log is
-`journalctl -u warm-pool` in the guest.
+`qm guest exec` prints JSON, with the text in `out-data`. The service's log is `journalctl -u warm-pool` in the guest.
+
+Results stay until you delete them, and fill the 4 GiB data volume if you don't. A job whose output can't be written
+ends as `.failed`, holding its prompt instead of the output, and the log says why. Make room, remove that file, then
+submit the job again.
 
 The paths under `/etc/pvebakery` are the site config's `guest.config_dir` default, and the component's
 `/tmp/pvebakery-components/warm-pool/` is `naming.component_dir`'s: a site that changes either edits those too.

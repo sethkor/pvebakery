@@ -30,11 +30,13 @@ def run_task(node, args, timeout):
 
     Either way pvesh may behave: run the task in the foreground, printing its log and exiting non-zero on failure,
     or hand back the task's UPID at once. With a UPID in the output, poll that task's status until it stops, within
-    the same time limit, and require exit status OK."""
+    the same time limit, and require exit status OK. A UPID it can't read raises: the task may still be running."""
     end = time.monotonic() + timeout
     out = pvesh(*args, timeout=timeout)
     upids = UPID.findall(out)
     if not upids:
+        if "UPID:" in out:
+            raise RuntimeError(f"a task started whose ID can't be read: {out.strip()[-200:]!r}")
         return
     path = f"/nodes/{node}/tasks/{upids[-1]}/status"
     while True:

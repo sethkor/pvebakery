@@ -1,11 +1,11 @@
 """A two-slots template's data volume on the stub cluster: a blank one at the first launch, handed from the old slot to
 the new one at each refresh, put back when the new slot fails with it or the move fails (or the old slot fails its
 check too, or systemd stops the run, as that put-back begins or as a handover is given up included), never started on
-either slot when it can't be found, a handover cut off and put back by the next run (the old slot's launch command run
-again exactly when the marker says it hasn't run), one that finished but wasn't recorded kept, the old slot asked again
-whether it's idle, a volume on both slots refused, a slot holding any other volume never destroyed, and the volume's
-slot moved by HA to another node (the new slot made beside it; the image missing there costs no rollback slot). Run:
-tests/run.sh tests/test_two_slots_data.py
+either slot when it can't be found, an old slot that won't start (the alert says where its volume may be), a handover
+cut off and put back by the next run (the old slot's launch command run again exactly when the marker says it hasn't
+run), one that finished but wasn't recorded kept, the old slot asked again whether it's idle, a volume on both slots
+refused, a slot holding any other volume never destroyed, and the volume's slot moved by HA to another node (the new
+slot made beside it; the image missing there costs no rollback slot). Run: tests/run.sh tests/test_two_slots_data.py
 
 hello's slots are VMs 9001/9002 on node2 (RefreshBase); this node is node1."""
 import io
@@ -118,6 +118,20 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertTrue(self.data(9001))
         self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
         self.assertEqual(self.holds()["hello"]["step"], "handover")
+
+    def test_an_old_slot_that_wont_start_says_where_its_volume_may_be(self):
+        """A reassign that failed after its rename: the old slot's config names a volume that's gone."""
+        self.run_it()
+        self.node(move_fail=True, start_fail=[9001])
+        self.run_it()
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("stopped", "stopped"))
+        alert = self.alerts()[-1]
+        self.assertIn("(restore)", alert)
+        self.assertIn("VM 9001 isn't running (volume does not exist)", alert)
+        self.assertIn("may now be named for VM 9002", alert)
+        self.assertIn("destroy neither slot", alert)
+        self.assertIn("handover", self.guests()["hello"], "the marker makes the next run try again")
+        self.assertIn("may now be named for VM 9002", self.resume(), "each run that fails so says it")
 
     def test_a_volume_found_on_neither_slot_starts_neither(self):
         self.run_it()
