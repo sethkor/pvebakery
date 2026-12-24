@@ -650,7 +650,19 @@ elif me == "pvesh":
             assert path.rsplit("/", 1)[1] in ha, path
             ha[path.rsplit("/", 1)[1]] = a[a.index("--state") + 1]
         elif a[0] == "delete":
-            ha.pop(path.rsplit("/", 1)[1], None)
+            sid = path.rsplit("/", 1)[1]
+            opts = dict(zip(a[2::2], a[3::2]))
+            if "--purge" in opts and st.get("ha_no_purge"):   # pve-ha-manager before 5.0.7, which leaves rules alone
+                print("Unknown option: purge\n400 unable to parse option", file=sys.stderr)
+                sys.exit(255)
+            ha.pop(sid, None)
+            if opts.get("--purge", "1") == "1" and not st.get("ha_no_purge"):   # as Proxmox: an emptied rule goes too
+                for name, r in list(st.get("rules", {}).items()):
+                    left = [m for m in r["resources"].split(",") if m != sid]
+                    if not left:
+                        del st["rules"][name]
+                    elif left != r["resources"].split(","):
+                        r["resources"], r["digest"] = ",".join(left), r["digest"] + "x"
         save()
     elif path == "/cluster/ha/rules" and a[0] == "get":   # each has rule, type, resources, digest
         out(list(st.get("rules", {}).values()))
@@ -665,6 +677,13 @@ elif me == "pvesh":
         elif a[0] == "set":
             opts = dict(zip(a[2::2], a[3::2]))
             assert opts.get("--type") == r["type"] and opts.get("--digest") == r["digest"], opts
+            # As Proxmox: a member that isn't in HA is refused. Only this stub's own guests are checked: the others a
+            # test names (ct:9012, say) count as in HA.
+            out_of_ha = [m for m in opts["--resources"].split(",")
+                         if m.split(":")[1] in vms and m not in st.get("ha", {})]
+            if out_of_ha:
+                print(f"cannot use unmanaged resource(s) {', '.join(out_of_ha)}.", file=sys.stderr)
+                sys.exit(255)
             r["resources"], r["digest"] = opts["--resources"], r["digest"] + "x"
         save()
     elif path.startswith("/cluster/replication"):
