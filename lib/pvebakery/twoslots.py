@@ -280,18 +280,18 @@ def marker_note(state, name, log):
 def start_with_data(g, activate=False, launched=False, note=None):
     """A slot started with the data volume: mounted (mount_data), the launch command, then the whole health check.
     <activate>: active (onboot, HA, replication) as soon as it runs, before its checks: a put-back's old slot, which
-    was the active guest before and stays it even if a check then fails. <launched>: a slot found running has had its
-    launch command with the volume in this boot (the caller knows from the marker), so it isn't run again on the live
-    guest. <note>: marker_note's, so the marker says when the slot was started and when its launch command ran.
-    mount_data always runs (idempotent: a slot HA restarted boots without the volume mounted if the mount fails,
-    fstab's nofail)."""
+    was the active guest before and stays it even if a check then fails (a `haRule` it can't join is only logged: it
+    never stops a put-back). <launched>: a slot found running has had its launch command with the volume in this boot
+    (the caller knows from the marker), so it isn't run again on the live guest. <note>: marker_note's, so the
+    marker says when the slot was started and when its launch command ran. mount_data always runs
+    (idempotent: a slot HA restarted boots without the volume mounted if the mount fails, fstab's nofail)."""
     running = g.status() == "running"
     if not running:
         if note:
             note("started", g.vmid)
         g.start()
     if activate:
-        g.activate()
+        g.activate(rule_required=False)
     g.mount_data()
     if running and launched:
         g.log.line(f"{g.name}: still running with its data volume; its launch command not run again")
