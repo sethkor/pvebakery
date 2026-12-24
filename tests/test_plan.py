@@ -1784,11 +1784,14 @@ class Sources(unittest.TestCase):
         # the -shm's mode, owner and group still count with a genuine index
         self.assertFalse(pk.match_skip_shm(shm, "f 755 0 0", rules, self.RECORDED, self.INDEX), "executable")
 
-    def test_rpm_vm_seal_empties_the_builds_logs(self):
-        """LOGS_DNF: every log emptied but still there, archived journals gone, the live journal left to journald;
+    def test_deb_and_rpm_vm_seals_empty_the_builds_logs(self):
+        """SEAL_LOGS: every log emptied but still there, archived journals gone, the live journal left to journald;
         an image with no persistent journal is fine. Last in the seal, so the seal's own steps' lines go too."""
-        self.assertIn(pk.LOGS_DNF, pk.SEAL_DNF)
-        self.assertLess(pk.SEAL_DNF.index(pk.RESTORECON), pk.SEAL_DNF.index(pk.LOGS_DNF))
+        for seal in (pk.SEAL, pk.SEAL_DNF):
+            self.assertIn(pk.SEAL_LOGS, seal)
+            self.assertNotIn("--vacuum", seal, "deletes nothing once the machine ID is cleared")
+            self.assertLess(seal.index("cloud-init clean"), seal.index(pk.SEAL_LOGS))
+        self.assertLess(pk.SEAL_DNF.index(pk.RESTORECON), pk.SEAL_DNF.index(pk.SEAL_LOGS))
         for journal in (True, False):
             with self.subTest(journal=journal), tempfile.TemporaryDirectory() as d:
                 files = ["messages", "audit/audit.log", "dnf.rpm.log"]
@@ -1798,7 +1801,7 @@ class Sources(unittest.TestCase):
                     os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
                     with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                         f.write("a line of the build's\n")
-                script = "set -eu\njournalctl() { return 1; }\n" + pk.LOGS_DNF.replace("/var/log", d)
+                script = "set -eu\njournalctl() { return 1; }\n" + pk.SEAL_LOGS.replace("/var/log", d)
                 r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
                 self.assertEqual((r.returncode, r.stderr), (0, ""))
                 sizes = {os.path.relpath(os.path.join(p, n), d): os.path.getsize(os.path.join(p, n))

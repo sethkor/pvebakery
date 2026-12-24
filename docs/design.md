@@ -185,7 +185,7 @@ sequenceDiagram
   R->>B: apt full-upgrade (a container: restarted, ssl-cert purged), then each component's build and validate
   R->>B: no in-place updates
   R->>B: a container: its snakeoil pair removed and ssl-cert.service ordered early, where it makes each guest's (below)
-  R->>B: seal (machine ID, host keys, cloud-init state, /tmp)
+  R->>B: seal (machine ID, host keys, cloud-init state, /tmp, logs)
   R->>B: integrity baseline of the sealed system
   R->>N: export (zvol to qcow2, or subvolume to tar.zst)
   R->>T: create from the export, not the build instance
