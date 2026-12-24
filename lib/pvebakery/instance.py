@@ -583,13 +583,13 @@ journalctl --vacuum-time=1s >/dev/null 2>&1 || true
 find /var/log -type f -delete
 sync
 """
-# The build's logs out of a deb- or rpm-family VM image: dpkg's, apt's and wtmp in a Debian one, the audit log, messages
-# and dnf's own in an EL one, and both's journal, held the build's lines in every guest (Debian 13 and Rocky Linux 10
-# images, 2026-12-23 and 24). Emptied, not deleted, as SEAL_APK's: a daemon (auditd, rsyslog) still has its log open and
-# appends to it, and each file keeps its mode, owner and label. The journal's files aren't truncated under journald:
-# rotated, then the archived ones (their names have an @) deleted by name, since journalctl --vacuum-time opens only
-# the directory named for the machine ID (sd-journal.c, systemd 257), which cloud-init has just cleared, and so deletes
-# nothing. What the baseline and the shutdown that follow log stays in the image.
+# The build's logs, out of a deb- or rpm-family VM image. Published images held the build's lines in dpkg's and apt's
+# logs, wtmp and the journal (Debian 13, 2026-12-24), and in the audit log, messages and dnf's own (Rocky Linux 10,
+# 2026-12-23), so every guest did. Emptied, not deleted, as SEAL_APK's: a daemon (auditd, rsyslog) still has its log
+# open and appends to it, and each file keeps its mode, owner and label. The journal's files aren't truncated under
+# journald: rotated, then the archived ones (their names have an @) deleted by name, since journalctl --vacuum-time
+# opens only the directory named for the machine ID (sd-journal.c, systemd 257), which cloud-init has just cleared, and
+# so deletes nothing. What the baseline and the shutdown that follow log stays in the image.
 SEAL_LOGS = """journalctl --rotate >/dev/null 2>&1 || echo "journal not rotated: the image may keep the build's"
 if [ -d /var/log/journal ]; then
   find /var/log/journal -type f -name '*@*' -delete
