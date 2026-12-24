@@ -6,7 +6,7 @@
   warm-pool idle           exit 0 when no job or reset is running (the launch template's idleCheck)
 
 A job is a file in JOBS: NAME.prompt (waiting), NAME.running, then NAME.result (what Claude answered) or NAME.failed
-(why, and any output). Several jobs run at once, one per worker.
+(why, and any output; the prompt if that couldn't be written). Several jobs run at once, one per worker.
 
 The contract with pvebakery (docs/tree.md, "warm-pool"): it writes POOL, the workers this dispatcher may use. Every
 pass here reads POOL and only then rewrites STATE, which lists every worker still in POOL or still busy. pvebakery

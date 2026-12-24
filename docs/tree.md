@@ -607,7 +607,9 @@ pvebakery refresh NAME                  # tries the image again
 In between, the old slot lists the missing volume as `unused0`. Leave that line: Proxmox drops it when the volume comes
 back under its old name, and deleting it by hand after that would delete the data. If the volume comes back under
 another disk number, the line stays, and a later refresh refuses that slot because of it. Remove it only once `qm
-config OLD` shows the data as `scsi1` under a different name from `unused0`'s.
+config OLD` shows the data as `scsi1` under a different name from `unused0`'s and `pvesm list STORAGE` shows no volume
+of `unused0`'s name, since removing the line deletes a volume of that name: `qm set OLD --delete unused0` (not tried on
+a real node).
 
 A reassign that fails one step later leaves the volume in neither config, and the ❌ says how to find it. Both were
 tried on Proxmox VE 9.3.1 (2026-12-23) by making the reassign fail at each point; the data came through.
