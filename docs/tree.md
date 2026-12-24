@@ -445,7 +445,7 @@ two-slots template may have.
 | `handoverCheck.command` | with `readBack` | A shell command run in the new slot every 20 s, for up to 15 minutes, after the keys are read back. The old slot is stopped only once it passes; if it never does, the old keys are put back, the new slot is stopped and the refresh is held. Required with `readBack` and refused without it |
 | `ha` | no | `true` or `false` (default). An HA resource for the guest, requested state `started`. Needs `replicate: true` |
 | `replicate` | no | `true` or `false` (default). A replication job to every other online node, on the site config's `refresh.replicate_schedule` |
-| `haRule` | no | `same-identity` or `two-slots`, with `ha: true`. The name of an HA rule (`[A-Za-z][A-Za-z0-9_-]{0,63}`) made by hand in Proxmox; pvebakery adds the guest's HA resource to it (for two-slots, the active slot) and takes it out on retire (with a `dataVolume`, an only member stays named until the next slot joins: step 4 of the handover below). A missing rule fails, except in a data volume's put-back |
+| `haRule` | no | `same-identity` or `two-slots`, with `ha: true`. The name of an HA rule (`[A-Za-z][A-Za-z0-9_-]{0,63}`) made by hand in Proxmox; pvebakery adds the guest's HA resource to it (for two-slots, the active slot) and takes it out on retire (a two-slots slot that is the rule's only member stays named until the next slot joins, so Proxmox doesn't delete the rule; until then Proxmox refuses other guests joining it). A missing rule fails, except in a data volume's put-back |
 | `replaces` | no | Same-identity VMs only. `vm:<vmid>` or `ct:<vmid>`, another guest's: this guest isn't started while that one runs or HA asks for it started (they share a MAC, say) |
 | `githubRunner.app` | with `githubRunner` | Same-identity VMs only. A name: `/usr/local/lib/<app>/github-app.sh` on the node, a GitHub App helper the site writes and installs, answering `registration-token` and `status` |
 | `githubRunner.register` | with `githubRunner` | An argv list run as root in the guest with a registration token on its stdin, after the launch command; the first item an absolute path; no spaces, quotes or `$`. The launch then waits up to a minute for GitHub to see the runner online. A refresh never stops a runner that is on a job |
@@ -605,9 +605,14 @@ pvebakery refresh NAME                  # tries the image again
 ```
 
 In between, the old slot lists the missing volume as `unused0`. Leave that line: Proxmox drops it when the volume comes
-back under its old name, and deleting it by hand after that would delete the data. A failure one step later leaves the
-volume in neither config, and the ❌ says how to find it. Both were tried on Proxmox VE 9.3.1 (2026-12-23) by making the
-reassign fail at each point; the data came through.
+back under its old name, and deleting it by hand after that would delete the data. If the volume comes back under
+another disk number, the line stays, and a later refresh refuses that slot because of it. Remove it only once `qm
+config OLD` shows the data as `scsi1` under a different name from `unused0`'s and `pvesm list STORAGE` shows no volume
+of `unused0`'s name, since removing the line deletes a volume of that name: `qm set OLD --delete unused0` (not tried on
+a real node).
+
+A reassign that fails one step later leaves the volume in neither config, and the ❌ says how to find it. Both were
+tried on Proxmox VE 9.3.1 (2026-12-23) by making the reassign fail at each point; the data came through.
 
 A first launch, or a template that gains `dataVolume` while a slot without one runs, gives the new slot a new, blank
 volume, as same-identity's first launch does.
@@ -621,9 +626,10 @@ volume is moved or deleted by hand.
 What's tested on the stub cluster (`tests/test_two_slots_data.py`): the handover, a failed check after the move and
 its put-back, an old slot that fails its check in the put-back too, a stop (SIGTERM) mid-handover, as a put-back begins,
 as a resumed one does and as a handover is given up before anything stopped, a move that fails,
-a volume found on neither slot (neither started), a run cut off mid-handover and resumed (with and without the old
-slot's launch command run), a handover that finished but wasn't recorded (kept), a `haRule` with the slot as its only
-member (kept through a handover, a put-back and a resumed one), the old slot busy when asked again,
+a volume found on neither slot (neither started), an old slot that won't start, a run cut off mid-handover and resumed
+(with and without the old slot's launch command run), a handover that finished but wasn't recorded (kept), a `haRule`
+with the slot as its only member (kept through a handover, a put-back and a resumed one), the old slot busy when asked
+again,
 the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
 throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated

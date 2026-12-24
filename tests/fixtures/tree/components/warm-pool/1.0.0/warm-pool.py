@@ -6,7 +6,7 @@
   warm-pool idle           exit 0 when no job or reset is running (the launch template's idleCheck)
 
 A job is a file in JOBS: NAME.prompt (waiting), NAME.running, then NAME.result (what Claude answered) or NAME.failed
-(why, and any output). Several jobs run at once, one per worker.
+(why, and any output; the prompt if that couldn't be written). Several jobs run at once, one per worker.
 
 The contract with pvebakery (docs/tree.md, "warm-pool"): it writes POOL, the workers this dispatcher may use. Every
 pass here reads POOL and only then rewrites STATE, which lists every worker still in POOL or still busy. pvebakery
@@ -56,9 +56,14 @@ def log(text):
 
 def write_atomic(path, data):
     tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)   # half a file on a full disk only takes up room
+        raise
 
 
 class Proxmox:
@@ -231,8 +236,16 @@ class Queue:
             return f.read(MAX_PROMPT)
 
     def finish(self, name, ok, output):
-        write_atomic(self.file(name, "result" if ok else "failed"), output)
-        os.unlink(self.file(name, "running"))
+        """Raises OSError if the output can't be written (a full volume, say). The job has failed then, its .failed the
+        prompt: a rename needs no space, and queued again it would run, and fail to be written, over and over. Only if
+        that rename fails too (a read-only volume, say) does it stay .running, until the next start queues it again."""
+        try:
+            write_atomic(self.file(name, "result" if ok else "failed"), output)
+        except OSError:
+            os.replace(self.file(name, "running"), self.file(name, "failed"))
+            raise
+        with contextlib.suppress(FileNotFoundError):   # removed by hand just now
+            os.unlink(self.file(name, "running"))
 
 
 class Dispatcher:
@@ -320,7 +333,7 @@ class Dispatcher:
             self.queue.finish(job, ok, output)
             log(f"job {job}: {'done' if ok else 'failed'}")
         except OSError as e:
-            log(f"job {job}: its result couldn't be written: {e}")
+            log(f"job {job}: its output is lost, it couldn't be written: {e}")
 
 
 def credential(name):

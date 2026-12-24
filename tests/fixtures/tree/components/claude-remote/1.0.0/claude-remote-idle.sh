@@ -7,16 +7,27 @@
 # starts with itself (its MCP servers) isn't a command either, hence the 5 minutes: a command begun in a session's
 # first 5 minutes that then writes nothing for 60 is missed, and an MCP server started later counts as busy. A
 # command detached from its session (`nohup ... &`, its shell gone): missed too, and a refresh ends it.
-# A server that isn't running has nothing to interrupt: idle.
+# A server that isn't running has nothing to interrupt: idle. A read that fails says busy.
 set -u
 home=/data/rc
-recent=$(find "$home/.claude/projects" "$home/.claude/child-logs" -type f -mmin -60 -print -quit 2>/dev/null)
+logs=()
+for d in "$home/.claude/projects" "$home/.claude/child-logs"; do
+  if [[ -e $d ]]; then logs+=("$d"); fi   # not there: nothing written yet
+done
+recent=""
+if (( ${#logs[@]} )) && ! recent=$(find "${logs[@]}" -type f -mmin -60 -print -quit); then
+  echo "busy: can't read the transcripts"
+  exit 1
+fi
 if [[ -n $recent ]]; then
   echo "busy: a session wrote $recent in the last 60 minutes"
   exit 1
 fi
-pid=$(systemctl show -p MainPID --value claude-remote.service 2>/dev/null || echo 0)
-[[ ${pid:-0} != 0 ]] || exit 0
+if ! pid=$(systemctl show -p MainPID --value claude-remote.service) || [[ -z $pid ]]; then
+  echo "busy: can't ask systemd for the server"
+  exit 1
+fi
+[[ $pid != 0 ]] || exit 0
 if ! procs=$(ps -eo pid=,ppid=,etimes=,comm=); then
   echo "busy: can't list the processes"
   exit 1

@@ -115,8 +115,8 @@ A source is somewhere a version is resolved from:
   container, pins the units the build enabled in a preset ([below](#build)), and, in a VM, `kdump.service` masked
   by the seal (`instance.MASK_KDUMP`, after the components, so a component's own kdump is masked too, and a component
   that writes its own `/etc/systemd/system/kdump.service` fails the seal) and `crashkernel=` removed from every
-  kernel's command line through `grubby`, so no memory is reserved for it, both unless the recipe sets
-  `keepKdump: true`,
+  kernel's command line (through `grubby`, and directly in `GRUB_CMDLINE_LINUX_DEFAULT`, which `grubby` leaves
+  alone), so no memory is reserved for it, both unless the recipe sets `keepKdump: true`,
   `cockpit.socket` masked the same way unless the recipe sets `keepCockpit: true` (`instance.MASK_COCKPIT`, so a
   guest doesn't listen on 9090/tcp for Cockpit's web console; [tree.md](tree.md#recipes)), the guest agent's
   allow-list and SELinux domain put back as the package has them if the recipe sets `agentPermissive: false`

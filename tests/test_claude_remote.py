@@ -1,5 +1,5 @@
-"""examples/claude-remote's idle check (claude-remote-idle.sh) under bash, with fake systemctl and ps and its home in a
-temporary directory: when a refresh would cut something off, and when it wouldn't."""
+"""examples/claude-remote's idle check (claude-remote-idle.sh) under bash, with fake systemctl, ps and
+find and its home in a temporary directory: when a refresh would cut something off, and when it wouldn't."""
 import os
 import subprocess
 import tempfile
@@ -15,11 +15,12 @@ SERVER = [(1, 0, 9 * DAY, "systemd"), (100, 1, 6 * DAY, "claude"), (101, 100, 6 
 
 
 class Idle(unittest.TestCase):
-    def idle(self, procs, pid="100", log_age=None, ps_exit=0):
-        """(exit code, stdout) with <procs> running and, with <log_age>, a transcript written that many seconds ago."""
+    def idle(self, procs, pid="100", log_age=None, ps_exit=0, ctl_exit=0, find_exit=None, folder=True):
+        """(exit code, stdout) with <procs> running and, with <log_age>, a transcript written that many seconds ago
+        (without <folder>, no transcript folder); <find_exit>: a fake find that finds nothing and exits so."""
         with tempfile.TemporaryDirectory() as d:
             logs = os.path.join(d, "rc", ".claude", "projects", "work")
-            os.makedirs(logs)
+            os.makedirs(logs if folder else os.path.join(d, "rc"))
             if log_age is not None:
                 path = os.path.join(logs, "session.jsonl")
                 with open(path, "w", encoding="utf-8"):
@@ -34,7 +35,10 @@ class Idle(unittest.TestCase):
             listing = "".join(f"{p} {pp} {age} {name}\n" for p, pp, age, name in procs)
             ps = (f"[ \"$*\" = '-eo pid=,ppid=,etimes=,comm=' ] || exit 9\n"
                   f"cat <<'E'\n{listing}E\nexit {ps_exit}\n")
-            for name, body in (("systemctl", f"echo {pid}\n"), ("ps", ps)):
+            fakes = [("systemctl", f"echo {pid}\nexit {ctl_exit}\n"), ("ps", ps)]
+            if find_exit is not None:
+                fakes.append(("find", f"exit {find_exit}\n"))
+            for name, body in fakes:
                 with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
                     f.write("#!/bin/sh\n" + body)
                 os.chmod(os.path.join(bindir, name), 0o755)
@@ -78,6 +82,15 @@ class Idle(unittest.TestCase):
 
     def test_a_process_list_that_cant_be_read_is_busy(self):
         self.assertEqual(self.idle(SERVER, ps_exit=1)[0], 1)
+
+    def test_no_answer_from_systemd_is_busy(self):
+        busy = (1, "busy: can't ask systemd for the server\n")
+        self.assertEqual(self.idle(SERVER, pid="", ctl_exit=1), busy)
+        self.assertEqual(self.idle(SERVER, pid=""), busy)
+
+    def test_transcripts_that_cant_be_read_are_busy_and_none_yet_are_idle(self):
+        self.assertEqual(self.idle(SERVER, find_exit=1), (1, "busy: can't read the transcripts\n"))
+        self.assertEqual(self.idle(SERVER, folder=False), (0, ""))
 
 
 if __name__ == "__main__":
