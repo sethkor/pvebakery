@@ -1,0 +1,16 @@
+# Infrastructure configuration: where and how build and test instances run (Image Builder's instance type, subnet
+# and terminate-on-failure).
+name: default
+description: Build and test instances on the runner node, 2 cores and 2 GiB, untagged on vmbr0
+# runner: the node pvebakery.yaml's `runner` names. With preferredNode, builds go there when it's online and has room,
+# else to the runner.
+node: runner
+cores: 2
+memoryMiB: 2048
+# Build and test instances take a free VMID from this range and are destroyed afterwards. No launch template may use
+# a VMID in it.
+vmidRange: [9900, 9999]
+network:
+  bridge: vmbr0
+  vlan: null
+terminateOnFailure: true

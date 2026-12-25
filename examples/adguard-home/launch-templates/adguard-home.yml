@@ -1,0 +1,42 @@
+# Launch template, same identity, for AdGuard Home in an unprivileged container: CT 9095, at a static address, since
+# your network's clients are told to ask it by address. One copy, kept up by HA: if its node fails, HA starts it on
+# another from the last replicated copy. A refresh swaps its root filesystem and keeps its VMID, MAC, address and data
+# volume. DNS is down during either, so give clients a second resolver (README.md, "One copy").
+#
+# The data volume is /var/lib/adguardhome: the configuration, blocklists, statistics and query log. At every launch and
+# refresh the launch command writes the starting configuration if the volume has none, and otherwise leaves it alone.
+# Disabled until you've written the admin's password hash into the secrets directory (README.md, "First launch").
+name: adguard-home
+description: AdGuard Home, one copy under HA, its configuration and data on a replicated data volume
+recipe: adguard-home
+refresh: same-identity
+vmids: [9095]
+node: node1
+hostname: adguard-home
+cores: 1
+memoryMiB: 512
+swapMiB: 0
+network:
+  bridge: vmbr0
+  vlan: null
+  address: 192.0.2.95/24
+  gateway: 192.0.2.1
+  mac: 00:00:5E:00:53:95
+dataVolume:
+  sizeGiB: 4
+  mountPoint: /var/lib/adguardhome
+hostKey: adguard-home-ssh-host-ed25519
+secrets: [adguard-home-admin-hash]
+# The hash is used once, for the starting configuration: a changed one would do nothing, so the daily run needn't look
+secretRotation: manual
+launchCommand: /usr/local/sbin/adguard-home-launch
+healthCheck:
+  baked: >-
+    systemctl is-enabled -q adguard-home.service
+    && /opt/AdGuardHome/AdGuardHome --version
+    && ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key >/dev/null
+  command: mountpoint -q /var/lib/adguardhome && /usr/local/sbin/adguard-home-check
+ha: true
+replicate: true
+refreshWindow: "03:00-05:00"
+enabled: false

@@ -1,0 +1,19 @@
+#!/bin/sh
+# adguard-home-check: the launch template's health check of the DNS service, and the build's test. The service runs, a
+# normal name resolves through its upstream servers, and the name the starting configuration blocks is blocked (answered
+# 0.0.0.0, AdGuard Home's default way; unblocked, a .test name has no address at all).
+set -u
+ask() { dig +short +time=5 +tries=2 @127.0.0.1 "$1" A; }
+
+if ! systemctl is-active -q adguard-home.service; then
+  echo "adguard-home.service isn't running (journalctl -u adguard-home says why)" >&2
+  exit 1
+fi
+if ! ask example.com | grep -Eqx '[0-9]+(\.[0-9]+){3}'; then
+  echo "example.com doesn't resolve: are the upstream DNS servers reachable?" >&2
+  exit 1
+fi
+if [ "$(ask pvebakery-blocked.test)" != 0.0.0.0 ]; then
+  echo "pvebakery-blocked.test isn't blocked: is its rule there, and protection on?" >&2
+  exit 1
+fi
