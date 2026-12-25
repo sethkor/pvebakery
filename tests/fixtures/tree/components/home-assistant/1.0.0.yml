@@ -22,11 +22,12 @@ phases:
         inputs:
           commands:
             # docker.io: Docker Engine as Debian packages it, updated with the image's other packages at each rebuild.
-            # dbus: the unit mounts the host's D-Bus socket, as Home Assistant's own docker run does (Bluetooth
-            # through BlueZ needs it, with bluez and an adapter you add). curl: the health check
+            # docker-cli: the docker command, which docker.io only recommends. dbus: the unit mounts the host's D-Bus
+            # socket, as Home Assistant's own docker run does (Bluetooth through BlueZ needs it, with bluez and an
+            # adapter you add). curl: the health check
             - export DEBIAN_FRONTEND=noninteractive
             - apt-get update -q
-            - apt-get install -y -q --no-install-recommends docker.io ca-certificates curl dbus
+            - apt-get install -y -q --no-install-recommends docker.io docker-cli ca-certificates curl dbus
             - systemctl enable --now docker.service
       - name: Image
         action: ExecuteBash

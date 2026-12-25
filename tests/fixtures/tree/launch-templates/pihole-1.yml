@@ -3,8 +3,13 @@
 # names still resolve while one is being refreshed or its node is down.
 #
 # A refresh swaps the root filesystem and keeps the VMID, MAC, address and data volume: Pi-hole's settings, lists and
-# query log (/etc/pihole links to it). Pi-hole doesn't answer meanwhile, so the two windows don't overlap. Each holds
-# one of the daily timer's two runs, 02:15 and 03:00; a window with neither in it would never see a refresh.
+# query log (/etc/pihole links to it). Pi-hole doesn't answer meanwhile. pvebakery refreshes one guest at a time, and
+# goes on to the next only once this one is healthy or its old root filesystem is back, so the scheduled runs don't
+# stop both copies at once.
+#
+# The windows set the order: this copy from 02:00, for the daily timer's 02:15 run, and the second from 03:00, for its
+# 03:00 run. A new image reaches this copy when its build ends. If that is after 03:00 (several builds in one night
+# wait for each other), the second copy gets it first and this one the next night.
 #
 # Disabled until you've written the admin password into the secrets directory (the README says how): a launch without
 # it fails.
@@ -34,5 +39,5 @@ healthCheck:
 idleCheck:
   # Not while Pi-hole updates its lists (weekly, early on Sunday): stopped part-way, that can leave it none
   command: flock -n /etc/pihole/gravity.lock true
-refreshWindow: "02:00-02:45"
+refreshWindow: "02:00-03:00"
 enabled: false

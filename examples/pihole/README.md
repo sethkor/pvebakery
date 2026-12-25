@@ -17,7 +17,7 @@ OS: Debian 13 (the Proxmox VE standard template); not built on Ubuntu.
 | `infrastructure/default.yml` | As in `hello`. Its build instances need HTTPS to `github.com`, `release-assets.githubusercontent.com`, `raw.githubusercontent.com`, `ftl.pi-hole.net` (the installer checks FTL against its checksum there) and `api.github.com` (it looks for newer releases), and its test instances a DNS server that answers for internet names |
 | `distribution/every-node.yml` | As in `hello` |
 | `pipelines/pihole.yml` | Rebuilt when a new parent or a Debian security fix appears, and at least every 30 days |
-| `launch-templates/pihole-1.yml` | A `same-identity` container, CT 9093 on `node1`, 192.0.2.93, 1 core, 512 MiB, a 4 GiB data volume, refreshed between 02:00 and 02:45. Disabled until you've written the password |
+| `launch-templates/pihole-1.yml` | A `same-identity` container, CT 9093 on `node1`, 192.0.2.93, 1 core, 512 MiB, a 4 GiB data volume, refreshed between 02:00 and 03:00. Disabled until you've written the password |
 | `launch-templates/pihole-2.yml` | The second: CT 9094 on `node2`, 192.0.2.94, refreshed between 03:00 and 05:00 |
 
 Beside the component, in `components/pihole/1.0.0/`: `pihole.toml`, the settings a new volume starts with (the launch adds the upstream DNS servers);
@@ -80,9 +80,19 @@ parent image already uses 640, the build fails at that step: pick another free n
 
 - **They don't sync.** Each has its own settings, lists and query log: a name you allow on one is still blocked on the
   other. Change both, or export a Teleporter file from one and import it on the other.
-- **The windows don't overlap,** so the scheduled runs never take both down at once. pvebakery's daily timer runs at
-  02:15 and 03:00 by default, and each window holds one of the two. If you move them, keep a run inside each. The timer goes by the node's clock and
-  the windows by the site config's `timezone`, if you set one: they must agree.
+- **Refreshed one after the other.** pvebakery refreshes one guest at a time, and goes on to the next only once this one
+  is healthy or its old root filesystem is back. So the scheduled runs don't stop both copies at once. (If putting the
+  old one back fails too, you get an alert, but the run still goes on to the other copy.)
+- **The windows set the order.** The daily timer runs at 02:15 and 03:00. `pihole-1`'s window opens at 02:00 and
+  `pihole-2`'s at 03:00, when the first one closes. On a night with a new image:
+  - Its build starts at 02:15 and refreshes `pihole-1` when it's done. `pihole-2` follows from 03:00.
+  - A build that ends after 03:00 (several builds in one night wait for each other) refreshes `pihole-2` first.
+    `pihole-1` gets the image the next night.
+  - A run still going at 03:00 can do both, one straight after the other.
+- **Each copy tries a new image for itself.** One that fails its health check on the first is still tried on the second,
+  which is put back too. The two outages don't overlap.
+- **If you move the windows,** keep one of the timer's runs inside each. The timer goes by the node's clock and the
+  windows by the site config's `timezone`, if you set one: they must agree.
 - **A refresh waits for a list update.** The `idleCheck` puts it off to the next night if Pi-hole is updating its lists
   just then.
 - **A refresh by name ignores the window.** Do one, check it, then do the other.
