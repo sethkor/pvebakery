@@ -1,0 +1,41 @@
+#!/bin/sh
+# pihole-check image|dns|running: the Pi-hole launch templates' health checks. Installed by the pihole component.
+#   image    what the image alone makes true: Pi-hole is installed and enabled, /etc/pihole is the link to the data
+#            volume's path, and there is a seed for an empty volume
+#   dns      Pi-hole runs, resolves a normal name through its upstreams, and blocks healthcheck.list's name
+#   running  dns, with the data volume mounted
+set -eu
+
+die() { echo "pihole-check: $*" >&2; exit 1; }
+
+image() {
+  systemctl is-enabled --quiet pihole-FTL.service || die "pihole-FTL isn't enabled"
+  [ -f /etc/systemd/system/pihole-FTL.service.d/launched.conf ] || die "pihole-FTL would start before the launch"
+  [ "$(readlink /etc/pihole)" = /var/lib/pihole ] || die "/etc/pihole isn't the link to /var/lib/pihole"
+  [ -x /usr/local/sbin/pihole-launch ] || die "no pihole-launch"
+  [ -s /usr/local/share/pihole/seed/gravity.db ] || die "no seed gravity.db"
+  [ -s /usr/local/share/pihole/seed/pihole.toml ] || die "no seed pihole.toml"
+}
+
+# <name>'s IPv4 addresses from this Pi-hole. dig prints its errors on stdout too, so only addresses count
+lookup() { dig +short +time=3 +tries=2 @127.0.0.1 "$1" A | grep -E '^[0-9]+(\.[0-9]+){3}$' || true; }
+
+dns() {
+  systemctl is-active --quiet pihole-FTL.service || die "pihole-FTL isn't running"
+  got=$(lookup example.com)
+  case $got in
+    "") die "example.com doesn't resolve: can the guest reach Pi-hole's upstream DNS servers?" ;;
+    0.0.0.0) die "example.com is blocked" ;;
+  esac
+  [ "$(lookup pihole-blocked.example.com)" = 0.0.0.0 ] ||
+    die "pihole-blocked.example.com isn't blocked: is blocking on, and healthcheck.list still among the lists?"
+}
+
+case ${1:-} in
+  image) image ;;
+  dns) dns ;;
+  running)
+    mountpoint -q /var/lib/pihole || die "no data volume on /var/lib/pihole"
+    dns ;;
+  *) echo "usage: pihole-check image|dns|running" >&2; exit 2 ;;
+esac

@@ -1,0 +1,190 @@
+# Pi-hole (pi-hole.net), a DNS server that blocks names on lists, in a container. Pi-hole's own installer does the
+# install, unpatched and unattended, but it always fetches the newest release of each part. So this component puts the
+# pinned ones where the installer looks first, checked, and it finds nothing to fetch:
+#   core and web: git clones at the recipe's tags, checked against the recipe's commits before anything in them runs.
+#     Each is on a branch that follows itself, so the installer's `git pull` changes nothing; on a branch named master
+#     it then resets to the newest tag in the clone, which is the only one there.
+#   FTL (the DNS server): the release's binary, checked against the recipe's sha256. /etc/pihole/ftlbranch names its
+#     tag, so the installer compares it with that release's checksum, not the newest's, and keeps it.
+#   Blocklist: StevenBlack's hosts file at the recipe's commit, checked against its sha256, kept in the image and used
+#     as a file:// list.
+# The packages come from Debian's signed repositories. Each pin is checked again after the installer has run.
+#
+# Pi-hole keeps everything in /etc/pihole, where a data volume can't go. After the install, /etc/pihole becomes a link
+# to /var/lib/pihole, the data volume's mount point, and what a new volume starts with is kept aside in
+# /usr/local/share/pihole/seed. pihole-launch (the launch template's launchCommand) fills an empty volume from it.
+# Pi-hole doesn't start before that: its unit waits for the file the launch writes the admin password to.
+name: pihole
+description: Pi-hole from pinned releases with its own installer, its state on a data volume, no admin password
+schemaVersion: 1.0
+parameters:
+  - coreVersion:
+      type: string
+      description: The pi-hole/pi-hole release, with its v (v6.7)
+  - coreCommit:
+      type: string
+      description: The commit that tag names
+  - webVersion:
+      type: string
+      description: The pi-hole/web release, with its v (v6.6.2)
+  - webCommit:
+      type: string
+      description: The commit that tag names
+  - ftlVersion:
+      type: string
+      description: The pi-hole/FTL release, with its v (v6.9.1)
+  - ftlSha256:
+      type: string
+      description: The sha256 of that release's pihole-FTL-amd64
+  - blocklistCommit:
+      type: string
+      description: The StevenBlack/hosts commit to take the hosts file from
+  - blocklistSha256:
+      type: string
+      description: The sha256 of the hosts file at that commit
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            # For the downloads; the installer installs the rest of what Pi-hole needs
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get update -q
+            - apt-get install -y -q --no-install-recommends ca-certificates curl git
+      - name: Pinned
+        action: ExecuteBash
+        timeoutSeconds: 600
+        inputs:
+          commands:
+            - |
+              clone() {   # <repository> <tag> <commit> <directory>
+                git -c advice.detachedHead=false clone -q --depth 1 --branch "$2" "https://github.com/pi-hole/$1.git" "$4"
+                test "$(git -C "$4" rev-parse HEAD)" = "$3"
+                git -C "$4" checkout -q -B master
+                git -C "$4" config branch.master.remote .
+                git -C "$4" config branch.master.merge refs/heads/master
+              }
+              install -d -m 0755 /var/www/html
+              clone pi-hole '{{ coreVersion }}' '{{ coreCommit }}' /etc/.pihole
+              clone web '{{ webVersion }}' '{{ webCommit }}' /var/www/html/admin
+            - curl -fsSL --proto '=https' -o /tmp/pihole-FTL 'https://github.com/pi-hole/FTL/releases/download/{{ ftlVersion }}/pihole-FTL-amd64'
+            - echo '{{ ftlSha256 }}  /tmp/pihole-FTL' | sha256sum -c -
+            - install -m 0755 -o root -g root /tmp/pihole-FTL /usr/bin/pihole-FTL
+            - install -d -m 0755 /usr/local/share/pihole
+            - curl -fsSL --proto '=https' -o /tmp/hosts 'https://raw.githubusercontent.com/StevenBlack/hosts/{{ blocklistCommit }}/hosts'
+            - echo '{{ blocklistSha256 }}  /tmp/hosts' | sha256sum -c -
+            - install -m 0644 -o root -g root /tmp/hosts /usr/local/share/pihole/stevenblack.hosts
+            - install -m 0644 -o root -g root /tmp/pvebakery-components/pihole/healthcheck.list /usr/local/share/pihole/healthcheck.list
+            - rm -f /tmp/pihole-FTL /tmp/hosts
+      - name: User
+        action: ExecuteBash
+        inputs:
+          commands:
+            # Pi-hole's user as its installer makes it (which keeps one that exists), but with a fixed UID and GID: the
+            # data volume's files are owned by number, so every image should agree. 640 is mid-way through Debian's
+            # system range, where nothing is static; a parent that already uses it fails the build here
+            - groupadd --system --gid 640 pihole
+            - useradd --system --uid 640 --no-user-group --gid pihole --shell "$(command -v nologin)" pihole
+      - name: Install
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            # With a pihole.toml already there the installer takes this for an update, which asks no questions
+            - install -d -m 0755 /etc/pihole
+            - install -m 0644 /tmp/pvebakery-components/pihole/pihole.toml /etc/pihole/pihole.toml
+            - echo '{{ ftlVersion }}' > /etc/pihole/ftlbranch
+            - bash '/etc/.pihole/automated install/basic-install.sh' --unattended </dev/null
+            # Had the installer fetched anything else after all, the build stops here
+            - test "$(git -C /etc/.pihole rev-parse HEAD)" = '{{ coreCommit }}'
+            - test "$(git -C /var/www/html/admin rev-parse HEAD)" = '{{ webCommit }}'
+            - echo '{{ ftlSha256 }}  /usr/bin/pihole-FTL' | sha256sum -c -
+            # The two lists, and the database made from them
+            - >-
+              /opt/pihole/gravity.sh --addadlist file:///usr/local/share/pihole/stevenblack.hosts
+              file:///usr/local/share/pihole/healthcheck.list
+            - /opt/pihole/gravity.sh --force
+            - systemctl stop pihole-FTL.service
+      - name: State
+        action: ExecuteBash
+        inputs:
+          commands:
+            # What a new data volume starts with: the settings and the lists' database. Nothing else the installer or
+            # FTL left in /etc/pihole (a TLS key, the query log, the CLI's password) stays in the image
+            - install -d -m 0755 /usr/local/share/pihole/seed
+            - install -m 0644 -o root -g root /tmp/pvebakery-components/pihole/pihole.toml /usr/local/share/pihole/seed/pihole.toml
+            - install -m 0644 -o root -g root /etc/pihole/gravity.db /usr/local/share/pihole/seed/gravity.db
+            # A link only now: the installer's own `chown -R pihole:pihole /etc/pihole` wouldn't go through one
+            - rm -rf /etc/pihole
+            - install -d -m 0755 /var/lib/pihole
+            - ln -s /var/lib/pihole /etc/pihole
+            - install -d -m 0755 /etc/systemd/system/pihole-FTL.service.d
+            - install -m 0644 -o root -g root /tmp/pvebakery-components/pihole/launched.conf /etc/systemd/system/pihole-FTL.service.d/launched.conf
+            - install -m 0755 -o root -g root /tmp/pvebakery-components/pihole/pihole-launch /usr/local/sbin/pihole-launch
+            - install -m 0755 -o root -g root /tmp/pvebakery-components/pihole/pihole-check /usr/local/sbin/pihole-check
+            - systemctl daemon-reload
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(git -C /etc/.pihole describe --tags)" = '{{ coreVersion }}'
+            - test "$(git -C /var/www/html/admin describe --tags)" = '{{ webVersion }}'
+            - test "$(pihole-FTL tag)" = '{{ ftlVersion }}'
+            - test "$(id -u pihole):$(id -g pihole)" = 640:640
+            - /usr/local/sbin/pihole-check image
+            - test "$(pihole-FTL sqlite3 -ni /usr/local/share/pihole/seed/gravity.db 'PRAGMA integrity_check')" = ok
+            - test "$(pihole-FTL sqlite3 -ni /usr/local/share/pihole/seed/gravity.db 'SELECT count(*) FROM adlist')" = 2
+            - test "$(pihole-FTL sqlite3 -ni /usr/local/share/pihole/seed/gravity.db 'SELECT count(*) FROM gravity')" -gt 10000
+            # No password and no state in the image
+            - test ! -e /etc/pvebakery/pihole.env
+            - test -z "$(ls -A /var/lib/pihole)"
+  - name: test
+    steps:
+      - name: NotStarted
+        action: ExecuteBash
+        inputs:
+          commands:
+            # A fresh container from the image, not launched: Pi-hole must not answer without a password
+            - if systemctl is-active --quiet pihole-FTL.service; then exit 1; fi
+      - name: Launch
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            # A launch on an empty volume (here the plain directory), with a throwaway password that has every
+            # character pihole-launch must escape. It needs the instance's own DNS servers to answer
+            - |
+              secret=/etc/pvebakery/secrets/pihole-admin-password
+              install -d -m 0700 /etc/pvebakery/secrets
+              (umask 077; printf '%s' "$(od -An -tx1 -N12 /dev/urandom | tr -d ' \n')"' "a" \b $c `d` #e' > "$secret")
+              login() {
+                jq -n --rawfile p "$secret" '{password: $p}' |
+                  curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- \
+                    http://127.0.0.1/api/auth
+              }
+              answers() {   # tried again, as a launch's health check is
+                for i in 1 2 3 4 5 6; do
+                  if /usr/local/sbin/pihole-check dns; then return 0; fi
+                  sleep 5
+                done
+                return 1
+              }
+              /usr/local/sbin/pihole-launch
+              answers
+              test "$(login)" = 200
+              # A setting changed as an admin would, then a refresh: a new root filesystem has no pihole.env, the
+              # volume keeps its files (here owned by another UID, as an image of another make would leave them), and
+              # the setting must still be there
+              pihole-FTL --config dns.queryLogging false >/dev/null
+              systemctl stop pihole-FTL.service
+              rm /etc/pvebakery/pihole.env
+              chown -R 12345:12345 /var/lib/pihole
+              /usr/local/sbin/pihole-launch
+              answers
+              test "$(login)" = 200
+              test "$(pihole-FTL --config -q dns.queryLogging)" = false
+              test "$(readlink /etc/pihole)" = /var/lib/pihole

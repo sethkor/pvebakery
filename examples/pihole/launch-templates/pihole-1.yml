@@ -1,0 +1,38 @@
+# Launch template, same identity, for the first of two Pi-hole containers: CT 9093 on node1, 192.0.2.93. The second
+# (pihole-2.yml) is the same but for its node, VMID, address, MAC and refresh window. Give clients both addresses, so
+# names still resolve while one is being refreshed or its node is down.
+#
+# A refresh swaps the root filesystem and keeps the VMID, MAC, address and data volume: Pi-hole's settings, lists and
+# query log (/etc/pihole links to it). Pi-hole doesn't answer meanwhile, so the two windows don't overlap. Each holds
+# one of the daily timer's two runs, 02:15 and 03:00; a window with neither in it would never see a refresh.
+#
+# Disabled until you've written the admin password into the secrets directory (the README says how): a launch without
+# it fails.
+name: pihole-1
+description: Pi-hole, copy 1 of 2, same identity, its state on a data volume
+recipe: pihole
+refresh: same-identity
+vmids: [9093]
+node: node1
+hostname: pihole-1
+cores: 1
+memoryMiB: 512
+network:
+  bridge: vmbr0
+  vlan: null
+  address: 192.0.2.93/24
+  gateway: 192.0.2.1
+  mac: 00:00:5E:00:53:93
+dataVolume:
+  sizeGiB: 4
+  mountPoint: /var/lib/pihole
+secrets: [pihole-admin-password]
+launchCommand: /usr/local/sbin/pihole-launch
+healthCheck:
+  baked: /usr/local/sbin/pihole-check image
+  command: /usr/local/sbin/pihole-check running
+idleCheck:
+  # Not while Pi-hole updates its lists (weekly, early on Sunday): stopped part-way, that can leave it none
+  command: flock -n /etc/pihole/gravity.lock true
+refreshWindow: "02:00-02:45"
+enabled: false

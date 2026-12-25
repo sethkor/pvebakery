@@ -1,0 +1,30 @@
+# Launch template, same identity, for the second of two Pi-hole containers: CT 9094 on node2, 192.0.2.94. See
+# pihole-1.yml. Its settings are its own: nothing copies them from one to the other (the README says how to).
+name: pihole-2
+description: Pi-hole, copy 2 of 2, same identity, its state on a data volume
+recipe: pihole
+refresh: same-identity
+vmids: [9094]
+node: node2
+hostname: pihole-2
+cores: 1
+memoryMiB: 512
+network:
+  bridge: vmbr0
+  vlan: null
+  address: 192.0.2.94/24
+  gateway: 192.0.2.1
+  mac: 00:00:5E:00:53:94
+dataVolume:
+  sizeGiB: 4
+  mountPoint: /var/lib/pihole
+secrets: [pihole-admin-password]
+launchCommand: /usr/local/sbin/pihole-launch
+healthCheck:
+  baked: /usr/local/sbin/pihole-check image
+  command: /usr/local/sbin/pihole-check running
+idleCheck:
+  # Not while Pi-hole updates its lists (weekly, early on Sunday): stopped part-way, that can leave it none
+  command: flock -n /etc/pihole/gravity.lock true
+refreshWindow: "03:00-05:00"
+enabled: false

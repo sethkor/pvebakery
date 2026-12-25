@@ -1,0 +1,6 @@
+# Pi-hole's settings on a new data volume. The first launch adds where to look up names that aren't blocked
+# (dns.upstreams: the DNS servers the container got from its node), and Pi-hole fills in the rest with its defaults.
+# From then on the volume's copy is the one in use, changed in the web interface: a refresh never overwrites it.
+[ntp.sync]
+# A container's clock is its node's: Pi-hole can't set it, so it needn't try
+active = false

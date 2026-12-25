@@ -1,0 +1,76 @@
+#!/bin/sh
+# pihole-launch: the Pi-hole launch templates' launchCommand, run by pvebakery as root at every launch and refresh,
+# after the secrets are written and the data volume is mounted. Installed by the pihole component.
+#   1. Fills an empty volume from the image's seed: the settings, with the container's own DNS servers as Pi-hole's
+#      upstreams, and the lists' database. A volume that has them keeps them.
+#   2. Brings the lists' database up to this release's schema, as Pi-hole's own update does, and checks it got there.
+#      (FTL does the same for the query database when it starts.)
+#   3. Writes the admin password (the secret pihole-admin-password) to the file FTL's unit reads it from. Never an
+#      argument: anyone in the guest can read a process's arguments.
+#   4. Starts Pi-hole and waits until its API asks for a password. One that answers without fails the launch.
+set -eu
+secret=/etc/pvebakery/secrets/pihole-admin-password
+env=/etc/pvebakery/pihole.env
+data=/var/lib/pihole
+
+die() { echo "pihole-launch: $*" >&2; exit 1; }
+
+password=$(cat "$secret")
+[ -n "$password" ] || die "the secret pihole-admin-password is empty"
+[ "$(printf '%s' "$password" | LC_ALL=C tr -cd '[:cntrl:]' | wc -c)" -eq 0 ] ||
+  die "the secret pihole-admin-password must be one line, with no control characters"
+
+systemctl stop pihole-FTL.service
+# The component fixes the pihole user's UID, so this changes little; it's for a volume another image made
+chown -R -h pihole:pihole "$data"
+# The volume is that user's, so that user writes to it: root would follow a link planted there
+if [ ! -e "$data/pihole.toml" ]; then
+  # "a", "b": the resolv.conf Proxmox VE or DHCP wrote, without this guest itself or a link-local address
+  upstreams=$(awk '$1 == "nameserver" && $2 !~ /^127\.|^::1$|%/ {printf "%s\"%s\"", (n++ ? ", " : ""), $2}' /etc/resolv.conf)
+  [ -n "$upstreams" ] || die "no DNS server in /etc/resolv.conf for Pi-hole to look names up with"
+  # shellcheck disable=SC2016  # $1, $2 and $f are the inner shell's
+  setpriv --reuid=pihole --regid=pihole --init-groups -- sh -euc '
+    for f in gravity.db pihole.toml; do   # pihole.toml last: until it is there, the next launch starts again
+      if [ -e "$1/$f" ]; then continue; fi
+      cp "/usr/local/share/pihole/seed/$f" "$1/$f.new"
+      if [ "$f" = pihole.toml ]; then printf "\n[dns]\nupstreams = [ %s ]\n" "$2" >> "$1/$f.new"; fi
+      mv "$1/$f.new" "$1/$f"
+    done' sh "$data" "$upstreams"
+  echo "pihole-launch: new volume filled; upstream DNS servers $upstreams"
+fi
+/opt/pihole/gravity.sh --upgrade
+# gravity.sh exits 0 whatever happened. A newer schema than this image's is let through: an older image was pinned
+schema() {
+  setpriv --reuid=pihole --regid=pihole --init-groups -- \
+    pihole-FTL sqlite3 -ni "$1" "SELECT value FROM info WHERE property = 'version'"
+}
+want=$(schema /usr/local/share/pihole/seed/gravity.db)
+have=$(schema "$data/gravity.db")
+[ "$have" -ge "$want" ] || die "gravity.db is at schema '$have', not this release's $want"
+
+# In double quotes, systemd's EnvironmentFile= takes a backslash before these four and everything else as it is
+umask 077
+{
+  printf 'FTLCONF_webserver_api_password="'
+  printf '%s' "$password" | sed 's/[\\"$`]/\\&/g'
+  printf '"\n'
+} > "$env.new"
+mv -f "$env.new" "$env"
+
+systemctl start pihole-FTL.service
+
+# FTL gives its API's addresses in a TXT record, whatever ports it was set to
+status() {
+  url=$(dig +short +time=2 +tries=1 chaos txt local.api.ftl @127.0.0.1 | grep -o 'https\{0,1\}://[^"]*' | head -n 1)
+  [ -z "$url" ] || curl -ks --max-time 3 -o /dev/null -w '%{http_code}' "${url}auth" || true
+}
+end=$(($(date +%s) + 80))
+while :; do
+  case $(status) in
+    401) break ;;
+    200) systemctl stop pihole-FTL.service; die "the web interface answers without a password; Pi-hole stopped" ;;
+  esac
+  [ "$(date +%s)" -lt "$end" ] || die "Pi-hole's API didn't answer (journalctl -u pihole-FTL)"
+  sleep 2
+done
+echo "pihole-launch: Pi-hole is up and its web interface asks for the password"
