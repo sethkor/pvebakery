@@ -18,7 +18,8 @@ EnvironmentFile=-/etc/pvebakery/frigate.env
 ExecStartPre=-/usr/bin/docker rm -f frigate
 ExecStartPre=/usr/local/sbin/frigate-run prepare
 ExecStart=/usr/local/sbin/frigate-run run
-ExecStop=/usr/bin/docker stop -t 30 frigate
+# -: a container that ended by itself (that Restart) is gone already
+ExecStop=-/usr/bin/docker stop -t 30 frigate
 ExecStopPost=/usr/local/sbin/frigate-run cleanup
 TimeoutStartSec=180
 TimeoutStopSec=90

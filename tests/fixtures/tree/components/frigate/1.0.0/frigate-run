@@ -16,8 +16,9 @@ case "${1:-}" in
       echo "no configuration on the data volume: the sample one is in $data/config/config.yml"
     fi
     if [ -n "${FRIGATE_NFS:-}" ] && ! mountpoint -q "$nfs"; then
-      # A mount that fails fails the unit (tried again every 10 s), so recordings never land on the root disk instead
-      mount -t nfs4 -o noatime "$FRIGATE_NFS" "$nfs"
+      # A mount that fails fails the unit, which tries again, so recordings never land on the root disk instead.
+      # retry=0: one attempt, not mount's own two minutes of them, so the log soon says what's wrong
+      mount -t nfs4 -o noatime,retry=0 "$FRIGATE_NFS" "$nfs"
     fi
     ;;
   run)

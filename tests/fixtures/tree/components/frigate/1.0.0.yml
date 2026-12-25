@@ -49,9 +49,10 @@ phases:
           commands:
             - if uname -r | grep -q cloud; then echo "still running the cloud kernel, $(uname -r)" >&2; exit 1; fi
             # docker.io: Docker Engine as Debian packages it, updated with the image's other packages at each rebuild.
-            # nfs-common: recordings on NFS. curl and python3: the health check
+            # docker-cli: the docker command, which docker.io only recommends. nfs-common: recordings on NFS. curl and
+            # python3: the health check
             - export DEBIAN_FRONTEND=noninteractive
-            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends docker.io ca-certificates curl nfs-common python3
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends docker.io docker-cli ca-certificates curl nfs-common python3
             # rpcbind comes with nfs-common and listens on port 111; NFSv4, all this mounts, doesn't use it
             - systemctl disable --now rpcbind.service rpcbind.socket
             - systemctl mask rpcbind.service rpcbind.socket

@@ -31,7 +31,7 @@ Open `https://<the guest's address>:8971` (Frigate's own self-signed certificate
 its password at the first start and prints it in its log. Read it on the node:
 
 ```sh
-qm guest exec 9092 -- sh -c 'journalctl -u frigate --no-pager | grep "Password:"'
+qm guest exec 9092 -- sh -c 'journalctl -u frigate --no-pager | grep "Password:" | tail -n 1'
 ```
 
 Then change it in Frigate (Settings, Users). Lost it? Put `reset_admin_password: true` under `auth:` in the
@@ -51,7 +51,7 @@ the guest. Add your cameras, take out `sample`, and restart Frigate.
 Each camera takes shared memory for its decoded frames. `FRIGATE_SHM_SIZE` in the launch template's `files` is 512 MiB
 as shipped; [Frigate's documentation](https://docs.frigate.video/frigate/installation) has the calculation. A change to
 `files` reaches the guest with `pvebakery refresh frigate`, but the unit reads the file only when it starts, so restart
-it, from the node: `qm guest exec 9092 -- systemctl restart frigate`.
+it, from the node: `qm guest exec 9092 --timeout 120 -- systemctl restart frigate`.
 
 The health check fails when Frigate is in safe mode, which is how it starts, with no cameras, on a configuration it
 refuses. So a release that no longer accepts yours is rolled back by itself. It also means a refresh can't pass while
@@ -79,9 +79,11 @@ server instead. Do this before you turn recording on, since files already on the
    then `pvebakery refresh frigate`, and restart the unit as above.
 3. Turn on `record` in Frigate's configuration, with a retention that fits the export.
 
-The unit mounts the export before it starts the container. If it can't, Frigate stays down and the unit tries again
-every 10 seconds, so nothing is recorded to the root disk by mistake; a refresh while the NFS server is down fails its
-health check and is rolled back. **Keep the database where it is**: Frigate warns that file locking on NFS and SMB is
+The unit mounts the export before it starts the container. If it can't, Frigate stays down and the unit keeps trying, so
+nothing is recorded to the root disk by mistake. A refresh onto a new image while the NFS server is down fails and puts
+the old root disk back, and Frigate stays down on that one too until the server answers.
+
+**Keep the database where it is**: Frigate warns that file locking on NFS and SMB is
 unreliable, which can corrupt it.
 
 ## Intel iGPU
@@ -109,10 +111,9 @@ is on.
    qm shutdown 9092
    qm set 9092 --hostpci0 0000:00:02.0
    qm start 9092
-   qm guest exec 9092 -- ls /dev/dri
    ```
 
-   The last line should list `renderD128`.
+   Once it has booted, `qm guest exec 9092 -- ls /dev/dri` should list `renderD128`.
 3. Hand it to the container: `FRIGATE_DOCKER_ARGS=--device /dev/dri/renderD128` in the launch template's `files`, then
    `pvebakery refresh frigate`. Set it only once the guest has the device: without it, the container doesn't start.
 4. In Frigate's configuration, set the detector's `device: GPU`. Decoding needs nothing: Frigate finds VAAPI by itself
