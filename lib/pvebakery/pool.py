@@ -11,6 +11,7 @@ from pvebakery import common, config, guest, instance, launch, pipeline, pve, re
 
 POOL_RELEASE_TIMEOUT = 3600   # the longest job a worker runs, and its reset, before it may be replaced
 POOL_POLL = 10
+ADDRESS_WAIT = 120   # seconds from a worker's guest agent answering until it must have its row's address
 
 
 def worker_lt(lt, row):
@@ -87,15 +88,49 @@ def wait_released(d, lt, vmid, since, log):
         time.sleep(POOL_POLL)
 
 
+def guest_ipv4(g):
+    """The IPv4 addresses the guest agent reports, loopback left out; None if it can't say now (restarting, frozen)."""
+    try:
+        ifaces = pve.pvesh_json("get", f"/nodes/{g.node}/qemu/{g.vmid}/agent/network-get-interfaces",
+                                timeout=30)["result"]
+        found = {a["ip-address"] for i in ifaces for a in i.get("ip-addresses") or ()
+                 if a.get("ip-address-type") == "ipv4"}
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return sorted(a for a in found if not a.startswith("127."))
+
+
+def check_address(g, row):
+    """The worker has its row's address, the one the dispatcher dials: DHCP gives it only through a reservation of the
+    row's MAC, which the site makes. Without one the worker would come up on another address and join the pool, never
+    reached. Waits up to ADDRESS_WAIT: the agent can answer before the lease is in."""
+    end = time.monotonic() + ADDRESS_WAIT
+    seen = None
+    while True:
+        now = guest_ipv4(g)
+        if now is not None:
+            seen = now
+            if row["address"] in now:
+                return
+        if time.monotonic() > end:
+            has = "its addresses couldn't be read" if seen is None else f"it has {', '.join(seen) or 'no IPv4 address'}"
+            raise instance.BuildFailed(
+                "refresh", "address",
+                f"{g.name}: not on its row's address {row['address']} after {ADDRESS_WAIT} s: {has}. "
+                f"Check the DHCP reservation of {row['mac']} to {row['address']}")
+        time.sleep(instance.EXEC_POLL)
+
+
 def setup_worker(tree, lt, row, image, d, key_line, log):
     """One worker from the image: created (not started at boot: the dispatcher's reset starts it), started, its
-    files and the dispatcher's key in, its health checked, its host key read, shut down cleanly, snapshot `clean`,
-    started again, and its ACL entry put back (Proxmox drops a VM's ACL entries when it's destroyed, with or
-    without --purge). Returns its host key. A half-made worker is removed."""
+    address checked against its row, its files and the dispatcher's key in, its health checked, its host key read, shut
+    down cleanly, snapshot `clean`, started again, and its ACL entry put back (Proxmox drops a VM's ACL entries when
+    it's destroyed, with or without --purge). Returns its host key. A half-made worker is removed."""
     g = guest.Guest(worker_lt(lt, row), row["vmid"], log)
     try:
         g.create_from(image, launch.recipe_disk(tree, image, lt), onboot=False)
         g.start()
+        check_address(g, row)   # first: a health check that needs the network would fail without saying why
         g.push_files()
         g.write_file(lt["authorizedKey"]["to"], key_line, public=True)
         g.launch_command()
