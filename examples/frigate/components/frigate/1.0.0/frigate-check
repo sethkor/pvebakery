@@ -1,0 +1,48 @@
+#!/bin/sh
+# The launch template's health checks, and the build's test.
+#   image      the image alone: Docker holds the pinned image (the baked check)
+#   running    Frigate runs from that image on the mounted data volume, its API answers as the pinned version, and it
+#              isn't in safe mode, where a configuration it refused leaves it up with no cameras (the launch's check)
+#   detecting  the sample camera gives frames and the detector works on them (the build's test only: a guest's cameras
+#              are yours)
+set -eu
+# shellcheck source=/dev/null
+. /etc/default/frigate
+# Inside the container, whose port 5000 (no login) isn't published (frigate-run says why)
+api() { path=$1; shift; docker exec frigate curl -fsS "$@" "http://127.0.0.1:5000/api/$path"; }
+case "${1:-}" in
+  image)
+    docker image inspect "$FRIGATE_IMAGE" >/dev/null
+    ;;
+  running)
+    mountpoint -q /var/lib/frigate
+    systemctl is-active -q frigate.service
+    test "$(docker inspect -f '{{.Config.Image}}' frigate)" = "$FRIGATE_IMAGE"
+    # Waits up to 45 s for the API, within the 60 s a try has: pvebakery's 12 tries then give a first start on a new
+    # release, which may migrate the database, about 10 minutes before the refresh is rolled back, not about 2.
+    # The API's version is the release and a commit: 0.18.4-e078001
+    version=$(api version -m 5 --retry 100 --retry-delay 2 --retry-max-time 40 --retry-all-errors)
+    case "$version" in
+      "$FRIGATE_VERSION"-*) ;;
+      *) echo "Frigate answers as version $version, not $FRIGATE_VERSION" >&2; exit 1 ;;
+    esac
+    api config -m 10 | python3 -c '
+import json, sys
+if json.load(sys.stdin).get("safe_mode"):
+    sys.exit("Frigate is in safe mode: it refused its configuration (journalctl -u frigate says why)")'
+    ;;
+  detecting)
+    api stats -m 10 | python3 -c '
+import json, sys
+stats = json.load(sys.stdin)
+fps = stats["cameras"]["sample"]["camera_fps"]
+detections = stats["cameras"]["sample"]["detection_fps"]
+ms = stats["detectors"]["ov"]["inference_speed"]
+print(f"sample camera: {fps} frames/s, {detections} detections/s, {ms} ms each")
+sys.exit(0 if fps > 0 and detections > 0 and ms > 0 else 1)'
+    ;;
+  *)
+    echo "usage: $0 image|running|detecting" >&2
+    exit 2
+    ;;
+esac

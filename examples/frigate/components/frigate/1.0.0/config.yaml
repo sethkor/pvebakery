@@ -1,0 +1,40 @@
+# The sample configuration, copied to the data volume at the first launch only: from then on it's yours, and no refresh
+# changes it. One camera that plays a clip in a loop, objects detected on the CPU, nothing recorded.
+# Every setting: https://docs.frigate.video/configuration/reference
+version: 0.18-0
+
+mqtt:
+  enabled: false
+
+detectors:
+  ov:
+    type: openvino
+    device: CPU   # GPU with an Intel iGPU passed through
+
+# The model in Frigate's image
+model:
+  width: 300
+  height: 300
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  path: /openvino-model/ssdlite_mobilenet_v2.xml
+  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+
+objects:
+  track: [person, bicycle, car]
+
+record:
+  enabled: false
+
+cameras:
+  sample:
+    ffmpeg:
+      inputs:
+        - path: /sample.mp4
+          input_args: -re -stream_loop -1 -fflags +genpts
+          roles: [detect]
+    detect:
+      enabled: true
+      width: 768
+      height: 432
+      fps: 5
