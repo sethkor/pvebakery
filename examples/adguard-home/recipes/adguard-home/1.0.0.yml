@@ -1,0 +1,17 @@
+# The AdGuard Home image: Debian 13 (Proxmox VE's standard container template) and the release pinned here, its version
+# and the archive's sha256 from the release's checksums.txt. A new release is a new recipe version with both changed
+# (README.md, "Updates": copy the configuration first).
+name: adguard-home
+version: 1.0.0
+description: Debian 13 container running AdGuard Home, with no configuration and no password
+kind: lxc
+parent: debian-13-standard
+components:
+  - name: adguard-home
+    version: 1.0.0
+    parameters:
+      version: 1.0.3
+      sha256: a0c599480f511178abec1fe1c05a7a7656a9772611618f1968243bd62ccabd2e
+rootDiskGiB: 2
+# The admin's password hash, which adguard-home-launch puts in the starting configuration
+expectsSecrets: [adguard-home-admin-hash]

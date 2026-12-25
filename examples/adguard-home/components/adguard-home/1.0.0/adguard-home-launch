@@ -1,0 +1,35 @@
+#!/bin/sh
+# adguard-home-launch: the launch template's launchCommand, run by pvebakery as root at every launch and refresh, after
+# the secrets are written and the data volume is mounted.
+#   1. Gives the data volume's top directory to the service's user, closed to everyone else.
+#   2. If the volume has no configuration, writes the starting one, with the admin's password hash from the secret
+#      adguard-home-admin-hash. A secret that isn't a bcrypt hash fails the launch, with nothing written. A
+#      configuration that is there is left alone, and the secret isn't read.
+#   3. Starts the service, which won't start without a configuration (adguard-home.service).
+set -eu
+state=/var/lib/adguardhome
+config=$state/AdGuardHome.yaml
+secret=/etc/pvebakery/secrets/adguard-home-admin-hash
+
+chown adguardhome:adguardhome "$state"
+chmod 0700 "$state"
+
+if [ ! -s "$config" ]; then
+  # One line, and all of it a hash: grep alone would pass a file with a good line among others
+  hash=$(cat "$secret")
+  # shellcheck disable=SC2016  # the pattern's $ signs are the hash's own
+  if [ "$(printf '%s\n' "$hash" | wc -l)" -ne 1 ] ||
+    ! printf '%s\n' "$hash" | grep -Eqx '\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}'; then
+    echo "adguard-home-launch: the secret adguard-home-admin-hash isn't one bcrypt hash and nothing else" >&2
+    exit 1
+  fi
+  # Written beside it, then renamed: a launch cut off part-way leaves no half-written configuration. As the service's
+  # user, since the directory is that user's: root never writes through a link the service could have put there
+  text=$(sed "s|@ADMIN_HASH@|$hash|" /usr/local/share/adguard-home/AdGuardHome.yaml)
+  # shellcheck disable=SC2016  # $1 is the inner shell's
+  printf '%s\n' "$text" |
+    runuser -u adguardhome -- /bin/sh -c 'umask 077 && cat > "$1.new" && mv -f "$1.new" "$1"' sh "$config"
+  echo "adguard-home-launch: starting configuration written"
+fi
+
+systemctl start adguard-home.service
