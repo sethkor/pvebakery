@@ -1,0 +1,62 @@
+#!/bin/sh
+# pihole-check image|dns|running|idle <address>: the Pi-hole launch templates' health checks and idleCheck. Installed by
+# the pihole component.
+#   image    what the image alone makes true: Pi-hole is installed and enabled, /etc/pihole is the link to the data
+#            volume's path, and there is a seed for an empty volume
+#   dns      Pi-hole runs, resolves a normal name through its upstreams, and blocks healthcheck.list's name
+#   running  dns, with the data volume mounted
+#   idle     this copy may be stopped for a refresh: it isn't updating its lists (stopped part-way, that can leave it
+#            none), the other copy, at <address>, answers and blocks, and so does this one. If this one doesn't, the new
+#            root filesystem would most likely fail its health check for the same reason, such as an internet outage (one
+#            that has only just begun may not show: Pi-hole answers from its cache)
+set -eu
+
+die() { echo "pihole-check: $*" >&2; exit 1; }
+
+image() {
+  systemctl is-enabled --quiet pihole-FTL.service || die "pihole-FTL isn't enabled"
+  [ -f /etc/systemd/system/pihole-FTL.service.d/launched.conf ] || die "pihole-FTL would start before the launch"
+  [ "$(readlink /etc/pihole)" = /var/lib/pihole ] || die "/etc/pihole isn't the link to /var/lib/pihole"
+  [ -x /usr/local/sbin/pihole-launch ] || die "no pihole-launch"
+  [ -s /usr/local/share/pihole/seed/gravity.db ] || die "no seed gravity.db"
+  [ -s /usr/local/share/pihole/seed/pihole.toml ] || die "no seed pihole.toml"
+}
+
+# <name>'s IPv4 addresses from the DNS server <server>. dig prints its errors on stdout too, so only addresses count
+lookup() { dig +short +time=3 +tries=2 "@$1" "$2" A | grep -E '^[0-9]+(\.[0-9]+){3}$' || true; }
+
+# The Pi-hole at <server> resolves a normal name and blocks healthcheck.list's. No other DNS server answers 0.0.0.0 for
+# that one, so this proves it's a Pi-hole that blocks
+answers() {
+  got=$(lookup "$1" example.com)
+  case $got in
+    "") die "$1 doesn't resolve example.com: is it up, and can it reach its upstream DNS servers?" ;;
+    0.0.0.0) die "$1 blocks example.com" ;;
+  esac
+  [ "$(lookup "$1" pihole-blocked.example.com)" = 0.0.0.0 ] ||
+    die "$1 doesn't block pihole-blocked.example.com: is blocking on, and healthcheck.list still among its lists?"
+}
+
+dns() {
+  systemctl is-active --quiet pihole-FTL.service || die "pihole-FTL isn't running"
+  answers 127.0.0.1
+}
+
+idle() {
+  case " $(hostname -I) " in
+    *" $1 "*) die "$1 is this copy's own address: give the other copy's" ;;
+  esac
+  flock -n /etc/pihole/gravity.lock true || die "Pi-hole is updating its lists"
+  dns
+  answers "$1"
+}
+
+case "${1:-} $#" in
+  "image 1") image ;;
+  "dns 1") dns ;;
+  "running 1")
+    mountpoint -q /var/lib/pihole || die "no data volume on /var/lib/pihole"
+    dns ;;
+  "idle 2") idle "$2" ;;
+  *) echo "usage: pihole-check image|dns|running|idle <the other copy's address>" >&2; exit 2 ;;
+esac

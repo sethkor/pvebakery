@@ -1,0 +1,22 @@
+# The Pi-hole image: Debian 13 (Proxmox VE's standard container template) and the releases pinned here. Pi-hole is
+# released as three parts, each with its own version; take the newest of each together, as Pi-hole's own update does.
+# A new release, or a newer blocklist, is a new recipe version (the README says where each value comes from).
+name: pihole
+version: 1.0.0
+description: Debian 13 container running Pi-hole, with no admin password
+kind: lxc
+parent: debian-13-standard
+components:
+  - name: pihole
+    version: 1.0.0
+    parameters:
+      coreVersion: v6.7
+      coreCommit: f961c0b318cbfdb2e3e628e2f60c35952a915968
+      webVersion: v6.6.2
+      webCommit: 4680a252bcc1a7be4eb3de66069e8dac3eccc2f3
+      ftlVersion: v6.9.1
+      ftlSha256: f947fb7801f5de49db32791af0795c70f35f66e993b7afa2fee2e86ccfd68c24
+      # StevenBlack/hosts 3.16.138
+      blocklistCommit: 0793adf9ca87ce71c480f1aa76644c2803a8d198
+      blocklistSha256: 28f17709a4aaa2de035dc7f8e33d7bb504c32364ef599ce0d1d2c87174571c1a
+rootDiskGiB: 4

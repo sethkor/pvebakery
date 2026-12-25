@@ -1,0 +1,12 @@
+# Image pipeline for Pi-hole: rebuilt when Proxmox VE's Debian 13 template or a Debian security fix appears, and at
+# least every 30 days. Pi-hole's releases and the blocklist are pinned in the recipe, so a new one waits for a new
+# recipe version.
+name: pihole
+description: Pi-hole in a container
+recipe: pihole/1.0.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: true
