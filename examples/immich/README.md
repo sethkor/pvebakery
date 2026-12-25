@@ -89,7 +89,8 @@ To change to another export, do the same. To go back to the data volume, stop Im
 
 At every start the unit unmounts what's on `library` and mounts the export that's set, before it starts anything. If
 it can't do either, Immich stays down and the unit keeps trying, and a refresh meanwhile fails and puts the old root
-disk back.
+disk back. If the old server is gone for good, the unmount may hang instead: after step 2, restart the guest rather
+than the unit.
 
 ## The database password
 
@@ -187,7 +188,10 @@ qm guest exec 9096 -- ls -l /var/lib/immich/dumps
 qm guest exec 9096 --timeout 0 -- immich-db restore /var/lib/immich/dumps/<file>
 ```
 
-The file is `before-<new>-…-v<old>-…`. Take the `after-rollback-<new>-…` one only if there's no `before-` one.
+Take the last dump made while the old release still worked. After a first failure that's the newest
+`before-<new>-…-v<old>-…`. If the upgrade has failed more than once, and Immich answered on the old release in between,
+it's the newest `after-rollback-<new>-…-v<old>-…`: the `before-` one lacks everything added since. If Immich didn't
+answer in between, the `after-rollback-` one holds a database the new release had already changed, so stay with `before-`.
 
 `immich-db restore` stops Immich, moves the database aside (`postgres.before-restore-<time>`, delete it once you're
 happy), loads the dump into a new one and starts Immich. Photos are never touched; one uploaded after the dump is still
@@ -209,13 +213,14 @@ that's there:
 2. For a new PostgreSQL, stop Immich and make a dump: `qm guest exec 9096 --timeout 0 -- immich-db final-dump`. It stops
    the server first and leaves everything stopped, so nothing is uploaded that the dump doesn't have. To go back a
    release, only stop it: `qm guest exec 9096 --timeout 0 -- systemctl stop immich`. The dump is the `before-` one:
-   what was added since is lost from Immich, though its files stay.
+   what was added since is lost from Immich, though its files stay. Either way, note the file's full name for step 5.
 3. `qm guest exec 9096 -- mv /var/lib/immich/postgres /var/lib/immich/postgres.old`
 4. `pvebakery refresh immich`. It starts on a new, empty database, so do the next step straight away.
 5. `qm guest exec 9096 --timeout 0 -- immich-db restore <the dump>`.
 
 If step 4 fails, [pin the image that runs](#when-an-upgrade-fails), stop Immich, delete the new `postgres`, move
-`postgres.old` back and start Immich. After going back a release, the `pin:` stays until there's a release you want, or
+`postgres.old` back and start Immich. Delete any `before-` dump made since step 4 too: it's of the new, empty database.
+After going back a release, the `pin:` stays until there's a release you want, or
 the pipeline is back on the old one, as in that section.
 
 ## Backups

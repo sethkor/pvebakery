@@ -125,7 +125,7 @@ prepare() {
     echo "$newer" >"$data/newer"
     if older "$version" "$newer"; then
       echo "immich-db: Immich $newer used this database and may have migrated it. If $version doesn't start, restore" \
-        "the dump from before it: $dumps/*-$newer-*-v$version-*.sql.gz (README, When an upgrade fails)" >&2
+        "one of $dumps/*-$newer-*-v$version-*.sql.gz (which one: README, When an upgrade fails)" >&2
     fi
   else
     rm -f "${data:?}/newer"
