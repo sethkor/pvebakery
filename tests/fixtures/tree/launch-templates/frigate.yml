@@ -1,0 +1,48 @@
+# Launch template, same identity, for Frigate: VM 9092 keeps its VMID, MAC (so its DHCP address) and data volume for
+# good, and any passed-through iGPU (README.md, "Intel iGPU"): a refresh replaces only the root disk. It stops the VM,
+# swaps the disk for the new image's and starts it again, so nothing is recorded for a few minutes (not measured yet).
+# The old root disk is kept for rollback until the next refresh.
+#
+# The data volume holds Frigate's configuration and database, and its media (snapshots, clips) until recordings go to
+# NFS (README.md, "Recordings"). The first launch puts a sample configuration there, one camera playing a short clip;
+# after that the configuration is yours and no refresh touches it.
+#
+# ha and replicate are off: a passed-through iGPU ties the VM to one node. Without one, set both to true and HA can
+# restart it on another node, its data volume replicated there.
+name: frigate
+description: Frigate in Docker on a VM, same identity, configuration and database on a data volume
+recipe: frigate
+refresh: same-identity
+vmids: [9092]
+node: node1
+cores: 4
+memoryMiB: 4096
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:92
+dataVolume:
+  sizeGiB: 16
+  mountPoint: /var/lib/frigate
+files:
+  # Read by the unit at each start.
+  # FRIGATE_DOCKER_ARGS: extra `docker run` arguments, such as --device /dev/dri/renderD128 (README.md, "Intel iGPU")
+  # FRIGATE_NFS: the NFSv4 export for recordings, server:/path; empty: media stays on the data volume
+  # FRIGATE_SHM_SIZE: shared memory for decoded frames; more or larger cameras need more (README.md, "Your cameras")
+  - path: /etc/pvebakery/frigate.env
+    content: |
+      FRIGATE_DOCKER_ARGS=
+      FRIGATE_NFS=
+      FRIGATE_SHM_SIZE=512m
+secrets: []
+launchCommand: systemctl start frigate.service
+healthCheck:
+  # baked: true of the image alone: Docker runs and holds the pinned image, and the unit is enabled
+  baked: systemctl is-enabled -q frigate.service && /usr/local/sbin/frigate-check image
+  # command: Frigate runs on the data volume, its API answers as the pinned version, and it accepted its configuration
+  command: /usr/local/sbin/frigate-check running
+ha: false
+replicate: false
+refreshWindow: "03:00-05:00"
+enabled: true
