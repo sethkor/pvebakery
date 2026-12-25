@@ -1,0 +1,34 @@
+# Immich's containers, started only once the data volume is mounted on /var/lib/immich: a guest's first boot (and a test
+# instance) has no volume yet, so the unit is skipped until pvebakery mounts it and the launch command starts it; on a
+# later boot fstab mounts it first.
+#
+# immich-db prepare starts the database alone and, when this image's release is newer than the one that last used it,
+# dumps it. Only if that worked does the next line start the server, which may migrate the database.
+[Unit]
+Description=Immich (Docker Compose)
+Documentation=https://docs.immich.app/
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/immich
+ConditionPathIsMountPoint=/var/lib/immich
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/immich
+# IMMICH_NFS, from the launch template's files: optional
+EnvironmentFile=-/etc/pvebakery/immich.env
+ExecStartPre=/usr/local/sbin/immich-db prepare
+ExecStart=/usr/bin/docker compose up -d --remove-orphans
+# After a stop and after a failed start alike. The containers are removed, not only stopped, so Docker never starts them
+# by itself at a boot, ahead of prepare
+ExecStopPost=/usr/bin/docker compose down --timeout 60
+# A dump takes as long as it takes: pvebakery's health check is what limits a refresh
+TimeoutStartSec=infinity
+TimeoutStopSec=150
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+#!/bin/bash
+# The launch template's health checks.
+#   image    the image alone: Docker holds the four pinned images, and they are the releases named (the baked check)
+#   running  Immich runs from those images on the data volume and its server answers as the pinned release (the
+#            launch's check). It waits up to 45 s for that: pvebakery tries 12 times, 10 s apart, each try cut off at
+#            60 s, so a check that failed at once would give a database dump only 2 minutes
+set -euo pipefail
+# shellcheck source=/dev/null
+. /opt/immich/.env
+
+image() {
+  local i
+  for i in "$IMAGE_SERVER" "$IMAGE_MACHINE_LEARNING"; do
+    test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$i")" = "$IMMICH_VERSION"
+  done
+  docker image inspect "$IMAGE_REDIS" >/dev/null
+  docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE_DATABASE" |
+    grep -x "PG_MAJOR=$POSTGRES_MAJOR" >/dev/null
+}
+
+container() {   # NAME IMAGE: running from IMAGE, and healthy by its own health check
+  local got
+  got=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}} {{.Config.Image}}' "$1" 2>/dev/null) || got=absent
+  [[ $got == "running healthy $2" ]] || { why="$1 is $got"; return 1; }
+}
+
+running() {
+  mountpoint -q /var/lib/immich || { why="/var/lib/immich isn't mounted"; return 1; }
+  systemctl is-active -q immich.service || { why="immich.service isn't up yet: journalctl -u immich"; return 1; }
+  # What immich-db mounted at this start is what's set now
+  [[ -e /run/immich-nfs && $(cat /run/immich-nfs) == "${IMMICH_NFS:-}" ]] ||
+    { why="immich.service started with another IMMICH_NFS: restart it"; return 1; }
+  if [[ -n ${IMMICH_NFS:-} ]]; then
+    mountpoint -q "$UPLOAD_LOCATION" || { why="$UPLOAD_LOCATION isn't mounted"; return 1; }
+  elif mountpoint -q "$UPLOAD_LOCATION"; then
+    why="$UPLOAD_LOCATION is a mount, and IMMICH_NFS is empty"
+    return 1
+  fi
+  container immich_postgres "$IMAGE_DATABASE" || return 1
+  container immich_redis "$IMAGE_REDIS" || return 1
+  container immich_machine_learning "$IMAGE_MACHINE_LEARNING" || return 1
+  container immich_server "$IMAGE_SERVER" || return 1
+  curl -fs -m 5 http://127.0.0.1:2283/api/server/version | python3 -c '
+import json, sys
+sys.exit("v{major}.{minor}.{patch}".format(**json.load(sys.stdin)) != sys.argv[1])' "$IMMICH_VERSION" 2>/dev/null ||
+    { why="the server doesn't answer as $IMMICH_VERSION"; return 1; }
+}
+
+case "${1:-}" in
+  image) image ;;
+  running)
+    if [[ -r /etc/pvebakery/immich.env ]]; then
+      # shellcheck source=/dev/null
+      . /etc/pvebakery/immich.env
+    fi
+    why=
+    until running; do
+      if ((SECONDS >= 45)); then echo "immich-check: $why" >&2; exit 1; fi
+      sleep 3
+    done
+    ;;
+  *)
+    echo "usage: $0 image|running" >&2
+    exit 2
+    ;;
+esac

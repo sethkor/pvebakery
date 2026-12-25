@@ -1,0 +1,206 @@
+#!/bin/bash
+# Immich's database, outside the server.
+#   prepare       what immich.service runs before it starts the server: the directories, the photos' NFS export if one
+#                 is set, the database started alone and, if an older release used it last, dumped. Any failure here
+#                 keeps the server down
+#   dump          a dump by hand, with Immich running
+#   final-dump    the server stopped first, then a dump, and Immich left stopped: nothing uploaded meanwhile is missed
+#   restore FILE  the database replaced by a dump, and Immich started on it; the one it replaces is kept beside it
+# Dumps are in /var/lib/immich/dumps. One is named *.sql.gz only once it's complete and on disk.
+set -euo pipefail
+# shellcheck source=/dev/null
+. /opt/immich/.env
+version=${IMMICH_VERSION#v}
+data=/var/lib/immich
+dumps=$data/dumps
+cluster=$DB_DATA_LOCATION
+secret=/etc/pvebakery/secrets/immich-db-password
+# Where restore put the database it replaces, written while it works. Left behind by a power cut, it keeps Immich
+# down: the new database may be empty, and an empty Immich lets anyone who can reach it make the administrator's account
+restoring=$data/restoring
+keep=5   # of each kind of dump prepare makes; those made by hand are never deleted
+
+die() { echo "immich-db: $*" >&2; exit 1; }
+compose() { (cd /opt/immich && docker compose "$@"); }
+
+directories() {
+  mountpoint -q "$data" || die "$data isn't mounted"
+  # Not 0700 for the first: PostgreSQL's own user must be able to enter it
+  (umask 022 && mkdir -p "$cluster" "$UPLOAD_LOCATION" "$data/cache" "$data/model-cache" "$dumps")
+  chmod 0700 "$dumps"
+}
+
+start_database() {
+  [[ $(cat "$secret") =~ ^[A-Za-z0-9]+$ ]] || die "$secret must hold letters and digits only, as Immich asks"
+  compose up -d database
+  # By TCP: while it makes a new database, PostgreSQL answers on its socket alone. A recovery after a power cut can
+  # take minutes
+  for _ in $(seq 150); do
+    if docker exec immich_postgres pg_isready -q -h 127.0.0.1 2>/dev/null; then
+      # By the container's own address: PostgreSQL trusts its socket and 127.0.0.1 without a password
+      PGPASSWORD=$(cat "$secret") docker exec -e PGPASSWORD immich_postgres psql -X -q -h database -U "$DB_USERNAME" \
+        -d "$DB_DATABASE_NAME" -c 'SELECT 1' >/dev/null ||
+        die "can't log in to the database with the password in $secret: it must be the one the database was made with"
+      return
+    fi
+    sleep 2
+  done
+  die "PostgreSQL didn't answer within 5 minutes (journalctl CONTAINER_NAME=immich_postgres)"
+}
+
+complete() {   # the whole file unpacks, and ends as pg_dump ends a dump it finished
+  local end
+  end=$(pigz -dc "$1" | tail -n 20) && [[ $end == *'PostgreSQL database dump complete'* ]]
+}
+
+dump_to() {
+  partial=$1.partial
+  trap 'rm -f "${partial:?}"' EXIT
+  (umask 077 && docker exec immich_postgres pg_dump --clean --if-exists -U "$DB_USERNAME" "$DB_DATABASE_NAME" |
+    pigz >"$partial") || die "the dump failed"
+  complete "$partial" || die "the dump is incomplete"
+  sync "$partial"
+  mv "$partial" "$1"
+  sync "$dumps"
+  trap - EXIT
+  echo "immich-db: the database is dumped to $1"
+}
+
+older() {   # A B: release A is older than release B
+  [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | tail -n 1) == "$2" ]]
+}
+
+dump_before() {   # KIND: the dump before this release's first start, and the oldest of its kind deleted
+  local file
+  dump_to "$dumps/$1-$version-immich-db-backup-$(date +%Y%m%dT%H%M%S)-v${was:-unknown}-pg$POSTGRES_MAJOR.sql.gz"
+  find "$dumps" -name "$1-*.sql.gz" -printf '%T@ %p\n' | sort -rn | tail -n +$((keep + 1)) | cut -d' ' -f2- |
+    while read -r file; do unlink "$file"; done
+}
+
+not_restoring() {
+  [[ ! -e $restoring ]] || die "a restore was cut off, and Immich stays down. If $(cat "$restoring") exists, it's the" \
+    "database as it was: delete $cluster and move it there. Then delete $restoring and start immich.service"
+}
+
+prepare() {
+  directories
+  not_restoring
+  compose down --timeout 60   # containers a power cut left behind, which Docker may have started at boot
+  find "$dumps" -name '*.partial' -delete   # and a dump it cut off
+  # The photos' export, mounted afresh at every start, so a changed or emptied IMMICH_NFS takes effect. An unmount that
+  # fails (something still uses it) keeps the server down, like any failure here
+  rm -f /run/immich-nfs
+  if mountpoint -q "$UPLOAD_LOCATION"; then umount "$UPLOAD_LOCATION"; fi
+  if [[ -n ${IMMICH_NFS:-} ]]; then
+    # retry=0: one attempt; the unit tries again
+    mount -t nfs4 -o noatime,retry=0 "$IMMICH_NFS" "$UPLOAD_LOCATION"
+  fi
+  echo "${IMMICH_NFS:-}" >/run/immich-nfs   # what immich-check compares with the setting
+
+  # The database image keeps its data in a directory named for its major version, under the mount
+  local existing='' other
+  if [[ -s $cluster/$POSTGRES_MAJOR/PG_VERSION ]]; then
+    existing=yes
+  else
+    # Checked here for a clear message: the database image refuses it too
+    for other in "$cluster"/PG_VERSION "$cluster"/*/PG_VERSION; do
+      if [[ -s $other ]]; then
+        die "$cluster holds a PostgreSQL $(cat "$other") database, this image runs $POSTGRES_MAJOR: README, a new PostgreSQL"
+      fi
+    done
+  fi
+  start_database
+
+  # $data/release: the Immich release and database image that last used the database.
+  # $data/newer: a newer release that used it before this older one did, and may have migrated it (a refresh that was
+  # rolled back). It stays until the dump is restored or that release is in use again, and a dump made meanwhile has
+  # another name, so it's never taken for the one from before the upgrade nor pushes that one out
+  local last='' was newer=''
+  if [[ -e $data/release ]]; then last=$(cat "$data/release"); fi
+  if [[ -e $data/newer ]]; then newer=$(cat "$data/newer"); fi
+  was=${last%% *}
+  if [[ -z $existing ]]; then
+    newer=   # a new database: nothing to dump
+  elif [[ $last == "$version $IMAGE_DATABASE" ]]; then
+    if [[ -n $newer ]] && ! older "$version" "$newer"; then newer=; fi   # this release's own: nothing to dump
+  elif [[ -n $was ]] && older "$version" "$was"; then
+    newer=$was   # what this one may need is the dump already made
+  elif [[ -n $newer ]]; then
+    dump_before after-rollback
+    if ! older "$version" "$newer"; then newer=; fi   # that release, or a later one, is in use again
+  else
+    dump_before before
+  fi
+  if [[ -n $newer ]]; then
+    echo "$newer" >"$data/newer"
+    if older "$version" "$newer"; then
+      echo "immich-db: Immich $newer used this database and may have migrated it. If $version doesn't start, restore" \
+        "one of $dumps/*-$newer-*-v$version-*.sql.gz (which one: README, When an upgrade fails)" >&2
+    fi
+  else
+    rm -f "${data:?}/newer"
+  fi
+  # Only now may the server start
+  echo "$version $IMAGE_DATABASE" >"$data/release.new"
+  sync "$data/release.new"
+  mv "$data/release.new" "$data/release"
+  sync "$data"
+}
+
+final_dump() {
+  [[ -s $cluster/$POSTGRES_MAJOR/PG_VERSION ]] || die "no PostgreSQL $POSTGRES_MAJOR database in $cluster"
+  systemctl stop immich.service
+  trap 'compose down --timeout 60' EXIT
+  compose down --timeout 60   # whatever the unit's own stop left
+  start_database
+  (dump_to "$1")   # a subshell: its own EXIT trap
+  echo "immich-db: Immich is stopped. To start it again: systemctl start immich"
+}
+
+put_back() {   # after a failed restore: the database as it was
+  if compose down --timeout 60 && { [[ ! -e $aside ]] || { rm -rf "${cluster:?}" && mv "$aside" "$cluster"; }; } &&
+    rm -f "${restoring:?}"; then
+    echo "immich-db: the restore failed. The database is as it was, and Immich is stopped: start immich.service" >&2
+  else
+    echo "immich-db: the restore failed, and so did putting the database back; Immich stays down. If $aside exists," \
+      "it's the database as it was: delete $cluster, move it there, delete $restoring and start immich.service" >&2
+  fi
+}
+
+restore() {
+  [[ -f $1 ]] || die "no file $1"
+  complete "$1" || die "$1 isn't a complete dump"
+  not_restoring
+  systemctl stop immich.service
+  directories
+  aside=$cluster.before-restore-$(date +%Y%m%dT%H%M%S)
+  echo "$aside" >"$restoring"
+  sync "$restoring" "$data"
+  trap put_back EXIT
+  mv "$cluster" "$aside"
+  directories
+  start_database
+  # The search_path line is Immich's own change to a dump it restores (its backup-and-restore page)
+  pigz -dc "$1" |
+    sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" |
+    docker exec -i immich_postgres psql -X -q -U "$DB_USERNAME" -d "$DB_DATABASE_NAME" --single-transaction \
+      --set ON_ERROR_STOP=on >/dev/null
+  compose down --timeout 60
+  rm -f "${data:?}/newer" "${restoring:?}"
+  trap - EXIT
+  systemctl start --no-block immich.service
+  echo "immich-db: restored from $1; Immich is starting. The database it replaced is in $aside: delete that once" \
+    "you're happy"
+}
+
+by_hand=$dumps/manual-immich-db-backup-$(date +%Y%m%dT%H%M%S)-v$version-pg$POSTGRES_MAJOR.sql.gz
+case "${1:-}:$#" in
+  prepare:1) prepare ;;
+  dump:1) dump_to "$by_hand" ;;
+  final-dump:1) final_dump "$by_hand" ;;
+  restore:2) restore "$2" ;;
+  *)
+    echo "usage: $0 prepare|dump|final-dump|restore FILE" >&2
+    exit 2
+    ;;
+esac

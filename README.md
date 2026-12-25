@@ -351,8 +351,9 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
   labgate-gateway (container, its keys from a secret source through a launch hook), claude-remote (VM, two slots
   with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node, on demand),
   home-assistant (VM, Home Assistant in Docker with `/config` on a data volume), frigate (VM, the Frigate video
-  recorder in Docker, with optional iGPU passthrough), pihole (two containers, refreshed at different times), warm-pool
-  (VMs, a dispatcher and one-shot workers rolled back after every job)
+  recorder in Docker, with optional iGPU passthrough), pihole (two containers, refreshed at different times), immich
+  (VM, the Immich photo library under Docker Compose, its database dumped before an upgrade), warm-pool (VMs, a
+  dispatcher and one-shot workers rolled back after every job)
 
 ## Support
 
