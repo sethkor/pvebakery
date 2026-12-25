@@ -25,7 +25,6 @@ container() {   # NAME IMAGE: running from IMAGE, and healthy by its own health 
 }
 
 running() {
-  local major minor patch
   mountpoint -q /var/lib/immich || { why="/var/lib/immich isn't mounted"; return 1; }
   if [[ -n ${IMMICH_NFS:-} ]]; then
     mountpoint -q "$UPLOAD_LOCATION" || { why="$UPLOAD_LOCATION isn't mounted"; return 1; }
@@ -35,9 +34,10 @@ running() {
   container immich_redis "$IMAGE_REDIS" || return 1
   container immich_machine_learning "$IMAGE_MACHINE_LEARNING" || return 1
   container immich_server "$IMAGE_SERVER" || return 1
-  IFS=. read -r major minor patch <<<"${IMMICH_VERSION#v}"
-  curl -fs -m 5 http://127.0.0.1:2283/api/server/version | grep -F "\"major\":$major,\"minor\":$minor,\"patch\":$patch," \
-    >/dev/null || { why="the server doesn't answer as $IMMICH_VERSION"; return 1; }
+  curl -fs -m 5 http://127.0.0.1:2283/api/server/version | python3 -c '
+import json, sys
+sys.exit("v{major}.{minor}.{patch}".format(**json.load(sys.stdin)) != sys.argv[1])' "$IMMICH_VERSION" 2>/dev/null ||
+    { why="the server doesn't answer as $IMMICH_VERSION"; return 1; }
 }
 
 case "${1:-}" in

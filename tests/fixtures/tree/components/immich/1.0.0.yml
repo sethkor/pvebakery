@@ -156,7 +156,7 @@ phases:
             - systemctl start docker.service
             - if systemctl is-active -q immich.service; then exit 1; fi
             # A stand-in volume, and a password that opens nothing else
-            - mount -t tmpfs -o size=2g,mode=0755 tmpfs /var/lib/immich
+            - mount -t tmpfs -o size=3g,mode=0755 tmpfs /var/lib/immich
             - install -d -m 0700 /etc/pvebakery/secrets
             - (umask 077; echo testonly > /etc/pvebakery/secrets/immich-db-password)
             - |
@@ -197,6 +197,8 @@ phases:
             - up
             - api auth/login "$login"
             - test "$(dumps)" = 1
+            # The database it replaced, kept for a person to delete: the stand-in volume is memory
+            - rm -rf /var/lib/immich/postgres.before-restore-*
             # A dump that fails keeps the server down, leaves no file and doesn't count as done
             - systemctl stop immich.service
             - last_was 0.0.1
@@ -211,13 +213,16 @@ phases:
             - up
             - test "$(dumps)" = 1
             - test "$(cat /var/lib/immich/newer)" = 999.0.0
-            # The upgrade tried again after that: dumped under another name, the first dump still there
+            # An older release was put back from this one, and the upgrade is tried again: dumped under another name,
+            # the first dump still there, and this release no longer marked as the one rolled back
             - systemctl stop immich.service
             - last_was 0.0.1
+            - echo '{{ version }}' > /var/lib/immich/newer
             - up
             - test "$(dumps)" = 2
             - ls /var/lib/immich/dumps/after-rollback-*-v0.0.1-pg*.sql.gz
             - test -f "$dump"
+            - test ! -e /var/lib/immich/newer
             - systemctl stop immich.service
             - test -z "$(docker ps -aq)"
             - umount /var/lib/immich

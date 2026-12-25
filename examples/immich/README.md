@@ -90,14 +90,26 @@ password.** With the default `secretRotation: notify`, pvebakery only tells you 
 refresh would start the new root disk with a password the database refuses, fail its health check and put the old
 root disk, with the old password, back.
 
-To change it, on the node, all in one go, since Immich can't open new connections between the first step and the last:
+To change it, on the node that runs the guest, all in one go, since Immich can't open new connections between the second
+step and the last. The password goes from the file to the guest on standard input, never on a command line:
 
-1. `qm guest exec 9096 -- docker exec immich_postgres psql -U postgres -c "ALTER USER postgres PASSWORD '<new>'"`
-2. Write the same password to the secret's file.
+1. Write the new one, letters and digits only, over the old: `openssl rand -hex 24 > "$f"`, with
+   `f=/etc/pve/priv/pvebakery/secrets/immich-db-password` (the default `secrets.dir`) set in the shell first.
+2. Give it to the database:
+
+   ```sh
+   { printf "ALTER USER postgres PASSWORD '"; tr -d '\n' < "$f"; printf "';\n"; } |
+     qm guest exec 9096 --pass-stdin 1 -- docker exec -i immich_postgres psql -U postgres -v ON_ERROR_STOP=1
+   ```
+
+   It should print `ALTER ROLE` and an `exitcode` of 0.
 3. `pvebakery refresh immich`. If it fails, the old root disk is back with the old password, and Immich stays down on
-   it. Give that one the new password too:
-   `qm guest exec 9096 -- sh -c 'echo <new> > /etc/pvebakery/secrets/immich-db-password'`, then
-   `qm guest exec 9096 --timeout 0 -- systemctl restart immich`.
+   it. Give that one the new password too, and start Immich again:
+
+   ```sh
+   qm guest exec 9096 --pass-stdin 1 -- sh -c 'cat > /etc/pvebakery/secrets/immich-db-password' < "$f"
+   qm guest exec 9096 --timeout 0 -- systemctl restart immich
+   ```
 
 ## Updates
 

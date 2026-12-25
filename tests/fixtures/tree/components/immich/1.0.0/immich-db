@@ -111,6 +111,7 @@ prepare() {
     newer=$was   # what this one may need is the dump already made
   elif [[ -n $newer ]]; then
     dump_before after-rollback
+    if ! older "$version" "$newer"; then newer=; fi   # that release, or a later one, is in use again
   else
     dump_before before
   fi
