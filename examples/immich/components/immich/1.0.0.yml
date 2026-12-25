@@ -41,10 +41,10 @@ phases:
             # docker-cli: the docker command, which docker.io only recommends. docker-compose: Compose 2, as the
             # `docker compose` plugin. pigz: the dumps. curl: the health check. nfs-common: photos on NFS
             - export DEBIAN_FRONTEND=noninteractive
-            - apt-get update -q
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
             - >-
-              apt-get install -y -q --no-install-recommends docker.io docker-cli docker-compose ca-certificates curl
-              nfs-common pigz python3
+              apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends docker.io docker-cli docker-compose
+              ca-certificates curl nfs-common pigz python3
             # rpcbind comes with nfs-common and listens on port 111; NFSv4, all this mounts, doesn't use it
             - systemctl disable --now rpcbind.service rpcbind.socket
             - systemctl mask rpcbind.service rpcbind.socket
@@ -202,6 +202,20 @@ phases:
             - test "$(dumps)" = 1
             # The database it replaced, kept for a person to delete: the stand-in volume is memory
             - rm -rf /var/lib/immich/postgres.before-restore-*
+            # A restore that fails part-way puts the database back as it was
+            - printf 'SELECT 1/0;\n-- PostgreSQL database dump complete\n' | pigz > /var/lib/immich/bad.sql.gz
+            - if /usr/local/sbin/immich-db restore /var/lib/immich/bad.sql.gz; then exit 1; fi
+            - rm /var/lib/immich/bad.sql.gz
+            - test "$(ls -d /var/lib/immich/postgres*)" = /var/lib/immich/postgres
+            - up
+            - api auth/login "$login"
+            - test "$(dumps)" = 1
+            # One cut off by a power cut keeps Immich down
+            - systemctl stop immich.service
+            - echo /var/lib/immich/postgres.before-restore-test > /var/lib/immich/restoring
+            - if systemctl start immich.service; then exit 1; fi
+            - systemctl stop immich.service
+            - rm /var/lib/immich/restoring
             # A dump that fails keeps the server down, leaves no file and doesn't count as done
             - systemctl stop immich.service
             - last_was 0.0.1

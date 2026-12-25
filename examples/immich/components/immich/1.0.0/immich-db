@@ -15,6 +15,9 @@ data=/var/lib/immich
 dumps=$data/dumps
 cluster=$DB_DATA_LOCATION
 secret=/etc/pvebakery/secrets/immich-db-password
+# Where restore put the database it replaces, written while it works. Left behind by a power cut, it keeps Immich
+# down: the new database may be empty, and an empty Immich lets anyone who can reach it make the administrator's account
+restoring=$data/restoring
 keep=5   # of each kind of dump prepare makes; those made by hand are never deleted
 
 die() { echo "immich-db: $*" >&2; exit 1; }
@@ -74,8 +77,14 @@ dump_before() {   # KIND: the dump before this release's first start, and the ol
     while read -r file; do unlink "$file"; done
 }
 
+not_restoring() {
+  [[ ! -e $restoring ]] || die "a restore was cut off, and Immich stays down. If $(cat "$restoring") exists, it's the" \
+    "database as it was: delete $cluster and move it there. Then delete $restoring and start immich.service"
+}
+
 prepare() {
   directories
+  not_restoring
   compose down --timeout 60   # containers a power cut left behind, which Docker may have started at boot
   find "$dumps" -name '*.partial' -delete   # and a dump it cut off
   # The photos' export, mounted afresh at every start, so a changed or emptied IMMICH_NFS takes effect. An unmount that
@@ -88,6 +97,7 @@ prepare() {
   fi
   echo "${IMMICH_NFS:-}" >/run/immich-nfs   # what immich-check compares with the setting
 
+  # The database image keeps its data in a directory named for its major version, under the mount
   local existing='' other
   if [[ -s $cluster/$POSTGRES_MAJOR/PG_VERSION ]]; then
     existing=yes
@@ -147,14 +157,26 @@ final_dump() {
   echo "immich-db: Immich is stopped. To start it again: systemctl start immich"
 }
 
+put_back() {   # after a failed restore: the database as it was
+  if compose down --timeout 60 && { [[ ! -e $aside ]] || { rm -rf "${cluster:?}" && mv "$aside" "$cluster"; }; } &&
+    rm -f "${restoring:?}"; then
+    echo "immich-db: the restore failed. The database is as it was, and Immich is stopped: start immich.service" >&2
+  else
+    echo "immich-db: the restore failed, and so did putting the database back; Immich stays down. If $aside exists," \
+      "it's the database as it was: delete $cluster, move it there, delete $restoring and start immich.service" >&2
+  fi
+}
+
 restore() {
   [[ -f $1 ]] || die "no file $1"
   complete "$1" || die "$1 isn't a complete dump"
+  not_restoring
   systemctl stop immich.service
   directories
   aside=$cluster.before-restore-$(date +%Y%m%dT%H%M%S)
-  trap 'compose down --timeout 60; echo "immich-db: failed, and Immich is stopped. The database as it was is in" \
-    "$aside: to go back to it, delete $cluster, move it there and start immich.service" >&2' EXIT
+  echo "$aside" >"$restoring"
+  sync "$restoring" "$data"
+  trap put_back EXIT
   mv "$cluster" "$aside"
   directories
   start_database
@@ -163,8 +185,8 @@ restore() {
     sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" |
     docker exec -i immich_postgres psql -X -q -U "$DB_USERNAME" -d "$DB_DATABASE_NAME" --single-transaction \
       --set ON_ERROR_STOP=on >/dev/null
-  rm -f "${data:?}/newer"
   compose down --timeout 60
+  rm -f "${data:?}/newer" "${restoring:?}"
   trap - EXIT
   systemctl start --no-block immich.service
   echo "immich-db: restored from $1; Immich is starting. The database it replaced is in $aside: delete that once" \

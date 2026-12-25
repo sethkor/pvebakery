@@ -15,7 +15,7 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 
 | File | What |
 |---|---|
-| `components/immich/1.0.0.yml` | Docker Engine and Compose from Debian's packages; the release's own `docker-compose.yml`, checked by sha256; the four images it names, pulled by the digests the recipe pins; a systemd unit. Its validate phase checks that the release's file names those images and no others, and that the merged configuration keeps everything on the data volume. Its test phase starts the real unit on a stand-in volume, makes a user, forces an upgrade's dump, restores it and logs in again, and checks that a failed dump keeps the server down |
+| `components/immich/1.0.0.yml` | Docker Engine and Compose from Debian's packages; the release's own `docker-compose.yml`, checked by sha256; the four images it names, pulled by the digests the recipe pins; a systemd unit. Its validate phase checks that the release's file names those images and no others, and that the merged configuration keeps everything on the data volume. Its test phase starts the real unit on a stand-in volume, makes a user, forces an upgrade's dump, restores it and logs in again, and checks that a failed restore puts the database back and that a failed dump keeps the server down |
 | `components/immich/1.0.0/docker-compose.override.yml` | What the image changes in the release's file: images by digest and never pulled, state on the data volume, the password from a file, logs to the journal |
 | `recipes/immich/1.0.0.yml` | `kind: vm`, parent the Debian 13 genericcloud image, Immich 4.0.1 with its Compose file's sha256 and the four digests, a 16 GiB root disk (the images are 1.2 GiB to download) |
 | `infrastructure/immich.yml` | As `hello`'s `default.yml`, with 6 GiB of memory. Its build instances need HTTPS to `github.com` and its downloads (`release-assets.githubusercontent.com`), `ghcr.io` and its blob storage (`pkg-containers.githubusercontent.com`), and Docker Hub |
@@ -51,6 +51,7 @@ Everything Immich keeps is under `/var/lib/immich`:
 | `dumps` | The dumps made before an upgrade (the newest 5 of each kind), and any you make by hand (never deleted) |
 | `model-cache`, `cache` | The machine learning models, and the server's cache |
 | `release`, `newer` | The Immich release that last used the database, and a newer one that did before it was rolled back |
+| `restoring` | Only while a restore works: where it put the database it replaces |
 
 The job queue isn't kept: a refresh or a restart in the middle of an import loses the queued jobs. Run the missing ones
 from Administration, Job Queues.
@@ -195,7 +196,8 @@ answer in between, the `after-rollback-` one holds a database the new release ha
 
 `immich-db restore` stops Immich, moves the database aside (`postgres.before-restore-<time>`, delete it once you're
 happy), loads the dump into a new one and starts Immich. Photos are never touched; one uploaded after the dump is still
-in `library`, but Immich no longer knows it.
+in `library`, but Immich no longer knows it. If the restore fails, it puts the database back as it was and leaves Immich
+stopped. If a power cut interrupts it, Immich stays down, and its log says how to put the database back.
 
 ### Back to an older release, or a new PostgreSQL
 
@@ -215,7 +217,8 @@ that's there:
    release, only stop it: `qm guest exec 9096 --timeout 0 -- systemctl stop immich`. The dump is the `before-` one:
    what was added since is lost from Immich, though its files stay. Either way, note the file's full name for step 5.
 3. `qm guest exec 9096 -- mv /var/lib/immich/postgres /var/lib/immich/postgres.old`
-4. `pvebakery refresh immich`. It starts on a new, empty database, so do the next step straight away.
+4. `pvebakery refresh immich`. It starts on a new, empty database, and until step 5 is done anyone who can
+   reach the page can make the administrator's account. Do step 5 straight away: it replaces that database.
 5. `qm guest exec 9096 --timeout 0 -- immich-db restore <the dump>`.
 
 If step 4 fails, [pin the image that runs](#when-an-upgrade-fails), stop Immich, delete the new `postgres`, move
