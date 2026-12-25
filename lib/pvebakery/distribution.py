@@ -280,14 +280,27 @@ def hook_argv(hook, fields):
     return [re.sub(r"{([a-z]+)}", lambda x: fields.get(x.group(1), x.group(0)), a) for a in hook]
 
 
+def unarchivable(m):
+    """Why no run can archive the image of manifest <m> until someone acts (no manifest, or its baseline gone from the
+    runner), else None. Such an image doesn't hold back its recipe's newer ones (distribute): waiting for it could be
+    forever, with storage growing by each build. Any other reason does, until the archive takes it."""
+    if m is None:
+        return "no manifest on the runner records it, so it can't be archived (or restored)"
+    bl = baseline_file(m)
+    if m.get("baseline") and not os.path.exists(bl):
+        return f"its baseline isn't in {os.path.dirname(bl)}, so it couldn't be restored"
+    return None
+
+
 def archive_image(f, m, n, local, deadline, log):
     """hooks.archive given image <f> (manifest <m>): on the runner if it holds the image (in its storage, or in its
     recycle bin), else on node <n>, whose lifecycle is pruning it and so holds it. Returns None once the hook exited
     0, else why not: the caller then keeps the image on every node, and the next run tries again. Fails closed: no
     manifest, no baseline on the runner (when the manifest records one) or none copied to <n>, no time left, a timeout
     or any exit but 0 is "not archived", never "archived"."""
-    if m is None:
-        return "no manifest on the runner records it, so it can't be archived (or restored)"
+    why = unarchivable(m)
+    if why:
+        return why
     if time.monotonic() > deadline:
         return f"the step's {DISTRIBUTE_BUDGET} s are used up"
     stored = os.path.join(image_dir(f), f)
@@ -298,8 +311,6 @@ def archive_image(f, m, n, local, deadline, log):
     if m.get("baseline"):
         # The runner keeps it until the archive has taken the image; a node may have removed its copy, so one archived
         # from a node gets the runner's first, checked against the manifest (else the hook could exit 0 without it)
-        if not os.path.exists(bl):
-            return f"its baseline isn't in {os.path.dirname(bl)}, so it couldn't be restored"
         if where != local:
             try:
                 pve.run(pve.node_ssh(where, f"root@{where}", shlex.join(["mkdir", "-p", os.path.dirname(bl)])),
@@ -333,8 +344,9 @@ def archive_image(f, m, n, local, deadline, log):
 
 def archive_warning(failed, log, now=None):
     """Images kept because hooks.archive didn't take them: a ⚠️ at most once a day (schedule.daily_warn), on top of
-    each node's log line; every run tries them again."""
-    first = min(failed)
+    each node's log line; every run tries them again. It names <failed>'s first: the caller puts one the hook was
+    tried for before those that wait for it, and before the unarchivable."""
+    first = next(iter(failed))
     schedule.daily_warn("lifecycle", "lifecycle:archive", now or times.utc_now(),
                         f":warning: lifecycle: {len(failed)} image(s) not archived, so kept on every node, the next "
                         f"run trying again: {first}: {failed[first]}", types.SimpleNamespace(line=log))
@@ -465,7 +477,7 @@ def distribute(tree, log=print):
     of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py),
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
-    only once the hook has taken it (archive_image); until then it's kept everywhere.
+    only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
     previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
@@ -516,6 +528,7 @@ def distribute(tree, log=print):
     told = set()   # (node, line): prune runs again after a copy; each line once per node
     by_file = {m["file"]: m for ms in manifests.values() for m in ms}
     archived = {}   # file -> None once hooks.archive took it this run, else why not (tried once per run)
+    waiting = {}   # with hooks.archive: recipe -> {file to archive: a node pruning it}, over every node
     cleared = set()   # unnamed parents whose recorded builds are being deleted: one line each, not one per node
     held_on = {}   # node -> images held past keep because the guests' images can't be read
 
@@ -527,23 +540,62 @@ def distribute(tree, log=print):
     def in_use(f):
         return f.removesuffix(LXC_EXT).removesuffix(".qcow2") in running
 
+    def beyond_keep(have):
+        """{recipe: its images among <have> beyond the newest `keep`, but those the runner still wants, oldest
+        first}."""
+        mine = {}
+        for f in have:
+            k = image_key(f)
+            if k:
+                mine.setdefault(k[0], []).append(f)
+        return {r: [f for f in reversed(sorted(files, key=age, reverse=True)[keep:]) if f not in wanted]
+                for r, files in sorted(mine.items())}
+
+    def age(f):
+        """Sorts oldest built first: by the manifest's time, else (a file with no manifest here) its build number,
+        which only ever grows per recipe."""
+        return created.get(f, times.OLDEST), image_key(f)[2]
+
+    def find_waiting():
+        """Fills <waiting> before the first node's prune, which may hold a newer image than another node's. A node
+        that can't be listed is left out, as an offline one is: its own prune reports it."""
+        for n in nodes:
+            try:
+                have = ours(n)
+            except errors:
+                continue
+            for r, files in beyond_keep(have).items():
+                for f in files:
+                    if not in_use(f):
+                        waiting.setdefault(r, {}).setdefault(f, n)
+
+    def archive(f, n):
+        """hooks.archive given <f>, which <n> is pruning, after every older image of its recipe that waits on any
+        node: a store that orders its snapshots by when they were made then has them in build order. Returns None once
+        archived, else why not. An older one that isn't archived holds <f> back until the next run (never deletes it),
+        unless it's unarchivable."""
+        files = waiting.setdefault(image_key(f)[0], {})
+        files.setdefault(f, n)
+        blocker = None
+        for g in sorted(files, key=age):
+            if g not in archived:
+                archived[g] = unarchivable(by_file.get(g)) or (
+                    f"{blocker}, which is older, has to be archived first" if blocker else
+                    archive_image(g, by_file.get(g), files[g], local, deadline, log))
+            if g == f:
+                break
+            if archived[g] is not None and not blocker and not unarchivable(by_file.get(g)):
+                blocker = g
+        return archived[f]
+
     def prune(n):
         """Lifecycle on <n>: per recipe the newest `keep` builds (never one the runner still wants, nor one a guest
         still runs), and the newest `keep` builds of each parent; of a parent no recipe names, none that cache()
         recorded."""
         have = ours(n)
-        mine, held = {}, []
-        for f in have:
-            k = image_key(f)
-            if k:
-                mine.setdefault(k[0], []).append(f)
-        for files in mine.values():
-            # Newest built first: by the manifest's time, else (a file with no manifest here) its build number,
-            # which only ever grows per recipe.
-            files.sort(key=lambda f: (created.get(f, times.OLDEST), image_key(f)[2]), reverse=True)
-            for f in files[keep:]:
-                if f in wanted:
-                    continue
+        held = []
+        for files in beyond_keep(have).values():
+            for f in files:
                 if running is None:
                     held.append(f)
                     continue
@@ -551,10 +603,9 @@ def distribute(tree, log=print):
                     tell(n, f"lifecycle: {f} kept on {n}: a guest still runs it")
                     continue
                 if ARCHIVE_HOOK:   # deleted anywhere only once the archive has it
-                    if f not in archived:
-                        archived[f] = archive_image(f, by_file.get(f), n, local, deadline, log)
-                    if archived[f] is not None:
-                        tell(n, f"lifecycle: {f} kept on {n}: not archived ({archived[f]}); the next run tries again")
+                    why = archive(f, n)
+                    if why is not None:
+                        tell(n, f"lifecycle: {f} kept on {n}: not archived ({why}); the next run tries again")
                         continue
                 remove_file(n, local, f, log, to_bin=days > 0)
         if held:   # one line per node, not one per file
@@ -586,6 +637,8 @@ def distribute(tree, log=print):
     runner_synced = False
     unseen = list(offline)   # nodes that may hold an image not in `holding`
     holding = set()   # with hooks.archive: the files on each node this run went through, once pruned
+    if ARCHIVE_HOOK and running is not None:   # None: nothing is pruned, so nothing archived
+        find_waiting()
     for n in nodes:
         if time.monotonic() < deadline:   # inside the step's budget too; the next apply catches up
             launch.prune_journals(n, log)   # exported journals after 90 days; never fails the node
@@ -649,7 +702,8 @@ def distribute(tree, log=print):
                 log(f"distribute: {CLUSTER_RECORDS}/{rn}.json not written ({e})")
     if held_on:
         held_warning(held_on, keep, log)
-    not_archived = {f: why for f, why in archived.items() if why is not None}
+    not_archived = {f: archived[f] for f in sorted(archived, key=lambda f: bool(unarchivable(by_file.get(f))))
+                    if archived[f] is not None}   # else in the order tried
     if not_archived:
         archive_warning(not_archived, log)
     # Only the nodes whose distribution went through (a failed one may lack the image)
