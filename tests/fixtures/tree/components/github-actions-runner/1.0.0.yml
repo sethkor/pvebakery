@@ -24,8 +24,10 @@ phases:
         inputs:
           commands:
             - export DEBIAN_FRONTEND=noninteractive
-            - apt-get update -q
-            - apt-get install -y -q --no-install-recommends ca-certificates curl {{ packages }}
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - >-
+              apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends
+              ca-certificates curl {{ packages }}
       - name: User
         action: ExecuteBash
         inputs:

@@ -26,8 +26,10 @@ phases:
             # socket, as Home Assistant's own docker run does (Bluetooth through BlueZ needs it, with bluez and an
             # adapter you add). curl: the health check
             - export DEBIAN_FRONTEND=noninteractive
-            - apt-get update -q
-            - apt-get install -y -q --no-install-recommends docker.io docker-cli ca-certificates curl dbus
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - >-
+              apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends
+              docker.io docker-cli ca-certificates curl dbus
             - systemctl enable --now docker.service
       - name: Image
         action: ExecuteBash
