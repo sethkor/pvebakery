@@ -485,6 +485,15 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.13.0**: nothing to change in the site config or the tree, unless you have a `warm-pool` whose workers lack DHCP
+  reservations, or `hooks.archive` set (below).
+  - **A warm pool's new worker must be on its row's address.** It gets there only through a DHCP reservation of the row's
+    `mac` to its `address`. Without one, the refresh that makes the worker now fails, removes it and stops there, naming
+    the MAC and address. Before, the worker joined the pool on an address the dispatcher couldn't reach. Check that every
+    row has its reservation before the pool's next refresh.
+  - **A recipe's images waiting for `hooks.archive` are archived oldest first**, where they went newest first. One the
+    hook doesn't take now holds back that recipe's newer ones, which stay on the nodes until it's taken, so fix a failing
+    hook soon. A hook given an image it already has should exit 0 without storing it again.
 - **v0.12.0**: nothing to change in the site config or the tree, unless a component leaves content under `/var/log` in a
   VM image, or your tree has a copy of the `claude-remote` or `warm-pool` example (below). The upgrade's `install.sh`
   rewrites the units.
