@@ -1,0 +1,249 @@
+# Immich (https://immich.app), a self-hosted photo and video library: its official images under Docker Compose, the
+# install method Immich recommends, on Docker Engine and Compose from Debian's own packages. The build downloads the
+# release's own docker-compose.yml, checked by sha256, and pulls every image it names by the digest the recipe pins,
+# so a guest never pulls one. docker-compose.override.yml, beside it, holds this image's changes. A systemd unit starts
+# the stack once the data volume (the launch template's) is mounted, and dumps the database first when an older release
+# used it last.
+name: immich
+description: Immich's containers from pinned images, run by Docker Compose and systemd on a data volume
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The Immich release, without the v (4.0.1)
+  - composeSha256:
+      type: string
+      description: The sha256 of that release's docker-compose.yml
+  - serverDigest:
+      type: string
+      description: The digest of immich-server's multi-arch index at that release's tag, sha256:<64 hex>
+  - machineLearningDigest:
+      type: string
+      description: The same for immich-machine-learning
+  - redisDigest:
+      type: string
+      description: The valkey digest the release's docker-compose.yml names
+  - postgresTag:
+      type: string
+      description: The tag of Immich's postgres image the release's docker-compose.yml names (19-vectorchord1.5.0)
+  - postgresDigest:
+      type: string
+      description: The digest of that tag's multi-arch index
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            # docker.io: Docker Engine as Debian packages it, updated with the image's other packages at each rebuild.
+            # docker-cli: the docker command, which docker.io only recommends. docker-compose: Compose 2, as the
+            # `docker compose` plugin. pigz: the dumps. curl: the health check. nfs-common: photos on NFS
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - >-
+              apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends docker.io docker-cli docker-compose
+              ca-certificates curl nfs-common pigz python3
+            # rpcbind comes with nfs-common and listens on port 111; NFSv4, all this mounts, doesn't use it
+            - systemctl disable --now rpcbind.service rpcbind.socket
+            - systemctl mask rpcbind.service rpcbind.socket
+            - systemctl enable --now docker.service
+      - name: Images
+        action: ExecuteBash
+        timeoutSeconds: 3600
+        maxAttempts: 3
+        inputs:
+          commands:
+            # By digest, never the tag, so a moved tag can't change what's built; validate checks they're the release's
+            - docker pull -q 'ghcr.io/immich-app/immich-server@{{ serverDigest }}'
+            - docker pull -q 'ghcr.io/immich-app/immich-machine-learning@{{ machineLearningDigest }}'
+            - docker pull -q 'docker.io/valkey/valkey@{{ redisDigest }}'
+            - docker pull -q 'ghcr.io/immich-app/postgres@{{ postgresDigest }}'
+      - name: Install
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - umask 022
+            - files=/tmp/pvebakery-components/immich
+            - install -d -m 0755 /opt/immich
+            - >-
+              curl -fsSL --proto '=https' -o /opt/immich/docker-compose.yml
+              'https://github.com/immich-app/immich/releases/download/v{{ version }}/docker-compose.yml'
+            - echo '{{ composeSha256 }}  /opt/immich/docker-compose.yml' | sha256sum -c -
+            - install -m 0644 "$files/docker-compose.override.yml" /opt/immich/docker-compose.override.yml
+            # What Immich calls .env: read by Compose, by the containers and by the two scripts. DB_PASSWORD is empty
+            # on purpose: the containers read the password from a file
+            - |
+              cat > /opt/immich/.env <<'EOF'
+              IMMICH_VERSION=v{{ version }}
+              UPLOAD_LOCATION=/var/lib/immich/library
+              DB_DATA_LOCATION=/var/lib/immich/postgres
+              DB_USERNAME=postgres
+              DB_DATABASE_NAME=immich
+              DB_PASSWORD=
+              IMAGE_SERVER=ghcr.io/immich-app/immich-server@{{ serverDigest }}
+              IMAGE_MACHINE_LEARNING=ghcr.io/immich-app/immich-machine-learning@{{ machineLearningDigest }}
+              IMAGE_REDIS=docker.io/valkey/valkey@{{ redisDigest }}
+              IMAGE_DATABASE=ghcr.io/immich-app/postgres@{{ postgresDigest }}
+              EOF
+            - tag='{{ postgresTag }}'
+            - echo "POSTGRES_MAJOR=${tag%%-*}" >> /opt/immich/.env
+            - install -m 0755 "$files/immich-db" /usr/local/sbin/immich-db
+            - install -m 0755 "$files/immich-check" /usr/local/sbin/immich-check
+            - install -m 0644 "$files/immich.service" /etc/systemd/system/immich.service
+            # The data volume's mount point, empty in the image
+            - install -d -m 0755 /var/lib/immich
+            - systemctl daemon-reload
+            - systemctl enable immich.service
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - cd /opt/immich
+            # A plain x.y.z: immich-db compares releases with it
+            - "[[ '{{ version }}' =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]"
+            - docker compose version
+            # The release's own file names these four services and images and no others, so one a new release adds or
+            # moves stops the build here
+            - >-
+              test "$(docker compose -f docker-compose.yml config --services | sort | paste -sd' ')" =
+              'database immich-machine-learning immich-server redis'
+            - docker compose -f docker-compose.yml config --images | sort > /tmp/immich-release-images
+            - cat /tmp/immich-release-images
+            - test "$(wc -l < /tmp/immich-release-images)" = 4
+            - grep -Fxq 'ghcr.io/immich-app/immich-server:v{{ version }}' /tmp/immich-release-images
+            - grep -Fxq 'ghcr.io/immich-app/immich-machine-learning:v{{ version }}' /tmp/immich-release-images
+            - grep -Exq 'docker.io/valkey/valkey:[^@]+@{{ redisDigest }}' /tmp/immich-release-images
+            - grep -Exq 'ghcr.io/immich-app/postgres:{{ postgresTag }}(@{{ postgresDigest }})?' /tmp/immich-release-images
+            # With the override, every image is one the build pulled, and every volume is on the data volume (or the
+            # guest's time zone)
+            - >-
+              diff <(docker compose config --images | sort) <(sed -n 's/^IMAGE_[A-Z_]*=//p' .env | sort)
+            - |
+              docker compose config --format json > /tmp/immich-config.json
+              python3 - <<'EOF'
+              import json
+              with open("/tmp/immich-config.json", encoding="utf-8") as f:
+                  services = json.load(f)["services"]
+              for name, service in services.items():
+                  assert service.get("pull_policy") == "never", name
+                  for v in service.get("volumes", []):
+                      ours = v["source"].startswith("/var/lib/immich/") and not v.get("bind", {}).get("create_host_path")
+                      assert v["type"] == "bind" and (ours or v["source"] == "/etc/localtime"), (name, v)
+              EOF
+            - /usr/local/sbin/immich-check image
+            - systemd-analyze verify /etc/systemd/system/immich.service
+            - systemctl is-enabled -q docker.service
+            - systemctl is-enabled -q immich.service
+            # Nothing of Immich's own in the image: its state is only ever on the data volume
+            - if mountpoint -q /var/lib/immich; then exit 1; fi
+            - test -z "$(ls -A /var/lib/immich)"
+            - test -z "$(docker ps -aq)"
+            - rm -f /tmp/immich-release-images /tmp/immich-config.json
+  - name: test
+    steps:
+      - name: Starts
+        action: ExecuteBash
+        timeoutSeconds: 3600
+        inputs:
+          commands:
+            # A fresh instance from the image: without its data volume, Immich stays down
+            - systemctl start docker.service
+            - if systemctl is-active -q immich.service; then exit 1; fi
+            # A stand-in volume, and a password that opens nothing else
+            - mount -t tmpfs -o size=3g,mode=0755 tmpfs /var/lib/immich
+            - install -d -m 0700 /etc/pvebakery/secrets
+            - (umask 077; echo testonly > /etc/pvebakery/secrets/immich-db-password)
+            - |
+              up() {
+                if systemctl start immich.service; then
+                  for _ in $(seq 1 12); do
+                    if /usr/local/sbin/immich-check running; then return; fi
+                    sleep 5
+                  done
+                fi
+                journalctl -u immich.service --no-pager | tail -n 50
+                return 1
+              }
+              api() { curl -fsS -m 30 -o /dev/null -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:2283/api/$1"; }
+              dumps() { find /var/lib/immich/dumps -type f | wc -l; }
+              # The release that last used the database, as immich-db records it
+              last_was() { sed -i "s/^[^ ]*/$1/" /var/lib/immich/release; }
+            # First launch: a new database, nothing dumped
+            - up
+            - test "$(dumps)" = 0
+            - |
+              api auth/admin-sign-up '{"email": "admin@example.com", "password": "test-only", "name": "Test"}'
+              login='{"email": "admin@example.com", "password": "test-only"}'
+              api auth/login "$login"
+            # The same release again (a reboot, or a rebuilt image): nothing dumped. A photos' mount that's no longer
+            # asked for (IMMICH_NFS emptied; a tmpfs stands in for the export) is gone
+            - systemctl stop immich.service
+            - test -z "$(docker ps -aq)"
+            - mount -t tmpfs tmpfs /var/lib/immich/library
+            - up
+            - if mountpoint -q /var/lib/immich/library; then exit 1; fi
+            - test "$(dumps)" = 0
+            # An older release used it last: dumped once, before the server starts
+            - systemctl stop immich.service
+            - last_was 0.0.1
+            - up
+            - test "$(dumps)" = 1
+            - dump=$(ls /var/lib/immich/dumps/before-'{{ version }}'-immich-db-backup-*-v0.0.1-pg*.sql.gz)
+            # That dump, restored on a new database, still has the user
+            - /usr/local/sbin/immich-db restore "$dump"
+            - up
+            - api auth/login "$login"
+            - test "$(dumps)" = 1
+            # The database it replaced, kept for a person to delete: the stand-in volume is memory
+            - rm -rf /var/lib/immich/postgres.before-restore-*
+            # A restore that fails part-way puts the database back as it was
+            - printf 'SELECT 1/0;\n-- PostgreSQL database dump complete\n' | pigz > /var/lib/immich/bad.sql.gz
+            - if /usr/local/sbin/immich-db restore /var/lib/immich/bad.sql.gz; then exit 1; fi
+            - rm /var/lib/immich/bad.sql.gz
+            - test "$(ls -d /var/lib/immich/postgres*)" = /var/lib/immich/postgres
+            - up
+            - api auth/login "$login"
+            - test "$(dumps)" = 1
+            # One cut off by a power cut keeps Immich down
+            - systemctl stop immich.service
+            - echo /var/lib/immich/postgres.before-restore-test > /var/lib/immich/restoring
+            - if systemctl start immich.service; then exit 1; fi
+            - systemctl stop immich.service
+            - rm /var/lib/immich/restoring
+            # A dump that fails keeps the server down, leaves no file and doesn't count as done
+            - systemctl stop immich.service
+            - last_was 0.0.1
+            - mv /usr/bin/pigz /usr/bin/pigz.off
+            - if systemctl start immich.service; then exit 1; fi
+            - systemctl stop immich.service
+            - mv /usr/bin/pigz.off /usr/bin/pigz
+            - test "$(dumps)" = 1
+            - grep -q '^0.0.1 ' /var/lib/immich/release
+            # A newer release used it last (a refresh rolled back): started as it is, nothing dumped
+            - last_was 999.0.0
+            - up
+            - test "$(dumps)" = 1
+            - test "$(cat /var/lib/immich/newer)" = 999.0.0
+            # An older release was put back from this one, and the upgrade is tried again: dumped under another name,
+            # the first dump still there, and this release no longer marked as the one rolled back
+            - systemctl stop immich.service
+            - last_was 0.0.1
+            - echo '{{ version }}' > /var/lib/immich/newer
+            - up
+            - test "$(dumps)" = 2
+            - ls /var/lib/immich/dumps/after-rollback-*-v0.0.1-pg*.sql.gz
+            - test -f "$dump"
+            - test ! -e /var/lib/immich/newer
+            # The dump before a move: made with the server stopped, and everything left stopped
+            - /usr/local/sbin/immich-db final-dump
+            - test "$(dumps)" = 3
+            - ls /var/lib/immich/dumps/manual-*.sql.gz
+            - if systemctl is-active -q immich.service; then exit 1; fi
+            - test -z "$(docker ps -aq)"
+            - umount /var/lib/immich

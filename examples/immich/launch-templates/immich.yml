@@ -1,0 +1,47 @@
+# Launch template, same identity, for Immich: VM 9096 keeps its VMID, MAC (so its DHCP address, which the phones' apps
+# know) and data volume for good. A refresh stops it, swaps its root disk for the new image's and starts it again:
+# Immich is down for a few minutes (not measured yet), longer when a new release dumps and migrates the database, so the
+# refresh window is overnight. The old root disk is kept for rollback until the next refresh.
+#
+# The data volume is /var/lib/immich: the database, the photos, the machine learning models and the database dumps. Set
+# its size before the first launch (README.md, "The data volume").
+#
+# ha and replicate are off: replication copies the data volume to every other node, and a photo library can be large.
+# Where there's room, set both to true and HA can restart it on another node.
+name: immich
+description: Immich under Docker Compose on a VM, same identity, database and photos on a data volume
+recipe: immich
+refresh: same-identity
+vmids: [9096]
+node: node1
+# Immich recommends 4 cores and 8 GB, and needs 2 and 6 (https://docs.immich.app/install/requirements)
+cores: 4
+memoryMiB: 8192
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+  mac: 00:00:5E:00:53:96
+dataVolume:
+  sizeGiB: 100
+  mountPoint: /var/lib/immich
+files:
+  # An NFSv4 export for the photos, instead of the data volume: read by the unit at each start (README.md, "Photos on
+  # NFS"). Empty: the data volume
+  - path: /etc/pvebakery/immich.env
+    content: |
+      IMMICH_NFS=
+# Letters and digits only. The database keeps the password it was made with, so a changed file alone doesn't change it:
+# README.md, "The database password"
+secrets: [immich-db-password]
+# Not waited for: a launch command has 120 s, and a database dump may take longer. The health check waits instead
+launchCommand: systemctl start --no-block immich.service
+healthCheck:
+  # baked: true of the image alone: Docker runs and holds the pinned images, and the unit is enabled
+  baked: systemctl is-enabled -q immich.service && /usr/local/sbin/immich-check image
+  # command: every container runs, healthy, on the data volume, and the server answers as the pinned release
+  command: /usr/local/sbin/immich-check running
+ha: false
+replicate: false
+refreshWindow: "03:00-05:00"
+enabled: true

@@ -1,0 +1,50 @@
+# What this image changes in Immich's release Compose file (docker-compose.yml beside it, unedited); Compose merges the
+# two. Every image is the one the build pulled, by digest, and is never pulled again. Everything Immich keeps is on the
+# data volume; a directory missing there is an error, never created on the root disk (create_host_path). The database
+# password is read from the file pvebakery writes at launch.
+services:
+  immich-server:
+    image: ${IMAGE_SERVER:?}
+    pull_policy: never
+    logging: &journald
+      driver: journald
+    environment:
+      DB_PASSWORD_FILE: /run/secrets/immich_db_password
+    secrets: [immich_db_password]
+    volumes:
+      - type: bind
+        source: ${UPLOAD_LOCATION:?}
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/immich/cache
+        target: /cache
+        bind: {create_host_path: false}
+  immich-machine-learning:
+    image: ${IMAGE_MACHINE_LEARNING:?}
+    pull_policy: never
+    logging: *journald
+    volumes:
+      - type: bind
+        source: /var/lib/immich/model-cache
+        target: /cache
+        bind: {create_host_path: false}
+  redis:
+    image: ${IMAGE_REDIS:?}
+    pull_policy: never
+    logging: *journald
+  database:
+    image: ${IMAGE_DATABASE:?}
+    pull_policy: never
+    logging: *journald
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/immich_db_password
+    secrets: [immich_db_password]
+    volumes:
+      - type: bind
+        source: ${DB_DATA_LOCATION:?}
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
+secrets:
+  immich_db_password:
+    file: /etc/pvebakery/secrets/immich-db-password

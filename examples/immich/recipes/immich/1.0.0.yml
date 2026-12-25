@@ -1,0 +1,24 @@
+# The Immich image: Debian 13 (the genericcloud image) with Docker Engine and Compose from Debian's packages, Immich's
+# release Compose file and the four images it names, pulled at build time. Each is pinned here by the digest of its
+# multi-arch index (what `docker buildx imagetools inspect <image>:<tag>` prints as Digest). A new Immich release is a
+# new recipe version with these changed (README.md, "Updates"). The root disk holds nothing worth keeping: the
+# database, the photos and the models are on the launch template's data volume.
+name: immich
+version: 1.0.0
+description: Debian 13 VM running Immich's containers from pinned images, its database and photos on a data volume
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: immich
+    version: 1.0.0
+    parameters:
+      version: 4.0.1
+      composeSha256: d96e7d9233b5117318b7b63576ad16ea85d92d9b633ffd0c70dad0fb132cd42f
+      serverDigest: sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907
+      machineLearningDigest: sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5
+      # The two the release's docker-compose.yml names beside Immich's own
+      redisDigest: sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+      postgresTag: 19-vectorchord1.5.0
+      postgresDigest: sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3
+expectsSecrets: [immich-db-password]
+rootDiskGiB: 16
