@@ -208,8 +208,8 @@ def step_script(action, inputs):
     if action == "ExecuteBash":
         # Line 1 is set, line 2 the trap, so the commands' line n is the script's n + 2. The trap runs where set -e
         # stops the script, and only there (not in an if, a || or a $(…)). No set -E: it would also fire inside a
-        # $(…) whose failure the step handles, a false line; so a failure inside a function a step defines (none
-        # does today) still stops it without the line. Its stderr always has the line, last in the ❌ post's
+        # $(…) whose failure the step handles, a false line; so a failure inside a function a step defines
+        # still stops it without the line. Its stderr always has the line, last in the ❌ post's
         # tail (pipeline.step_output: stdout's last lines, then stderr's).
         return ("set -euo pipefail\n"
                 "trap 'echo \"step: failed at line $((LINENO - 2)) of its commands (exit $?)\" >&2' ERR\n"
