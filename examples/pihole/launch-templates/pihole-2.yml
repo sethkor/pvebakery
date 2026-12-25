@@ -24,7 +24,8 @@ healthCheck:
   baked: /usr/local/sbin/pihole-check image
   command: /usr/local/sbin/pihole-check running
 idleCheck:
-  # Not while Pi-hole updates its lists (weekly, early on Sunday): stopped part-way, that can leave it none
-  command: flock -n /etc/pihole/gravity.lock true
+  # The other copy's address (pihole-1.yml): this one is stopped only while that one answers, this one's own DNS works
+  # and it isn't updating its lists. Otherwise the refresh waits for the next window
+  command: /usr/local/sbin/pihole-check idle 192.0.2.93
 refreshWindow: "03:00-05:00"
 enabled: false

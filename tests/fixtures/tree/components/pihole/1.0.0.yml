@@ -176,6 +176,11 @@ phases:
               /usr/local/sbin/pihole-launch
               answers
               test "$(login)" = 200
+              # The idleCheck, with this one instance as both copies: it passes, but not while the lists are being
+              # updated, nor when the other copy (a documentation address here) doesn't answer
+              /usr/local/sbin/pihole-check idle 127.0.0.1
+              if flock /etc/pihole/gravity.lock /usr/local/sbin/pihole-check idle 127.0.0.1; then exit 1; fi
+              if /usr/local/sbin/pihole-check idle 192.0.2.1; then exit 1; fi
               # A setting changed as an admin would, then a refresh: a new root filesystem has no pihole.env, the
               # volume keeps its files (here owned by another UID, as an image of another make would leave them), and
               # the setting must still be there

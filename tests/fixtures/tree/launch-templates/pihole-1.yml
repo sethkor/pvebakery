@@ -1,11 +1,12 @@
 # Launch template, same identity, for the first of two Pi-hole containers: CT 9093 on node1, 192.0.2.93. The second
-# (pihole-2.yml) is the same but for its node, VMID, address, MAC and refresh window. Give clients both addresses, so
-# names still resolve while one is being refreshed or its node is down.
+# (pihole-2.yml) is the same but for its node, VMID, address, MAC, refresh window and the address in its idleCheck,
+# which is the other copy's. Give clients both addresses, so names still resolve while one is being refreshed or its
+# node is down.
 #
 # A refresh swaps the root filesystem and keeps the VMID, MAC, address and data volume: Pi-hole's settings, lists and
 # query log (/etc/pihole links to it). Pi-hole doesn't answer meanwhile. pvebakery refreshes one guest at a time, and
-# goes on to the next only once this one is healthy or its old root filesystem is back, so the scheduled runs don't
-# stop both copies at once.
+# goes on to the next only once this one is healthy or its old root filesystem is back, and each copy's
+# idleCheck wants an answer from the other first. So the scheduled runs don't stop the only copy that works.
 #
 # The windows set the order: this copy from 02:00, for the daily timer's 02:15 run, and the second from 03:00, for its
 # 03:00 run. A new image reaches this copy when its build ends. If that is after 03:00 (several builds in one night
@@ -37,7 +38,8 @@ healthCheck:
   baked: /usr/local/sbin/pihole-check image
   command: /usr/local/sbin/pihole-check running
 idleCheck:
-  # Not while Pi-hole updates its lists (weekly, early on Sunday): stopped part-way, that can leave it none
-  command: flock -n /etc/pihole/gravity.lock true
+  # The other copy's address (pihole-2.yml): this one is stopped only while that one answers, this one's own DNS works
+  # and it isn't updating its lists. Otherwise the refresh waits for the next window
+  command: /usr/local/sbin/pihole-check idle 192.0.2.94
 refreshWindow: "02:00-03:00"
 enabled: false
