@@ -86,7 +86,7 @@ phases:
             # data volume's files are owned by number, so every image should agree. 640 is mid-way through Debian's
             # system range, where nothing is static; a parent that already uses it fails the build here
             - groupadd --system --gid 640 pihole
-            - useradd --system --uid 640 --no-user-group --gid pihole --shell "$(command -v nologin)" pihole
+            - useradd --system --uid 640 --no-user-group --gid pihole --shell /usr/sbin/nologin pihole
       - name: Install
         action: ExecuteBash
         timeoutSeconds: 900
