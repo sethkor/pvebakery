@@ -169,7 +169,8 @@ class Trees(unittest.TestCase):
         list would skip the checks below rather than fail them."""
         self.assertLessEqual({"adguard-home",
                               "hello", "hello-ct", "github-actions-runner", "labgate", "labgate-gateway",
-                              "claude-remote", "pve-nested", "home-assistant", "warm-pool"}, set(EXAMPLE_TREES))
+                              "claude-remote", "pve-nested", "home-assistant", "warm-pool",
+                              "frigate"}, set(EXAMPLE_TREES))
 
     def test_os_names_cover_every_parent(self):
         """Every built-in parent's name starts with exactly one OS_NAMES prefix, so a new parent's OS is named in the

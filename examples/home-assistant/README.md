@@ -9,7 +9,7 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 
 | File | What |
 |---|---|
-| `components/home-assistant/1.0.0.yml` | Docker Engine from Debian's packages (`docker.io`), then Home Assistant's official image pulled by the index digest the recipe pins (with the release it must be), and a systemd unit that runs it with host networking and `/config` on the data volume. Its validate phase checks the image is the version named (Home Assistant's own `__version__`) and that the image holds no `/config`. Its test phase starts the real unit on a stand-in volume and waits for Home Assistant to answer and offer onboarding |
+| `components/home-assistant/1.0.0.yml` | Docker Engine from Debian's packages (`docker.io` and `docker-cli`), then Home Assistant's official image pulled by the index digest the recipe pins (with the release it must be), and a systemd unit that runs it with host networking and `/config` on the data volume. Its validate phase checks the image is the version named (Home Assistant's own `__version__`) and that the image holds no `/config`. Its test phase starts the real unit on a stand-in volume and waits for Home Assistant to answer and offer onboarding |
 | `recipes/home-assistant/1.0.0.yml` | `kind: vm`, parent the Debian 13 genericcloud image, Home Assistant 2026.12.2 and its digest, a 12 GiB root disk (the image is about 2 GiB unpacked) |
 | `infrastructure/default.yml` | As in `hello`. Its build instances need HTTPS to `ghcr.io` and its blob storage (`pkg-containers.githubusercontent.com`) for the image |
 | `distribution/every-node.yml` | As in `hello` |
