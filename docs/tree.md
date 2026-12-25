@@ -656,9 +656,13 @@ reassign made to fail before its rename was put back on the old slot, and the ne
 
 ### warm-pool
 
-N disposable VM workers. Each is made from the image (not started at boot), started, given its files and the
-dispatcher's key, health-checked, shut down cleanly, snapshotted `clean` and started again. Workers are replaced one
-at a time, so the pool never empties.
+N disposable VM workers. Each is made from the image (not started at boot), started, checked to be on its row's
+address, given its files and the dispatcher's key, health-checked, shut down cleanly, snapshotted `clean` and started
+again. Workers are replaced one at a time, so the pool never empties.
+
+**Each worker needs a DHCP reservation** of its row's `mac` to its `address`, which the dispatcher dials. A new worker
+whose guest agent doesn't report that address within 2 minutes fails the refresh: it's removed, never listed in the pool
+file, and the alert names the MAC and address to check. A worker already made isn't checked again until it's replaced.
 
 **The dispatcher is the site's software**, running in the guests of another launch template. pvebakery only writes a
 worker list into it and waits for it to let a worker go. Handing out jobs, rolling a worker back to `clean` after each
@@ -686,7 +690,7 @@ small one to start from. The contract:
 | `workers[].vmid` | yes | 100 to 999999999, used by no other launch template, in no `vmidRange` |
 | `workers[].node` | yes | The worker's node |
 | `workers[].mac` | yes | Upper-case `XX:XX:XX:XX:XX:XX`, one per worker |
-| `workers[].address` | yes | `a.b.c.d`, one per worker: the address the worker's DHCP reservation gives it (pvebakery doesn't make the reservation) |
+| `workers[].address` | yes | `a.b.c.d`, one per worker: the address the worker's DHCP reservation gives it (pvebakery doesn't make the reservation, but checks that a new worker gets it) |
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `rootDiskGiB` | no | As for two-slots |

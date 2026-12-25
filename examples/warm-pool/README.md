@@ -129,7 +129,8 @@ with **Isolate Ports** as `network.bridge` keeps them apart; across nodes, its V
    address the node's certificate has (its host name or IP address). If your nodes have a certificate from another CA,
    put that CA there.
 4. **`warm-pool.yml`**: the `workers` rows (for a single node, both on it or one row), `network`, and `fromAddresses`,
-   the two dispatcher slots' addresses. Every slot and worker needs a DHCP reservation.
+   the two dispatcher slots' addresses. Every slot and worker needs a DHCP reservation; a new worker
+   not on its row's address fails the refresh, which stops there.
 5. Copy the `claude-code-stable` source from [pvebakery.yaml](../pvebakery.yaml)'s `sources` into your site config.
 6. Set `enabled: true` in both, build the image (`pvebakery run warm-pool`), then
    `pvebakery refresh warm-pool-dispatcher warm-pool`: the dispatcher first, then the workers. By name, so it doesn't
