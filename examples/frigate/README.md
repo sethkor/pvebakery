@@ -8,9 +8,11 @@ needs no camera and no GPU to try; an Intel iGPU can be passed through. A comple
 
 OS: Debian 13 (the genericcloud image, moved to Debian's standard kernel); not built on Ubuntu.
 
-> **Not built on a real cluster yet.** `pvebakery check` and the repository's tests pass on this tree, but no image has
-> been built from it, and the [iGPU](#intel-igpu) and [NFS](#recordings) steps haven't been tried. Each says what it
-> rests on.
+> **Its component has been built and tested on a real cluster; the VM hasn't been launched yet.** On 2026-12-25 the
+> component was built on a Proxmox VE cluster, inside another recipe. Its tests passed, and with recording and snapshots
+> turned on for that test, Frigate served snapshots and clips from a sample video. This tree's own recipe and launch
+> template haven't been used there: no guest has been launched, refreshed or rolled back, and the [iGPU](#intel-igpu)
+> and [NFS](#recordings) steps haven't been tried.
 
 | File | What |
 |---|---|
