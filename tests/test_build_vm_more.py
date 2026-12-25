@@ -1258,7 +1258,8 @@ class BuildMore(Helpers, bakery.BuildBase):
         test = "\n".join(self.scripts("test"))
         self.assertIn(f"echo '{RUNNER_SHA}  '\"$tarball\" | sha256sum -c -", build)
         self.assertIn("apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends ca-certificates curl "
-                      "build-essential git jq unzip zstd\n", build, "the recipe's packages, not the component's default")
+                      "build-essential git jq unzip zstd\n", build,
+                      "the recipe's packages, not the component's default")
         self.assertIn("\ntest ! -e /opt/actions-runner/.runner", build, "validate: never registered in the image")
         self.assertIn("Runner.Listener --version)\" = '2.330.0'", test, "the version resolved, in the test phase")
 
