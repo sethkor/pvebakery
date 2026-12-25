@@ -1,0 +1,147 @@
+# Frigate (https://frigate.video), a network video recorder that detects objects in camera streams: its official image
+# on Docker Engine, from Debian's own packages. The build pulls the image the recipe pins by the digest of its
+# multi-arch index, so a guest never pulls one, and checks that it is the release the recipe names. A systemd unit runs
+# it with its configuration and database on the data volume (the launch template's), starting only once that is mounted.
+#
+# The kernel is Debian's standard one, not the cloud image's: the cloud kernel is built without any graphics driver, so
+# an Intel iGPU passed through to the guest would have no /dev/dri. Without an iGPU it makes no difference.
+#
+# The sample clip the first configuration plays is person-bicycle-car-detection.mp4 from Intel's sample-videos
+# (https://github.com/intel-iot-devkit/sample-videos), licensed CC BY 4.0. It's downloaded by the build, by commit and
+# checked by sha256; it isn't part of this repository.
+name: frigate
+description: Frigate's container from a pinned image, run by systemd on a data volume, on a kernel with Intel graphics
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The Frigate release, its image tag (0.18.4)
+  - digest:
+      type: string
+      description: The digest of that tag's multi-arch index, sha256:<64 hex>
+phases:
+  - name: build
+    steps:
+      - name: Kernel
+        action: ExecuteBash
+        timeoutSeconds: 1800
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - install -m 0644 /tmp/pvebakery-components/frigate/non-free-firmware.sources /etc/apt/sources.list.d/non-free-firmware.sources
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            # firmware-intel-graphics: the GuC and HuC firmware 12th generation and newer iGPUs need
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends linux-image-amd64 firmware-intel-graphics
+            # The cloud kernel goes before the reboot, not after: both have the same version, and grub could boot
+            # either. Debian lets a noninteractive run remove the running kernel (linux-check-removal). Nothing that
+            # loads a module may run between here and the reboot
+            - dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'linux-image-*' > /tmp/frigate-kernels
+            - cloud=$(awk '$2 == "installed" && $1 ~ /cloud/ {print $1}' /tmp/frigate-kernels)
+            - if [ -n "$cloud" ]; then apt-get -o DPkg::Lock::Timeout=600 purge -y -q $cloud; fi
+            - update-grub
+      - name: IntoTheStandardKernel
+        action: Reboot
+        inputs: {}
+      - name: Packages
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            - if uname -r | grep -q cloud; then echo "still running the cloud kernel, $(uname -r)" >&2; exit 1; fi
+            # docker.io: Docker Engine as Debian packages it, updated with the image's other packages at each rebuild.
+            # nfs-common: recordings on NFS. curl and python3: the health check
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends docker.io ca-certificates curl nfs-common python3
+            # rpcbind comes with nfs-common and listens on port 111; NFSv4, all this mounts, doesn't use it
+            - systemctl disable --now rpcbind.service rpcbind.socket
+            - systemctl mask rpcbind.service rpcbind.socket
+            - systemctl enable --now docker.service
+      - name: Image
+        action: ExecuteBash
+        timeoutSeconds: 3600
+        maxAttempts: 3
+        inputs:
+          commands:
+            # By digest, never the tag, so a moved tag can't change what's built; validate checks it is the version
+            - docker pull -q 'ghcr.io/blakeblackshear/frigate@{{ digest }}'
+      - name: SampleClip
+        action: ExecuteBash
+        timeoutSeconds: 300
+        maxAttempts: 3
+        inputs:
+          commands:
+            - install -d -m 0755 /usr/local/share/frigate
+            - >-
+              curl -fsSL --proto '=https' -o /tmp/sample.mp4
+              https://github.com/intel-iot-devkit/sample-videos/raw/57978890822836f2b4743852f04f62fc511757e4/person-bicycle-car-detection.mp4
+            - echo '452b11b7e0efbd019f1d9570d0c790e90416ad4ad29eec6003872d08443140ef  /tmp/sample.mp4' | sha256sum -c --quiet
+            - install -m 0644 /tmp/sample.mp4 /usr/local/share/frigate/sample.mp4
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            - cd /tmp/pvebakery-components/frigate
+            - >-
+              printf 'FRIGATE_VERSION=%s\nFRIGATE_IMAGE=%s\n' '{{ version }}'
+              'ghcr.io/blakeblackshear/frigate@{{ digest }}' > /etc/default/frigate
+            - install -m 0644 config.yaml /usr/local/share/frigate/config.yml
+            - install -m 0755 frigate-run /usr/local/sbin/frigate-run
+            - install -m 0755 frigate-check /usr/local/sbin/frigate-check
+            - install -m 0644 frigate.service /etc/systemd/system/frigate.service
+            # The mount points of the data volume and of an NFS export, empty in the image
+            - install -d -m 0755 /var/lib/frigate /mnt/frigate-media
+            - systemctl daemon-reload
+            - systemctl enable frigate.service
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - . /etc/default/frigate
+            - test "$FRIGATE_IMAGE" = 'ghcr.io/blakeblackshear/frigate@{{ digest }}'
+            - /usr/local/sbin/frigate-check image
+            # The image is the release it's named for, from Frigate's own version file (VERSION = "0.18.4-e078001")
+            - >-
+              docker run --rm --pull=never --network=none --entrypoint cat "$FRIGATE_IMAGE"
+              /opt/frigate/frigate/version.py > /tmp/frigate-version
+            - grep -qF 'VERSION = "{{ version }}-' /tmp/frigate-version
+            # One kernel, the standard one, with Intel's graphics drivers and their firmware
+            - dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'linux-image-*' > /tmp/frigate-kernels
+            - if grep -q 'cloud.* installed$' /tmp/frigate-kernels; then cat /tmp/frigate-kernels >&2; exit 1; fi
+            - modinfo -n i915 xe
+            - ls /lib/firmware/i915/*guc* > /dev/null
+            - systemd-analyze verify /etc/systemd/system/frigate.service
+            - systemctl is-enabled -q docker.service
+            - systemctl is-enabled -q frigate.service
+            - test "$(systemctl is-enabled rpcbind.socket || true)" = masked
+            # Nothing of Frigate's own in the image: its state is only ever on the data volume
+            - if mountpoint -q /var/lib/frigate; then exit 1; fi
+            - test -z "$(ls -A /var/lib/frigate)"
+            - test -z "$(docker ps -aq)"
+  - name: test
+    steps:
+      - name: Detects
+        action: ExecuteBash
+        timeoutSeconds: 900
+        inputs:
+          commands:
+            - if uname -r | grep -q cloud; then echo "the image boots the cloud kernel, $(uname -r)" >&2; exit 1; fi
+            # A fresh instance from the image: without its data volume, Frigate stays down
+            - systemctl start docker.service
+            - if systemctl is-active -q frigate.service; then exit 1; fi
+            # With a stand-in volume, the unit starts it on the sample configuration, and it detects on the CPU
+            - mount -t tmpfs -o size=512m,mode=0755 tmpfs /var/lib/frigate
+            - systemctl start frigate.service
+            - for i in $(seq 1 60); do /usr/local/sbin/frigate-check running 2>/dev/null && break; sleep 5; done
+            - /usr/local/sbin/frigate-check running
+            - for i in $(seq 1 36); do /usr/local/sbin/frigate-check detecting >/dev/null 2>&1 && break; sleep 5; done
+            - /usr/local/sbin/frigate-check detecting
+            # The port without a login is this guest's own
+            - ss -Hltn 'sport = :5000' > /tmp/frigate-5000
+            - grep -q '127\.0\.0\.1:5000' /tmp/frigate-5000
+            - if grep -v '127\.0\.0\.1:5000' /tmp/frigate-5000; then echo "port 5000 is open to the network" >&2; exit 1; fi
+            - systemctl stop frigate.service
+            - test -z "$(docker ps -aq)"
+            - umount /var/lib/frigate

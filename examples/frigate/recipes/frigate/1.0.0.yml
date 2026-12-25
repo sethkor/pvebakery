@@ -1,0 +1,19 @@
+# The Frigate image: Debian 13 (the genericcloud image) moved to Debian's standard kernel, which has the Intel graphics
+# drivers, with Docker Engine from Debian's packages and Frigate's official container image pulled at build time, pinned
+# here by its release tag and the digest of its multi-arch index (the one `docker buildx imagetools inspect
+# ghcr.io/blakeblackshear/frigate:<tag>` prints as Digest). A new Frigate release is a new recipe version with both
+# changed. The root disk holds nothing worth keeping: Frigate's /config is on the launch template's data volume.
+#
+# 16 GiB: Frigate's image is about 2 GiB to download and 6 GiB unpacked.
+name: frigate
+version: 1.0.0
+description: Debian 13 VM running the Frigate container from a pinned image, configuration and database on a data volume
+kind: vm
+parent: debian-13-genericcloud
+components:
+  - name: frigate
+    version: 1.0.0
+    parameters:
+      version: 0.18.4
+      digest: sha256:8fb6d291e58e6ace8bf597a88090b54a4227f01f52573f3c7aec421e3de9821b
+rootDiskGiB: 16

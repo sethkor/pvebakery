@@ -1,0 +1,31 @@
+# Frigate's container, run by systemd, only once its data volume is mounted on /var/lib/frigate: a guest's first boot
+# (and a test instance) has no volume yet, so the unit is skipped until pvebakery mounts it and the launch command
+# starts it; on a later boot fstab mounts it first.
+[Unit]
+Description=Frigate (container)
+Documentation=https://docs.frigate.video/
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/frigate
+ConditionPathIsMountPoint=/var/lib/frigate
+
+[Service]
+# FRIGATE_VERSION and FRIGATE_IMAGE, from the build
+EnvironmentFile=/etc/default/frigate
+# FRIGATE_DOCKER_ARGS, FRIGATE_NFS and FRIGATE_SHM_SIZE, from the launch template's files: optional
+EnvironmentFile=-/etc/pvebakery/frigate.env
+ExecStartPre=-/usr/bin/docker rm -f frigate
+ExecStartPre=/usr/local/sbin/frigate-run prepare
+ExecStart=/usr/local/sbin/frigate-run run
+ExecStop=/usr/bin/docker stop -t 30 frigate
+ExecStopPost=/usr/local/sbin/frigate-run cleanup
+TimeoutStartSec=180
+TimeoutStopSec=90
+SuccessExitStatus=143
+# always: Restart in Frigate's own interface ends the container cleanly and expects it to be started again
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
