@@ -37,9 +37,10 @@ qm guest exec 9092 -- sh -c 'journalctl -u frigate --no-pager | grep "Password:"
 Then change it in Frigate (Settings, Users). Lost it? Put `reset_admin_password: true` under `auth:` in the
 configuration, restart Frigate, read the log again and take the line out.
 
-Only 8971 is published to the network. Frigate's port 5000 has no login and gives whoever reaches it an administrator's
-rights, so it's bound to the guest's own 127.0.0.1, for the health check. Frigate's RTSP restream (8554) and WebRTC
-(8555) aren't published either: for WebRTC, set
+Only 8971 is published. Frigate's port 5000 has no login and gives whoever reaches it an administrator's rights, so it
+isn't published, and the health check asks it from inside the container. Don't publish it on the guest's 127.0.0.1
+either: with Debian 13's Docker (26), other hosts on the same network can reach a port published there, which Docker 28
+stopped. Frigate's RTSP restream (8554) and WebRTC (8555) aren't published either: for WebRTC, set
 `FRIGATE_DOCKER_ARGS=-p 8555:8555/tcp -p 8555:8555/udp` in the launch template's `files`.
 
 ## Your cameras

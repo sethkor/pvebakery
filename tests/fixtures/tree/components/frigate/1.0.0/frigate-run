@@ -27,15 +27,16 @@ case "${1:-}" in
       mountpoint -q "$nfs"
       media=$nfs
     fi
-    # Only 8971, Frigate's port with a login (and TLS), is published to the network. 5000 has no login and gives anyone
-    # the administrator's rights, so only this guest reaches it, for the health check.
+    # Only 8971, Frigate's port with a login (and TLS), is published. 5000 has no login and gives anyone the
+    # administrator's rights, so it isn't published, not even on 127.0.0.1: before Docker 28 (Debian 13 has 26) another
+    # host on the same network can reach a port published there. The health check asks it inside the container.
     # --pull=never: the image is the one baked in, so a start never reaches the registry.
     # FRIGATE_DOCKER_ARGS is split into words on purpose, without expanding * and ?
     set -f
     # shellcheck disable=SC2086
     exec docker run --rm --name frigate --pull=never --log-driver=journald --stop-timeout 30 \
       --shm-size "${FRIGATE_SHM_SIZE:-512m}" --tmpfs /tmp/cache:size=1g \
-      -p 8971:8971 -p 127.0.0.1:5000:5000 \
+      -p 8971:8971 \
       -v "$data/config:/config" -v "$media:/media/frigate" -v /etc/localtime:/etc/localtime:ro \
       -v /usr/local/share/frigate/sample.mp4:/sample.mp4:ro \
       ${FRIGATE_DOCKER_ARGS:-} "$FRIGATE_IMAGE"

@@ -8,7 +8,8 @@
 set -eu
 # shellcheck source=/dev/null
 . /etc/default/frigate
-api=http://127.0.0.1:5000/api
+# Inside the container, whose port 5000 (no login) isn't published (frigate-run says why)
+api() { path=$1; shift; docker exec frigate curl -fsS "$@" "http://127.0.0.1:5000/api/$path"; }
 case "${1:-}" in
   image)
     docker image inspect "$FRIGATE_IMAGE" >/dev/null
@@ -20,18 +21,18 @@ case "${1:-}" in
     # Waits up to 45 s for the API, within the 60 s a try has: pvebakery's 12 tries then give a first start on a new
     # release, which may migrate the database, about 10 minutes before the refresh is rolled back, not about 2.
     # The API's version is the release and a commit: 0.18.4-e078001
-    version=$(curl -fsS -m 5 --retry 100 --retry-delay 2 --retry-max-time 40 --retry-all-errors "$api/version")
+    version=$(api version -m 5 --retry 100 --retry-delay 2 --retry-max-time 40 --retry-all-errors)
     case "$version" in
       "$FRIGATE_VERSION"-*) ;;
       *) echo "Frigate answers as version $version, not $FRIGATE_VERSION" >&2; exit 1 ;;
     esac
-    curl -fsS -m 10 "$api/config" | python3 -c '
+    api config -m 10 | python3 -c '
 import json, sys
 if json.load(sys.stdin).get("safe_mode"):
     sys.exit("Frigate is in safe mode: it refused its configuration (journalctl -u frigate says why)")'
     ;;
   detecting)
-    curl -fsS -m 10 "$api/stats" | python3 -c '
+    api stats -m 10 | python3 -c '
 import json, sys
 stats = json.load(sys.stdin)
 fps = stats["cameras"]["sample"]["camera_fps"]

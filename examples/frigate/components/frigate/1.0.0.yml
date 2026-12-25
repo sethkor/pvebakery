@@ -49,8 +49,8 @@ phases:
           commands:
             - if uname -r | grep -q cloud; then echo "still running the cloud kernel, $(uname -r)" >&2; exit 1; fi
             # docker.io: Docker Engine as Debian packages it, updated with the image's other packages at each rebuild.
-            # docker-cli: the docker command, which docker.io only recommends. nfs-common: recordings on NFS. curl and
-            # python3: the health check
+            # docker-cli: the docker command, which docker.io only recommends. nfs-common: recordings on NFS. curl:
+            # the sample clip. python3: the health check
             - export DEBIAN_FRONTEND=noninteractive
             - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends docker.io docker-cli ca-certificates curl nfs-common python3
             # rpcbind comes with nfs-common and listens on port 111; NFSv4, all this mounts, doesn't use it
@@ -139,10 +139,10 @@ phases:
             - /usr/local/sbin/frigate-check running
             - for i in $(seq 1 36); do /usr/local/sbin/frigate-check detecting >/dev/null 2>&1 && break; sleep 5; done
             - /usr/local/sbin/frigate-check detecting
-            # The port without a login is this guest's own
-            - ss -Hltn 'sport = :5000' > /tmp/frigate-5000
-            - grep -q '127\.0\.0\.1:5000' /tmp/frigate-5000
-            - if grep -v '127\.0\.0\.1:5000' /tmp/frigate-5000; then echo "port 5000 is open to the network" >&2; exit 1; fi
+            # Only the port with a login is published
+            - docker port frigate > /tmp/frigate-ports
+            - grep -q '^8971/tcp' /tmp/frigate-ports
+            - if grep -v '^8971/tcp' /tmp/frigate-ports; then echo "a port other than 8971 is published" >&2; exit 1; fi
             - systemctl stop frigate.service
             - test -z "$(docker ps -aq)"
             - umount /var/lib/frigate
