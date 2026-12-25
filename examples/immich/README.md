@@ -24,7 +24,7 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 | `launch-templates/immich.yml` | A `same-identity` VM, 9096, 4 cores, 8192 MiB; a 100 GiB data volume on `/var/lib/immich`; the secret `immich-db-password`; refreshed between 03:00 and 05:00; HA and replication off |
 
 Beside the component, in `components/immich/1.0.0/`: `immich.service`, the unit; `immich-db`, the dump before an
-upgrade, a dump by hand and the restore; `immich-check`, the health checks (`image` for the baked one, `running` for
+upgrade, the dumps by hand and the restore; `immich-check`, the health checks (`image` for the baked one, `running` for
 the launch's).
 
 ## First launch
@@ -79,8 +79,17 @@ of `library`, hidden files too, to the export first: Immich refuses to start whe
 3. On a guest that runs already, restart the unit, which reads the file only when it starts:
    `qm guest exec 9096 --timeout 0 -- systemctl restart immich`.
 
-The unit mounts the export on `library` before it starts anything. If it can't, Immich stays down and the unit keeps
-trying, and a refresh meanwhile fails and puts the old root disk back.
+On a guest that has run already, do it when no new image is waiting: run `pvebakery refresh immich` before you start,
+and finish outside the refresh window. With a new image waiting, step 2 replaces the root disk as well, and if that
+image then fails, the old root disk comes back with the old setting: Immich runs on the old `library`, without what
+was uploaded to the new one. If the last upgrade failed, [pin the image that runs](#when-an-upgrade-fails) first.
+
+To change to another export, do the same. To go back to the data volume, stop Immich, unmount the export (`umount
+/var/lib/immich/library` in the guest), copy it all from the export into `library`, and empty `IMMICH_NFS` in step 2.
+
+At every start the unit unmounts what's on `library` and mounts the export that's set, before it starts anything. If
+it can't do either, Immich stays down and the unit keeps trying, and a refresh meanwhile fails and puts the old root
+disk back.
 
 ## The database password
 
@@ -153,10 +162,24 @@ time qm guest exec 9096 --timeout 0 -- immich-db dump
 
 ### When an upgrade fails
 
-The old root disk is back and pvebakery has posted why. It doesn't try that image again until you ask for it by name or
-the image or template changes. The data volume isn't rolled back. If the new release got as far as migrating the
-database, the old one may not start: Immich doesn't support downgrades. If Immich answers, there's nothing to do. If
-not, restore the dump, on the node:
+The old root disk is back and pvebakery has posted why. **The upgrade is tried again by itself**, though: pvebakery
+holds back only the image that failed, and the next rebuild, for a Debian fix or after 30 days, is a new image of the
+same release. So first:
+
+1. Set the launch template's `pin:` to the image that runs now. `qm config 9096 --current` on the node names it in
+   `description`, as `pvebakery-immich-1.0.0-3`, say; the pin is that with `.qcow2` after it. The guest then stays on
+   that image, without Debian's fixes too.
+2. See whether Immich answers. The data volume isn't rolled back, so if the new release got as far as migrating the
+   database, the old one may not start: Immich doesn't support downgrades. If it doesn't answer, restore the dump, as
+   below.
+3. Once you know the cause, and the fix is in an image that's built (`pvebakery run immich`, with the pipeline pointed
+   at the fixed recipe version), take the `pin:` out. The next refresh takes the newest image built.
+
+If that will take a while, point the pipeline back at the old recipe version, run `pvebakery run immich`, and take the
+`pin:` out once that has built its image: the newest image built is then the old release with Debian's fixes. In that
+order: without the pin, or that newer image, the failed one is next again.
+
+To restore the dump, on the node:
 
 ```sh
 qm guest exec 9096 -- journalctl -u immich -n 50 --no-pager
@@ -183,14 +206,17 @@ that's there:
 1. Have the image ready, since a refresh only uses one that's built. To go back a release, it's the older image's file:
    set it as the launch template's `pin:`. For a new PostgreSQL, point the pipeline at the new recipe version and run
    `pvebakery run immich`, outside the refresh window (inside it, the guest is refreshed as soon as the image is built).
-2. For a new PostgreSQL, make a dump: `qm guest exec 9096 --timeout 0 -- immich-db dump`. To go back a release, use the
-   `before-` dump: what was added since is lost from Immich, though its files stay.
-3. `qm guest exec 9096 --timeout 0 -- systemctl stop immich`, then
-   `qm guest exec 9096 -- mv /var/lib/immich/postgres /var/lib/immich/postgres.old`
+2. For a new PostgreSQL, stop Immich and make a dump: `qm guest exec 9096 --timeout 0 -- immich-db final-dump`. It stops
+   the server first and leaves everything stopped, so nothing is uploaded that the dump doesn't have. To go back a
+   release, only stop it: `qm guest exec 9096 --timeout 0 -- systemctl stop immich`. The dump is the `before-` one:
+   what was added since is lost from Immich, though its files stay.
+3. `qm guest exec 9096 -- mv /var/lib/immich/postgres /var/lib/immich/postgres.old`
 4. `pvebakery refresh immich`. It starts on a new, empty database, so do the next step straight away.
 5. `qm guest exec 9096 --timeout 0 -- immich-db restore <the dump>`.
 
-If step 4 fails, stop Immich, delete the new `postgres`, move `postgres.old` back and start Immich.
+If step 4 fails, [pin the image that runs](#when-an-upgrade-fails), stop Immich, delete the new `postgres`, move
+`postgres.old` back and start Immich. After going back a release, the `pin:` stays until there's a release you want, or
+the pipeline is back on the old one, as in that section.
 
 ## Backups
 
@@ -209,12 +235,20 @@ The old server must run the same Immich release as this image, or an older one f
 restores differently), with Immich's default database user, `postgres`: `immich-db restore` doesn't rename the owner in
 a dump.
 
-1. On the old server, make a dump (Administration, Job Queues, Create job, Create Database Dump), then stop it.
+1. On the old server, stop Immich's own container, so nothing more is uploaded, and dump the database, which still
+   runs. Then stop the rest (`docker compose stop`). The names are those of Immich's own Compose file; run it as root:
+
+   ```sh
+   docker stop immich_server
+   docker exec immich_postgres pg_dump --clean --if-exists --dbname=immich --username=postgres |
+     gzip > <the old UPLOAD_LOCATION>/backups/moving.sql.gz
+   ```
+
 2. Launch this guest, and stop Immich in it: `qm guest exec 9096 --timeout 0 -- systemctl stop immich`.
 3. Copy everything in the old `UPLOAD_LOCATION`, hidden files too, into `/var/lib/immich/library`. The image has no SSH
    key of yours: use whatever you use to reach your guests, or the node's console.
-4. `qm guest exec 9096 --timeout 0 -- immich-db restore /var/lib/immich/library/backups/<the dump>`. Immich starts, and
-   migrates the database if the old release was older.
+4. `qm guest exec 9096 --timeout 0 -- immich-db restore /var/lib/immich/library/backups/moving.sql.gz`. It refuses
+   a dump that isn't complete. Immich starts, and migrates the database if the old release was older.
 
 Keep the old server until you've seen your photos here. The old database directory isn't copied, whatever its
 PostgreSQL version: the dump replaces it. External libraries aren't covered: this image mounts none.

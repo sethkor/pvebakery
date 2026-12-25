@@ -181,10 +181,13 @@ phases:
               api auth/admin-sign-up '{"email": "admin@example.com", "password": "test-only", "name": "Test"}'
               login='{"email": "admin@example.com", "password": "test-only"}'
               api auth/login "$login"
-            # The same release again (a reboot, or a rebuilt image): nothing dumped
+            # The same release again (a reboot, or a rebuilt image): nothing dumped. A photos' mount that's no longer
+            # asked for (IMMICH_NFS emptied; a tmpfs stands in for the export) is gone
             - systemctl stop immich.service
             - test -z "$(docker ps -aq)"
+            - mount -t tmpfs tmpfs /var/lib/immich/library
             - up
+            - if mountpoint -q /var/lib/immich/library; then exit 1; fi
             - test "$(dumps)" = 0
             # An older release used it last: dumped once, before the server starts
             - systemctl stop immich.service
@@ -223,6 +226,10 @@ phases:
             - ls /var/lib/immich/dumps/after-rollback-*-v0.0.1-pg*.sql.gz
             - test -f "$dump"
             - test ! -e /var/lib/immich/newer
-            - systemctl stop immich.service
+            # The dump before a move: made with the server stopped, and everything left stopped
+            - /usr/local/sbin/immich-db final-dump
+            - test "$(dumps)" = 3
+            - ls /var/lib/immich/dumps/manual-*.sql.gz
+            - if systemctl is-active -q immich.service; then exit 1; fi
             - test -z "$(docker ps -aq)"
             - umount /var/lib/immich

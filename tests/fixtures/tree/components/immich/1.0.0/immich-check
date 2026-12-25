@@ -26,10 +26,16 @@ container() {   # NAME IMAGE: running from IMAGE, and healthy by its own health 
 
 running() {
   mountpoint -q /var/lib/immich || { why="/var/lib/immich isn't mounted"; return 1; }
+  systemctl is-active -q immich.service || { why="immich.service isn't up yet: journalctl -u immich"; return 1; }
+  # What immich-db mounted at this start is what's set now
+  [[ -e /run/immich-nfs && $(cat /run/immich-nfs) == "${IMMICH_NFS:-}" ]] ||
+    { why="immich.service started with another IMMICH_NFS: restart it"; return 1; }
   if [[ -n ${IMMICH_NFS:-} ]]; then
     mountpoint -q "$UPLOAD_LOCATION" || { why="$UPLOAD_LOCATION isn't mounted"; return 1; }
+  elif mountpoint -q "$UPLOAD_LOCATION"; then
+    why="$UPLOAD_LOCATION is a mount, and IMMICH_NFS is empty"
+    return 1
   fi
-  systemctl is-active -q immich.service || { why="immich.service isn't up yet: journalctl -u immich"; return 1; }
   container immich_postgres "$IMAGE_DATABASE" || return 1
   container immich_redis "$IMAGE_REDIS" || return 1
   container immich_machine_learning "$IMAGE_MACHINE_LEARNING" || return 1

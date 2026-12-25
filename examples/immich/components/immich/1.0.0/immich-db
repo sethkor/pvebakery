@@ -4,6 +4,7 @@
 #                 is set, the database started alone and, if an older release used it last, dumped. Any failure here
 #                 keeps the server down
 #   dump          a dump by hand, with Immich running
+#   final-dump    the server stopped first, then a dump, and Immich left stopped: nothing uploaded meanwhile is missed
 #   restore FILE  the database replaced by a dump, and Immich started on it; the one it replaces is kept beside it
 # Dumps are in /var/lib/immich/dumps. One is named *.sql.gz only once it's complete and on disk.
 set -euo pipefail
@@ -77,10 +78,15 @@ prepare() {
   directories
   compose down --timeout 60   # containers a power cut left behind, which Docker may have started at boot
   find "$dumps" -name '*.partial' -delete   # and a dump it cut off
-  if [[ -n ${IMMICH_NFS:-} ]] && ! mountpoint -q "$UPLOAD_LOCATION"; then
+  # The photos' export, mounted afresh at every start, so a changed or emptied IMMICH_NFS takes effect. An unmount that
+  # fails (something still uses it) keeps the server down, like any failure here
+  rm -f /run/immich-nfs
+  if mountpoint -q "$UPLOAD_LOCATION"; then umount "$UPLOAD_LOCATION"; fi
+  if [[ -n ${IMMICH_NFS:-} ]]; then
     # retry=0: one attempt; the unit tries again
     mount -t nfs4 -o noatime,retry=0 "$IMMICH_NFS" "$UPLOAD_LOCATION"
   fi
+  echo "${IMMICH_NFS:-}" >/run/immich-nfs   # what immich-check compares with the setting
 
   local existing='' other
   if [[ -s $cluster/$POSTGRES_MAJOR/PG_VERSION ]]; then
@@ -131,6 +137,16 @@ prepare() {
   sync "$data"
 }
 
+final_dump() {
+  [[ -s $cluster/$POSTGRES_MAJOR/PG_VERSION ]] || die "no PostgreSQL $POSTGRES_MAJOR database in $cluster"
+  systemctl stop immich.service
+  trap 'compose down --timeout 60' EXIT
+  compose down --timeout 60   # whatever the unit's own stop left
+  start_database
+  (dump_to "$1")   # a subshell: its own EXIT trap
+  echo "immich-db: Immich is stopped. To start it again: systemctl start immich"
+}
+
 restore() {
   [[ -f $1 ]] || die "no file $1"
   complete "$1" || die "$1 isn't a complete dump"
@@ -155,12 +171,14 @@ restore() {
     "you're happy"
 }
 
+by_hand=$dumps/manual-immich-db-backup-$(date +%Y%m%dT%H%M%S)-v$version-pg$POSTGRES_MAJOR.sql.gz
 case "${1:-}:$#" in
   prepare:1) prepare ;;
-  dump:1) dump_to "$dumps/manual-immich-db-backup-$(date +%Y%m%dT%H%M%S)-v$version-pg$POSTGRES_MAJOR.sql.gz" ;;
+  dump:1) dump_to "$by_hand" ;;
+  final-dump:1) final_dump "$by_hand" ;;
   restore:2) restore "$2" ;;
   *)
-    echo "usage: $0 prepare|dump|restore FILE" >&2
+    echo "usage: $0 prepare|dump|final-dump|restore FILE" >&2
     exit 2
     ;;
 esac
