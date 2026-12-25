@@ -1,0 +1,16 @@
+# The configuration a new data volume starts with, written once by adguard-home-launch, which puts the admin's password
+# hash in. AdGuard Home fills in every setting left out with its own default and rewrites the file at its first start,
+# so these comments don't last, and from then on the file is yours. The upstream DNS servers are among the defaults.
+http:
+  address: 0.0.0.0:80
+users:
+  - name: admin
+    password: "@ADMIN_HASH@"
+dns:
+  bind_hosts:
+    - 0.0.0.0
+  port: 53
+user_rules:
+  - "! The guest's health check asks for this name and expects it blocked: keep the rule"
+  - "||pvebakery-blocked.test^"
+schema_version: 35
