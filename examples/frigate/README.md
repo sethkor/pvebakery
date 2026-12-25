@@ -153,8 +153,10 @@ the image baked in. For a new release:
 
 To go back to an earlier image yourself, add `pin: <image file>` to the launch template (`pvesm list pvebakery` lists
 them, `img-frigate-1.0.0-1.qcow2`, say), then `pvebakery refresh frigate`. Take the line out when you want new images
-again. The data volume isn't rolled back: if the newer image had a newer Frigate, it may have migrated the
-configuration and the database, so put your copy of `/var/lib/frigate/config` back too.
+again. The data volume isn't rolled back. If the newer image had a newer Frigate, it may have migrated the configuration
+and the database, so before that refresh stop Frigate (`qm guest exec 9092 --timeout 120 -- systemctl stop frigate`) and
+put your copy of `/var/lib/frigate/config` back: on a configuration it refuses, the older Frigate fails its health check
+and the refresh is undone.
 
 Debian, its kernel and Docker Engine are updated with every rebuild, by themselves.
 
