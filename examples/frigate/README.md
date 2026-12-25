@@ -55,7 +55,8 @@ it, from the node: `qm guest exec 9092 --timeout 120 -- systemctl restart frigat
 
 The health check fails when Frigate is in safe mode, which is how it starts, with no cameras, on a configuration it
 refuses. So a release that no longer accepts yours is rolled back by itself. It also means a refresh can't pass while
-the configuration is broken: fix it first.
+the configuration is broken: fix it first. The check gives a new release about 10 minutes to start, a database migration
+included, before the refresh is rolled back.
 
 ## Recordings
 

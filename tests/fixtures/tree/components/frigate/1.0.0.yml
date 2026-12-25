@@ -32,9 +32,9 @@ phases:
             - apt-get -o DPkg::Lock::Timeout=600 update -q
             # firmware-intel-graphics: the GuC and HuC firmware 12th generation and newer iGPUs need
             - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends linux-image-amd64 firmware-intel-graphics
-            # The cloud kernel goes before the reboot, not after: both have the same version, and grub could boot
-            # either. Debian lets a noninteractive run remove the running kernel (linux-check-removal). Nothing that
-            # loads a module may run between here and the reboot
+            # The cloud kernel goes before the reboot, not after: the two differ only in flavour (-amd64, -cloud-amd64),
+            # and grub, which boots the newest, could pick either. Debian lets a noninteractive run remove the running
+            # kernel (linux-check-removal). Nothing that loads a module may run between here and the reboot
             - dpkg-query -W -f '${Package} ${db:Status-Status}\n' 'linux-image-*' > /tmp/frigate-kernels
             - cloud=$(awk '$2 == "installed" && $1 ~ /cloud/ {print $1}' /tmp/frigate-kernels)
             - if [ -n "$cloud" ]; then apt-get -o DPkg::Lock::Timeout=600 purge -y -q $cloud; fi
@@ -135,7 +135,7 @@ phases:
             # With a stand-in volume, the unit starts it on the sample configuration, and it detects on the CPU
             - mount -t tmpfs -o size=512m,mode=0755 tmpfs /var/lib/frigate
             - systemctl start frigate.service
-            - for i in $(seq 1 60); do /usr/local/sbin/frigate-check running 2>/dev/null && break; sleep 5; done
+            - for i in $(seq 1 8); do /usr/local/sbin/frigate-check running 2>/dev/null && break; sleep 5; done
             - /usr/local/sbin/frigate-check running
             - for i in $(seq 1 36); do /usr/local/sbin/frigate-check detecting >/dev/null 2>&1 && break; sleep 5; done
             - /usr/local/sbin/frigate-check detecting

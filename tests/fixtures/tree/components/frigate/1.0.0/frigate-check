@@ -17,8 +17,10 @@ case "${1:-}" in
     mountpoint -q /var/lib/frigate
     systemctl is-active -q frigate.service
     test "$(docker inspect -f '{{.Config.Image}}' frigate)" = "$FRIGATE_IMAGE"
+    # Waits up to 45 s for the API, within the 60 s a try has: pvebakery's 12 tries then give a first start on a new
+    # release, which may migrate the database, about 10 minutes before the refresh is rolled back, not about 2.
     # The API's version is the release and a commit: 0.18.4-e078001
-    version=$(curl -fsS -m 10 "$api/version")
+    version=$(curl -fsS -m 5 --retry 100 --retry-delay 2 --retry-max-time 40 --retry-all-errors "$api/version")
     case "$version" in
       "$FRIGATE_VERSION"-*) ;;
       *) echo "Frigate answers as version $version, not $FRIGATE_VERSION" >&2; exit 1 ;;
