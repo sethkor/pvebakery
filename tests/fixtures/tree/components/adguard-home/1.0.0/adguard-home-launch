@@ -23,11 +23,12 @@ if [ ! -s "$config" ]; then
     echo "adguard-home-launch: the secret adguard-home-admin-hash isn't one bcrypt hash and nothing else" >&2
     exit 1
   fi
-  # Written beside it, then renamed: a launch cut off part-way leaves no half-written configuration
-  umask 077
-  sed "s|@ADMIN_HASH@|$hash|" /usr/local/share/adguard-home/AdGuardHome.yaml > "$config.new"
-  chown adguardhome:adguardhome "$config.new"
-  mv -f "$config.new" "$config"
+  # Written beside it, then renamed: a launch cut off part-way leaves no half-written configuration. As the service's
+  # user, since the directory is that user's: root never writes through a link the service could have put there
+  text=$(sed "s|@ADMIN_HASH@|$hash|" /usr/local/share/adguard-home/AdGuardHome.yaml)
+  # shellcheck disable=SC2016  # $1 is the inner shell's
+  printf '%s\n' "$text" |
+    runuser -u adguardhome -- /bin/sh -c 'umask 077 && cat > "$1.new" && mv -f "$1.new" "$1"' sh "$config"
   echo "adguard-home-launch: starting configuration written"
 fi
 

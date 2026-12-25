@@ -15,7 +15,7 @@ OS: Debian 13 (the Proxmox VE standard template); not built on Ubuntu.
 |---|---|
 | `components/adguard-home/1.0.0.yml` | Downloads the release the recipe pins, checks the archive's sha256 before unpacking it into `/opt/AdGuardHome`, makes the user `adguardhome` with a fixed UID and GID (640) and installs the unit and scripts below. Its test phase shows that the service stays down without a configuration, then launches it and checks that it resolves, blocks and asks for the password, that the setup wizard isn't there and that the updater is off |
 | `recipes/adguard-home/1.0.0.yml` | `kind: lxc`, parent the Proxmox VE Debian 13 standard template, AdGuard Home 1.0.3 and its archive's sha256, a 2 GiB root disk; names the secret a launch needs (`expectsSecrets`) |
-| `infrastructure/default.yml` | As in `hello`. Its build and test instances need HTTPS to `github.com` and `release-assets.githubusercontent.com` (the release), and the test DNS over HTTPS to AdGuard Home's default upstream, `cloudflare-dns.com` |
+| `infrastructure/default.yml` | As in `hello`. Its build and test instances need HTTPS to `github.com` and `release-assets.githubusercontent.com` (the release). The test instance, and the guest until you choose other upstream servers, need HTTPS to `cloudflare-dns.com`, AdGuard Home's default upstream, and DNS (port 53) to Cloudflare's public resolvers, through which it finds that name. The default blocklist comes over HTTPS from `adguardteam.github.io` |
 | `distribution/every-node.yml` | As in `hello` |
 | `pipelines/adguard-home.yml` | Rebuilt when a new parent or a Debian security fix appears, and at least every 30 days |
 | `launch-templates/adguard-home.yml` | A `same-identity` container, CT 9095, 1 core, 512 MiB, no swap, at a static address; a 4 GiB data volume on `/var/lib/adguardhome`; HA and replication on; refreshed between 03:00 and 05:00. Disabled until you've written the password hash |
@@ -49,9 +49,10 @@ only then starts the service.
 
 That file, `/var/lib/adguardhome/AdGuardHome.yaml` on the data volume, is then yours: change settings in the web
 interface, and no later launch or refresh touches it. The secret is used only that once, so changing it later does
-nothing (`secretRotation: manual`). To change the password, on the guest's node: `pct exec 9095 -- systemctl stop
-adguard-home`, replace the hash under `users:` in the file, and start the service again. Stop it first, since AdGuard
-Home rewrites the file from memory.
+nothing (`secretRotation: manual`), but keep its file: every refresh reads it, and fails without it.
+
+To change the password, on the guest's node: `pct exec 9095 -- systemctl stop adguard-home`, replace the hash under
+`users:` in the file, and start the service again. Stop it first, since AdGuard Home rewrites the file from memory.
 
 The web interface is plain HTTP, so the password crosses your network unencrypted: use a password you use nowhere else,
 or give AdGuard Home a certificate (Settings, Encryption settings).
@@ -89,16 +90,16 @@ The built-in updater is off (`--no-check-update`), because a refresh would repla
 belongs to root, so the service couldn't replace it anyway. Debian is updated with every rebuild. For a new AdGuard
 Home release:
 
-1. **Copy the configuration first**, on the guest's node:
+1. Copy `recipes/adguard-home/1.0.0.yml` to the next version, with the release's `version` and the `sha256` of
+   `AdGuardHome_linux_amd64.tar.gz` from its `checksums.txt`, and point the pipeline at it.
+2. **Copy the configuration before the refresh**, on the guest's node:
 
    ```sh
    pct exec 9095 -- cp -p /var/lib/adguardhome/AdGuardHome.yaml /var/lib/adguardhome/AdGuardHome.yaml.before
    ```
 
-2. Copy `recipes/adguard-home/1.0.0.yml` to the next version, with the release's `version` and the `sha256` of
-   `AdGuardHome_linux_amd64.tar.gz` from its `checksums.txt`, and point the pipeline at it.
-3. Once the image is built, `pvebakery refresh adguard-home` moves the guest while you're there to see it, or the
-   refresh window does it that night.
+3. Once the image is built, `pvebakery refresh adguard-home` moves the guest while you're there to see it. Otherwise the
+   refresh window does it that night. Settings changed after the copy aren't in it, so take it again if you change any.
 
 **Why the copy:** the file has a schema version (35 in 1.0.3). A release with a newer one converts the file at its first
 start, and an older release then refuses it: it exits with `unknown current schema version`. The data volume isn't
@@ -111,9 +112,9 @@ pct exec 9095 -- cp -p /var/lib/adguardhome/AdGuardHome.yaml.before /var/lib/adg
 pct exec 9095 -- systemctl start adguard-home
 ```
 
-AdGuard Home's changelog usually says when the schema version changes, but not for every one. To see a release's own:
-`pct exec 9095 -- /opt/AdGuardHome/AdGuardHome -v --version`. For the same reason, pin releases here rather than
-following them with a `github-release` source, which would convert the file on a night nobody chose.
+AdGuard Home's changelog usually says when the schema version changes, but not every time, so always take the copy. For
+the same reason, pin releases here rather than following them with a `github-release` source, which would convert the
+file on a night nobody chose.
 
 The data volume isn't in Proxmox VE's backups of the guest (pvebakery leaves data volumes out), and replication copies
 mistakes too: keep a copy of the configuration elsewhere. It holds the password hash.

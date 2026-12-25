@@ -103,13 +103,13 @@ phases:
             - /usr/local/sbin/adguard-home-check
             - test "$(stat -c '%U:%G %a' "$config")" = "adguardhome:adguardhome 600"
             # The wizard's API isn't there, and the web interface wants the password
-            - code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
+            - code='curl -s -m 10 -o /dev/null -w %{http_code}'
             - json='Content-Type:application/json'
-            - test "$(code "$web/control/install/get_addresses")" = 404
-            - test "$(code "$web/control/status")" = 401
-            - test "$(code -H "$json" -d '{"name":"admin","password":"wrong"}' "$web/control/login")" = 403
+            - test "$($code "$web/control/install/get_addresses")" = 404
+            - test "$($code "$web/control/status")" = 401
+            - test "$($code -H "$json" -d '{"name":"admin","password":"wrong"}' "$web/control/login")" = 403
             - >-
-              test "$(code -c /tmp/cookies -H "$json" -d '{"name":"admin","password":"pvebakery-test-instance"}'
+              test "$($code -c /tmp/cookies -H "$json" -d '{"name":"admin","password":"pvebakery-test-instance"}'
               "$web/control/login")" = 200
             # The updater is off
             - curl -fsS -m 10 -b /tmp/cookies "$web/control/version.json" | grep -E '"disabled":\s*true'
