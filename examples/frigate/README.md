@@ -8,11 +8,14 @@ needs no camera and no GPU to try; an Intel iGPU can be passed through. A comple
 
 OS: Debian 13 (the genericcloud image, moved to Debian's standard kernel); not built on Ubuntu.
 
-> **Its component has been built and tested on a real cluster; the VM hasn't been launched yet.** On 2026-12-25 the
-> component was built on a Proxmox VE cluster, inside another recipe. Its tests passed, and with recording and snapshots
-> turned on for that test, Frigate served snapshots and clips from a sample video. This tree's own recipe and launch
-> template haven't been used there: no guest has been launched, refreshed or rolled back, and the [iGPU](#intel-igpu)
-> and [NFS](#recordings) steps haven't been tried.
+> **Built, launched, refreshed and rolled back on the CPU; the iGPU and NFS haven't been tried.** On 2026-12-25 this
+> tree ran with pvebakery 0.13.0 on a single Proxmox VE 9.3.1 node, itself a VM, with only the node's name changed (and,
+> for the rollbacks, a `pin` and a health check made to fail in a test copy), and snapshots turned on in Frigate. Its
+> image built, the VM launched and passed its health check, the login worked and port 5000 couldn't be reached from
+> another machine. A refresh onto a new image, a rollback by hand and one from a failing health check each kept the
+> configuration, the recorded events, the login and the MAC address. A line set on the VM by hand (`rng0`, not a GPU)
+> was kept too. Both images had Frigate 0.18.4, so a change of Frigate version hasn't been tried, up or down. The
+> [iGPU](#intel-igpu) and [NFS](#recordings) steps haven't been tried, and nor has a real camera.
 
 | File | What |
 |---|---|
@@ -36,8 +39,9 @@ its password at the first start and prints it in its log. Read it on the node:
 qm guest exec 9092 -- sh -c 'journalctl -u frigate --no-pager | grep "Password:" | tail -n 1'
 ```
 
-Then change it in Frigate (Settings, Users). Lost it? Put `reset_admin_password: true` under `auth:` in the
-configuration, restart Frigate, read the log again and take the line out.
+Then change it in Frigate (Settings, Users). Do both before the first refresh: the password lasts, but the log that
+shows it is on the root disk, so after a refresh the command finds nothing. Lost it? Put `reset_admin_password: true`
+under `auth:` in the configuration, restart Frigate, read the log again and take the line out.
 
 Only 8971 is published. Frigate's port 5000 has no login and gives whoever reaches it an administrator's rights, so it
 isn't published, and the health check asks it from inside the container. Don't publish it on the guest's 127.0.0.1
@@ -60,6 +64,9 @@ The health check fails when Frigate is in safe mode, which is how it starts, wit
 refuses. So a release that no longer accepts yours is rolled back by itself. It also means a refresh can't pass while
 the configuration is broken: fix it first. The check gives a new release about 10 minutes to start, a database migration
 included, before the refresh is rolled back.
+
+On the test node (a VM with 6 cores of a desktop CPU) the first launch took 96 seconds and a refresh 99, with the VM down
+for 75 of them. Neither had a database to migrate.
 
 ## Recordings
 
@@ -96,7 +103,8 @@ Frigate can detect objects with OpenVINO and decode video with VAAPI on an Intel
 newer. **This hasn't been tried with this example yet.** What it rests on:
 
 - **It should outlast a refresh and a rollback.** Both set only the root disk (`scsi0`) and any template field that
-  changed, and leave the rest of the VM's config alone, a `hostpci0` line included. That's from pvebakery's code.
+  changed, and leave the rest of the VM's config alone, a `hostpci0` line included. That's from pvebakery's code, and
+  an `rng0` line set by hand was kept through both; a passed-through device hasn't been tried.
 - **The kernel has the driver.** Debian's cloud kernel has no graphics drivers at all, so the component installs the
   standard one (`i915` and `xe`), with the firmware that 12th generation and newer iGPUs need.
 - **The machine type is Proxmox VE's default**, i440fx, since pvebakery sets none. PCI passthrough works on it, but
@@ -143,6 +151,13 @@ the image baked in. For a new release:
    release may migrate the configuration and the database at its first start, so copy `/var/lib/frigate/config` first
    when the release notes mention either.
 
+To go back to an earlier image yourself, add `pin: <image file>` to the launch template (`pvesm list pvebakery` lists
+them, `img-frigate-1.0.0-1.qcow2`, say), then `pvebakery refresh frigate`. Take the line out when you want new images
+again. The data volume isn't rolled back. If the newer image had a newer Frigate, it may have migrated the configuration
+and the database, so before that refresh stop Frigate (`qm guest exec 9092 --timeout 120 -- systemctl stop frigate`) and
+put your copy of `/var/lib/frigate/config` back: on a configuration it refuses, the older Frigate fails its health check
+and the refresh is undone.
+
 Debian, its kernel and Docker Engine are updated with every rebuild, by themselves.
 
 ## The sample clip
@@ -157,12 +172,14 @@ config's `guest.config_dir` default, and the component's `/tmp/pvebakery-compone
 
 ## Minimum requirements
 
-Not measured yet: what this tree sets.
+What this tree sets. On the test node the guest used about 1.3 GiB of its memory with the sample camera, and 7.1 GiB of
+its root disk. An image is a 7.2 GiB file, about 3.4 GiB on disk with the storage's compression.
 
 | What | Size |
 |---|---|
 | Build and test instances (`infrastructure/frigate.yml`) | 2 cores, 4096 MiB |
 | Root disk (`rootDiskGiB`) | 16 GiB |
 | Free space in pvebakery's storage | 10 GiB plus twice `rootDiskGiB` on the build node (42 GiB here), 10 GiB plus `rootDiskGiB` on the runner if it isn't the build node |
+| `storage.quota` in the site config | At least `60G`. The default, `50G`, runs out once three images are kept: under 42 GiB is then free, and every later build is refused. More if the tree has other recipes. `pvebakery storage` applies a change |
 | Disk storage (`storage.disk`) | The build and test instances' root disks, and the guest's 16 GiB root disk (plus the previous one, kept for rollback) and 16 GiB data volume; with `replicate: true`, a replica of both on every other node |
 | Guest (`launch-templates/frigate.yml`) | 4 cores, 4096 MiB, a 16 GiB data volume; more of each with more cameras |

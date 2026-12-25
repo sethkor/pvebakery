@@ -1,6 +1,6 @@
 # Launch template, same identity, for Frigate: VM 9092 keeps its VMID, MAC (so its DHCP address) and data volume for
 # good, and any passed-through iGPU (README.md, "Intel iGPU"): a refresh replaces only the root disk. It stops the VM,
-# swaps the disk for the new image's and starts it again, so nothing is recorded for a few minutes (not measured yet).
+# swaps the disk for the new image's and starts it again, so nothing is recorded for a minute or two.
 # The old root disk is kept for rollback until the next refresh.
 #
 # The data volume holds Frigate's configuration and database, and its media (snapshots, clips) until recordings go to
