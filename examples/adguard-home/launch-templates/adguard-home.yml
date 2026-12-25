@@ -31,7 +31,10 @@ secrets: [adguard-home-admin-hash]
 secretRotation: manual
 launchCommand: /usr/local/sbin/adguard-home-launch
 healthCheck:
-  baked: systemctl is-enabled -q adguard-home.service && /opt/AdGuardHome/AdGuardHome --version
+  baked: >-
+    systemctl is-enabled -q adguard-home.service
+    && /opt/AdGuardHome/AdGuardHome --version
+    && ssh-keygen -yf /etc/ssh/ssh_host_ed25519_key >/dev/null
   command: mountpoint -q /var/lib/adguardhome && /usr/local/sbin/adguard-home-check
 ha: true
 replicate: true
