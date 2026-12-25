@@ -1,0 +1,120 @@
+# AdGuard Home (https://github.com/AdguardTeam/AdGuardHome), a DNS server that blocks ads and trackers, in a container.
+# The build downloads the release the recipe pins (its version and the archive's sha256), checks it before unpacking and
+# keeps it in /opt/AdGuardHome, root's, run by a systemd unit as a user of its own. Configuration and data live on the
+# launch template's data volume. The image holds neither, and no password: adguard-home-launch writes the starting
+# configuration at the first launch, so the setup wizard never runs.
+name: adguard-home
+description: AdGuard Home from a pinned release, its configuration and data on a data volume, no setup wizard
+schemaVersion: 1.0
+parameters:
+  - version:
+      type: string
+      description: The AdGuard Home release, without the v (1.0.3)
+  - sha256:
+      type: string
+      description: The sha256 of AdGuardHome_linux_amd64.tar.gz, as the release's checksums.txt gives it
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        timeoutSeconds: 600
+        inputs:
+          commands:
+            # curl: the download and the build's test. ca-certificates: DNS over HTTPS to the upstream servers and the
+            # blocklists. bind9-dnsutils: dig, for the health check. tzdata: AdGuard Home's schedules
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get update -q
+            - apt-get install -y -q --no-install-recommends bind9-dnsutils ca-certificates curl tzdata
+      - name: Release
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            - archive=/tmp/AdGuardHome_linux_amd64.tar.gz
+            - curl -fsSL --proto '=https' -o "$archive" "https://github.com/AdguardTeam/AdGuardHome/releases/download/v{{ version }}/AdGuardHome_linux_amd64.tar.gz"
+            - echo '{{ sha256 }}  '"$archive" | sha256sum -c -
+            - rm -rf /opt/AdGuardHome
+            - tar -xzf "$archive" -C /opt --no-same-owner ./AdGuardHome
+            - chmod -R go-w /opt/AdGuardHome
+            - rm -f "$archive"
+      - name: User
+        action: ExecuteBash
+        inputs:
+          commands:
+            # A fixed UID and GID, 640: the data volume's files are owned by number, so every image must agree. 640 is
+            # mid-way through Debian's system range (100-999), where nothing is static: adduser --system counts up from
+            # 100 and useradd --system down from 999. A parent that already uses it fails the build here
+            - groupadd --system --gid 640 adguardhome
+            - >-
+              useradd --system --uid 640 --gid adguardhome --home-dir /var/lib/adguardhome --no-create-home
+              --shell /usr/sbin/nologin --comment 'AdGuard Home' adguardhome
+      - name: Install
+        action: ExecuteBash
+        inputs:
+          commands:
+            - src=/tmp/pvebakery-components/adguard-home
+            - install -D -m 0644 "$src/AdGuardHome.yaml" /usr/local/share/adguard-home/AdGuardHome.yaml
+            - install -m 0755 "$src/adguard-home-launch" /usr/local/sbin/adguard-home-launch
+            - install -m 0755 "$src/adguard-home-check" /usr/local/sbin/adguard-home-check
+            - install -m 0644 "$src/adguard-home.service" /etc/systemd/system/adguard-home.service
+            # The data volume's mount point, empty in the image
+            - install -d -m 0700 -o adguardhome -g adguardhome /var/lib/adguardhome
+            - systemctl daemon-reload
+            - systemctl enable adguard-home.service
+  - name: validate
+    steps:
+      - name: Installed
+        action: ExecuteBash
+        inputs:
+          commands:
+            - test "$(/opt/AdGuardHome/AdGuardHome --version)" = 'AdGuard Home, version v{{ version }}'
+            - test "$(stat -c '%U:%G %a' /opt/AdGuardHome/AdGuardHome)" = "root:root 755"
+            - test "$(id -u adguardhome):$(id -g adguardhome)" = 640:640
+            - systemd-analyze verify /etc/systemd/system/adguard-home.service
+            - systemctl is-enabled -q adguard-home.service
+            # No configuration, data or password in the image
+            - test -z "$(ls -A /var/lib/adguardhome)"
+            - grep -q '@ADMIN_HASH@' /usr/local/share/adguard-home/AdGuardHome.yaml
+  - name: test
+    steps:
+      - name: Serves
+        action: ExecuteBash
+        timeoutSeconds: 300
+        inputs:
+          commands:
+            # A fresh container from the image, its state on the root disk. With no configuration the service stays
+            # down, even when asked to start: no setup wizard
+            - web=http://127.0.0.1
+            - secret=/etc/pvebakery/secrets/adguard-home-admin-hash
+            - config=/var/lib/adguardhome/AdGuardHome.yaml
+            - systemctl start adguard-home.service
+            - if systemctl is-active -q adguard-home.service; then exit 1; fi
+            # A secret that isn't a bcrypt hash fails the launch and writes nothing
+            - install -d -m 0700 /etc/pvebakery/secrets
+            - echo not-a-hash > "$secret"
+            - if /usr/local/sbin/adguard-home-launch; then exit 1; fi
+            - test ! -e "$config"
+            # A hash (of the password below, used only in this test instance) starts it, and it resolves and blocks
+            - hash='$2y$10$CpwO6YdHcHn2aBqq6dnsQuxwrAF8jG7YuFg7FEFKRu1vbti.vOOnu'
+            - echo "$hash" > "$secret"
+            - /usr/local/sbin/adguard-home-launch
+            - for i in $(seq 1 12); do /usr/local/sbin/adguard-home-check 2>/dev/null && break; sleep 5; done
+            - /usr/local/sbin/adguard-home-check
+            - test "$(stat -c '%U:%G %a' "$config")" = "adguardhome:adguardhome 600"
+            # The wizard's API isn't there, and the web interface wants the password
+            - code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
+            - json='Content-Type:application/json'
+            - test "$(code "$web/control/install/get_addresses")" = 404
+            - test "$(code "$web/control/status")" = 401
+            - test "$(code -H "$json" -d '{"name":"admin","password":"wrong"}' "$web/control/login")" = 403
+            - >-
+              test "$(code -c /tmp/cookies -H "$json" -d '{"name":"admin","password":"pvebakery-test-instance"}'
+              "$web/control/login")" = 200
+            # The updater is off
+            - curl -fsS -m 10 -b /tmp/cookies "$web/control/version.json" | grep -E '"disabled":\s*true'
+            - rm -f /tmp/cookies
+            # A later launch leaves the configuration alone, whatever the secret is by then
+            - echo not-a-hash > "$secret"
+            - /usr/local/sbin/adguard-home-launch
+            - grep -qF "$hash" "$config"

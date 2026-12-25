@@ -347,6 +347,7 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 - [Configuration](docs/config.md): the site config, `pvebakery.yaml`
 - [Secret sources](docs/secret-sources.md): the reference wrappers for 1Password and AWS, and setting each up
 - [Examples](examples/): hello (VM), hello-ct (container), a GitHub Actions runner image, labgate (container),
+  adguard-home (container, one copy under HA, its configuration on a data volume),
   labgate-gateway (container, its keys from a secret source through a launch hook), claude-remote (VM, two slots
   with a data volume and an idle check), pve-nested (VM, a throwaway nested Proxmox VE test node, on demand),
   home-assistant (VM, Home Assistant in Docker with `/config` on a data volume), warm-pool (VMs, a dispatcher and
