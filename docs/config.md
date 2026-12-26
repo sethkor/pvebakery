@@ -921,8 +921,8 @@ These are fixed in the code today; each is a candidate for a setting:
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,
-  a build or a refresh waits up to 30 minutes for the run lock, a pipeline that
-  failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
+  a build or a refresh waits up to 30 minutes for the run lock
+  ([one image job at a time](design.md#one-image-job-at-a-time)), a pipeline that failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
   after 20, 20 and 30 s.
 - Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)). Images are amd64 only.
