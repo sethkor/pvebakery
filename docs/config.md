@@ -485,6 +485,23 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `home-assistant`
+  or `github-actions-runner` example, or a script of yours reads `state.records` (below).
+  - **A pipeline can keep its own number of images.** `lifecycle.keep` in a pipeline file applies to its recipe only, in
+    place of the distribution files'. `0` is for a pipeline that only tests: it publishes nothing, and the images it
+    published before are pruned at the next distribute ([tree.md](tree.md#pipelines)).
+  - **Before going back to an earlier release,** remove `lifecycle` from every pipeline file: an earlier release refuses
+    it as an unknown key. An earlier release also takes a build made at `keep: 0` for a published image, so it would
+    offer a guest an image that doesn't exist: give that recipe no launch template there until it has been built again.
+  - **`<state.records>/<recipe>.json` can now go away.** It names a recipe's current and previous image, and is deleted
+    while the recipe's keep is 0 or its newest build wasn't published. pvebakery never reads it; a script that does has
+    to expect it missing.
+  - **A build or a refresh that gives up waiting for the run lock is started again when the lock frees**, in its old
+    place in line ([design](design.md#waiting-for-the-run-lock)). To stop one for good, `systemctl stop` its unit while
+    it waits.
+  - **The `home-assistant` example installs `docker-cli`**, without which its image can't be built on Debian 13, and
+    both examples' `apt-get` calls now wait for apt's lock. In a copy, take the install step from the example in a new
+    version of your component and recipe.
 - **v0.13.0**: nothing to change in the site config or the tree, unless you have a `warm-pool` whose workers lack DHCP
   reservations, or `hooks.archive` set (below).
   - **A warm pool's new worker must be on its row's address.** It gets there only through a DHCP reservation of the row's
