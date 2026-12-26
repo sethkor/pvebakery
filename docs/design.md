@@ -717,7 +717,43 @@ or a command (`runner.check`) that answers "this node", "not this node" or "can'
 alerts: so does a check program missing from the node). With neither, no node runs builds, distribution or
 refreshes. Each job also takes a lock on its node and writes a cluster-wide run record (`run.json`, ignored once the
 job's unit limits have passed: `jobs.max_minutes`, plus the lock's 30-minute wait and the units' stop limit), so a
-node that became the runner while the old one was still busy waits for it.
+node that became the runner while the old one was still busy starts nothing beside it.
+
+### One image job at a time
+
+Builds, guest refreshes, `distribute` and `restore-image` share one lock (`run.lock` on the runner, with the
+cluster-wide `run.json` record), so one of them runs at a time in the whole cluster, whatever the recipe, guest or
+build node. This is pvebakery's own rule, not a Proxmox VE limit.
+A build holds the lock from before its first step until its image is copied to the other nodes, old images are pruned
+and its own recipe's guests are refreshed. The code depends on the rule in these places:
+
+- **Clean-up after a run that was cut off.** A build first destroys every VM and container in its `vmidRange` that
+  carries pvebakery's tag, on the build node and the runner, and removes leftover staging files. With the lock held
+  they can only be leftovers. Without it, a second build would destroy the first one's running build instance.
+- **State files.** A build reads `state.json` at its start and writes the whole file back at its end; a refresh does
+  the same kind of read and write with `guests.json`. Two at once would lose one's result: an image built again for
+  nothing, or a guest's swap marker, which the next run needs to put a cut-off refresh right.
+- **Pruning.** The lifecycle deletes old images and parents. The lock keeps it from deleting a parent a build is
+  starting from.
+- **VMIDs and free space.** A build takes the first free VMID in its range and checks free space once, before it
+  creates anything. Neither is reserved, so two builds could pick the same VMID or count the same space.
+
+One at a time also keeps builds from competing with each other, and with the guests, for the build node's CPU, memory
+and disk.
+
+What a job does when another holds the lock:
+
+| Job | If the lock is taken |
+|---|---|
+| Build, refresh | Waits up to 30 minutes, then exits 1 without starting, its place in line kept. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
+| `distribute` | Exits 0: a build or refresh distributes when it's done |
+| `restore-image` | Exits 1 at once: run it again when the other job is done |
+
+Waiting jobs get the lock in the order they came, and one that gave up is started again when the lock frees
+([waiting for the run lock](#waiting-for-the-run-lock)).
+
+The wait is only for a job on the same node. When `run.json` shows a job on another node, a build or refresh gives up
+at once, with the same notification, and keeps its place in line.
 
 ## Schedules and notifications
 
