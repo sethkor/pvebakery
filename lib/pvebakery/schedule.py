@@ -8,8 +8,8 @@ import datetime
 import os
 import sys
 
-from pvebakery import (common, config, distribution, dryrun, guest, integrity, nodeinstall, parentdefs, pipeline, pve,
-                       releases, times)
+from pvebakery import (common, config, distribution, dryrun, guest, integrity, jobs, nodeinstall, parentdefs, pipeline,
+                       pve, releases, times, waiting)
 
 
 # ---- schedules, alerts and the weekly summary ----------------------------------------------------------------
@@ -143,15 +143,41 @@ def daily(tree, now, state_path=None):
     common.write_json(daily_path(), rec)
     started = []
     security = integrity.pending_security(tree, indexes, state)
-    for name, decision, reasons in dryrun.plan(tree, state, sources, now, sorted(enabled), security):
+    decisions = dryrun.plan(tree, state, sources, now, sorted(enabled), security)
+    again = start_line({name: decision for name, decision, _ in decisions})
+    for name, decision, reasons in decisions:
         if decision == "build":
-            pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}@{name}.service"])
+            if f"build {name}" not in again:
+                pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}@{name}.service"])
             started.append(name)
             print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
     # Always: a build refreshes only its own recipe's guests, so the others (a guest due in its window) need this
-    # run too. The refresh waits for the lock, so it follows the builds just started.
-    pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])
+    # run too. It waits its turn for the lock with the builds just started (waiting.queue_order).
+    if "refresh" not in again:
+        pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])
     return started
+
+
+def start_line(decisions):
+    """The daily run's look at the jobs waiting for the run lock (waiting.py): a build no longer due (up to date, or its
+    pipeline disabled or gone; <decisions>: {enabled pipeline: plan()'s decision}) leaves the line, and one nothing
+    waits as (its node restarted, or another node was the runner) is started again, before the builds newly due. One
+    whose source is down keeps its place. One that is "failed" or "backing off" is started: every run of a job takes
+    it out of the line, so it was asked for by hand since, as `pvebakery run` retries. Returns the jobs started; best effort, as the due builds start anyway."""
+    try:
+        line = waiting.queue_read()
+        builds = {k: decisions.get(k.partition(" ")[2]) for k in line
+                  if k.startswith("build ") and line[k].get("restart")}
+        # (with no pipeline enabled, plan() reads the empty list as all of them: each "disabled (would: …)")
+        gone = [k for k, d in builds.items() if (d in (None, "up to date") or d.startswith("disabled"))
+                and not waiting.queue_live(line[k])]
+        if gone:
+            waiting.queue_drop(*gone)
+            print(f"{config.LOG_PREFIX}: no longer due, so not waiting for the lock: {', '.join(gone)}")
+    except OSError as e:
+        print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}; the jobs in it are left", file=sys.stderr)
+        return []
+    return jobs.start_waiting([k for k in line if k not in gone and builds.get(k) != "waiting"])
 
 
 def summary(tree, now):
@@ -194,6 +220,7 @@ def summary(tree, now):
         lines.append(f"• pvebakery releases: daily.json unreadable ({type(e).__name__})")
     else:
         lines += releases.summary_lines(skew, nodeinstall.release())
+    lines += [f"• {job}: {since}" for job, since in waiting.queue_since().items()]
     text = ":calendar: image pipeline, weekly\n" + "\n".join(lines)
     common.slack(text, alert=False)
     return text

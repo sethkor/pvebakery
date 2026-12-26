@@ -24,6 +24,7 @@ and PyYAML only. The modules, lowest first:
     distribution  every published image on every node, and the lifecycle
     storage       the pipeline's own datasets and Proxmox storage on every node
     jobs          the runner, the run lock, a job's record in the cluster
+    waiting       the line of jobs waiting for the run lock
     units         the systemd units pvebakery runs as, written for the site (pvebakery units)
     secretsrc     a launch template's secrets, read before its guest changes
     sourcesetup   setting up a secret source: set-credential and check

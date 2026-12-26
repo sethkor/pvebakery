@@ -255,6 +255,9 @@ if me == AUDIT:   # the journal export hook and its prune, on the guest's node
         print(f"journals: 0 older than 90 days deleted under {LOG_DIR}/guests")
     sys.exit(0)
 if me == "systemctl":
+    if a == ["is-system-running"]:
+        print(st.get("system", "running"))
+        sys.exit(0)
     st.setdefault("started", []).append(a[-1])
     save()
     sys.exit(0)

@@ -21,7 +21,7 @@ import tarfile
 import time
 
 from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
-                       parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream)
+                       parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream, waiting)
 
 
 def component_entry(tree, c, resolved):
@@ -821,17 +821,23 @@ def run_pipeline_locked(tree, name, now, commit, state_path):
     p = tree["pipelines"][name]
     if not p["enabled"]:
         print(f"{config.LOG_PREFIX}: pipeline {name} is disabled", file=sys.stderr)
+        os.makedirs(config.LIB, exist_ok=True)
+        try:   # else each job that frees the lock would start it again, and those behind it wait for it
+            waiting.queue_drop(f"build {name}")
+        except OSError as e:
+            print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}", file=sys.stderr)
         return 1
     os.makedirs(config.LIB, exist_ok=True)
     with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
         # A build waits up to LOCK_WAIT for the lock (a refresh or another build may hold it: a caller may start them
         # together); a refresh waits the same way. Only distribute gives way: a build distributes when it's done.
-        if jobs.take_lock(lock, f"build {name}", f"pipeline {name}"):
+        again = jobs.repeatable(state_path)
+        if jobs.take_lock(lock, f"build {name}", f"pipeline {name}", restart=again):
             return 1
         try:
             return build_locked(tree, name, p, now, commit, state_path)
         finally:
-            jobs.clear_job()
+            jobs.finish_job(lock, f"build {name}" if again else None)
 
 
 def build_locked(tree, name, p, now, commit, state_path):
@@ -940,7 +946,7 @@ def build_locked(tree, name, p, now, commit, state_path):
 
 
 LOG_DAYS = 90
-LOCK_WAIT = 1800   # seconds a build or a refresh waits for the lock
+LOCK_WAIT = 1800   # seconds a build or a refresh waits for the lock; then it exits, its place kept (waiting.py)
 
 
 def prune_logs(now):

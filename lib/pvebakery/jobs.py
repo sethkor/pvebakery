@@ -1,5 +1,5 @@
 """pvebakery.jobs: which node runs the jobs (runner.check), a job's record anywhere in the cluster, the
-run lock, and the cluster's state files.
+run lock (its line of waiting jobs: waiting.py), and the cluster's state files.
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from pvebakery import common, config, instance, pipeline, pve, times
+from pvebakery import common, config, instance, pipeline, pve, times, waiting
 
 TIMER_RUNS = {"daily": "daily run", "summary": "weekly summary"}   # the timers' runs, as their alerts name them
 
@@ -142,42 +142,181 @@ def lock_holder():
         return "an unmarked job"
 
 
-def take_lock(lock, job, label):
+LOCK_POLL = 5   # seconds between a waiting job's tries
+
+
+def repeatable(state_path=None):
+    """Whether this job's unit would do the same: the site config's tree and the cluster's own state, not another
+    --root or --state."""
+    return config.TREE == os.path.abspath(config.CFG["tree"]) and state_path in (None, config.STATE)
+
+
+def take_lock(lock, job, label, restart=True, windows=()):
     """run.lock (the open file <lock>) and run.json for <job> ("build hello", "refresh"). Returns None once it holds
     both; otherwise why <label> didn't start, printed and posted as a routine notification with the holder, so a job
-    that gives up is never silent; the caller's next run or the daily run starts it again. A stop by systemd before
-    it holds both (`stopped` is the caller's SIGTERM handler) is a "not started" too, never recorded in the state,
-    and a mark it may already have written is cleared (clear_job removes only this job's own: node and pid). Fails
-    closed: without the lock and the mark nothing runs."""
-    def attempt():
-        end = time.monotonic() + pipeline.LOCK_WAIT
-        while True:
+    that gives up is never silent.
+
+    Jobs take the lock in the order they came (waiting.queue_order; <windows>: a refresh's guests' refreshWindows). One
+    that gives up after LOCK_WAIT stays in the line and is started again when the lock frees, if its unit can repeat it
+    (<restart>). A stop by systemd before it holds both (`stopped` is the caller's SIGTERM handler) is a "not started"
+    too, never recorded in the state, and a mark it may already have written is cleared (clear_job removes only this
+    job's own: node and pid); it stays in line only if the node is going down. Ctrl-C leaves the line. Fails closed:
+    without the lock and the mark nothing runs, and a job that waited runs only if this node is still the runner and
+    its place still its own, so one the new runner took over never runs twice."""
+    key = job if restart else f"{job} #{os.getpid()}"
+    end = time.monotonic() + pipeline.LOCK_WAIT
+    joined = waited = said = unplaced = False
+
+    def say(why, then=None):
+        nonlocal said
+        then = then or ("it's in line, and starts when the lock is free or at the next daily run" if joined and restart
+                        else "the caller's next run or daily run starts it again")
+        print(f"{config.LOG_PREFIX}: {why}; {label} not started; {then}", file=sys.stderr)
+        if not said:
+            common.slack(f":warning: image pipeline: {label} not started on {pve.here()}: {why}; {then}", alert=False)
+        said = True
+        return why
+
+    def join():
+        """In line, if the file can be written; without quorum it waits with no place, and mark_job refuses it."""
+        nonlocal joined, unplaced
+        if not joined:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() > end:
-                    return f"still locked after {pipeline.LOCK_WAIT} s, by {lock_holder()}"
-                time.sleep(5)
+                waiting.queue_join(key, windows, restart)
+                joined = True
+            except OSError as e:
+                if not unplaced:   # once, not at each try
+                    print(f"{config.LOG_PREFIX}: {label} waits without a place in line ({e})", file=sys.stderr)
+                unplaced = True
+
+    def try_lock():
+        """True with run.lock held and nobody before this job in line."""
+        if waiting.queue_ahead(key):
+            return False
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        if waiting.queue_ahead(key):   # it came while this one took the lock
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return False
+        return True
+
+    def wait():
+        """None with the lock held, else why not."""
+        nonlocal waited
+        while not try_lock():
+            waited = True
+            join()
+            if time.monotonic() > end:
+                ahead = waiting.queue_ahead(key)
+                if ahead and not waiting.queue_running():
+                    return f"not its turn after {pipeline.LOCK_WAIT} s: {ahead} goes first"
+                return f"still locked after {pipeline.LOCK_WAIT} s, by {lock_holder()}"
+            time.sleep(LOCK_POLL)
+        return None
+
+    def claim():
+        """None with run.json written and the place in line given up, else why not. run.lock is held."""
+        if joined:
+            waiting.queue_mine(key)
+        else:   # straight to the lock: another process may be waiting to run the same job
+            waiting.queue_free(key)
+        why = is_runner() if waited else None
+        if why:
+            return why
         other = other_job()
         if other:
+            join()
             return f"an image job runs on {other}"
         try:
             mark_job(job)
         except OSError as e:   # no quorum: nothing in the cluster could record the job either
             return f"{config.CLUSTER_LIB}/run.json not written ({e})"
+        try:
+            waiting.queue_drop(key)
+        except OSError as e:   # left in line it would run again
+            clear_job()
+            return f"{waiting.queue_path()} not written ({e})"
         return None
 
     try:
-        why = attempt()
+        why = wait()
+        if why:
+            # Told first, then out of the line's live jobs, then one last try: a job that finishes from here on starts
+            # this one again (finish_job), and one that finished before that has freed the lock.
+            say(why)
+            if joined:
+                waiting.queue_give_up(key)
+            if not joined or not restart or not try_lock():
+                return why
+            waiting.queue_take_back(key)
+            print(f"{config.LOG_PREFIX}: the lock is free after all; {label} starts", file=sys.stderr)
+        why = claim()
+        if why:
+            say(why)
+            waiting.queue_give_up(key)
+        return why
+    except waiting.Displaced as e:
+        return say(str(e), "that run does it")
+    except OSError as e:   # the line can't be read or written: nor could run.json
+        return say(f"{waiting.queue_path()}: {e}")
     except instance.BuildFailed:   # stopped() before it held both, perhaps inside mark_job after its write
         clear_job()
         why = f"systemd stopped it while it waited for run.lock (held by {lock_holder()})"
+        if waiting.queue_shutdown():
+            leave_line(key, stay=True)
+            return say(why)
+        leave_line(key, stay=False)
+        return say(why, "it left the line: the next daily run starts it if it's due")
+    except KeyboardInterrupt:
+        clear_job()
+        leave_line(key, stay=False)
+        raise
+
+
+def leave_line(key, stay):
+    """A stopped job's place: kept to be started again (<stay>) or given up. Best effort: without quorum the entry
+    stays, and is started again."""
+    try:
+        if stay:
+            waiting.queue_give_up(key)
+        else:
+            waiting.queue_mine(key)
+            waiting.queue_drop(key)
+    except waiting.Displaced:
+        pass
+    except OSError as e:
+        print(f"{config.LOG_PREFIX}: {waiting.queue_path()} not written ({e}); {key} may start again", file=sys.stderr)
+
+
+def finish_job(lock, done=None):
+    """The end of a job that held run.lock (the open file <lock>): run.json cleared, the lock freed, and the jobs that
+    gave up waiting for it started again. <done>: this job's own key, whose entry (the same job, asked for again while
+    it ran, and given up) goes: it has just run, and its unit, still active, couldn't be started. The line is looked at
+    before the lock is freed, so none behind goes first, and after, for a job that gave up in between
+    (take_lock's last try finds the lock free, or this finds the job)."""
+    clear_job()
+    try:
+        start_waiting(done=done)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    start_waiting(done=done)
+
+
+def start_waiting(only=None, done=None):
+    """waiting.queue_start on the runner: another node's jobs in line are the new runner's to start."""
+    try:
+        if not waiting.queue_read():
+            return []
+    except OSError as e:
+        print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}; no waiting job started", file=sys.stderr)
+        return []
+    why = is_runner()
     if why:
-        print(f"{config.LOG_PREFIX}: {why}; {label} not started", file=sys.stderr)
-        common.slack(f":warning: image pipeline: {label} not started on {pve.here()}: {why}; the caller's next run "
-              f"or daily run starts it again", alert=False)
-    return why
+        print(f"{config.LOG_PREFIX}: {why}; the jobs waiting for the lock are left to it", file=sys.stderr)
+        return []
+    return waiting.queue_start(only, done)
 
 
 # The library's small state files, in CLUSTER_LIB.
