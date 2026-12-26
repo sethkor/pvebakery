@@ -775,8 +775,8 @@ What a job does when another holds the lock:
 | `distribute` | Exits 0: a build or refresh distributes when it's done |
 | `restore-image` | Exits 1 at once: run it again when the other job is done |
 
-Waiting jobs get the lock in the order they came, and one that gave up is started again when the lock frees
-([waiting for the run lock](#waiting-for-the-run-lock)).
+Waiting jobs get the lock in the order they came, and one that gave up is started again when the lock frees,
+if its unit can repeat it ([waiting for the run lock](#waiting-for-the-run-lock)).
 
 The wait is only for a job on the same node. When `run.json` shows a job on another node, a build or refresh gives up
 at once, with the same notification, and keeps its place in line.
