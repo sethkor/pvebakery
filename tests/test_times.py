@@ -27,7 +27,7 @@ class UtcTimes(unittest.TestCase):
         return decision, "; ".join(reasons)
 
     def test_a_recorded_failure_and_a_log_line_are_utc_with_a_z(self):
-        log = types.SimpleNamespace(line=lambda text: None)
+        log = types.SimpleNamespace(line=lambda text: None, file_line=lambda text: None)
         for now in (NOW, self.utc(2026, 10, 16, 2, 0)):   # a naive now is the node's local time
             state = {}
             pk.record_failure(state, "hello", {"recipe": "hello/1.0.0"}, {}, {}, now,
@@ -133,11 +133,11 @@ class UtcTimes(unittest.TestCase):
 
     def test_once_a_day_is_the_nodes_calendar_day(self):
         rec, posts = {}, []
-        bakery.patch(self, "slack", lambda text, alert: posts.append(text))
+        bakery.patch(self, "slack", lambda text, alert: pk.journal(text) or posts.append(text))
         err = io.StringIO()
         with redirect_stderr(err):
             self.assertTrue(pk.warn_once(rec, "k", self.utc(2026, 10, 16, 16, 15), "x"))   # 02:15 on the 17th
-        self.assertEqual(err.getvalue(), "pvebakery: x\n", "the journal has it too: notify none sends it nowhere else")
+        self.assertEqual(err.getvalue(), "pvebakery: x\n", "the journal has it, once")
         self.assertEqual(rec["alerted"]["k"], "2026-10-17")
         self.assertFalse(pk.warn_once(rec, "k", datetime.datetime(2026, 10, 17, 23, 0), "x"), "same local day")
         self.assertTrue(pk.warn_once(rec, "k", self.utc(2026, 10, 17, 14, 0), "x"), "00:00 on the 18th")

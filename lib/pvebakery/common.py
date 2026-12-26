@@ -98,6 +98,11 @@ def tail(text, n=8):
     return "\n".join((text or "").strip().splitlines()[-n:])
 
 
+def before_tail(text, n):
+    """The lines of <text> that tail(text, n) leaves out: what a caller logs beside a notification that has the rest."""
+    return "\n".join((text or "").strip().splitlines()[:-n])
+
+
 def digest(path, algo="sha512"):
     """<path>'s hex digest under <algo> (a hashlib name: sha512, sha256)."""
     h = hashlib.new(algo)
@@ -111,11 +116,22 @@ def sha512(path):
     return digest(path, "sha512")
 
 
+def journal(text):
+    """<text> on stderr, which systemd puts in the journal. Never raises: stderr may be closed, or a pipe nobody reads
+    (RuntimeError: a signal handler's line in the middle of another's)."""
+    try:
+        print(f"{config.LOG_PREFIX}: {text}", file=sys.stderr)
+    except (OSError, ValueError, RuntimeError):
+        pass
+
+
 def slack(text, alert):
-    """A notification (notify.backend; returns whether it went). slack: an alert goes to the alerts webhook
-    (ALERTS_WEBHOOK_FILE, falling back to the routine one), anything else to the routine notifications webhook
+    """A notification (notify.backend; returns whether it went). Whatever the backend, its text goes to the journal
+    first (journal(), as given), so a caller doesn't log the same line itself. slack: an alert goes to the alerts
+    webhook (ALERTS_WEBHOOK_FILE, falling back to the routine one), anything else to the routine notifications webhook
     (WEBHOOK_FILE); both files must be on every node that runs a job. command: NOTIFY_COMMAND with {"level", "text"}
-    as JSON on stdin, exit 0. none: nothing. Never raises: a Slack outage mustn't fail a build."""
+    as JSON on stdin, exit 0. none: the journal only. Never raises: a Slack outage mustn't fail a build."""
+    journal(text)
     text = re.sub(r"[<>]|@(?=\w)", "", text)   # no mentions or links; callers strip ``` from build output
     if NOTIFY == "none":
         return False
@@ -126,9 +142,9 @@ def slack(text, alert):
                                capture_output=True, text=True, timeout=config.TIMEOUT)
             if p.returncode == 0:
                 return True
-            print(f"notify: {NOTIFY_COMMAND[0]}: exit {p.returncode}: {tail(p.stderr, 1)}", file=sys.stderr)
+            journal(f"notify: {NOTIFY_COMMAND[0]}: exit {p.returncode}: {tail(p.stderr, 1)}")
         except Exception as e:   # give up quietly
-            print(f"notify: {NOTIFY_COMMAND[0]}: {type(e).__name__}: {e}", file=sys.stderr)
+            journal(f"notify: {NOTIFY_COMMAND[0]}: {type(e).__name__}: {e}")
         return False
     files = [ALERTS_WEBHOOK_FILE, WEBHOOK_FILE] if alert and ALERTS_WEBHOOK_FILE else [WEBHOOK_FILE]
     for name in files:
@@ -142,7 +158,7 @@ def slack(text, alert):
             urllib.request.urlopen(req, timeout=20).read()
             return True
         except Exception as e:   # try the next file, then give up quietly
-            print(f"slack: {name}: {type(e).__name__}: {e}", file=sys.stderr)
+            journal(f"slack: {name}: {type(e).__name__}: {e}")
     return False
 
 

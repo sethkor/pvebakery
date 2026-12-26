@@ -265,7 +265,6 @@ class Cache(unittest.TestCase):
             with mock.patch.object(pk, "slack", return_value=True) as sl:
                 fails, out = self.run_cache()
             self.assertEqual(fails, 0, bad)
-            self.assertIn("unreadable", out, bad)
             self.assertIn("builds", self.rec()["debian-13-genericcloud"], bad)
             kept = glob.glob(self.record + ".bad-*")
             self.assertEqual(len(kept), 1, f"{bad}: the old one kept beside it")

@@ -117,10 +117,14 @@ class Log:
         os.makedirs(path, exist_ok=True)
 
     def line(self, text):
+        self.file_line(text)
+        print(text, flush=True)
+
+    def file_line(self, text):
+        """<text> in run.log only: a notification puts it in the journal."""
         at = times.stamp(times.utc_now(), "%H:%M:%S")
         with open(os.path.join(self.dir, "run.log"), "a", encoding="utf-8") as f:
             f.write(f"{at} {text}\n")
-        print(text, flush=True)
 
     def step_file(self, name):
         """The file step <name>'s whole output goes to: stdout, then `--- stderr ---` and stderr, each attempt's."""
@@ -752,7 +756,8 @@ def record_failure(state, name, p, versions, fixes, now, e, log, unread=(), bake
     if baked is not None:   # the launch templates' baked checks it ran, or would have
         f["baked"] = baked
     state.setdefault(name, {})["failed"] = f
-    log.line(f"pipeline {name}: FAILED at {e.stage} ({e.step}): {e.detail}")
+    # In run.log alone: build_locked says it in the journal, with the ❌ (or, for a testSecrets source, without)
+    log.file_line(f"pipeline {name}: FAILED at {e.stage} ({e.step}): {e.detail}")
 
 
 def secrets_dir_searchable():
@@ -820,12 +825,13 @@ def run_pipeline(tree, name, now, commit="", state_path=None):
     previous = signal.signal(signal.SIGTERM, stopped)
     try:
         return run_pipeline_locked(tree, name, now, commit, state_path or config.STATE)
-    except instance.BuildFailed as e:   # a stop outside build()'s own handling: between the lock and build(), or
-        print(f"{config.LOG_PREFIX}: pipeline {name}: {e.detail}", file=sys.stderr)   # after it returned (the state, Slack)
+    except instance.BuildFailed:   # a stop outside build()'s own handling: between the lock and build(), or after it
+        # returned (the state, Slack)
         common.slack(f":x: image pipeline {name}: systemd stopped the run on {pve.here()} outside the build "
               f"steps (before the build, or while recording and posting its result: journalctl -u "
-              f"{config.UNIT_PREFIX}@{name}); a result it didn't record is built again, and an image it published is "
-              f"copied, by the next run", alert=True)
+              f"{config.UNIT_PREFIX}@{name}; what failed before the stop: the newest run.log under "
+              f"{os.path.join(config.LOGS, name)}); a result it didn't record is built again, "
+              f"and an image it published is copied, by the next run", alert=True)
         return 1
     finally:
         signal.signal(signal.SIGTERM, previous)
@@ -835,6 +841,8 @@ def run_pipeline_locked(tree, name, now, commit, state_path):
     p = tree["pipelines"][name]
     if not p["enabled"]:
         print(f"{config.LOG_PREFIX}: pipeline {name} is disabled", file=sys.stderr)
+        if not jobs.repeatable(state_path):   # another tree or state: the cluster's pipeline may be enabled
+            return 1
         os.makedirs(config.LIB, exist_ok=True)
         try:   # else each job that frees the lock would start it again, and those behind it wait for it
             waiting.queue_drop(f"build {name}")
@@ -859,8 +867,8 @@ def build_locked(tree, name, p, now, commit, state_path):
     try:
         state = load_state(state_path)
     except (ValueError, OSError, config.Invalid) as e:   # truncated, not JSON, wrong shape: say so, build nothing
-        print(f"{config.LOG_PREFIX}: {state_path}: {type(e).__name__}: {e}", file=sys.stderr)
-        common.slack(f":x: image pipeline {name} not run: {state_path} unreadable ({type(e).__name__})", alert=True)
+        common.slack(f":x: image pipeline {name} not run: {state_path} unreadable ({type(e).__name__}: {e})",
+                     alert=True)
         return 1
     prune_logs(now)
     t = time.monotonic()
@@ -913,13 +921,17 @@ def build_locked(tree, name, p, now, commit, state_path):
 
     def dist_log(x):
         lines.append(x)
+        failed = ": FAILED: " in x   # in the ❌ below, so in the journal with it
         try:
-            if run_log:
+            if failed and run_log:
+                run_log.file_line(x)
+            elif run_log:
                 run_log.line(x)
                 return
         except OSError:   # the log dataset full: the image is published, so never abort the build over its log
             pass
-        print(x, flush=True)
+        if not failed:
+            print(x, flush=True)
     try:
         if stop:
             raise stop
@@ -946,6 +958,14 @@ def build_locked(tree, name, p, now, commit, state_path):
              'on ' + nodes_line.split(' on ', 1)[1] if nodes_line else 'distribution: see the log')
           + (f"; test secrets from file source {', '.join(testsecret_file_sources(p))}: testing only"
              if testsecret_file_sources(p) else ""), alert=False)
+    if dist_fails:   # before the refreshes, which can take long
+        failed = [x for x in lines if ": FAILED: " in x]
+        for x in failed[:-6]:   # the ❌ has the last six
+            print(x, flush=True)
+        common.slack(f":x: image {m['image']} built but "
+              f"{'not copied to every node' if distribution.is_published(m) else 'distribute failed'} "
+              f"({dist_fails} failed); the next run retries:\n"
+              f"```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
     stopped_early = any(x.startswith("distribute: stopped") for x in lines)
     try:   # guests made from this recipe move to the new image (two slots: no downtime)
         mine = [g for g, lt in tree["launch-templates"].items() if lt["enabled"] and lt["recipe"] == m["recipe"]]
@@ -955,12 +975,6 @@ def build_locked(tree, name, p, now, commit, state_path):
             launch.refresh_all(tree, times.utc_now(), mine, clock=times.utc_now)
     except instance.BuildFailed:   # stopped mid-refresh: refresh_all has said so; the image is published either way
         pass
-    if dist_fails:
-        failed = [x for x in lines if ": FAILED: " in x]
-        common.slack(f":x: image {m['image']} built but "
-              f"{'not copied to every node' if distribution.is_published(m) else 'distribute failed'} "
-              f"({dist_fails} failed); the next run retries:\n"
-              f"```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
     return 0
 
 
