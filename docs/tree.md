@@ -459,11 +459,12 @@ two-slots template may have.
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
 Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
-it is reported as drift, and a refresh asked for by name applies it. So does a changed, added or removed secret,
-including a new value in the file or the manager: a refresh by name compares each with the fingerprint recorded
-when the guest was given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)).
-The scheduled run checks secrets too, once a day, as `secretRotation` says. `ha`, `replicate` and `files` are brought in line
-on every run.
+it is reported as drift, and a refresh asked for by name applies it: with a swap onto the same image, or, for a
+container that differs in nothing but `cores`, `memoryMiB` or `swapMiB`, [while it runs](#a-containers-size). So does
+a changed, added or removed secret, including a new value in the file or the manager: a refresh by name compares each
+with the fingerprint recorded when the guest was given it, and swaps onto the same image if any differs
+([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
+`ha`, `replicate` and `files` are brought in line on every run.
 
 #### Expected secrets
 
@@ -495,6 +496,32 @@ template that isn't pinned when its recipe's newest published image is of anothe
 nor names in `secretsSuppliedElsewhere`: the guest runs that image until the next build, so a refresh before then
 may fail (if its software reads that secret). Supply it in `secrets` until the build, or let the build end the
 warning. A guest still on an image older than the newest isn't compared.
+
+### A container's size
+
+`pvebakery refresh <name>` of a container on its target image that differs from its launch template only in `cores`,
+`memoryMiB` or `swapMiB` sets them on the running container: no stop, the same root filesystem. The scheduled run only
+reports the drift, with this command. Any other difference, a changed secret (or one with no fingerprint recorded) or
+a new image swaps it as usual and applies the size with it. A VM's size always goes in with a swap. A secret, or the
+fingerprint key, that can't be read fails the refresh, since nothing then says whether one changed.
+
+- **Refused** when the container uses more memory or swap than the new limit, with both numbers and nothing changed: a
+  memory limit below what's in use gets processes killed, and the kernel doesn't take back swap already in use. Memory
+  in use leaves out the page cache, which the kernel can drop, but counts tmpfs files. Free some, or stop the
+  container's busiest service, and run it again. Within the last 1% or so of a limit Proxmox slows the container down
+  (`memory.high`), so leave it room.
+- **Checked** in the container's cgroup on its node, not only in its config, for up to a minute: Proxmox sets memory
+  and swap at once, and `cores` at `pvestatd`'s next pass, about 10 seconds later. Then the template's health check
+  runs.
+- **Put back** if a value isn't in effect, the health check fails or the run is stopped: the old values are set and read
+  back, and the ❌ says so. If that fails too, or the container has come to use more than the old limit, the ❌ says it
+  may still have the new sizes: look at it by hand, because its config may then match the template and no drift be
+  reported. The same goes for a run killed outright (a node reboot) before its health check. After any other failure
+  the drift is reported until a refresh succeeds.
+- It isn't asked its `idleCheck`, since nothing is interrupted. A stopped container is left alone, one HA has moved is
+  changed on the node it's on, and the run lock keeps it apart from other jobs, as for any refresh.
+- A swap onto the same image happens only for another difference or a changed secret, as before: `--force` skips the
+  `idleCheck` and nothing else.
 
 ### On demand guests
 

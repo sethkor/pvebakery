@@ -607,7 +607,8 @@ never on the node's disk, in a log line or in an error.
 `guests.json` row (`secrets: {name: HMAC-SHA256}`, `secrets_key: <key id>`, module `secretprints`), in the same write
 that records `active` and `image`. `pvebakery refresh <name>` of a guest on its target image reads its secrets beside
 the template drift check (`configdrift.forced_drift`), and a changed, added or removed secret, or a row with no record
-or another key's, swaps it onto the same image like template drift does (`swap_drift`'s `secrets_changed`). Secret
+or another key's, swaps it onto the same image like template drift does (`swap_drift`'s `secrets_changed`; a container's
+size alone needs no swap, below). Secret
 drift is its own value, said separately in the summary; it never joins the template drift list. A guest that isn't
 ours or isn't running isn't swapped for it.
 
@@ -674,6 +675,18 @@ flowchart TD
   S -->|"killed mid-swap"| RS["next run: put back<br/>from the marker first"]
 ```
 
+A refresh by name of a container on its target image, when only its cores, memory or swap differ:
+
+```mermaid
+flowchart TD
+  D["only cores, memory or swap differ,<br/>no secret changed"] --> U{"uses more than<br/>the new limit?"}
+  U -->|yes| R["refused,<br/>nothing changed"]
+  U -->|no| SET["set on the running container"]
+  SET --> RB{"in effect in its cgroup,<br/>health check passes?"}
+  RB -->|yes| DONE["✅ no restart,<br/>drift gone"]
+  RB -->|no| BACK["old values set and<br/>read back; ❌"]
+```
+
 How a refresh fails:
 
 - **Held.** A two-slots or same-identity refresh that fails its health check, data volume, launch command, launch
@@ -685,21 +698,25 @@ How a refresh fails:
   it has it and passes its whole health check there, or else puts it back on the old slot, first
   ([tree.md](tree.md#a-two-slots-data-volume)).
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
-  at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret.
+  at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret. That's a
+  swap onto the same image, except for a container that differs only in cores, memory or swap: those are set while it
+  runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values put back
+  if either fails ([tree.md](tree.md#a-containers-size)).
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
   every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
   offline, the image not cached there, its root disk's size not known) and a two-slots VM's image check on the
   template's node, before the rest of a strategy's own (a same-identity VM's image check on the node it's on, say): a
   refresh that one of those later refuses may already have counted a busy window. Exit 0: the refresh goes ahead.
   Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next window tries
-  again. A two-slots guest with a `dataVolume` is asked again shortly before its handover stops the old slot; busy then,
-  the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot is kept stopped, made
-  again at the next window. Each window it waits is counted in `idle.json` beside `holds.json` (two runs under 12 hours
-  apart are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a ⚠️ a day says so,
-  and it's still never forced, because cutting off whatever the guest was doing is the operator's call: `pvebakery
-  refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and counts nothing.
-  The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a first launch, has
-  nothing to interrupt and isn't asked.
+  again. A two-slots guest with a `dataVolume` is asked again shortly before its handover stops the old slot; busy
+  then, the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot is kept
+  stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json` (two runs
+  under 12 hours apart are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a
+  ⚠️ a day says so, and it's still never forced, because cutting off whatever the guest was doing is the operator's
+  call: `pvebakery refresh --force <name>` skips the check. Setting a container's size while it runs interrupts
+  nothing and doesn't ask. A refresh asked for by name without `--force` still asks, and counts nothing. The count
+  ends when the guest is refreshed or found up to date. A guest that isn't running, or a first launch, has nothing to
+  interrupt and isn't asked.
 
 ## State and coordination
 
