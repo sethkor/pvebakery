@@ -247,6 +247,20 @@ class Resize(Lxc, bakery.RefreshBase):
                            "It still has its old sizes")
         self.assertEqual((self.sizes(), len(self.sets())), ((1, 512, 0), 1), "nothing to put back")
 
+    def test_a_refused_set_it_cant_check_doesnt_claim_the_new_sizes(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(ct_set_ok=0)
+        real, reads = pk.cgroup_sizes, []
+
+        def cgroup_sizes(g):
+            reads.append(1)
+            if len(reads) > 1:   # after the check before the set
+                raise RuntimeError("its cgroup can't be read")
+            return real(g)
+        self.patch("cgroup_sizes", cgroup_sizes)
+        text = self.assert_failed("CT 9011 couldn't be checked after its new sizes were refused", step="restore")
+        self.assertNotIn("may still have", text)
+
     def test_a_set_that_timed_out_is_followed_by_the_old_sizes(self):
         """It may still land on the container's node, so an unchanged config isn't taken for an answer."""
         self.lt["memoryMiB"] = 1024

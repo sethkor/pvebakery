@@ -6,6 +6,7 @@ and pve-manager's pvestatd): memory and swap are written to its cgroup at once; 
 and pvestatd gives it that many host CPUs at its next pass, some 10 s later. So a set that returned isn't proof: the
 cgroup is read until it says so. `memory` can't be deleted while it runs (it stays pending), and deleting `swap` sets
 the running limit to 0, not Proxmox's default, so neither line is ever deleted here: its default is written instead.
+Deleting `cores` takes effect like setting it (it's in LXC_FASTPLUG_OPTIONS, which the delete branch applies at once).
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -131,8 +132,9 @@ def sizes_back(g, old, log, refused):
         set_sizes(g, old)
     except (*SIZE_ERRORS, instance.BuildFailed) as e:
         log.line(f"{g.name}: putting {text} back failed too: {recovery.failure_text(e)}")
-        raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} may still have the new sizes, which "
-                                   f"no drift warning will then report: putting {text} back failed "
+        raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} " + (
+            "couldn't be checked after its new sizes were refused" if refused else
+            "may still have the new sizes, which no drift warning will then report") + f": putting {text} back failed "
                                    f"({recovery.failure_text(e)})") from None
 
 
