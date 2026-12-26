@@ -2,6 +2,7 @@
 instances, staging, VMID, disk space, memory, parent), and what the clean-up of a cut-off build takes and leaves. On a
 stub node (bakery.BuildBase); the other build is played from inside the first's test stage, in this process, as another
 process's: os.getpid says so."""
+import base64
 import contextlib
 import fcntl
 import io
@@ -280,6 +281,13 @@ class CleanUp(Base):
         self.assertEqual(sorted(self.staging()), sorted(kept))
         self.assertIn(f"instance VM 9901 on {LOCAL} left alone: its build still runs", out)
         self.assertIn("node3 can't say whether its build still runs", out)
+        said = [t for alert, t in self.posts if alert and "isn't cleaned up" in t]
+        self.assertEqual(len(said), 2, "9902's and 9904's owners are in doubt")
+        self.assertIn(f"build instance VM 9902 on {LOCAL} (owner: {away}) isn't cleaned up", said[0])
+        self.assertEqual(len([t for _, t in self.posts if "not cleaned up: run_" in t]), 1, "staging's two, in one")
+        self.posts.clear()
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual([t for _, t in self.posts if "cleaned up" in t], [], "once a day")
         for v in ("9901", "9902", "9904", "9950"):
             self.assertNotRegex(self.calls(), rf"qm (stop|destroy|create) {v}\b")
 
@@ -312,13 +320,13 @@ class CleanUp(Base):
     def test_a_thing_with_no_owner_stays_while_an_older_pvebakery_may_run(self):
         self.assertIsNone(pk.mark_job("build hello", "hello"))
         mine = pk.owner_token(LOCAL, pk.my_key()[1], time.time())
-        self.assertIsNone(pk.Leftovers(mine).kept(None))
+        self.assertIsNone(pk.Leftovers(mine, NOW).kept(None))
         self.add(owned=False)   # beside this one, whatever its kind
-        self.assertIn("an older pvebakery may still run", pk.Leftovers(mine).kept(None))
+        self.assertIn("an older pvebakery may still run", pk.Leftovers(mine, NOW).kept(None))
         self.drop()
         with mock.patch.object(pk, "run_entries", mock.Mock(side_effect=ValueError("unreadable"))):
-            self.assertIsNotNone(pk.Leftovers(mine).kept(None), "can't tell")
-        self.assertIsNone(pk.Leftovers(mine).kept(pk.owner_token(LOCAL, pk.my_key()[1], 5.0)),
+            self.assertIsNotNone(pk.Leftovers(mine, NOW).kept(None), "can't tell")
+        self.assertIsNone(pk.Leftovers(mine, NOW).kept(pk.owner_token(LOCAL, pk.my_key()[1], 5.0)),
                           "an earlier build of this very process")
 
     def test_the_owner_is_read_again_right_before_a_destroy(self):
@@ -349,7 +357,7 @@ class CleanUp(Base):
     def test_a_destroy_needs_the_tag_and_the_owner(self):
         token = self.dead()
         for vm, made_by in ((self.vm(token), None), (self.vm(), token), (self.vm(token), self.dead()),
-                            ({**self.vm(token), "tags": ""}, token)):
+                            ({**self.vm(token), "tags": ""}, token), ({**self.vm(token), "name": "a-copy"}, token)):
             self.node(vms={"9900": vm}, cts={"9901": vm})
             for destroy, vmid in ((pk.destroy_vm, 9900), (pk.destroy_ct, 9901)):
                 with self.assertRaises(pk.NotOurs):
@@ -397,6 +405,41 @@ class CleanUp(Base):
         with mock.patch.object(pk.Instance, "create", create):
             self.assertEqual(self.run_it()[0], 1)
         self.assertEqual(len(made), 1)
+
+    def test_a_create_cut_off_from_here_may_run_on_so_no_second_instance_is_made(self):
+        """The SSH connection dropped: Proxmox has written only `lock: create` yet."""
+        def create(inst, *a, **kw):
+            self.node(vms={str(inst.vmid): {"name": "", "tags": "", "status": "stopped", "cfg": {"lock": "create"}}})
+            raise subprocess.CalledProcessError(255, ["qm", "create"], stderr="client_loop: send disconnect")
+        with mock.patch.object(pk.Instance, "create", create):
+            rc, out = self.run_it()
+        self.assertEqual((rc, list(self.node()["vms"])), (1, ["9900"]), out)
+        self.assertIn("couldn't destroy VM 9900: NotOurs", out)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"VM 9900 on {LOCAL} left alone: it's being created, or that was cut off", out)
+        self.assertNotRegex(self.calls(), r"qm (stop|destroy) 9900\b")
+
+    def test_a_range_full_of_what_was_left_alone_isnt_the_recipes_fault(self):
+        self.tree["infrastructure"]["default"] = {**self.tree["infrastructure"]["default"], "vmidRange": [9900, 9901]}
+        other = {"type": "qemu", "vmid": 9901, "node": LOCAL, "tags": "", "name": "x", "status": "stopped"}
+        self.node(vms={"9900": self.vm(note=pk.OWNER_LINE + " half")}, others=[other])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no free VMID in 9900-9901", self.posts[-1][1])
+        self.assertNotIn("failed", self.state().get("hello", {}))
+
+    def test_a_staging_name_that_isnt_utf8_goes_too(self):
+        ran = []
+
+        def run_on(node, argv, timeout=300, input=None):
+            ran.append(argv)
+            return base64.b64encode(b"odd\xff\0plain\0").decode() if argv[0] == "bash" else ""
+        mine = pk.owner_token(LOCAL, self.proc(), time.time())
+        with mock.patch.object(pk, "run_on", run_on):
+            pk.sweep_staging(OTHER, "/x/staging", pk.Leftovers(mine, NOW), self.log)
+        self.assertEqual(ran[1], ["rm", "-rf", os.fsdecode(b"/x/staging/odd\xff"), "/x/staging/plain"])
+        "".join(self.said).encode("utf-8")   # can be logged
 
     def test_a_snippet_is_written_under_a_name_of_the_builds_own(self):
         d = os.path.dirname(pk.SNIPPET_FILE)
@@ -451,6 +494,31 @@ class Room(Base):
             self.room(34)
         self.assertEqual(waits, [(pk.ROOM_POLL, False)] * 2, "it holds nothing while it waits")
         self.assertIn("waiting for build second since", self.said[0])
+
+    def test_the_recycle_bin_stays_when_emptying_it_isnt_enough(self):
+        self.add(space={LOCAL: 15})
+        self.patch("ROOM_WAIT", -1)
+        emptied = []
+        with mock.patch.object(pk, "make_room", lambda n, gib, log: emptied.append(gib) or gib):
+            with mock.patch.object(pk, "size_gib", lambda: 4), self.assertRaises(pk.NoRoom):
+                self.room(30)
+            self.assertEqual(emptied, [])
+            with mock.patch.object(pk, "size_gib", lambda: 5):
+                self.room(30)
+            self.assertEqual(emptied, [35])
+
+    def test_a_few_seconds_without_quorum_dont_end_a_build(self):
+        real, fails = pk.change_mine, [1, 1]
+
+        def change_mine(change):
+            if fails:
+                fails.pop()
+                raise OSError(30, "Read-only file system")
+            return real(change)
+        self.patch("LOCK_POLL", 0)
+        with mock.patch.object(pk, "change_mine", change_mine), redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.reserve_vmid({"vmidRange": [9900, 9999]}), 9900)
+        self.assertEqual(fails, [])
 
     def test_memory_counts_beside_another_build(self):
         self.add(space={LOCAL: 1}, memory={LOCAL: 4096})
@@ -520,6 +588,7 @@ class Room(Base):
         self.assertEqual(looked, [9900, 9901])
 
     def test_what_cant_be_written_down_isnt_recorded_as_a_failure(self):
+        self.patch("RIDE_OUT", -1)
         with mock.patch.object(pk, "change_mine", mock.Mock(side_effect=OSError(30, "Read-only file system"))):
             for step in (lambda: self.room(100), lambda: pk.reserve_vmid({"vmidRange": [9900, 9999]}),
                          pk.parent_checked):
@@ -563,6 +632,111 @@ class Room(Base):
 
 
 class NoRoomRun(Base):
+    UNIT = "pvebakery@hello.service"
+
+    def setUp(self):
+        super().setUp()
+        self.patch("TREE", os.path.abspath(pk.CFG["tree"]))   # as its unit runs it
+        self.assertTrue(pk.repeatable())
+
+    def started(self):
+        return self.node().get("started", [])
+
+    def finish(self, recipe, beside=None):
+        """Another build here ends."""
+        lock = pk.JobLock(recipe)
+        lock.frees, lock.since, lock.beside = {"build", "library"}, time.time(), beside
+        out = io.StringIO()
+        before = signal.getsignal(signal.SIGTERM)
+        try:
+            with redirect_stdout(out), mock.patch.object(sys, "stderr", out):
+                pk.finish_job(lock, f"build {recipe}")
+        finally:
+            signal.signal(signal.SIGTERM, before)
+            lock.__exit__()
+
+    def test_it_waits_in_line_for_a_build_to_end(self):
+        second = self.add(space={LOCAL: 95})
+        self.patch("ROOM_WAIT", -1)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        line = pk.queue_read()["build hello"]
+        self.assertEqual((line["proc"], line["room"], line["recipe"]), (None, True, "hello"))
+        self.assertEqual(self.started(), [], "not itself: nothing has freed any room")
+        self.finish("third", {pk.job_key(second)})
+        self.assertEqual(self.started(), [], "nor by one that found none either")
+        self.assertIn("build third", pk.queue_read())
+        self.drop()
+        self.finish("second")
+        self.assertEqual(self.started(), [self.UNIT, "pvebakery@third.service"], "in the order they came")
+
+    def test_a_build_that_ended_before_it_was_in_line_isnt_missed(self):
+        self.add(space={LOCAL: 95})
+        self.patch("ROOM_WAIT", -1)
+        real = pk.queue_room
+
+        def queue_room(*a):
+            real(*a)
+            self.drop()
+        self.patch("queue_room", queue_room)
+        self.assertEqual(self.run_it()[0], 1)
+        self.assertEqual(self.started(), [self.UNIT], "once")
+
+    def test_the_preferred_node_full_of_another_builds_room_builds_here(self):
+        for kept in ({"space": {OTHER: 95}}, {"memory": {OTHER: 65536}}):
+            with self.subTest(kept=kept):
+                self.on_other()
+                self.add(**kept)
+                rc, out = self.run_it()
+                self.assertEqual(rc, 0, out)
+                self.assertIn("kept for other builds, needs", out)
+                self.assertNotIn(f"root@{OTHER} qm create", self.calls())
+                self.drop()
+
+    def test_memory_and_vmid_go_once_the_test_instance_has(self):
+        real, seen = pk.take_library, []
+
+        def take_library(*a):
+            seen.append(self.mine())
+            return real(*a)
+        self.patch("take_library", take_library)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("memory", seen[0])
+        self.assertNotIn("vmids", seen[0])
+        self.assertIn(LOCAL, seen[0]["space"])
+
+    # ---- the library, with several builds
+
+    def ready_before(self):
+        """Another build here has been ready to publish for longer."""
+        self.add(phase="publish", waits=time.time() - 100)
+
+    def test_a_build_lets_one_that_was_ready_before_it_publish_first(self):
+        poll, real, waits = 0.0123, time.sleep, []   # poll: unlike any other wait's
+        self.patch("LOCK_POLL", poll)
+        self.meanwhile(self.ready_before)
+
+        def sleep(s):
+            if s != poll:
+                return real(s)
+            waits.append(os.listdir(pk.IMPORT_DIR))
+            self.assertLess(len(waits), 50, "waits for ever")
+            return self.drop() if len(waits) == 2 else None
+        with mock.patch.object(pk.time, "sleep", sleep):
+            rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(waits, [[VM_PARENT["file"]]] * 2, "nothing published until that one has gone")
+
+    def test_when_its_time_is_up_a_build_publishes_whoevers_turn_it_is(self):
+        self.patch("LOCK_POLL", 0.01)
+        self.patch("LOCK_WAIT", 0)
+        self.patch("JOB_MAX", 0)
+        self.meanwhile(self.ready_before)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.state()["hello"]["build"], 1)
+
     def test_no_room_beside_another_is_a_notice_and_nothing_is_recorded(self):
         self.add(space={LOCAL: 95})
         self.patch("ROOM_WAIT", -1)
@@ -574,7 +748,7 @@ class NoRoomRun(Base):
         self.assertFalse(alert)
         self.assertIn("not built on", text)
         self.assertIn("no room beside build second since", text)
-        self.assertIn("Retries at the next run", text)
+        self.assertIn("starts when another build ends or at the next daily run", text)
         self.assertNotIn("hello", pk.load_state(pk.STATE) if os.path.exists(pk.STATE) else {}, "nor backed off")
         self.assertNotIn("qm create", self.calls())
         self.assertEqual([e["what"] for e in pk.run_entries()], ["build second"])

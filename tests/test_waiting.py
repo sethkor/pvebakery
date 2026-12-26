@@ -211,7 +211,7 @@ class Line(Base):
 
         def give_up(key):
             real(key)
-            self.patch("queue_ahead", lambda k: signal.raise_signal(signal.SIGTERM))   # try_lock's first step
+            self.patch("queue_ahead", lambda *a: signal.raise_signal(signal.SIGTERM))   # try_lock's first step
         self.patch("queue_give_up", give_up)
         signal.signal(signal.SIGTERM, pk.stopped)
         self.assertIsNotNone(self.take())
@@ -291,6 +291,30 @@ class Line(Base):
         self.patch("start_waiting", look)
         self.finish(self.held(), "build hello")
         self.assertEqual((len(looks), self.started(), self.read()), (2, [], {}))
+
+    def test_the_same_job_goes_from_the_line_before_its_mark_does(self):
+        """Else a build that ends in between would start this one's unit, still active."""
+        self.line(build_hello=self.entry(1.0))
+        real, seen = pk.clear_job, []
+        self.patch("clear_job", lambda: seen.append(self.read()) or real())
+        self.finish(self.held(), "build hello")
+        self.assertEqual((seen, self.started()), ([{}], []))
+
+    def test_proc_says_dead_only_when_it_answers(self):
+        real, me = open, pk.queue_proc(os.getpid())
+        self.assertEqual(pk.proc_here(me), "live")
+        for path, e, want in (("stat", PermissionError(13, "no"), "unknown"),
+                              ("stat", OSError(24, "too many"), "unknown"),
+                              ("boot_id", FileNotFoundError(2, "no /proc"), "unknown"),
+                              ("stat", FileNotFoundError(2, "none"), "dead"),
+                              ("stat", ProcessLookupError(3, "ended"), "dead")):
+            def fails(f, *a, path=path, e=e, **kw):
+                if str(f).endswith(path):
+                    raise e
+                return real(f, *a, **kw)
+            with self.subTest(path=path, e=e), \
+                    mock.patch.object(pk.module("waiting"), "open", fails, create=True):
+                self.assertEqual(pk.proc_here(me), want)
 
     def test_a_line_that_isnt_json_keeps_no_job_from_running(self):
         bad = [{"since": "z"}, {"since": 1e99}, {"since": 1, "windows": ["x"]}, {"since": 1, "windows": 5},
@@ -506,7 +530,7 @@ class Overlap(Base):
     """Real processes on the real locks, each giving up long before the one before it is done."""
 
     def job(self, name):
-        """Fork a process that is job <name>'s unit: it takes the lock, works for 0.6 s and notes its name."""
+        """Fork a process that is job <name>'s unit: it takes the lock, works for 1.5 s and notes its name."""
         pid = os.fork()
         if pid:
             self.pids.append(pid)
@@ -520,7 +544,7 @@ class Overlap(Base):
                     with open(self.ran + ".spans", "a", encoding="utf-8") as f:
                         f.write("+")
                         f.flush()
-                        time.sleep(0.6)
+                        time.sleep(1.5)
                         f.write("-")
                     pk.finish_job(lock, name)
         finally:
@@ -550,7 +574,7 @@ class Overlap(Base):
             if os.path.exists(self.ran):
                 with open(self.ran, encoding="utf-8") as f:
                     ran = f.read().split("\n")[:-1]
-        time.sleep(1)   # the last one finishes; anything started twice would show
+        time.sleep(2)   # the last one finishes; anything started twice would show
         self.systemd()
         for pid in self.pids:
             os.waitpid(pid, 0)

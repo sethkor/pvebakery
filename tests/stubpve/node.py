@@ -503,10 +503,11 @@ elif me == "pvesh":
             + [{"type": "lxc", "vmid": int(k), "node": x.get("node", node), "tags": x["tags"], "name": x["name"],
                 "status": x["status"]} for k, x in cts.items()] + st.get("others", []))
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "get" and path.endswith("/config"):
-        x = cts.get(gp[4]) or next(({"tags": o.get("tags", ""), "description": o.get("description", "")}
+        x = cts.get(gp[4]) or next(({"tags": o.get("tags", ""), "name": o.get("name", ""),
+                                     "description": o.get("description", "")}
                                     for o in st.get("others", []) if str(o["vmid"]) == gp[4]), None)
         out(x["cfg"] if "cfg" in x else {"rootfs": x.get("rootfs", ""), "tags": x["tags"],
-                                       "description": x.get("description", "")})
+                                       "hostname": x.get("name", ""), "description": x.get("description", "")})
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "get" and path.endswith("/status/current"):
         out({"status": cts[gp[4]]["status"]})
     # ---- containers through the API: made with Proxmox's three host keys in the new root filesystem
@@ -828,13 +829,14 @@ elif me == "pvesh":
         out([{"volid": f"{IMG}:import/" + f} for f in files if not f.endswith(".part")])
     elif a[0] == "get" and path.endswith("/config"):
         v = path.split("/")[4]
-        x = vms.get(v) or next(({"tags": o.get("tags", ""), "description": o.get("description", "")}
+        x = vms.get(v) or next(({"tags": o.get("tags", ""), "name": o.get("name", ""),
+                                 "description": o.get("description", "")}
                                 for o in st.get("others", []) if str(o["vmid"]) == v), None)
         if "cfg" in x:
             out(x["cfg"])
             sys.exit(0)
         out({"scsi0": f"{DISK}:vm-{v}-disk-0,discard=on,size={x.get('size', 4)}G", "tags": x.get("tags", ""),
-             "description": x.get("description", "")})
+             "name": x.get("name", ""), "description": x.get("description", "")})
     elif a[0] == "get" and len(gp) == 4 and gp[3] == "status":   # memory: {node: MiB available}, else 64 GiB
         free = st.get("memory", {}).get(gp[2], 65536) * 2**20
         out({"memory": {"total": 128 * 2**30, "used": 128 * 2**30 - free, "free": free, "available": free}})
