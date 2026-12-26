@@ -756,8 +756,8 @@ class Build(Helpers, bakery.BuildBase):
     def test_a_stop_after_the_mark_clears_it(self):
         real = pk.mark_job
 
-        def mark_then_stopped(job):
-            real(job)
+        def mark_then_stopped(*a):
+            real(*a)
             pk.stopped(signal.SIGTERM, None)
         self.patch("mark_job", mark_then_stopped)
         rc, out = self.run_it()
@@ -785,7 +785,7 @@ class Build(Helpers, bakery.BuildBase):
         with mock.patch.object(pk.time, "sleep", lambda s: signal.raise_signal(signal.SIGTERM)):
             rc, out = self.run_it()   # no traceback: run_it would raise
         self.assertEqual(rc, 1)
-        self.assertIn("systemd stopped it while it waited for run.lock", out)
+        self.assertIn("systemd stopped it while it waited for its lock", out)
         self.assertEqual([(a, "not started" in t) for a, t in self.posts], [(False, True)], "a notice, once")
         self.assertNotIn("hello", self.state() if os.path.exists(pk.STATE) else {}, "not recorded as failed")
         self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back")

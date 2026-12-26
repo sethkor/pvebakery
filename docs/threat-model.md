@@ -248,7 +248,7 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
 | Secrets in an image | Secrets go into guests at launch, never at build; test secrets only into the test instance's tmpfs, which is always destroyed; the seal clears machine ID, host keys, `/tmp` and the build's logs under `/var/log` | `instance.SEAL`, `instance.SEAL_LXC` (the deb profile's seals; the rpm and apk profiles' `SEAL_DNF`, `SEAL_LXC_DNF`, `SEAL_APK` and `SEAL_LXC_APK`, `integrity.FAMILIES`), run by `pipeline.build` |
 | Destroying something pvebakery doesn't own | Only instances with the build tag in a build range, and guests with the guest tag and their template's `lt-<name>`; storage deletes only match pvebakery's own names | `instance.destroy_vm`, `guest.Guest.ours`, `distribution.remove_file` |
 | `init` writing over a site's own config or tree | It creates the site config only where none is (exclusive create, at `/etc/pve/pvebakery/pvebakery.yaml` only), refuses where the cluster has pvebakery state already, and beside this node's older per-node config unless told, and copies an example tree only into a missing or empty directory, staged beside it and renamed into place after the config is written; it writes nothing else, and only the release's own examples | `siteinit.init_site` |
-| Two runs at once | One runner by rule (fails closed when unsure, and alerts); a lock per node and a cluster-wide run record | `jobs.is_runner`, `jobs.other_job` |
+| Two runs at once | One runner by rule (fails closed when unsure, and alerts); one build at a time, and one job at a time that changes images or guests: file locks on the node, and a cluster-wide run record checked and written in one step | `jobs.is_runner`, `jobs.JobLock`, `jobs.mark_job`, `cluster.mutex` |
 | A malformed tree | `check` refuses unknown keys and broken references; every command runs it first | `schema.check_all` |
 | A secret-source credential leaking while it's set up | `set-credential` takes it from a prompt that doesn't echo or from stdin (never argv, so never in `ps` or shell history), writes it 0600 beside the old one and renames it over, only under `/etc/pve/priv/pvebakery/sources/`, and prints only the path; `check` reports a credential file as readable, missing or empty, a CLI's version line and a test read's result as `secret-source test` does, never a value | `sourcesetup.set_credential`, `sourcesetup.check` |
 | A tampered op package | `install.sh --with-op` refuses 1Password's signing key unless its fingerprint is the pinned one (checked by `pgpkey.py` before apt or debsig sees it), downloads over HTTPS only, and gives apt that key alone for that repository (`signed-by`) | `install.sh` (`install_op`), `lib/pvebakery/pgpkey.py` |
@@ -279,10 +279,13 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   an older signed build (never an unsigned or arbitrary one).
 - **Debian's cloud image checksums rest on HTTPS alone.** Debian publishes no signature beside its cloud images'
   `SHA512SUMS`: whoever can serve `cloud.debian.org` with a valid certificate can pick the Debian VM parent.
-- **The run lock is advisory across nodes.** The run record in the cluster filesystem is read, then written, and
-  ignored once the job's unit limits have passed (`jobs.max_minutes`, plus the lock's 30-minute wait and the units'
-  stop limit); a job run by hand, outside the units, has no such limit, and its record goes stale all the same.
-  `cache` takes no lock. The runner rule is what keeps jobs to one node.
+- **A node cut off from the cluster isn't stopped.** Jobs on different nodes are kept apart by the run record in the
+  cluster filesystem, checked and written in one step under a cluster-wide lock (a directory in `/etc/pve/priv/lock`,
+  as Proxmox VE's own). A job whose node can't be asked is taken for over once its unit limits have passed, and one on
+  an offline node doesn't hold up the others at all: that node can't write the cluster's state, but a build it was
+  running goes on, on a third node too if it can still reach it over SSH, and the next build on that third node destroys
+  its instances. When it's back in the cluster it publishes and records nothing if another build of that pipeline was
+  recorded meanwhile. `cache` takes no lock.
 - **Hooks get guest-written data as root.** `hooks.export_journal` runs as root on the node against a volume the guest
   wrote: treat that input as hostile in the hook.
 - **An archived image comes back only as its manifest records it.** `restore-image` checks the image `hooks.restore`

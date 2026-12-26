@@ -4,6 +4,7 @@ every online node (cache()).
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import copy
 import http.client
 import json
 import os
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from pvebakery import common, config, parentdefs, pve, recycle, times, upstream
+from pvebakery import cluster, common, config, parentdefs, pve, recycle, times, upstream
 
 
 # ---- the parent image cache ------------------------------------------------------------------------------
@@ -107,6 +108,7 @@ def cache(tree, record_path, now):
     A source that can't be reached keeps what's cached and counts as a failure only if no node has any build."""
     parents = sorted(parentdefs.named_parents(tree))
     record = read_record(record_path)
+    before = copy.deepcopy(record)
     try:
         nodes, offline = pve.online_nodes()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
@@ -158,10 +160,5 @@ def cache(tree, record_path, now):
         # One line per parent for the caller's summary (it can grep `<log_prefix>:`).
         print(f"{config.LOG_PREFIX}: {parent} {v} on {', '.join(done) or 'no node'}"
               + (f" (downloaded on {', '.join(downloaded)})" if downloaded else ""))
-    os.makedirs(os.path.dirname(record_path) or ".", exist_ok=True)
-    tmp = record_path + ".new"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=1, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, record_path)
+    cluster.update_json(os.path.abspath(record_path), before, record)   # another `cache` may have written meanwhile
     return fails

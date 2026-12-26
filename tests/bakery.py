@@ -18,6 +18,7 @@ source the fixture tree resolves), this node's name ``node1`` ($PVEBAKERY_NODE, 
 ($PVEBAKERY_RUNNER_NODE), and a zone ten hours east of UTC with no daylight saving, as a POSIX rule so no tzdata is
 needed: a naive datetime here (NOW) is the node's local time, as pvebakery reads one, and what it writes is UTC with a Z
 ("2026-10-16T02:00Z" for NOW). Linux is the supported platform (tests/run.sh)."""
+import atexit
 import copy
 import datetime
 import hashlib
@@ -55,6 +56,9 @@ os.environ["PVEBAKERY_MOUNTS"] = ""
 os.environ["PVEBAKERY_NODE"] = LOCAL
 os.environ["PVEBAKERY_RUNNER_NODE"] = LOCAL
 os.environ["PVEBAKERY_CONFIG"] = SITE_CONFIG
+_LOCKS = tempfile.mkdtemp()   # the cluster's mutex (cluster.py): a plain directory, never pmxcfs's /etc/pve/priv/lock
+atexit.register(shutil.rmtree, _LOCKS, ignore_errors=True)
+os.environ["PVEBAKERY_PVE_LOCKS"] = os.path.join(_LOCKS, "lock")
 os.environ.pop("PVEBAKERY_RUNNER_CHECK", None)
 os.environ["TZ"] = "<+10>-10"
 time.tzset()
@@ -208,6 +212,7 @@ class BuildBase(unittest.TestCase):
         self.clib = os.path.join(self.d, "lib" if self.shared_lib else "cluster-lib")
         self.patch("CLUSTER_LIB", self.clib)
         self.patch("STATE", os.path.join(self.clib, "state.json"))
+        self.patch("LOCK_DIR", os.path.join(self.d, "pve-lock"))
         self.patch("RUNNER_NODE", LOCAL)
         self.patch("RUNNER_CHECK", ())
         self.patch("EXEC_POLL", 0)

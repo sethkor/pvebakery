@@ -15,7 +15,7 @@ import sys
 import time
 import types
 
-from pvebakery import common, config, guest, launch, parentdefs, pve, recycle, schedule, times, upstream
+from pvebakery import cluster, common, config, guest, launch, parentdefs, pve, recycle, schedule, times, upstream
 
 
 # ---- distribution, lifecycle and the CVE scan ----------------------------------------------------------------
@@ -188,7 +188,24 @@ def sync_manifests(node, local, log, deadline=None):
             log(f"distribute: manifest {rn}/{f} copied to {node}")
 
 
-def remove_file(node, local, name, log, to_bin=False):
+PARENT_RM = 30   # seconds a node gets to delete a parent, inside the cluster's mutex
+
+
+def drop_parent(node, local, name, log):
+    """Parent <name> deleted from <node>, unless a running build uses it (False then). A build names its parent in
+    run.json before it looks whether the file is there (jobs.name_parent), and both that and this are done under the
+    cluster's mutex: so either the build is seen here, or it finds the file gone and downloads it. An `rm` that outlives
+    its time limit on the other node may still delete the file later: the build then fails without being recorded
+    (pipeline.build), as `rm` leaves a file whole or gone, never in part."""
+    with cluster.mutex() as section:
+        if any(e.get("parent") == name for e in cluster.run_entries()):
+            return False
+        section.check(PARENT_RM)
+        remove_file(node, local, name, log, timeout=PARENT_RM)
+    return True
+
+
+def remove_file(node, local, name, log, to_bin=False, timeout=300):
     """Delete one of our files from <node>'s <STORAGE>:import or :vztmpl (names are checked against our patterns
     first). <to_bin>: an image of ours on the runner goes into the recycle bin (recycle.py) instead."""
     if not (IMAGE_RE.fullmatch(name) or parentdefs.parent_of_file(name)):
@@ -199,7 +216,8 @@ def remove_file(node, local, name, log, to_bin=False):
     if node == local:
         os.remove(os.path.join(image_dir(name), name))
     else:
-        pve.run(pve.node_ssh(node, f"root@{node}", shlex.join(["rm", "-f", f"{image_dir(name)}/{name}"])))
+        pve.run(pve.node_ssh(node, f"root@{node}", shlex.join(["rm", "-f", f"{image_dir(name)}/{name}"])),
+                timeout=timeout)
     log(f"lifecycle: {name} deleted on {node}")
 
 
@@ -488,6 +506,47 @@ def unbin_pins(tree, log=print):
             log(f"lifecycle: {f} not taken out of the recycle bin on {pve.here()}: {type(e).__name__}: {e}")
 
 
+def need_room(n, m):
+    """Raises RuntimeError unless <n> has room in STORAGE for a copy of manifest <m>'s image."""
+    free = pve.free_gib(n)
+    if free < config.MIN_FREE_GIB + m["size"] / 2**30:
+        raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE}; {m['file']} not copied")
+
+
+def copy_out(m, log=print):
+    """The image of manifest <m>, just published here, with its baseline and manifest, to every other online node, and
+    nothing else: what a build does in distribute()'s place once this node isn't the runner, or its tree doesn't pass.
+    Nothing is pruned: this node may lack the manifests of what a new runner has built since, and distribute() takes an
+    image without one for the oldest. Returns the number of nodes that failed."""
+    local, name = pve.here(), m["file"]
+    try:
+        nodes, _ = pve.online_nodes()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        log(f"distribute: can't list the cluster's nodes: FAILED: {type(e).__name__}: {e}")
+        return 1
+    deadline = time.monotonic() + DISTRIBUTE_BUDGET
+    ok, fails = [], 0
+    for n in nodes:
+        try:
+            if n != local and is_published(m):
+                if name not in pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl"):
+                    need_room(n, m)
+                    copy_image(n, os.path.join(image_dir(name), name), m["sha512"], log, deadline)
+                sync_baselines(n, local, {name: m}, log, deadline=deadline)   # no <running>: it removes none
+            sync_manifests(n, local, log, deadline)
+            ok.append(n)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+                TypeError, OSError) as e:
+            detail = getattr(e, "stderr", None) or str(e)
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", "replace")
+            log(f"distribute: {n}: FAILED: {type(e).__name__}: {' '.join(str(detail).split())[-300:]}")
+            fails += 1
+    if is_published(m):
+        log(f"{config.LOG_PREFIX}: {m['image']} on {', '.join(ok) or 'no node'}")
+    return fails
+
+
 def distribute(tree, log=print):
     """Every node online: the newest images of every recipe, as many as recipe_keep says (copied if missing, sha512
     checked), older ones of ours deleted unless pinned or a guest still runs them (the runner's go into the
@@ -505,9 +564,9 @@ def distribute(tree, log=print):
     keep = lifecycle_keep(tree)   # the parents'; a recipe's images go by recipe_keep
     # A parent no recipe names any more keeps no build cache() recorded: cache() fetches it again if a recipe names it
     # later. Only the files parents.json records (a build there when cache() ran is recorded too, however it got
-    # there): one of the same name it never recorded is only trimmed to the newest `keep`, as before. Safe beside a
-    # build: distribute runs under run.lock, as a build does (a build distributes when it's done), so no build is
-    # creating its instance from a parent file deleted here; and a build's recipe is in its own tree.
+    # there): one of the same name it never recorded is only trimmed to the newest `keep`, as before. A build may run
+    # beside this (a refresh distributes too), so a parent one uses stays (drop_parent). Images, baselines, manifests
+    # and .part files are safe by the library lock: a build publishes under it, and until then has only its staging.
     named = parentdefs.named_parents(tree)
     downloaded = cached_parent_files()
     local = pve.here()
@@ -642,8 +701,8 @@ def distribute(tree, log=print):
                 if unnamed and i < keep and p.name not in cleared:
                     cleared.add(p.name)
                     log(f"lifecycle: {p.name}: no recipe names it, so every build cache() recorded is cleared")
-                if i >= keep or unnamed:
-                    remove_file(n, local, f, log)
+                if (i >= keep or unnamed) and not drop_parent(n, local, f, log):
+                    tell(n, f"lifecycle: {f} kept on {n}: a running build uses it")
 
     def failed(n, e):
         detail = getattr(e, "stderr", None) or str(e)
@@ -679,9 +738,7 @@ def distribute(tree, log=print):
                     continue
                 if time.monotonic() > deadline:
                     raise RuntimeError(f"the step's {DISTRIBUTE_BUDGET} s are used up; {f} waits for the next apply")
-                free = pve.free_gib(n)
-                if free < config.MIN_FREE_GIB + m["size"] / 2**30:
-                    raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE}; {f} not copied")
+                need_room(n, m)
                 copy_image(n, os.path.join(image_dir(f), f), m["sha512"], log, deadline)
                 copied = True
             if copied:

@@ -1379,7 +1379,7 @@ class RefreshMore(bakery.RefreshBase):
     # ---- the run lock and systemd's stop ------------------------------------------------------------------------
 
     def hold_lock(self, what="refresh"):
-        """run.lock held as another job on this node holds it, run.json marked (as mark_job writes it)."""
+        """run.lock held as v0.14.0's job on this node holds it, run.json as that release marks it."""
         os.makedirs(pk.LIB, exist_ok=True)
         lock = open(os.path.join(pk.LIB, "run.lock"), "w")
         self.addCleanup(lock.close)
@@ -1407,7 +1407,7 @@ class RefreshMore(bakery.RefreshBase):
                 mock.patch.object(sys, "stderr", err), redirect_stdout(io.StringIO()):
             rc = pk.main(["refresh"])
         self.assertEqual(rc, 1)
-        self.assertIn("systemd stopped it while it waited for run.lock (held by build hello", err.getvalue())
+        self.assertIn("systemd stopped it while it waited for its lock (held by build hello", err.getvalue())
         self.assertTrue(any("refresh not started" in t for a, t in self.posts))
 
     def test_a_stop_outside_a_guests_refresh_is_said_once(self):

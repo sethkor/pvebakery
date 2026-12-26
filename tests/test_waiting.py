@@ -1,7 +1,8 @@
-"""The line of jobs waiting for the run lock (waiting.json: pvebakery.waiting, jobs.take_lock, jobs.finish_job): served
-in the order they came, one that gives up is started again when the lock frees, and none is lost or run twice when a
-node restarts or loses the runner role. On a stub node (bakery.BuildBase), where a started unit is a call in
-node.json's `started`; Overlap forks real processes and plays systemd for them."""
+"""The line of jobs waiting for a lock (waiting.json: pvebakery.waiting, jobs.take_lock, jobs.finish_job): served in the
+order they came, builds and refreshes each behind their own kind, one that gives up is started again when the lock
+frees, and none is lost or run twice when a node restarts or loses the runner role. On a stub node
+(bakery.BuildBase), where a started unit is a call in node.json's `started`; Overlap forks real processes and plays
+systemd for them."""
 import datetime
 import fcntl
 import io
@@ -20,7 +21,21 @@ from bakery import LOCAL, NOW, OTHER, pk
 
 BUILD = "pvebakery@{}.service"
 REFRESH = "pvebakery-refresh.service"
+NAMED = f"refresh #{os.getpid()}"   # a refresh of guests by name
 OPEN, SHUT = "00:00-23:59", "03:00-03:01"   # refreshWindows, at the time the fake clock below says (13:00 local)
+
+
+class OldJob(pk.JobLock):
+    """v0.14.0's job on this node: run.lock held exclusively, which keeps every job out. Freed as one that held both
+    locks, so that whatever waited is started again."""
+
+    def __init__(self):
+        super().__init__()
+        assert self.flock("run", fcntl.LOCK_EX), "held already"
+        self.frees = {"build", "library"}
+
+    def fileno(self):
+        return self.files["run"].fileno()
 
 
 class Base(bakery.BuildBase):
@@ -51,25 +66,26 @@ class Base(bakery.BuildBase):
     def live(self):
         return pk.queue_proc(self.other.pid)
 
-    def lock(self):
-        f = open(os.path.join(pk.LIB, "run.lock"), "w")
-        self.addCleanup(f.close)
-        return f
+    def lock(self, job="build hello"):
+        """<job>'s JobLock, nothing taken yet."""
+        lock = pk.JobLock(job.removeprefix("build ") if job.startswith("build ") else None)
+        self.addCleanup(lock.__exit__)
+        return lock
 
     def held(self):
-        f = self.lock()
-        fcntl.flock(f, fcntl.LOCK_EX)
-        return f
+        lock = OldJob()
+        self.addCleanup(lock.__exit__)
+        return lock
 
     def take(self, job="build hello", lock=None, **kw):
-        """take_lock, its stderr in self.err; run.lock is freed again unless the caller gives its <lock>."""
-        self.err, f = io.StringIO(), lock or self.lock()
+        """take_lock, its stderr in self.err; the lock is freed again unless the caller gives its <lock>."""
+        self.err, f = io.StringIO(), lock or self.lock(job)
         try:
             with mock.patch.object(sys, "stderr", self.err), redirect_stdout(self.err):
                 return pk.take_lock(f, job, job, **kw)
         finally:
             if not lock:
-                f.close()
+                f.__exit__()
 
     def finish(self, lock, done=None):
         self.err = io.StringIO()
@@ -394,8 +410,100 @@ class Line(Base):
         self.assertIn("• build hello: waiting for the lock since 2026-10-16T01:05Z", text)
 
 
+class Kinds(Base):
+    """Builds and refreshes wait for different locks."""
+
+    def running(self, what, **kw):
+        """run.json: another live process's job on this node."""
+        e = {"node": LOCAL, "pid": self.other.pid, "proc": self.live(), "what": what, "library": False,
+             "recipe": what.removeprefix("build ") if what.startswith("build ") else None, "started": time.time(), **kw}
+        pk.write_json(pk.run_path(), {"jobs": [e]})
+
+    def test_a_refresh_runs_beside_a_build(self):
+        build = self.lock("build other")
+        self.assertTrue(build.take())
+        self.running("build other")
+        self.assertIsNone(self.take("refresh"))
+        self.assertEqual([e["what"] for e in pk.run_entries()], ["build other", "refresh"])
+        pk.clear_job()
+        self.assertEqual([e["what"] for e in pk.run_entries()], ["build other"], "only its own entry goes")
+
+    def test_a_second_of_a_kind_waits(self):
+        self.patch("LOCK_WAIT", 0)
+        for job, other in (("build hello", "build other"), ("refresh", NAMED)):
+            first = self.lock(job)
+            self.assertTrue(first.take())
+            self.assertIn("still locked after 0 s", self.take(other))
+            first.free()
+            self.assertIsNone(self.take(other))
+            pk.clear_job()
+
+    def test_only_the_kind_that_was_freed_is_started_again(self):
+        for job, want in (("build other", [BUILD.format("hello")]), (NAMED, [REFRESH])):
+            self.node(started=[])
+            self.line(build_hello=self.entry(1.0), refresh=self.entry(2.0))
+            lock = self.lock(job)
+            self.assertTrue(lock.take())
+            self.finish(lock)
+            self.assertEqual(self.started(), want, job)
+
+    def test_a_kind_waits_only_behind_its_own(self):
+        self.line(refresh=self.entry(1.0, self.live()), build_other=self.entry(2.0, self.live()))
+        self.assertEqual(pk.queue_ahead("build hello"), "build other")
+        self.assertEqual(pk.queue_ahead(NAMED), "refresh")
+        self.line(refresh=self.entry(1.0, self.live()))
+        self.assertIsNone(pk.queue_ahead("build hello"))
+
+    def test_a_refresh_lets_a_build_that_waits_to_publish_go_first(self):
+        self.patch("LOCK_WAIT", 0)
+        self.running("build other", phase="publish")
+        self.assertIn("by build other since", self.take("refresh"))
+        self.running("build other")
+        self.assertIsNone(self.take("refresh"), "one still building is no reason to wait")
+        pk.clear_job()
+        self.running("build other", phase="publish")
+        self.end_other()
+        self.assertIsNone(self.take("refresh"), "nor is one that died")
+
+    def test_a_job_that_let_go_of_its_lock_but_still_lives_blocks_nobody(self):
+        """It was stopped as it cleared its entry, say, and is still posting: the lock is what counts on this node."""
+        for left, takes in (("build other", ["build hello"]), ("refresh", [NAMED])):
+            for job in takes:
+                self.running(left, library=left == "refresh")
+                self.assertIsNone(self.take(job), f"{job} after {left}")
+                self.assertEqual([e["what"] for e in pk.run_entries()], [job])
+                pk.clear_job()
+        self.running("build other", library=True, phase="publish")   # one that published
+        for job in ("refresh", "build hello"):
+            self.assertIsNone(self.take(job), job)
+            pk.clear_job()
+
+    def test_a_stop_as_a_job_ends_still_frees_the_lock_and_starts_the_line(self):
+        self.line(build_hello=self.entry(1.0))
+        lock = self.lock("build other")
+        self.assertTrue(lock.take())
+        self.patch("clear_job", mock.Mock(side_effect=pk.BuildFailed("stopped", "signal 15", "stop")))
+        with self.assertRaises(pk.BuildFailed):
+            self.finish(lock)
+        self.assertEqual(self.started(), [BUILD.format("hello")])
+        self.assertTrue(self.lock("build hello").take(), "free")
+
+    def test_v0_14_0s_job_keeps_every_kind_out_and_is_kept_out_by_any(self):
+        self.patch("LOCK_WAIT", 0)
+        old = self.held()
+        self.assertIsNotNone(self.take())
+        self.assertIsNotNone(self.take("refresh"))
+        old.free()
+        for job in ("build hello", "refresh"):
+            lock = self.lock(job)
+            self.assertTrue(lock.take())
+            with open(os.path.join(pk.LIB, "run.lock"), "w") as f, self.assertRaises(BlockingIOError):
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)   # how that release, and purge, ask
+            lock.free()
+
+
 class Overlap(Base):
-    """Real processes on one lock, each giving up long before the one before it is done."""
+    """Real processes on the real locks, each giving up long before the one before it is done."""
 
     def job(self, name):
         """Fork a process that is job <name>'s unit: it takes the lock, works for 0.6 s and notes its name."""
@@ -405,7 +513,7 @@ class Overlap(Base):
             return
         try:
             sys.stderr = sys.stdout = io.StringIO()
-            with open(os.path.join(pk.LIB, "run.lock"), "w") as lock:
+            with pk.JobLock(name.partition(" ")[2] or None) as lock:
                 if pk.take_lock(lock, name, name) is None:
                     with open(self.ran, "a", encoding="utf-8") as f:
                         f.write(name + "\n")
@@ -421,9 +529,10 @@ class Overlap(Base):
         for u in units:
             self.job("refresh" if u == REFRESH else "build " + u.partition("@")[2].removesuffix(".service"))
 
-    def test_two_builds_and_a_refresh_all_run_in_order(self):
+    def test_two_builds_run_in_order_and_a_refresh_beside_the_first(self):
         self.patch("LOCK_WAIT", 0.2)
         self.patch("LOCK_POLL", 0.02)
+        self.patch("MUTEX_POLL", 0.01)
         self.ran, self.pids, self.seen = os.path.join(self.d, "ran"), [], 0
         names = ["build one", "build two", "refresh"]
         for n in names:
@@ -442,8 +551,8 @@ class Overlap(Base):
         for pid in self.pids:
             os.waitpid(pid, 0)
         with open(self.ran, encoding="utf-8") as f:
-            self.assertEqual(f.read().split("\n")[:-1], names)
-        self.assertGreaterEqual(self.seen, 2, "both waiting jobs gave up and were started again")
+            self.assertEqual(f.read().split("\n")[:-1], ["build one", "refresh", "build two"])
+        self.assertGreaterEqual(self.seen, 1, "the second build gave up and was started again")
         self.assertEqual(self.read(), {})
 
 

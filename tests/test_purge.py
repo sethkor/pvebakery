@@ -148,6 +148,11 @@ class Purge(unittest.TestCase):
             rc, out = self.main("--storage", "--state", "--yes")
         self.assertEqual(rc, 1, out)
         self.assertIn("refused: an image job runs here", out)
+        with pk.JobLock("hello") as lock:   # as a build holds it now: shared, and purge still waits for it
+            self.assertTrue(lock.take())
+            rc, out = self.main("--storage", "--state", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("refused: an image job runs here", out)
         self.untouched(out)
 
     def test_a_dataset_without_the_marker_or_mounted_elsewhere_is_left(self):

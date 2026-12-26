@@ -4,12 +4,13 @@ refreshes) and the weekly summary.
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import copy
 import datetime
 import os
 import sys
 
-from pvebakery import (common, config, distribution, dryrun, guest, integrity, jobs, nodeinstall, parentdefs, pipeline,
-                       pve, releases, times, waiting)
+from pvebakery import (cluster, common, config, distribution, dryrun, guest, integrity, jobs, nodeinstall, parentdefs,
+                       pipeline, pve, releases, times, waiting)
 
 
 # ---- schedules, alerts and the weekly summary ----------------------------------------------------------------
@@ -54,10 +55,11 @@ def daily_warn(name, key, now, text, log):
     except (OSError, ValueError) as e:
         log.line(f"{name}: daily.json unreadable ({type(e).__name__}); the warning may post again")
         rec = {}
+    before = copy.deepcopy(rec)
     if not warn_once(rec, key, now, text):   # posted already today: nothing to record (a drift checks every run)
         return
     try:
-        common.write_json(daily_path(), rec)
+        cluster.update_json(daily_path(), before, rec)
     except OSError as e:
         log.line(f"{name}: the warning's record not written ({type(e).__name__}); it may post again")
 
@@ -79,13 +81,13 @@ def daily(tree, now, state_path=None):
     build's).
     Returns the names of the pipelines it started."""
     # Release skew first (up to 30 s a hung node): every other node's pvebakery release, for the summary; recorded,
-    # never a failure or an alert. Before daily.json is read, so the probes don't widen the window in which a build
-    # the last run started records a warning there that this run's write would overwrite.
+    # never a failure or an alert.
     try:
         skew = releases.check(now)
     except Exception as e:   # check doesn't raise; if it did, skew mustn't stop the builds
         skew = {"at": times.stamp(now), "release": nodeinstall.release(), "error": type(e).__name__}
     rec = common.load_json(daily_path())
+    before = copy.deepcopy(rec)
     rec["releases"] = skew
     state = pipeline.load_state(state_path or config.STATE)
     enabled = {n: p for n, p in tree["pipelines"].items() if p["enabled"]}
@@ -136,9 +138,8 @@ def daily(tree, now, state_path=None):
                       f"build didn't happen): pvebakery run --dry-run says why")
     for line in releases.summary_lines(rec["releases"], nodeinstall.release()):   # the journal's copy
         print(f"{config.LOG_PREFIX}: {line[2:]}", file=sys.stderr)
-    # Written before any build starts: a build writes daily.json too (its testSecrets sources' warnings), and this
-    # copy, read at the start, would otherwise overwrite what a quick one recorded.
-    common.write_json(daily_path(), rec)
+    # Only what this run changed: a build or a refresh that ran beside it writes its own warnings there too.
+    cluster.update_json(daily_path(), before, rec)
     started = []
     security = integrity.pending_security(tree, indexes, state)
     decisions = dryrun.plan(tree, state, sources, now, sorted(enabled), security)
@@ -150,14 +151,14 @@ def daily(tree, now, state_path=None):
             started.append(name)
             print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
     # Always: a build refreshes only its own recipe's guests, so the others (a guest due in its window) need this
-    # run too. It waits its turn for the lock with the builds just started (waiting.queue_order).
+    # run too. It runs beside the builds just started.
     if "refresh" not in again:
         pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])
     return started
 
 
 def start_line(decisions):
-    """The daily run's look at the jobs waiting for the run lock (waiting.py): a build no longer due (up to date, or its
+    """The daily run's look at the jobs waiting for a lock (waiting.py): a build no longer due (up to date, or its
     pipeline disabled or gone; <decisions>: {enabled pipeline: plan()'s decision}) leaves the line, and one nothing
     waits as (its node restarted, or another node was the runner) is started again, before the builds newly due. One
     whose source is down keeps its place. One that is "failed" or "backing off" is started: every run of a job takes
@@ -220,7 +221,7 @@ def summary(tree, now):
         lines.append(f"• pvebakery releases: daily.json unreadable ({type(e).__name__})")
     else:
         lines += releases.summary_lines(skew, nodeinstall.release())
-    lines += [f"• {job}: {since}" for job, since in waiting.queue_since().items()]
+    lines += [f"• {job}: {since}" for job, since in [*jobs.running().items(), *waiting.queue_since().items()]]
     text = ":calendar: image pipeline, weekly\n" + "\n".join(lines)
     common.slack(text, alert=False)
     return text

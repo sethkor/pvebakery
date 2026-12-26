@@ -77,7 +77,6 @@ The tree is --root, else the site config's `tree`. Only the runner node (runner.
 config) builds, caches, distributes and refreshes. Needs python3-yaml.
 """
 import argparse
-import fcntl
 import json
 import os
 import signal
@@ -347,9 +346,9 @@ def main(argv=None):
         # From the lock wait on: a stop there is "not started".
         previous = signal.signal(signal.SIGTERM, pipeline.stopped)
         try:
-            with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
-                # Wait for a build (it refreshes only its own recipe's guests, from the tree it loaded): a pin or
-                # another guest's change mustn't wait for the next run.
+            with jobs.JobLock() as lock:
+                # Wait for whatever holds the library (a build that publishes refreshes only its own recipe's guests):
+                # a pin or another guest's change mustn't wait for the next run.
                 again = not a.guests and jobs.repeatable()   # what the refresh unit runs
                 windows = {lt["refreshWindow"] for lt in tree["launch-templates"].values()
                            if lt["enabled"] and lt.get("refreshWindow")} if again else ()
@@ -362,7 +361,7 @@ def main(argv=None):
                                                busy=busy)
                     for name, why in busy:   # not a failure, but not refreshed: say so where it was asked
                         print(f"{config.LOG_PREFIX}: refresh: {name} not refreshed: {why}", file=sys.stderr)
-                    # `distribute` gives way to whoever holds run.lock; a build distributes when it's done, and so
+                    # `distribute` gives way to whoever holds the library; a build distributes when it's done, and so
                     # does a refresh, still holding it, so images a `distribute` skipped during a long refresh aren't
                     # left uncopied until the next one.
                     try:
@@ -386,21 +385,18 @@ def main(argv=None):
         return 1 if fails else BUSY_EXIT if busy else 0
     if a.cmd == "distribute":
         os.makedirs(config.LIB, exist_ok=True)
-        with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:   # a build or a refresh runs: each distributes when it's done
+        with jobs.JobLock() as lock:
+            if not lock.take():   # a refresh, or a build that publishes: each distributes when it's done
                 print(f"{config.LOG_PREFIX}: a build or refresh is running; it distributes when done")
                 return 0
-            other = jobs.other_job()
-            if other:
-                print(f"{config.LOG_PREFIX}: an image job runs on {other}; distribution waits for the next run")
-                return 0
             try:
-                jobs.mark_job("distribute")
+                other = jobs.mark_job("distribute")
             except OSError as e:
                 print(f"{config.LOG_PREFIX}: {config.CLUSTER_LIB}/run.json not written ({e}); "
                       "distribution waits for the next run")
+                return 0
+            if other:
+                print(f"{config.LOG_PREFIX}: an image job runs on {other}; distribution waits for the next run")
                 return 0
             try:
                 fails = distribution.distribute(tree)
@@ -409,24 +405,21 @@ def main(argv=None):
         if fails:
             print(f"{config.LOG_PREFIX}: distribute: {fails} node(s) failed", file=sys.stderr)
         return 1 if fails else 0
-    if a.cmd == "restore-image":   # under run.lock, so no distribute prunes it while it's written
+    if a.cmd == "restore-image":   # under the library lock, so no distribute prunes it while it's written
         os.makedirs(config.LIB, exist_ok=True)
-        with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        with jobs.JobLock() as lock:
+            if not lock.take():
                 print(f"{config.LOG_PREFIX}: restore-image: a build, refresh or distribute is running; try again "
                       "when it's done", file=sys.stderr)
                 return 1
-            other = jobs.other_job()
-            if other:
-                print(f"{config.LOG_PREFIX}: restore-image: an image job runs on {other}; try again when it's done",
-                      file=sys.stderr)
-                return 1
             try:   # in run.json too, so another node's job (and purge) sees it
-                jobs.mark_job("restore-image")
+                other = jobs.mark_job("restore-image")
             except OSError as e:
                 print(f"{config.LOG_PREFIX}: restore-image: {config.CLUSTER_LIB}/run.json not written ({e})",
+                      file=sys.stderr)
+                return 1
+            if other:
+                print(f"{config.LOG_PREFIX}: restore-image: an image job runs on {other}; try again when it's done",
                       file=sys.stderr)
                 return 1
             try:
@@ -454,7 +447,7 @@ def main(argv=None):
             commit = ""
         now = times.read_time(a.now) if a.now else times.utc_now()
         try:
-            return pipeline.run_pipeline(tree, a.pipelines[0], now, commit, a.state)
+            return pipeline.run_pipeline(tree, a.pipelines[0], now, commit, a.state, lambda: schema.check_all(a.root))
         except config.Invalid as e:
             print(f"{config.LOG_PREFIX}: {e}", file=sys.stderr)
             return 1
@@ -491,7 +484,7 @@ def main(argv=None):
                 print(f"{config.LOG_PREFIX}: {name} due: {'; '.join(reasons)}", file=sys.stderr)
         return 0
     # Whose turn hasn't come (a dry run given another --state reads nothing else of the cluster's)
-    line = waiting.queue_since() if a.state == config.STATE else {}
+    line = {**waiting.queue_since(), **jobs.running()} if a.state == config.STATE else {}
     for name, decision, reasons in results:
         wait = line.get(f"build {name}")
         print(f"pipeline {name}: {decision}{', ' + wait if wait else ''}: {'; '.join(reasons)}")

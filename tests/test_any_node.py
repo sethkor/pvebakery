@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import signal
+import subprocess
 import sys
 import time
 from contextlib import redirect_stdout
@@ -242,9 +243,9 @@ class AnyNode(bakery.BuildBase):
         self.node(nodes={self.local(): "online", ELSEWHERE: "online"})
         self.job(ELSEWHERE, age=pk.JOB_MAX + 60)   # past JOB_MAX, but its unit may still run: it got the lock at once
         self.assertEqual(pk.other_job(), ELSEWHERE)
-        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + 60)   # stopped, but its put-back may still run
+        self.job(ELSEWHERE, age=pk.job_limit(True) + 60)   # stopped, but its put-back may still run
         self.assertEqual(pk.other_job(), ELSEWHERE)
-        self.job(ELSEWHERE, age=pk.JOB_MAX + pk.LOCK_WAIT + pk.STOP_LIMIT + 60)   # past both unit limits: stale
+        self.job(ELSEWHERE, age=pk.job_limit(True) + pk.STOP_LIMIT + 60)   # past both unit limits: stale
         self.assertIsNone(pk.other_job())
         os.remove(os.path.join(self.clib, "run.json"))
         self.main("distribute")
@@ -257,6 +258,7 @@ class AnyNode(bakery.BuildBase):
         pk.clear_job()
         with open(os.path.join(self.clib, "run.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["node"], ELSEWHERE)
+        os.remove(os.path.join(self.clib, "run.json"))
         pk.mark_job("refresh")
         pk.clear_job()
         self.assertFalse(os.path.exists(os.path.join(self.clib, "run.json")), "its own is removed")
@@ -276,6 +278,132 @@ class AnyNode(bakery.BuildBase):
         with open(os.path.join(self.clib, "run.json"), "w", encoding="utf-8") as fh:
             fh.write("{not json")
         self.assertIn("unreadable", pk.other_job())
+
+    # --- several jobs in one record
+
+    BOOT = "11111111-2222-3333-4444-555555555555"
+
+    def entry(self, what, node=ELSEWHERE, age=60, **kw):
+        recipe = what.removeprefix("build ") if what.startswith("build ") else None
+        return {"node": node, "pid": 7, "proc": f"{self.BOOT} 7 99", "what": what, "recipe": recipe,
+                "library": recipe is None, "started": time.time() - age, **kw}
+
+    def jobs(self, *entries, **online):
+        """run.json with <entries>; the nodes besides this one, online or offline."""
+        os.makedirs(self.clib, exist_ok=True)
+        self.node(nodes={self.local(): "online", **(online or {ELSEWHERE: "online"})})
+        pk.write_json(pk.run_path(), {"jobs": list(entries)})
+
+    def answers(self, text, rc=0):
+        """What the other node says when asked about a job's process."""
+        def run_on(node, argv, timeout=300, input=None):
+            self.assertEqual((node, argv[0], argv[-1]), (ELSEWHERE, "cat", "/proc/7/stat"))
+            if rc:
+                raise subprocess.CalledProcessError(rc, argv, output=text, stderr="")
+            return text
+        self.patch("run_on", run_on)
+
+    def stat(self, start=99, boot=None, name="python3"):
+        return f"{boot or self.BOOT}\n7 ({name}) " + " ".join(["S", *["0"] * 18, str(start), "0", "0"]) + "\n"
+
+    def test_what_a_nodes_answer_says_of_a_process(self):
+        proc = f"{self.BOOT} 7 99"
+        for text, want in ((self.stat(), "live"), (self.stat(name="a) b ("), "live"),
+                           (self.stat(start=98), "dead"),                                   # its pid reused
+                           (self.stat(boot=self.BOOT.replace("1", "9")), "dead"),           # the node restarted
+                           (self.BOOT + "\n", "dead"),                                      # gone: cat's exit 1
+                           ("", "unknown"), ("ssh: no route\n", "unknown"), (self.BOOT + "\n7 (x", "unknown")):
+            with self.subTest(text=text):
+                self.assertEqual(pk.proc_verdict(proc, text), want)
+
+    def test_whether_a_job_still_runs(self):
+        stale = pk.job_stale_after() + 60
+        both, alone = {LOCAL, ELSEWHERE}, {LOCAL}
+        mine = self.entry("refresh", LOCAL, proc=pk.queue_proc(os.getpid()), age=stale)
+        cases = [(mine, both, "live", "however old"), (self.entry("refresh", LOCAL), both, "dead", "no such process"),
+                 ({**self.entry("refresh", LOCAL), "proc": None}, both, "dead", "v0.14.0's here: the gate's to tell"),
+                 ({**self.entry("refresh"), "proc": None}, both, "live", "v0.14.0's elsewhere"),
+                 ({**self.entry("refresh", age=stale), "proc": None}, both, "dead", "and stale"),
+                 (self.entry("refresh"), alone, "unknown", "offline"),
+                 (self.entry("refresh", age=stale), alone, "dead", "offline and stale"),
+                 (self.entry("refresh"), None, "unknown", "no list of nodes")]
+        for e, online, want, why in cases:
+            with self.subTest(why):
+                self.assertEqual(pk.verdict(e, online), want)
+        for text, rc, age, want in ((self.stat(), 0, stale, "live"), (self.BOOT + "\n", 1, 60, "dead"),
+                                    ("", 255, 60, "unknown"), ("", 255, stale, "dead")):
+            with self.subTest(text=text, rc=rc, age=age):
+                self.answers(text, rc)
+                self.assertEqual(pk.verdict(self.entry("refresh", age=age), both), want)
+
+    def test_which_jobs_run_side_by_side(self):
+        build, refresh = self.entry("build other"), self.entry("refresh")
+        publishing, old = self.entry("build other", library=True), {**build, "proc": None}
+        for e, recipe, library, clash in ((build, "hello", False, True), (build, None, True, False),
+                                          (refresh, "hello", False, False), (refresh, None, True, True),
+                                          (publishing, None, True, True), (publishing, "hello", False, True),
+                                          (old, None, True, True), (old, "hello", False, True)):
+            with self.subTest(e=e["what"], recipe=recipe, library=library):
+                self.assertEqual(pk.conflict([e], recipe, library), e if clash else None)
+
+    def test_a_refresh_runs_beside_another_nodes_build_and_a_build_doesnt(self):
+        self.answers(self.stat())
+        self.jobs(self.entry("build hello-files"))
+        self.assertEqual(pk.mark_job("build hello", "hello"), ELSEWHERE)
+        self.assertEqual(len(pk.run_entries()), 1, "the refused one isn't written")
+        self.assertIsNone(pk.mark_job("refresh"))
+        self.assertEqual([e["what"] for e in pk.run_entries()], ["build hello-files", "refresh"])
+        pk.clear_job()
+        self.assertEqual([e["what"] for e in pk.run_entries()], ["build hello-files"])
+
+    def test_a_killed_job_elsewhere_stops_blocking_at_once(self):
+        self.answers(self.BOOT + "\n", rc=1)
+        self.jobs(self.entry("refresh"))
+        self.assertIsNone(pk.mark_job("refresh"))
+        self.assertEqual([e["node"] for e in pk.run_entries()], [LOCAL], "and its entry goes")
+
+    def test_an_offline_nodes_job_doesnt_block_but_stays_recorded(self):
+        self.jobs(self.entry("build hello"), **{ELSEWHERE: "offline"})
+        self.assertIsNone(pk.mark_job("build hello", "hello"))
+        self.assertEqual([e["node"] for e in pk.run_entries()], [ELSEWHERE, LOCAL], "it may still run, cut off")
+
+    def test_a_job_that_came_between_the_look_and_the_write_is_seen(self):
+        """Two nodes that both found nothing running: the second one's check is made again under the mutex."""
+        self.answers(self.stat())
+        self.jobs()
+        real = pk.look
+
+        def look(entries):
+            got = real(entries)
+            pk.write_json(pk.run_path(), {"jobs": [self.entry("refresh")]})
+            return got
+        self.patch("look", look)
+        self.assertEqual(pk.mark_job("refresh"), ELSEWHERE)
+        self.assertEqual([e["node"] for e in pk.run_entries()], [ELSEWHERE])
+
+    def test_a_job_whose_entry_is_gone_is_superseded(self):
+        os.makedirs(self.clib, exist_ok=True)
+        with self.assertRaises(pk.Superseded):
+            pk.name_parent("x.qcow2")
+        pk.mark_job("build hello", "hello")
+        pk.name_parent("x.qcow2")
+        self.assertEqual([e["parent"] for e in pk.run_entries()], ["x.qcow2"])
+
+    def test_who_holds_the_library_is_never_this_job_nor_one_that_only_waits(self):
+        proc = pk.queue_proc(os.getpid())
+        mine = self.entry("build hello", LOCAL, proc=proc, phase="publish", library=False)
+        waits = self.entry("build hello-files", LOCAL, phase="publish", library=False)
+        refresh, away = self.entry("refresh", LOCAL, proc=f"{self.BOOT} 8 99"), self.entry("refresh")
+        for entries, here, anywhere in (
+                ([mine], "an unmarked job", "an unmarked job"),
+                ([mine, waits, refresh], "refresh since", "refresh since"),
+                ([mine, waits], "build hello-files since", "build hello-files since"),
+                ([mine, away], "an unmarked job", f"refresh on {ELSEWHERE} since")):
+            with self.subTest(entries=[e["what"] for e in entries]):
+                self.jobs(*entries)
+                self.assertTrue(pk.lock_holder("library").startswith(here), pk.lock_holder("library"))
+                got = pk.lock_holder("library", anywhere=True)
+                self.assertTrue(got.startswith(anywhere), got)
 
     # --- manifests on every node
 

@@ -836,13 +836,17 @@ class Units(unittest.TestCase):
                 pk.render("kt-units", bad, None)
 
     def test_the_limits_come_from_the_code(self):
-        """A build or refresh may run its job's maximum plus the lock's wait; systemd's stop never cuts a put-back."""
+        """A build or refresh may run its job's maximum plus the lock's wait, and a build the wait to publish too;
+        systemd's stop never cuts a put-back."""
         u = pk.render("kt-units", "/x", None)
-        for name in ("kt-units@.service", "kt-units-refresh.service"):
+        # A build's longest wait for the library ends LOCK_WAIT after JOB_MAX is up (take_library); then it publishes
+        build = 2 * pk.LOCK_WAIT + pk.JOB_MAX + pk.PUBLISH_TIME
+        self.assertGreater(pk.PUBLISH_TIME, 2 * pk.DISTRIBUTE_BUDGET, "its copies, and time for its guests")
+        for name, least in (("kt-units@.service", build), ("kt-units-refresh.service", pk.JOB_MAX + pk.LOCK_WAIT)):
             with self.subTest(unit=name):
                 start = int(u[name].split("TimeoutStartSec=")[1].split("min")[0])
                 stop = int(u[name].split("TimeoutStopSec=")[1].split("min")[0])
-                self.assertGreaterEqual(start * 60, pk.JOB_MAX + pk.LOCK_WAIT)
+                self.assertGreaterEqual(start * 60, least)
                 self.assertGreaterEqual(stop * 60, pk.PUT_BACK_WORST)
                 self.assertIn("\nKillMode=mixed\n", u[name], "a stop never signals the put-back's own calls")
 

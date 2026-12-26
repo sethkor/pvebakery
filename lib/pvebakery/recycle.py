@@ -48,9 +48,8 @@ def put(path, log):
     """The image at <path> (this node's STORAGE) into the bin, stamped now (its mtime) for the expiry."""
     name = os.path.basename(path)
     os.makedirs(BIN, mode=0o700, exist_ok=True)
-    dst = os.path.join(BIN, name)
-    os.replace(path, dst)
-    os.utime(dst)
+    os.utime(path)   # before the move: in the bin with its old time, a build's make_room would take it first
+    os.replace(path, os.path.join(BIN, name))
     log(f"lifecycle: {name} moved to the recycle bin on {pve.here()}")
 
 
@@ -73,7 +72,10 @@ def expire(days, log, now=None):
     now = time.time() if now is None else now
     for f, at in sorted(in_bin().items()):
         if now - at >= days * 86400:
-            os.remove(os.path.join(BIN, f))
+            try:
+                os.remove(os.path.join(BIN, f))
+            except FileNotFoundError:   # a build beside this needed the room (make_room)
+                continue
             log(f"lifecycle: {f} deleted for good from the recycle bin on {pve.here()} (after {days} days)")
 
 
@@ -95,8 +97,11 @@ def make_room(node, gib, log):
             if free >= gib:
                 break
             path = os.path.join(BIN, f)
-            size = os.stat(path).st_blocks * 512 / 2**30
-            os.remove(path)
+            try:
+                size = os.stat(path).st_blocks * 512 / 2**30
+                os.remove(path)
+            except FileNotFoundError:   # taken out or deleted by a distribute beside this
+                continue
             free += size
             went = True
             log(f"lifecycle: {f} deleted early from the recycle bin on {node}: {gib} GiB needed free")
