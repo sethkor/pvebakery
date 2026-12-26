@@ -262,7 +262,8 @@ def drift_warning(lt, name, g, lxc, image, now, log):
     how = ("a new VMID is a new guest, which no refresh makes: put the template's vmids back" if drift[0][0] == "vmids" else f"`{config.hint('refresh', name=name)}` applies them now with " + (
            ("a new slot from the same image, down a minute or two while its data volume moves over"
             if lt.get("dataVolume") else "no downtime (a new slot from the same image)") if lt["refresh"] == "two-slots"
-           else "no restart (set while it runs, unless a secret changed too)" if lxc and resize.size_only(drift)
+           else "no restart (set while it runs; if a secret changed or has no record, a swap that stops it for about a minute)"
+           if lxc and resize.size_only(drift)
            else "a swap onto the same image (stopped for about a minute)") + ", or its next image does")
     schedule.daily_warn(name, f"drift:{name}", now, f":warning: guest {name}: {g.word} {g.vmid} is on its target image, but "
                f"its config differs from its launch template (a template change since it was made, or a change by "

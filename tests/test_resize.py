@@ -142,8 +142,8 @@ class Resize(Lxc, bakery.RefreshBase):
         fails, out = self.refresh(force=False)
         self.assertEqual(fails, 0, out)
         self.assertIn("template drift: memoryMiB 512 → 1024", out)
-        self.assertIn("`pvebakery refresh hello-ct` applies them now with no restart (set while it runs, "
-                      "unless a secret changed too)",
+        self.assertIn("`pvebakery refresh hello-ct` applies them now with no restart (set while it runs; "
+                      "if a secret changed or has no record, a swap that stops it for about a minute)",
                       self.posts[-1][1])
         self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
 
