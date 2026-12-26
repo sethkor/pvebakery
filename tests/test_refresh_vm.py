@@ -129,7 +129,7 @@ class Refresh(bakery.RefreshBase):
         del st["rules"][self.RULE]   # the rule deleted by hand
         self.node(st)
         rc, out = self.run_it()   # build 2: 9002 can't join; it's removed, 9001 runs on
-        self.assertIn("refresh hello: FAILED: CalledProcessError: no such ha rule", out)
+        self.assertIn("guest hello not refreshed: CalledProcessError: no such ha rule", out)
         self.assertIsNone(self.vm(9002), "the half-made slot destroyed; its leave found no rule, nothing to do")
         self.assertEqual(self.vm(9001)["status"], "running")
         self.assertEqual(self.guests()["hello"]["active"], 9001)
@@ -1195,8 +1195,8 @@ class Refresh(bakery.RefreshBase):
         self.enable("hello-same")
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertIn(f"{IMG1} on {OTHER}: sha512", out)
-        self.assertIn("isn't its manifest's", out)
+        self.assertIn(f"{IMG1} on {OTHER}: sha512", self.posts[-1][1])
+        self.assertIn("isn't its manifest's", self.posts[-1][1])
         self.assertNotIn("9003", self.node().get("vms", {}), "no guest made from it")
 
     def test_a_refused_image_leaves_a_same_identity_guest_running_with_no_swap_marker_and_holds(self):
@@ -1209,7 +1209,7 @@ class Refresh(bakery.RefreshBase):
         self.tree["launch-templates"]["hello-same"]["pin"] = IMG1   # back to image 1, which isn't its file now
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertIn("isn't its manifest's", out)
+        self.assertIn("isn't its manifest's", self.posts[-1][1])
         self.assertEqual((self.vm(9003)["status"], self.disk_of()), ("running", disk), "never stopped, its disk kept")
         self.assertEqual(self.guests()["hello-same"]["image"], IMG2)
         self.assertNotIn("swap", self.guests()["hello-same"], "no marker: the next run doesn't resume a swap")
@@ -1258,7 +1258,7 @@ class Refresh(bakery.RefreshBase):
         self.tree["launch-templates"]["hello-same"]["pin"] = planted
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertIn(f"{planted}: no manifest of a published image records its sha512", out)
+        self.assertIn(f"{planted}: no manifest of a published image records its sha512", self.posts[-1][1])
         self.assertNotIn("9003", self.node().get("vms", {}))
 
     # ---- a same-identity swap cut off: killed mid-swap, put back by the next run

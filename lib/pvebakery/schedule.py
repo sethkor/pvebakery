@@ -63,14 +63,12 @@ def daily_warn(name, key, now, text, log):
 
 
 def warn_once(rec, key, now, text):
-    """Post <text> to alerts once per calendar day for <key>, and say it on stderr (the journal: with notify.backend
-    none it's the only place it goes); True if it posted (<rec> changed). The day is a local one (config.TZ): a dedupe
-    key, never shown."""
+    """Post <text> to alerts (common.slack: the journal has it too) once per calendar day for <key>; True if it posted
+    (<rec> changed). The day is a local one (config.TZ): a dedupe key, never shown."""
     day = now.astimezone(config.TZ).strftime("%Y-%m-%d")
     if rec.setdefault("alerted", {}).get(key) == day:
         return False
     rec["alerted"][key] = day
-    print(f"{config.LOG_PREFIX}: {text}", file=sys.stderr)
     common.slack(text, alert=True)
     return True
 
@@ -163,7 +161,8 @@ def start_line(decisions):
     pipeline disabled or gone; <decisions>: {enabled pipeline: plan()'s decision}) leaves the line, and one nothing
     waits as (its node restarted, or another node was the runner) is started again, before the builds newly due. One
     whose source is down keeps its place. One that is "failed" or "backing off" is started: every run of a job takes
-    it out of the line, so it was asked for by hand since, as `pvebakery run` retries. Returns the jobs started; best effort, as the due builds start anyway."""
+    it out of the line, so it was asked for by hand since, as `pvebakery run` retries. Returns the jobs started; best
+    effort, as the due builds start anyway."""
     try:
         line = waiting.queue_read()
         builds = {k: decisions.get(k.partition(" ")[2]) for k in line

@@ -417,7 +417,8 @@ A cluster-wide run record in `state.dir` also stops two jobs from overlapping, w
 | `slack.alerts_webhook_file` | `slack-webhook-alerts` | File for alerts, tried first for an alert (falls back to `webhook_file`); null: alerts go to `webhook_file` |
 | `command` | null | With `backend: command` (and required by it): an argv list run per event with JSON `{"level": "info" or "alert", "text": …}` on stdin, which must exit 0 within 20 s. The text has `<` and `>` removed, and so is an `@` followed by a letter, digit or `_` (so no `@name` mentions); any other `@` stays |
 
-A notification that can't be sent never fails a build or a refresh.
+Whatever the backend, pvebakery prints each event on stderr too, prefixed `<log_prefix>: `, so the journal (or the
+terminal, for a run by hand) always has it. A notification that can't be sent never fails a build or a refresh.
 
 ## `hooks`
 

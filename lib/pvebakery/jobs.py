@@ -8,6 +8,7 @@ import datetime
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -23,10 +24,10 @@ def not_runner(cmd):
     the check can't tell (it failed, crashed or timed out), that could be the runner itself failing silently: the
     daily run and the summary alert then, as they do when no runner is configured at all."""
     why = is_runner()
-    if why:
+    if why and cmd in TIMER_RUNS and why.startswith(("can't tell", "no runner")):
+        common.slack(f":x: image pipeline's {TIMER_RUNS[cmd]} on {pve.here()} didn't run: {why}", alert=True)
+    elif why:
         print(f"{config.LOG_PREFIX}: {why}; not running {cmd} here", file=sys.stderr)
-        if cmd in ("daily", "summary") and why.startswith(("can't tell", "no runner")):
-            common.slack(f":x: image pipeline's {TIMER_RUNS[cmd]} on {pve.here()} didn't run: {why}", alert=True)
     return bool(why)
 
 
@@ -153,8 +154,8 @@ def repeatable(state_path=None):
 
 def take_lock(lock, job, label, restart=True, windows=()):
     """run.lock (the open file <lock>) and run.json for <job> ("build hello", "refresh"). Returns None once it holds
-    both; otherwise why <label> didn't start, printed and posted as a routine notification with the holder, so a job
-    that gives up is never silent.
+    both; otherwise why <label> didn't start, posted as a routine notification with the holder, so a job that gives up
+    is never silent.
 
     Jobs take the lock in the order they came (waiting.queue_order; <windows>: a refresh's guests' refreshWindows). One
     that gives up after LOCK_WAIT stays in the line and is started again when the lock frees, if its unit can repeat it
@@ -162,20 +163,29 @@ def take_lock(lock, job, label, restart=True, windows=()):
     too, never recorded in the state, and a mark it may already have written is cleared (clear_job removes only this
     job's own: node and pid); it stays in line only if the node is going down. Ctrl-C leaves the line. Fails closed:
     without the lock and the mark nothing runs, and a job that waited runs only if this node is still the runner and
-    its place still its own, so one the new runner took over never runs twice."""
+    its place still its own, so one the new runner took over never runs twice.
+
+    Once it has given up, SIGTERM is ignored (the caller puts its own handler back): a job that finishes now may restart
+    this one's unit (waiting.queue_start) while this process still exits, and that stop is no failure to alert about. A
+    stop during its last try for the lock is taken for one too, so an operator's landing just then leaves it in line."""
     key = job if restart else f"{job} #{os.getpid()}"
     end = time.monotonic() + pipeline.LOCK_WAIT
     joined = waited = said = unplaced = False
+    given_up = None   # why, once told and out of the line's live jobs
 
     def say(why, then=None):
         nonlocal said
         then = then or ("it's in line, and starts when the lock is free or at the next daily run" if joined and restart
                         else "the caller's next run or daily run starts it again")
-        print(f"{config.LOG_PREFIX}: {why}; {label} not started; {then}", file=sys.stderr)
-        if not said:
+        if said:   # posted once
+            print(f"{config.LOG_PREFIX}: {why}; {label} not started; {then}", file=sys.stderr)
+        else:
             common.slack(f":warning: image pipeline: {label} not started on {pve.here()}: {why}; {then}", alert=False)
         said = True
         return why
+
+    def ignore_stop():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     def join():
         """In line, if the file can be written; without quorum it waits with no place, and mark_job refuses it."""
@@ -248,21 +258,31 @@ def take_lock(lock, job, label, restart=True, windows=()):
             say(why)
             if joined:
                 waiting.queue_give_up(key)
+                given_up = why
             if not joined or not restart or not try_lock():
+                ignore_stop()
                 return why
+            given_up = None
             waiting.queue_take_back(key)
             print(f"{config.LOG_PREFIX}: the lock is free after all; {label} starts", file=sys.stderr)
         why = claim()
         if why:
             say(why)
+            ignore_stop()
             waiting.queue_give_up(key)
         return why
-    except waiting.Displaced as e:
+    except waiting.Displaced as e:   # by its own unit, started again, perhaps: the restart's stop is on its way.
+        # Ignored before say(), not after: raised in here it would be the caller's "systemd stopped the run" alert. A
+        # notify command inherits that, within its own timeout.
+        ignore_stop()
         return say(str(e), "that run does it")
     except OSError as e:   # the line can't be read or written: nor could run.json
+        ignore_stop()
         return say(f"{waiting.queue_path()}: {e}")
     except instance.BuildFailed:   # stopped() before it held both, perhaps inside mark_job after its write
         clear_job()
+        if given_up:   # already told, and its place kept for a restart, whose stop this is
+            return given_up
         why = f"systemd stopped it while it waited for run.lock (held by {lock_holder()})"
         if waiting.queue_shutdown():
             leave_line(key, stay=True)

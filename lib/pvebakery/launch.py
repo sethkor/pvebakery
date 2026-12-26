@@ -84,9 +84,11 @@ def export_journal(g, vol, image, what, log):
         why = common.tail(r.stderr or r.stdout or f"exit {r.returncode}", 2)
     except (subprocess.TimeoutExpired, OSError) as e:
         why = f"{type(e).__name__}: {e}"
-    log.line(f"{g.name}: journal of {vol} ({image}) not exported: {why}")
+    why = " ".join(why.split())
+    if len(why) > 300:   # the ⚠️ has the last 300 characters
+        log.line(f"{g.name}: its journal's export failed: {why}")
     common.slack(f":warning: {g.lt['name']}: the journal of {g.word} {g.vmid}'s {vol} ({image}) on {g.node} wasn't exported "
-          f"before {what}: {' '.join(why.split())[-300:]}. The refresh went ahead without it.", alert=True)
+          f"before {what}: {why[-300:]}. The refresh went ahead without it.", alert=True)
     return False
 
 
@@ -658,7 +660,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         written = False
     if not written:
         common.write_json(guest.guests_path(), state)
-    log.line(summary + f" ({round(time.monotonic() - t0)} s)")
+    log.line(f"{name}: refresh took {round(time.monotonic() - t0)} s")   # the summary itself is the ✅ (refresh_one)
     return summary
 
 
@@ -711,7 +713,9 @@ def refresh_template(tree, name, now, log):
         try:
             part = refresh_template_node(tree, name, row, image, now, log)
         except instance.BuildFailed as e:
-            if e.stage == "stopped":   # systemd stopping the run: no further nodes
+            if e.stage == "stopped":   # systemd stopping the run: no further nodes, and no message with these
+                for x in fails + done:
+                    log.line(f"{name}: {x}")
                 raise
             # a refused image's "Nothing was changed." is this node's; the alert says the current template stays
             detail = e.detail.removesuffix(". Nothing was changed.") if e.step == "image check" else e.detail
@@ -721,7 +725,9 @@ def refresh_template(tree, name, now, log):
                 OSError) as e:   # a Proxmox call that failed (an import, a resize, `template`): this node only
             detail = getattr(e, "stderr", None) or str(e)
             fails.append(f"{node}: {type(e).__name__}: {common.tail(str(detail), 2)}")
-            log.line(f"{name}: {node} FAILED: {type(e).__name__}: {detail}")
+            earlier = common.before_tail(str(detail), 2)   # the ❌ has the last two lines
+            if earlier:
+                log.line(f"{name}: {node}: {type(e).__name__}, its earlier output: {earlier}")
             continue
         if part:
             done.append(part)
@@ -729,9 +735,7 @@ def refresh_template(tree, name, now, log):
         raise instance.BuildFailed("refresh", "template", "; ".join(fails) + (f" (done: {'; '.join(done)})" if done else ""))
     if not done:
         return None
-    summary = f"{name}: " + "; ".join(done)
-    log.line(summary)
-    return summary
+    return f"{name}: " + "; ".join(done)
 
 
 def refresh_template_node(tree, name, row, image, now, log):
@@ -799,7 +803,7 @@ def refresh_template_node(tree, name, row, image, now, log):
                 part += f", VM {active} ({cur.get('image')}) destroyed"
             else:
                 part += f", VM {active} ({cur.get('image')}) goes once no linked clone uses it"
-    log.line(part + f" ({round(time.monotonic() - t0)} s)")
+    log.line(f"{name}: {node}'s template took {round(time.monotonic() - t0)} s")   # <part> itself is in the ✅
     return part
 
 
@@ -1046,13 +1050,13 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
               f" Not tried again with these values: changed values, a new image or "
               f"`{config.hint('refresh', name=name)}` try again." if stuck else ""),
               alert=True)
-        log.line(f"refresh {name}: FAILED: {e.step}: {e.detail}")
         return 1
     except Exception as e:   # anything else (a TypeError from an API shape) is this guest's ❌, never the run's
         (getattr(log, "rotations", None) or {}).pop(name, None)
-        detail = getattr(e, "stderr", None) or str(e)
-        common.slack(f":x: guest {name} not refreshed: {type(e).__name__}: {common.tail(str(detail), 3)}", alert=True)
-        log.line(f"refresh {name}: FAILED: {type(e).__name__}: {detail}")
+        detail = str(getattr(e, "stderr", None) or e)
+        if common.before_tail(detail, 3):   # the ❌ has the last three lines
+            log.line(f"refresh {name}: {type(e).__name__}, its earlier output: {common.before_tail(detail, 3)}")
+        common.slack(f":x: guest {name} not refreshed: {type(e).__name__}: {common.tail(detail, 3)}", alert=True)
         return 1
     (getattr(log, "rotations", None) or {}).pop(name, None)
     if summary:   # it did something (a None may be a busy runner's, not a pass): a hold it had ends

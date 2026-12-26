@@ -785,7 +785,7 @@ class RefreshMore(bakery.RefreshBase):
         n = len(self.calls().splitlines())
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1)
-        self.assertIn("worker 9041 not let go by hello-disp-9051 after 0 s (still held)", out)
+        self.assertIn("worker 9041 not let go by hello-disp-9051 after 0 s (still held)", self.posts[-1][1])
         self.assertNotIn("delete /nodes/node1/qemu/9041", "\n".join(self.calls().splitlines()[n:]))
         self.assertEqual(self.vm(9041)["status"], "running")
         self.assertEqual(self.listed(), [], "but no longer listed: its key is the old dispatcher key's")
@@ -803,7 +803,7 @@ class RefreshMore(bakery.RefreshBase):
             n = len(self.calls().splitlines())
             fails, out = self.refresh_now()
             self.assertEqual(fails, 1, why)
-            self.assertIn("worker 9041 not let go", out, why)
+            self.assertIn("worker 9041 not let go", self.posts[-1][1], why)
             self.assertNotIn("delete /nodes/node1/qemu/9041", "\n".join(self.calls().splitlines()[n:]), why)
             for k in extra:
                 st.pop(k)
@@ -955,10 +955,9 @@ class RefreshMore(bakery.RefreshBase):
         self.new_key(refuse={"9051": {"guest-exec-status": -1}})
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1)
-        self.assertIn(f"refresh hello-pool: FAILED: AgentError: VM 9051 (hello-disp-9051) on {OTHER}, dispatcher key: "
-                      "agent exec-status (still refused after 0 s): Agent error: Command guest-exec-status has been "
-                      "disabled", out)
-        self.assertIn("VM 9051 (hello-disp-9051)", self.posts[-1][1])
+        self.assertIn(f"guest hello-pool not refreshed: AgentError: VM 9051 (hello-disp-9051) on {OTHER}, dispatcher "
+                      "key: agent exec-status (still refused after 0 s): Agent error: Command guest-exec-status has "
+                      "been disabled", self.posts[-1][1])
         self.assertEqual({v: self.vm(v) for v in self.WORKERS}, before, "no worker taken out or made again")
 
     def test_a_worker_whose_agent_keeps_refusing_is_removed_and_named(self):
@@ -1398,7 +1397,7 @@ class RefreshMore(bakery.RefreshBase):
                     redirect_stdout(io.StringIO()):
                 rc = pk.main(["refresh"])
         self.assertEqual(rc, 1)
-        self.assertIn("still locked after 0 s, by an unmarked job; refresh not started", err.getvalue())
+        self.assertIn("still locked after 0 s, by an unmarked job; ", err.getvalue())
         self.assertEqual([a for a, t in self.posts if "refresh not started" in t], [False], "posted once, no alert")
 
     def test_a_stop_while_the_refresh_waits_is_not_started(self):
@@ -1680,6 +1679,26 @@ class RefreshMore(bakery.RefreshBase):
             self.run_it()
         self.assertIsNotNone(self.vm(9023), "left for a person to look at")
         self.assertNotIn(f"delete /nodes/{OTHER}/qemu/9023", self.calls())
+
+    def test_a_stop_on_a_later_node_logs_what_the_earlier_ones_did(self):
+        self.node(nodes={LOCAL: "online", OTHER: "online", "node3": "online", "node4": "online"})
+        self.templates(({"node": OTHER, "vmids": [9023, 9024]}, {"node": "node3", "vmids": [9025, 9026]},
+                        {"node": "node4", "vmids": [9027, 9028]}))
+
+        def per_node(tree, name, row, image, now, log):
+            if row["node"] == OTHER:
+                raise pk.BuildFailed("refresh", "image", "not there yet")
+            if row["node"] == "node3":
+                return "template VM 9025 made"
+            raise pk.BuildFailed("stopped", "signal 15", "systemd stopped the run")
+        self.patch("refresh_template_node", per_node)
+        self.patch("target_image", lambda tree, lt: IMG1)
+        said = []
+        log = pk.RunLog(said.append)
+        with self.assertRaises(pk.BuildFailed) as caught:
+            pk.refresh_template(self.tree, "runner-ephemeral", NOW, log)
+        self.assertEqual(caught.exception.stage, "stopped")
+        self.assertEqual(said, [f"runner-ephemeral: {OTHER}: not there yet", "runner-ephemeral: template VM 9025 made"])
 
     def test_a_template_vmid_on_another_node_halts_that_nodes_pair_only(self):
         self.node(nodes={LOCAL: "online", OTHER: "online", "node3": "online"})

@@ -153,8 +153,6 @@ def reapply(log, names=None):
         log.line(f"re-running the after-readback hook for {what}")
         return True
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
-        log.line(f"couldn't start the re-apply ({type(e).__name__}): the hook's next run or "
-                 f"`{config.hint('redeploy')}` will")
         common.slack(f":x: {what} changed but the re-apply didn't start ({type(e).__name__}): {config.hint('redeploy')}",
               alert=True)
         return False

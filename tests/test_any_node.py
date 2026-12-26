@@ -227,7 +227,7 @@ class AnyNode(bakery.BuildBase):
         with mock.patch.object(sys, "stderr", err):
             self.assertEqual(pk.run_pipeline_locked(self.tree, "hello", datetime.datetime(2026, 10, 21, 3, 15), "",
                                                     pk.STATE), 1)
-        self.assertIn(f"an image job runs on {ELSEWHERE}; pipeline hello not started", err.getvalue())
+        self.assertIn(f"pipeline hello not started on {pk.here()}: an image job runs on {ELSEWHERE};", err.getvalue())
         self.assertTrue(any(not a and "pipeline hello not started" in t for a, t in self.posts),
                         "a routine notification")
         with open(os.path.join(self.clib, "run.json"), encoding="utf-8") as fh:

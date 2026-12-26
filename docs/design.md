@@ -843,7 +843,8 @@ the wrong two.
 
 Notifications go through one interface with two levels (`info` and `alert`) and a backend: `none` (the default: the
 journal only), `slack` (webhooks), or `command` (JSON on stdin, for anything else). The journal always has every
-event: errors, warnings and the summary lines a caller can grep start with `naming.log_prefix`.
+event, whatever the backend: each notification is printed on stderr too. Errors, warnings and the summary lines a caller
+can grep start with `naming.log_prefix`.
 
 ## Why not ...
 

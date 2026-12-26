@@ -33,7 +33,7 @@ class Storage(unittest.TestCase):
             bakery.patch(self, k, v)
         self.assertEqual((pk.DATASET, pk.POOL), ("rpool/pvebakery", "rpool"))
         self.posts = []
-        bakery.patch(self, "slack", lambda text, alert: self.posts.append((alert, text)) or True)
+        bakery.patch(self, "slack", lambda text, alert: pk.journal(text) or self.posts.append((alert, text)) or True)
         self.stub.in_process(self, pk)
 
     def state(self, st=None, **kw):

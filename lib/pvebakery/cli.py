@@ -249,15 +249,19 @@ def main(argv=None):
     except (config.Invalid, TypeError, KeyError, AttributeError, ValueError) as e:
         lines = (e.lines if isinstance(e, schema.Problems) else
                  [str(e) if isinstance(e, config.Invalid) else f"malformed file: {type(e).__name__}: {e}"])
-        for line in lines:   # check_all's: every problem it found, one line each
-            print(f"{config.LOG_PREFIX}: {line}", file=sys.stderr)
         why = lines[0][:250] + (f" (and {len(lines) - 1} more)" if len(lines) > 1 else "")   # Slack's: [:300]
+        timer = a.cmd in jobs.TIMER_RUNS
+        off_runner = timer and jobs.not_runner(a.cmd)
+        # check_all's: every problem it found, one line each, but the first if the notification below has it whole
+        noted = (unit_job or timer and not off_runner) and len(lines[0]) <= 250
+        for line in lines[1:] if noted else lines:
+            print(f"{config.LOG_PREFIX}: {line}", file=sys.stderr)
         if unit_job:
             what = "guest refresh" if a.cmd == "refresh" else f"image pipeline {a.pipelines[0]}"
             common.slack(f":x: {what} not started on {pve.here()}: the tree doesn't pass its checks ({why[:300]})",
                   alert=True)
-        elif a.cmd in jobs.TIMER_RUNS:
-            if jobs.not_runner(a.cmd):   # exit 0, as below: its tree is only the runner's concern, and may be an old one
+        elif timer:
+            if off_runner:   # exit 0, as below: its tree is only the runner's concern, and may be an old one
                 return 0
             common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} didn't run: the tree doesn't "
                          f"pass its checks ({why[:300]})", alert=True)
@@ -302,33 +306,31 @@ def main(argv=None):
     if a.cmd != "run" or not a.dry_run or a.state == config.STATE:
         why = storage.storage_ready()
         if why:
-            print(f"{config.LOG_PREFIX}: {why}; not running", file=sys.stderr)
             if a.cmd in jobs.TIMER_RUNS:   # the runner's stale-image warning and summary must never stop silently
                 common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} didn't run: {why}",
                       alert=True)
+            else:
+                print(f"{config.LOG_PREFIX}: {why}; not running", file=sys.stderr)
             return 1
     if a.cmd in ("refresh", "distribute", "cache", "restore-image") and jobs.not_runner(a.cmd):
         return 1
     if a.cmd in ("daily", "summary"):   # stopped by systemd (its TimeoutStartSec, a shutdown): said, not silent
         def stopped(signum, frame):
-            why = f"{jobs.TIMER_RUNS[a.cmd]} on {pve.here()} was stopped (signal {signum}) before it finished"
-            print(f"{config.LOG_PREFIX}: {why}", file=sys.stderr)   # the journal has it whatever notify does
-            common.slack(f":x: image pipeline's {why}", alert=True)
+            common.slack(f":x: image pipeline's {jobs.TIMER_RUNS[a.cmd]} on {pve.here()} was stopped (signal {signum}) "
+                         f"before it finished", alert=True)
             raise SystemExit(1)
         signal.signal(signal.SIGTERM, stopped)
     if a.cmd == "daily":
         try:
             schedule.daily(tree, times.utc_now())
         except Exception as e:   # anything: the daily run failing silently is how images go stale unseen
-            print(f"{config.LOG_PREFIX}: daily: {type(e).__name__}: {e}", file=sys.stderr)
             common.slack(f":x: image pipeline's daily run failed: {type(e).__name__}: {e}", alert=True)
             return 1
         return 0
     if a.cmd == "summary":
         try:
-            print(schedule.summary(tree, times.utc_now()))
+            schedule.summary(tree, times.utc_now())   # common.slack prints it (stderr)
         except Exception as e:   # anything, as daily: a bad manifest mustn't end in a journal traceback nobody reads
-            print(f"{config.LOG_PREFIX}: summary: {type(e).__name__}: {e}", file=sys.stderr)
             common.slack(f":x: image pipeline's weekly summary failed: {type(e).__name__}: {e}", alert=True)
             return 1
         return 0

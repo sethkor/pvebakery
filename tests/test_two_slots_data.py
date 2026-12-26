@@ -131,7 +131,10 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertIn("may now be named for VM 9002", alert)
         self.assertIn("destroy neither slot", alert)
         self.assertIn("handover", self.guests()["hello"], "the marker makes the next run try again")
-        self.assertIn("may now be named for VM 9002", self.resume(), "each run that fails so says it")
+        n = len(self.alerts())
+        self.resume()
+        self.assertEqual(len(self.alerts()), n + 1)
+        self.assertIn("may now be named for VM 9002", self.alerts()[-1], "each run that fails so says it")
 
     def test_a_volume_found_on_neither_slot_starts_neither(self):
         self.run_it()
