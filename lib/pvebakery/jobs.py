@@ -166,7 +166,8 @@ def take_lock(lock, job, label, restart=True, windows=()):
     its place still its own, so one the new runner took over never runs twice.
 
     Once it has given up, SIGTERM is ignored (the caller puts its own handler back): a job that finishes now may restart
-    this one's unit (waiting.queue_start) while this process still exits, and that stop is no failure to alert about."""
+    this one's unit (waiting.queue_start) while this process still exits, and that stop is no failure to alert about. A
+    stop during its last try for the lock is taken for one too, so an operator's landing just then leaves it in line."""
     key = job if restart else f"{job} #{os.getpid()}"
     end = time.monotonic() + pipeline.LOCK_WAIT
     joined = waited = said = unplaced = False
@@ -270,7 +271,9 @@ def take_lock(lock, job, label, restart=True, windows=()):
             ignore_stop()
             waiting.queue_give_up(key)
         return why
-    except waiting.Displaced as e:   # by its own unit, started again, perhaps: the restart's stop is on its way
+    except waiting.Displaced as e:   # by its own unit, started again, perhaps: the restart's stop is on its way.
+        # Ignored before say(), not after: raised in here it would be the caller's "systemd stopped the run" alert. A
+        # notify command inherits that, within its own timeout.
         ignore_stop()
         return say(str(e), "that run does it")
     except OSError as e:   # the line can't be read or written: nor could run.json
