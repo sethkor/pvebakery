@@ -356,7 +356,7 @@ def build(tree, name, state, now, commit="", publishing=None):
     freed_on = {}   # per node, make_room's estimate of its free GiB (0: nothing deleted)
     for n_, gib in needs.items():
         # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
-        freed = freed_on[n_] = recycle.make_room(n_, gib, log.line)
+        freed = freed_on[n_] = recycle.make_room(n_, gib, log.line, recycle.pins(tree))
         free = max(freed, pve.free_gib(n_))   # the runner, if it isn't the build node: room for the image it publishes
         if free < gib:
             raise instance.BuildFailed("setup", "free space", f"only {free:.1f} GiB free in {config.STORAGE} on {n_}; "

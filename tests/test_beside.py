@@ -203,6 +203,21 @@ class Beside(Helpers, bakery.BuildBase):
         self.assertIn("waiting to publish", out)
         self.assertEqual(self.images(), [IMAGE.format(1)])
 
+    def test_a_lock_file_that_cant_be_opened_is_a_library_thats_taken(self):
+        real, broken = pk.JobLock.flock, [1, 1]
+
+        def flock(lock, name, how):
+            if name == "library" and broken:
+                broken.pop()
+                raise OSError(24, "Too many open files")
+            return real(lock, name, how)
+        self.meanwhile(lambda: None)
+        self.each_wait(lambda n: None)
+        with mock.patch.object(pk.JobLock, "flock", flock):
+            rc, out = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.waits, self.images()), (2, [IMAGE.format(1)]), "tried again, then published")
+
     def test_a_build_that_never_gets_the_library_publishes_and_records_nothing(self):
         self.failed_once()   # so "retries at the next run" is only true once that failure is gone
         self.meanwhile(self.holding)

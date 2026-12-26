@@ -29,7 +29,7 @@ elif os.path.basename(sys.argv[0]) == "pvesm":
     st["content"] = a[a.index("--content") + 1]
 elif a[:2] == ["get", "/nodes"]:
     out([{"node": n, "status": s} for n, s in st["nodes"].items()])
-elif a[:2] == ["get", "/cluster/status"]:   # corosync's view: a node whose pvestatd is silent ("unknown") is up
+elif a[:2] == ["get", "/cluster/status"]:   # membership: a node whose pvestatd is silent ("unknown") is up
     out([{"type": "node", "name": n, "online": int(s != "offline")} for n, s in st["nodes"].items()])
 elif a[:2] == ["get", "/storage"]:
     out(st.get("storages", []))

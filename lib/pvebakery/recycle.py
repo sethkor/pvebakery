@@ -6,7 +6,8 @@ node's comes from, goes into BIN (on STORAGE's dataset, outside what Proxmox lis
 of being deleted. Other nodes delete theirs: distribute copies an image back to them if it's needed again. A launch
 template that pins an image in the bin takes it out (take_out, in distribute), and the next distribute copies it to
 every node: pinning is the way back. The bin is emptied oldest first when the runner needs room (make_room) for a
-build or a parent download; each node's own bin is expired only when it is the runner."""
+build or a parent download, but for what's pinned: a build does it before it holds the library lock, so beside a
+refresh or a distribute that takes a pinned image out; each node's own bin is expired only when it is the runner."""
 
 import os
 import re
@@ -26,6 +27,11 @@ def days_of(tree):
     sets = [d["lifecycle"]["recycleDays"] for d in tree["distribution"].values()
             if isinstance(d.get("lifecycle"), dict) and "recycleDays" in d["lifecycle"]]
     return min(sets) if sets else DAYS_DEFAULT
+
+
+def pins(tree):
+    """The images the launch templates of <tree> pin."""
+    return {lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}
 
 
 def in_bin():
@@ -79,16 +85,17 @@ def expire(days, log, now=None):
             log(f"lifecycle: {f} deleted for good from the recycle bin on {pve.here()} (after {days} days)")
 
 
-def make_room(node, gib, log):
+def make_room(node, gib, log, pinned=()):
     """When <node> is this one and has under <gib> GiB free in STORAGE, delete the bin's images, oldest first, until it
-    has (or the bin is empty). Free space is read once and each deleted file's blocks added to it: ZFS frees an
-    unlinked file's space only at its next transaction group, so reading it again at once would empty the whole bin.
+    has (or the bin is empty), but none of <pinned> (pins): the next refresh or distribute takes those out. Free
+    space is read once and each deleted file's blocks added to it: ZFS frees an unlinked file's space only at its next
+    transaction group, so reading it again at once would empty the whole bin.
     Returns that estimate of the free GiB once any went, else 0: the caller checks max(it, what STORAGE says).
     Best effort, never raises."""
     if node != pve.here():
         return 0
     try:
-        bin_ = sorted(in_bin().items(), key=lambda x: x[1])
+        bin_ = sorted(((f, at) for f, at in in_bin().items() if f not in pinned), key=lambda x: x[1])
         if not bin_:
             return 0
         free = pve.free_gib(node)

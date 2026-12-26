@@ -106,17 +106,19 @@ def my_key():
     return pve.here(), waiting.queue_proc(os.getpid()), None
 
 
-def verdict(e, online):
+def verdict(e, online, silent=None):
     """Whether the job of run.json entry <e> still runs: "live", "dead" or "unknown" (its node is offline, or can't be
-    asked). <online>: the nodes corosync has up (nodes_up), None when that can't be read. An entry with no proc is
-    v0.14.0's or older: one here is over, as such a job holds the gate no newer one gets past (JobLock), and one
-    elsewhere counts until it's stale."""
+    asked). <online>: the nodes to ask, None for none. An entry with no proc is v0.14.0's or older: one here is over,
+    as such a job holds the gate no newer one gets past (JobLock), and one elsewhere counts until it's stale. <silent>:
+    a set of nodes not asked again, to which one that doesn't answer is added."""
     if e["node"] == pve.here():
         return "live" if e.get("proc") and waiting.queue_proc(e["proc"].split()[1]) == e["proc"] else "dead"
     stale = time.time() - e["started"] > job_stale_after()
     if not e.get("proc"):
         return "dead" if stale else "live"
-    got = ask_node(e) if online and e["node"] in online else "unknown"
+    got = ask_node(e) if online and e["node"] in online and e["node"] not in (silent or ()) else "unknown"
+    if got == "unknown" and silent is not None:
+        silent.add(e["node"])
     return "dead" if got == "unknown" and stale else got
 
 
@@ -133,7 +135,7 @@ def ask_node(e):
 
 
 def nodes_up():
-    """(up, down): the nodes corosync has up, and those it has down; (None, none) when that can't be read."""
+    """(up, down) by pve.cluster_members, as sets; (None, none) when that can't be read."""
     try:
         members = pve.cluster_members()
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError,
@@ -143,17 +145,20 @@ def nodes_up():
 
 
 def look(entries):
-    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node corosync says is down. One on
-    a node that is up but can't be asked, or that corosync doesn't name, is neither: it counts until it's stale. Asked
-    before the mutex is taken, as it may take a while."""
-    up, down, dead, away = None, set(), set(), set()
+    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node is down (nodes_up) and doesn't
+    answer when asked. A node whose pve-cluster service restarts is down too for a few seconds, and answers. One on a
+    node that is up but can't be asked, or that the cluster doesn't name, is neither: it counts until it's stale. A node
+    that doesn't answer is asked once, not for each of its entries. Asked before the mutex is taken, as it may take a
+    while (ASK_TIMEOUT a node)."""
+    up, down, dead, away, silent = None, set(), set(), set(), set()
     if any(e["node"] != pve.here() for e in entries):
         up, down = nodes_up()
     for e in entries:
-        if verdict(e, up) == "dead":
+        got = verdict(e, None if up is None else up | down, silent)
+        if got == "dead":
             dead.add(job_key(e))
-        elif e["node"] != pve.here() and e["node"] in down:
-            away.add(job_key(e))
+        elif e["node"] != pve.here() and e["node"] in down and (got == "unknown" or not e.get("proc")):
+            away.add(job_key(e))   # v0.14.0's has no process to ask about
     return dead, away
 
 
@@ -517,8 +522,9 @@ def take_library(lock, started):
         mine.update(phase="publish", library=have and not other)
         return None if mine["library"] else other["node"] if other else pve.here()
     while True:
-        have = lock.flock("library", fcntl.LOCK_EX)
+        have = False
         try:
+            have = lock.flock("library", fcntl.LOCK_EX)
             entries = cluster.run_entries(again=True)
             now = [(job_key(e), e.get("library")) for e in entries if job_key(e) != my_key()]
             if now != seen or time.monotonic() - asked > ASK_AGAIN or (have and not holder(entries)):
@@ -532,7 +538,7 @@ def take_library(lock, started):
                 marked = True
         except ValueError:
             busy = UNREADABLE
-        except OSError as e:   # no quorum: it may come back
+        except OSError as e:   # no quorum, or the lock's file can't be opened: it may pass
             busy = f"an unknown node ({e})"
         if busy is None:
             return

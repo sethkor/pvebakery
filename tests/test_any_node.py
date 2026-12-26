@@ -363,6 +363,7 @@ class AnyNode(bakery.BuildBase):
         self.assertEqual([e["node"] for e in pk.run_entries()], [LOCAL], "and its entry goes")
 
     def test_an_offline_nodes_job_doesnt_block_but_stays_recorded(self):
+        self.answers("", 255)
         self.jobs(self.entry("build hello"), **{ELSEWHERE: "offline"})
         self.assertIsNone(pk.mark_job("build hello", "hello"))
         self.assertEqual([e["node"] for e in pk.run_entries()], [ELSEWHERE, LOCAL], "it may still run, cut off")
@@ -374,7 +375,7 @@ class AnyNode(bakery.BuildBase):
         self.assertEqual(pk.run_entries(), [entry])
 
     def test_a_node_whose_pvestatd_is_silent_still_blocks(self):
-        """/nodes calls it "unknown", but corosync has it up."""
+        """/nodes calls it "unknown", but it's in the cluster."""
         job = self.entry("build hello-files")
         for text, rc in ((self.stat(), 0), ("", 255)):   # asked, or not to be reached
             with self.subTest(rc=rc):
@@ -383,7 +384,7 @@ class AnyNode(bakery.BuildBase):
                 self.assertEqual(pk.online_nodes(), ([LOCAL], [ELSEWHERE]))
                 self.refused_beside(job)
 
-    def test_a_job_blocks_until_stale_unless_corosync_says_its_node_is_down(self):
+    def test_a_job_blocks_until_stale_unless_its_node_is_down(self):
         job = self.entry("build hello-files")
         old = self.entry("build hello-files", age=pk.job_stale_after() + 60)
         self.answers("", 255)
@@ -402,7 +403,32 @@ class AnyNode(bakery.BuildBase):
         self.jobs(job)
         self.assertIsNone(pk.other_job(), "down")
 
-    def test_the_members_are_corosyncs_and_a_node_in_no_cluster_is_its_own(self):
+    def test_a_node_that_is_down_is_asked_before_its_job_stops_blocking(self):
+        """Its pve-cluster service restarts: the cluster has it down for a few seconds, its job running on."""
+        job, key = self.entry("build hello-files"), pk.job_key
+        self.answers(self.stat())
+        self.jobs(job, **{ELSEWHERE: "offline"})
+        self.assertEqual(pk.look([job]), (set(), set()))
+        self.refused_beside(job)
+        self.answers(self.BOOT + "\n", 1)
+        self.assertEqual(pk.look([job]), ({key(job)}, set()), "it answers that the process is gone")
+        self.answers("", 255)
+        self.assertEqual(pk.look([job]), (set(), {key(job)}), "no answer")
+        self.assertIsNone(pk.other_job())
+
+    def test_a_node_that_doesnt_answer_is_asked_once_a_look(self):
+        entries = [self.entry("build hello-files"), self.entry("refresh", proc=f"{self.BOOT} 8 99")]
+        for state in ("offline", "online"):
+            for answer, times in (("unknown", 1), ("live", 2)):
+                with self.subTest(state=state, answer=answer):
+                    asked = []
+                    self.patch("ask_node", lambda e, answer=answer, asked=asked: asked.append(e) or answer)
+                    self.jobs(**{ELSEWHERE: state})
+                    away = set(map(pk.job_key, entries)) if (state, answer) == ("offline", "unknown") else set()
+                    self.assertEqual(pk.look(entries), (set(), away))
+                    self.assertEqual(len(asked), times)
+
+    def test_the_members_are_the_clusters_and_a_node_in_no_cluster_is_its_own(self):
         self.node(nodes={LOCAL: "online", ELSEWHERE: "unknown", "node4": "offline"})
         self.assertEqual(pk.cluster_members(), {LOCAL: True, ELSEWHERE: True, "node4": False})
         self.node(nodes={LOCAL: "online"})

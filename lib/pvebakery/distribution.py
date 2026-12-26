@@ -499,7 +499,7 @@ def held_warning(held_on, log, now=None):
 def unbin_pins(tree, log=print):
     """Each image a launch template pins that's in this node's recycle bin, back into its storage (distribute; and
     a refresh first, so a guest on this node can use it at once). Never raises: a failure is a log line."""
-    for f in sorted({lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}):
+    for f in sorted(recycle.pins(tree)):
         try:
             recycle.take_out(f, image_dir(f), log)
         except OSError as e:
@@ -581,7 +581,7 @@ def distribute(tree, log=print):
     published = {rn: [m for m in ms if is_published(m)] for rn, ms in manifests.items()}
     created = {m["file"]: times.time_key(m.get("created")) for ms in manifests.values() for m in ms}
     # A launch template's pin (a rollback through a PR) is kept, and copied, however old it is.
-    pins = {lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}
+    pins = recycle.pins(tree)
     # The recycle bin, before `wanted` is read: a pinned image in it comes back out (and so is copied out again),
     # then the bin's expired images go. A failure never stops the distribute: the next apply tries again.
     days = recycle.days_of(tree)
