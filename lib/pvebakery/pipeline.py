@@ -21,7 +21,7 @@ import tarfile
 import time
 
 from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
-                       parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream)
+                       parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream, waiting)
 
 
 def component_entry(tree, c, resolved):
@@ -821,6 +821,11 @@ def run_pipeline_locked(tree, name, now, commit, state_path):
     p = tree["pipelines"][name]
     if not p["enabled"]:
         print(f"{config.LOG_PREFIX}: pipeline {name} is disabled", file=sys.stderr)
+        os.makedirs(config.LIB, exist_ok=True)
+        try:   # else each job that frees the lock would start it again, and those behind it wait for it
+            waiting.queue_drop(f"build {name}")
+        except OSError as e:
+            print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}", file=sys.stderr)
         return 1
     os.makedirs(config.LIB, exist_ok=True)
     with open(os.path.join(config.LIB, "run.lock"), "w") as lock:

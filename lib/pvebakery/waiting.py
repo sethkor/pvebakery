@@ -59,6 +59,20 @@ def queue_live(e):
     return e.get("node") == pve.here() and queue_proc(pid) == e["proc"]
 
 
+def queue_valid(e):
+    """Whether <e> has an entry's shape: anything else in the file (an edit by hand, another release's) is ignored."""
+    if not (isinstance(e, dict) and isinstance(e.get("since"), (int, float))
+            and isinstance(e.get("starting") or 0, (int, float)) and isinstance(e.get("windows") or [], list)):
+        return False
+    try:
+        for w in e.get("windows") or []:
+            schedule.in_window(w, times.utc_now())
+        times.stamp(datetime.datetime.fromtimestamp(e["since"], times.UTC))   # queue_since shows it
+    except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+        return False
+    return True
+
+
 def queue_read():
     """{job: entry}, the well-formed ones. A file that isn't JSON is an empty line, said on stderr: it's written
     afresh by the next job that waits, and must never keep one from running. Raises OSError if it can't be read."""
@@ -67,7 +81,7 @@ def queue_read():
     except ValueError as e:
         print(f"{config.LOG_PREFIX}: {queue_path()} unreadable ({type(e).__name__}): taken as empty", file=sys.stderr)
         return {}
-    return {k: e for k, e in got.items() if isinstance(e, dict) and isinstance(e.get("since"), (int, float))}
+    return {k: e for k, e in got.items() if queue_valid(e)}
 
 
 @contextlib.contextmanager

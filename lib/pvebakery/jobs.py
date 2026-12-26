@@ -210,8 +210,9 @@ def take_lock(lock, job, label, restart=True, windows=()):
             join()
             if time.monotonic() > end:
                 ahead = waiting.queue_ahead(key)
-                return f"still locked after {pipeline.LOCK_WAIT} s, by {lock_holder()}" + (
-                    f", with {ahead} next" if ahead else "")
+                if ahead and not waiting.queue_running():
+                    return f"not its turn after {pipeline.LOCK_WAIT} s: {ahead} goes first"
+                return f"still locked after {pipeline.LOCK_WAIT} s, by {lock_holder()}"
             time.sleep(LOCK_POLL)
         return None
 
@@ -297,8 +298,10 @@ def finish_job(lock, done=None):
     (take_lock's last try finds the lock free, or this finds the job)."""
     clear_job()
     try:
-        if done and not waiting.queue_live(waiting.queue_read().get(done) or {}):
+        same = waiting.queue_read().get(done) if done else None
+        if same and not waiting.queue_live(same):
             waiting.queue_drop(done)
+            print(f"{config.LOG_PREFIX}: {done} was asked for again while it ran, and gave up waiting: not run again")
         start_waiting()
     except OSError as e:
         print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}; no waiting job started", file=sys.stderr)

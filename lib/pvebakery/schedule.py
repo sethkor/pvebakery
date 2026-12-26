@@ -167,7 +167,9 @@ def start_line(decisions):
         line = waiting.queue_read()
         builds = {k: decisions.get(k.partition(" ")[2]) for k in line
                   if k.startswith("build ") and line[k].get("restart")}
-        gone = [k for k, d in builds.items() if d in (None, "up to date") and not waiting.queue_live(line[k])]
+        # (with no pipeline enabled, plan() reads the empty list as all of them: each "disabled (would: …)")
+        gone = [k for k, d in builds.items() if (d in (None, "up to date") or d.startswith("disabled"))
+                and not waiting.queue_live(line[k])]
         if gone:
             waiting.queue_drop(*gone)
             print(f"{config.LOG_PREFIX}: no longer due, so not waiting for the lock: {', '.join(gone)}")

@@ -745,15 +745,20 @@ flowchart LR
 
 - **A job that gave up is started again when the lock frees**, in its old place. The job that frees the lock starts the
   unit of every such job (`systemctl restart`), and each waits its turn. The notification comes each time one gives up.
-- **The daily run starts what nothing else did:** a job whose node restarted while it waited, or one that waited on a
-  node that's no longer the runner. It also drops a build that is no longer due (up to date, or its pipeline disabled or
-  gone), and leaves one whose source is unreachable in line.
-- **None runs twice.** A job that waited checks, once it has the lock, that its place is still its own and that its node
-  is still the runner. If not, it exits and leaves the job to the node or process that has taken it over.
+- **The daily run starts what nothing else did:** a job whose node restarted while it waited, one that waited on a
+  node that's no longer the runner, or one that gave up behind a job that was killed before it could start it. It also
+  drops a build that is no longer due (up to date, or its pipeline disabled or gone), and leaves one whose source is
+  unreachable in line.
+- **A runner change doesn't run one twice.** A job that waited checks, once it has the lock, that its place is still
+  its own and that its node is still the runner. If not, it exits and leaves the job to the node or process that has
+  taken it over.
 - **Stopping one:** `systemctl stop` on a waiting unit, or Ctrl-C on one run by hand, takes it out of the line. A stop
   because the node is shutting down doesn't.
 - **What isn't started again:** a refresh of guests by name, and a run with another `--root` or `--state`, because no
-  unit does the same. They hold a place only while they wait.
+  unit does the same. They hold a place only while they wait. Nor is a job that gave up waiting for the same job: a
+  full `pvebakery refresh` asked for while one runs, say. To apply a change made since that one started, run it again.
+- **One case that does run twice:** a build started by hand in the seconds between the lock freeing and its unit, just
+  started again, joining the line. The unit then builds it once more.
 - `pvebakery run --dry-run` and the weekly summary show each waiting job, "waiting for the lock since …".
 - When `run.json` shows a job on another node, a build or a refresh gives up at once and keeps its place, for the
   runner's next job to finish or its daily run.

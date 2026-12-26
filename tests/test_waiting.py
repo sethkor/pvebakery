@@ -109,7 +109,7 @@ class Line(Base):
         self.patch("LOCK_WAIT", 0)
         self.line(build_first=self.entry(1.0, self.live()))
         why = self.take()   # the lock is free, but another process has waited longer
-        self.assertIn("with build first next", why)
+        self.assertIn("not its turn after 0 s: build first goes first", why)
         self.end_other()    # it died: its place holds nobody up
         self.assertIsNone(self.take())
         self.assertIn("build first", self.read(), "but isn't lost")
@@ -204,7 +204,9 @@ class Line(Base):
         self.assertNotIn("starting", self.read()["build hello"])
 
     def test_a_line_that_isnt_json_keeps_no_job_from_running(self):
-        for text in ("{", "[]", '{"build x": 3, "build y": {"since": "z"}}'):
+        bad = [{"since": "z"}, {"since": 1e99}, {"since": 1, "windows": ["x"]}, {"since": 1, "windows": 5},
+               {"since": 1, "windows": [5]}, {"since": 1, "starting": "x"}, 3]
+        for text in ("{", "[]", *(json.dumps({"build x": e}) for e in bad)):
             with open(pk.queue_path(), "w", encoding="utf-8") as f:
                 f.write(text)
             self.assertIsNone(self.take(), text)
@@ -267,6 +269,15 @@ class Line(Base):
         self.line(build_gone=self.entry(1.0), build_hello=self.entry(2.0))
         with mock.patch.object(pk, "plan", lambda *a: [("hello", "up to date", ["x"])]):
             self.assertEqual(self.daily(), [REFRESH])
+        self.assertEqual(self.read(), {})
+
+    def test_a_disabled_pipelines_build_leaves_the_line(self):
+        self.tree["pipelines"]["hello"]["enabled"] = False   # the only one: none is enabled
+        self.line(build_hello=self.entry(1.0))
+        self.assertEqual(self.daily(), [REFRESH])
+        self.assertEqual(self.read(), {})
+        self.line(build_hello=self.entry(1.0))   # or when its unit is started first
+        self.assertEqual(self.run_it()[0], 1)
         self.assertEqual(self.read(), {})
 
     def test_the_daily_run_keeps_a_build_whose_source_is_down(self):
