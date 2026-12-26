@@ -814,8 +814,9 @@ already is counted twice, as used and as kept, so there may be fewer builds at o
 **When a build publishes.** Once its image is tested, the build waits for a refresh, `distribute` or `restore-image` to
 end: until `jobs.max_minutes` have passed since it began, and at least 30 minutes. A refresh that starts meanwhile on
 that node lets it go first. If it never gets the library, or is stopped while it waits, it publishes and records
-nothing, and the next run builds again. Its unit has at least an hour left after the longest wait, to copy the image
-and refresh its guests. With the library held:
+nothing, and the next run builds again. If its image was ready within `jobs.max_minutes`, its unit has at least an hour
+left after the longest wait, to copy the image and refresh its guests; a build that took longer may have less. With the
+library held:
 
 - It reads the tree again. A refresh may have applied a newer one while it built, and pruning and refreshing its guests
   by the older one would undo that. If the tree no longer passes its checks, it publishes and copies its image, prunes

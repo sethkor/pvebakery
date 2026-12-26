@@ -997,7 +997,8 @@ These are fixed in the code today; each is a candidate for a setting:
   failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
   after 20, 20 and 30 s.
 - A build that has its tested image ready waits for the image library until `jobs.max_minutes` after it began, and at
-  least 30 minutes; its unit then has at least 60 minutes left to publish it.
+  least 30 minutes; its unit then has at least 60 minutes left to publish it, if the image was ready within
+  `jobs.max_minutes`.
 - Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)), besides what other running builds
   keep there. It waits up to 30 minutes for room beside another build. Images are amd64 only.
