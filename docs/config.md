@@ -228,7 +228,8 @@ made with another key (lost or replaced), counts as changed and swaps once. The 
 api-key unchanged, db-password changed` (sorted by name), and the ✅ says `secret db-password changed: applied`; the
 refresh's `metrics.jsonl` line gets `"secrets": [names]`. Never a value, a fingerprint or the key. A secret that can't
 be read then, or a fingerprint key that can't be read or made, is a journal line and no secret drift: the refresh goes
-on with the template drift (whose swap reads the secrets again, and fails as any refresh does) or the up-to-date pass.
+on with the template drift (whose swap reads the secrets again, and fails as any refresh does; a container's change of
+[size alone](tree.md#a-containers-size) fails at once if a secret can't be read) or the up-to-date pass.
 If the guest's config can't be read again just before a same-identity swap, the secrets are still applied, and the ✅
 says `template drift not checked nor applied`.
 

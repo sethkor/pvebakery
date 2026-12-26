@@ -28,6 +28,8 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         keygen = shutil.which("ssh-keygen")   # a container's host key is made with it, as on a node
         self.assertIsNotNone(keygen, "ssh-keygen isn't on PATH (Debian: openssh-client); these tests need it")
         self.patch("SSH_KEYGEN", keygen)
+        self.node(cgroup_dir=os.path.join(self.d, "cgroups"))   # a size set while it runs is read back there
+        self.patch("CGROUP_DIR", os.path.join(self.d, "cgroups"))
         self.patch("TREE", bakery.TREE)   # launch hooks: the fixture tree's launch-hooks/
         self.tree["launch-templates"]["hello-ct"].update(ha=True, replicate=True)
         # Proxmox's default hostname, <name>-<vmid>: the stub then fails a guest's scripts by its VMID ("9011|…")
@@ -158,7 +160,8 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
 
     def test_a_forced_container_swap_that_fails_puts_its_config_back(self):
         self.assertEqual(self.run_it()[0], 0)
-        self.tree["launch-templates"]["hello-ct"].update(memoryMiB=1024)
+        lt = self.tree["launch-templates"]["hello-ct"]
+        lt.update(memoryMiB=1024, network=dict(lt["network"], vlan=200))   # memory alone would be set with no swap
         self.node(fail=["9011|ssh-keygen -yf"])
         fails, out = self.refresh(force=True)
         self.assertEqual(fails, 1, out)
@@ -267,7 +270,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertNotIn("swap", self.ct()["cfg"], "nothing changed by itself")
         fails, out = self.refresh(force=True)
         self.assertEqual(fails, 0, out)
-        self.assertIn("swapped onto the same image to apply them", out)
+        self.assertIn("swapMiB 512 → 0: set while it runs", out)
         self.assertEqual(self.ct()["cfg"]["swap"], "0")
         self.assertIn("swapMiB 512 → 0 applied", self.posts[-1][1])
         self.assertNotIn("drift", self.refresh()[1], "applied: no drift left")

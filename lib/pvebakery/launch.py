@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from pvebakery import (common, config, configdrift, containers, distribution, guest, idlecheck, instance, pipeline,
-                       pool, pve, recovery, schedule, secretprints, secretsrc, times, twoslots)
+                       pool, pve, recovery, resize, schedule, secretprints, secretsrc, times, twoslots)
 
 
 def public_key(text, what):
@@ -218,8 +218,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
     launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
     and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
-    work); returns a one-line summary, or None if up to date or its idleCheck says the guest is busy
-    (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running
+    work). A container asked for by name that differs in nothing but cores, memory or swap gets them while it runs
+    (resize.resize_ct), with no swap. Returns a one-line summary, or None if up to date or its idleCheck says the guest is
+    busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running
     before still runs, or is put back) or another error.
 
     An `onDemand` guest (a same-identity VM kept off between uses) is made, swapped and started only by a refresh asked
@@ -256,6 +257,10 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         forced = (configdrift.forced_drift(lt, name, cur, lxc, log)
                   if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
     drift, secrets = forced or ([], [])
+    resized = None
+    if lxc and resize.size_only(drift, secrets):   # set while it runs; then the up-to-date pass below, as on any run
+        resized = resize.resize_ct(lt, name, cur, log)
+        forced = None
     rotating = False   # a scheduled rotation: a swap onto the same image for secret drift alone
     if cur.get("image") == image and not forced:
         # Up to date, but the template's ha/replicate may have changed since the guest was made: activate() brings
@@ -270,7 +275,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:
             log.line(f"{name}: up to date; where it runs not read ({type(e).__name__}), so HA/replication and files "
                      "not checked; the next apply tries")
-            return None
+            return resized
         if where:
             g = (guest.CtGuest if lxc else guest.Guest)(lt, active, log)
             g.node = where
@@ -324,7 +329,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if not rotating:
             if lt.get("idleCheck"):   # up to date: a count of busy windows it had ends (a rotation's: once it's gone)
                 idlecheck.forget_idle(name, log, now)
-            return None
+            return resized
         forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
     content = "vztmpl" if lxc else "import"
     if lt["node"] not in pve.online_nodes()[0]:   # an HA failover's own case: its cache can't be read, nothing made there

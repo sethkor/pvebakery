@@ -50,6 +50,28 @@ def save():   # atomically: a pipe's two ends (tar | zstd) read and write it at 
     with open(p + f".{os.getpid()}", "w") as f:
         json.dump(st, f)
     os.replace(p + f".{os.getpid()}", p)
+def cgroup(v):
+    # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
+    # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. What it uses is
+    # written at its start, for a test to change: 100 MiB in use, 50 MiB of page cache, no swap.
+    root = st.get("cgroup_dir")
+    if not root:
+        return
+    x, dr = cts[str(v)], os.path.join(root, "lxc", str(v))
+    files = {"memory.max": int(x["cfg"].get("memory", 512)) * 2**20,
+             "memory.swap.max": int(x["cfg"].get("swap", 512)) * 2**20,
+             "cpuset.cpus.effective": f"0-{min(int(x['cfg'].get('cores', 4)), 4) - 1}"}
+    if not os.path.isdir(dr):
+        os.makedirs(dr)
+        with open(os.path.join(root, "cpuset.cpus.effective"), "w") as f:
+            f.write("0-3\n")
+        files.update({"memory.current": 150 * 2**20, "memory.swap.current": 0,
+                      "memory.stat": f"anon {100 * 2**20}\nactive_file {20 * 2**20}\ninactive_file {30 * 2**20}"})
+    else:
+        files = {k: f for k, f in files.items() if k not in st.get("cgroup_stuck", [])}
+    for k, text in files.items():
+        with open(os.path.join(dr, k), "w") as f:
+            f.write(f"{text}\n")
 def refuse(v, key, cmd=None):
     # refuse: {vmid: {key: n}}: <cmd> (default: the key) refused n more times (-1: always), as while frozen. Keys:
     # guest-exec, guest-exec-status (the API, and qm's start), qm-write-status / qm-register-status (qm guest exec's
@@ -515,6 +537,13 @@ elif me == "pvesh":
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "set" and path.endswith("/config"):
         opts = dict(zip(a[2::2], a[3::2]))
         c = cts[gp[4]]
+        if st.get("ct_set_ok") is not None:   # ct_set_ok: n more sets of a container's config, then refused
+            if st["ct_set_ok"] == 0:
+                print("CT is locked (backup)", file=sys.stderr)
+                sys.exit(255)
+            st["ct_set_ok"] -= 1
+        if opts.get("--delete") == "cores":   # as Proxmox: every host core
+            c["cfg"].pop(opts.pop("--delete"))
         if "--delete" in opts:   # as Proxmox: an unusedN line deleted frees its volume, which must be on the node
             k = opts.pop("--delete")
             vol = c["cfg"].pop(k).split(":", 1)[1]
@@ -528,6 +557,8 @@ elif me == "pvesh":
         assert "--rootfs" not in opts or c["status"] == "stopped", "a root filesystem swapped while it runs"
         c["cfg"].update({k[2:]: x for k, x in opts.items()})
         st.setdefault("ct_sets", []).append(opts)
+        if c["status"] == "running":
+            cgroup(gp[4])
         save()
     elif a[0] == "get" and path.endswith(f"/storage/{DISK}/content"):   # a node's datasets of one guest
         v = a[a.index("--vmid") + 1]
@@ -543,6 +574,7 @@ elif me == "pvesh":
         save()
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "create" and path.endswith("/status/start"):
         cts[gp[4]]["status"] = "running"
+        cgroup(gp[4])
         save()
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "create" and path.endswith("/status/shutdown"):
         cts[gp[4]]["status"] = "stopped"
