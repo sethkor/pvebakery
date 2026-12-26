@@ -221,11 +221,12 @@ shares the node's kernel.
 
 ### A4. Controls a notification endpoint or the command backend
 
-Can read event text, or drop it. **Mitigation:** pvebakery puts no secret value in an event (a secret's write
-failure drops the exception text: `instance.write_file`), and the journal has every event, whatever the backend
+Can read event text, or drop it. **Mitigation:** pvebakery puts no secret value in an event (a secret's write failure
+drops the exception text: `instance.write_file`), and the journal has every event, whatever the backend
 (`common.slack` prints each one). **Not covered:** an event carries the tail of a failing command's output, from tree
-code or a guest: tree code must not print secrets, and a compromised guest can put misleading text into an alert
-(mentions and links are stripped: `common.slack`).
+code or a guest, or an error's message about one of pvebakery's own state or cache files, which hold no secret value:
+tree code must not print secrets, and a compromised guest can put misleading text into an alert (mentions and links
+are stripped: `common.slack`).
 
 ### A5. Out of scope
 

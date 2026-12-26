@@ -906,17 +906,17 @@ def build_locked(tree, name, p, now, commit, state_path):
 
     def dist_log(x):
         lines.append(x)
+        failed = ": FAILED: " in x   # in the ❌ below, so in the journal with it
         try:
-            if ": FAILED: " in x:   # in the ❌ below, so in the journal with it
-                if run_log:
-                    run_log.file_line(x)
-                return
-            if run_log:
+            if failed and run_log:
+                run_log.file_line(x)
+            elif run_log:
                 run_log.line(x)
                 return
         except OSError:   # the log dataset full: the image is published, so never abort the build over its log
             pass
-        print(x, flush=True)
+        if not failed:
+            print(x, flush=True)
     try:
         if stop:
             raise stop
