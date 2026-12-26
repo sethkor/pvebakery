@@ -721,8 +721,9 @@ node that became the runner while the old one was still busy starts nothing besi
 
 ### One image job at a time
 
-Builds, guest refreshes, `distribute` and `restore-image` share one lock (`run.lock`), so one of them runs at a time
-in the whole cluster, whatever the recipe, guest or build node. This is pvebakery's own rule, not a Proxmox VE limit.
+Builds, guest refreshes, `distribute` and `restore-image` share one lock (`run.lock` on the runner, with the
+cluster-wide `run.json` record), so one of them runs at a time in the whole cluster, whatever the recipe, guest or
+build node. This is pvebakery's own rule, not a Proxmox VE limit.
 A build holds the lock from before its first step until its image is copied to the other nodes, old images are pruned
 and its own recipe's guests are refreshed. The code depends on the rule in these places:
 
