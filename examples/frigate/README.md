@@ -21,7 +21,7 @@ OS: Debian 13 (the genericcloud image, moved to Debian's standard kernel); not b
 | File | What |
 |---|---|
 | `components/frigate/1.0.0.yml` | Debian's standard kernel in place of the cloud one, with a reboot into it and Intel's graphics firmware; Docker Engine from Debian's packages (`docker.io`); Frigate's official image pulled by the index digest the recipe pins; the sample clip, checked by sha256; a systemd unit. Its validate phase checks the image is the version named and that the image holds no state of Frigate's. Its test phase starts the real unit on a stand-in volume and waits until Frigate detects objects in the clip |
-| `recipes/frigate/1.0.0.yml` | `kind: vm`, parent the Debian 13 genericcloud image, Frigate 0.18.4 and its digest, a 16 GiB root disk (the image is about 6 GiB unpacked) |
+| `recipes/frigate/1.0.0.yml` | `kind: vm`, parent the Debian 13 genericcloud image, Frigate 0.18.4 and its digest, a 16 GiB root disk (Frigate's Docker image is about 6 GiB unpacked) |
 | `infrastructure/frigate.yml` | As `hello`'s `default.yml`, with 4 GiB of memory. Its build instances need HTTPS to `ghcr.io` and its blob storage (`pkg-containers.githubusercontent.com`) for the image, and to `github.com` and `raw.githubusercontent.com` for the clip |
 | `distribution/every-node.yml` | As in `hello` |
 | `pipelines/frigate.yml` | Rebuilt when a new parent or a Debian security fix appears, and at least every 30 days |
@@ -212,6 +212,6 @@ its root disk. An image is a 7.2 GiB file, about 3.4 GiB on disk with the storag
 | Build and test instances (`infrastructure/frigate.yml`) | 2 cores, 4096 MiB |
 | Root disk (`rootDiskGiB`) | 16 GiB |
 | Free space in pvebakery's storage | 10 GiB plus twice `rootDiskGiB` on the build node (42 GiB here), 10 GiB plus `rootDiskGiB` on the runner if it isn't the build node |
-| `storage.quota` in the site config | At least `60G`. The default, `50G`, runs out once three images are kept: under 42 GiB is then free, and every later build is refused. More if the tree has other recipes. `pvebakery storage` applies a change |
+| `storage.quota` in the site config | At least `90G` (worked out, not tested), which is enough for five images even uncompressed: 5 × 7.2 GiB of images, about 2 GiB of Debian parent images and the 42 GiB a build needs free make 80 GiB, and the rest is for logs, an older image a guest still runs and the recycle bin, which a build empties early when it needs the room. Five is `lifecycle.keep`'s default; this tree keeps 3. The default quota, `50G`, runs out once three compressed images are kept, or two uncompressed: under 42 GiB is then free, and every later build is refused. More if the tree has other recipes. `pvebakery storage` applies a change |
 | Disk storage (`storage.disk`) | The build and test instances' root disks, and the guest's 16 GiB root disk (plus the previous one, kept for rollback) and 16 GiB data volume; with `replicate: true`, a replica of both on every other node |
 | Guest (`launch-templates/frigate.yml`) | 4 cores, 4096 MiB, a 16 GiB data volume; more of each with more cameras |
