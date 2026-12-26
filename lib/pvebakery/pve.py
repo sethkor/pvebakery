@@ -66,8 +66,16 @@ def pvesh_json(*args, timeout=120):
     return json.loads(pvesh(*args, "--output-format", "json", timeout=timeout))
 
 
+def cluster_members():
+    """{node: whether corosync has it up}, for whether a job there may still run. Not online_nodes(): /nodes has a node
+    as online only while its pvestatd sends figures, so one whose pvestatd hangs, or has just started, isn't, with its
+    jobs still running. A node in no cluster lists itself alone."""
+    return {n["name"]: bool(n.get("online")) for n in pvesh_json("get", "/cluster/status") if n.get("type") == "node"}
+
+
 def online_nodes():
-    """Cluster members Proxmox reports online; the rest are skipped and caught up by the next run."""
+    """Cluster members Proxmox reports online; the rest are skipped and caught up by the next run. Whether a job may
+    still run on one is for cluster_members() to say."""
     nodes = pvesh_json("get", "/nodes")
     return sorted(n["node"] for n in nodes if n.get("status") == "online"), \
         sorted(n["node"] for n in nodes if n.get("status") != "online")

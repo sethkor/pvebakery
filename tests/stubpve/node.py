@@ -796,6 +796,10 @@ elif me == "pvesh":
         out(st.get("tasks", []))
     elif a[0] == "get" and path == "/nodes":
         out([{"node": n, "status": s} for n, s in st.get("nodes", {node: "online"}).items()])
+    elif a[0] == "get" and path == "/cluster/status":   # corosync's view: "unknown" (pvestatd silent) is up
+        nodes = st.get("nodes", {node: "online"})
+        out(([{"type": "cluster", "name": "stub", "nodes": len(nodes), "quorate": 1}] if len(nodes) > 1 else [])
+            + [{"type": "node", "name": n, "online": int(s != "offline")} for n, s in nodes.items()])
     elif a[0] == "get" and path.endswith(f"/storage/{IMG}/status"):
         av = st.get("avail", 100 * 2**30)
         out({"avail": av.get(path.split("/")[2], 100 * 2**30) if isinstance(av, dict) else av})

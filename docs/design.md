@@ -810,8 +810,10 @@ may be another node's by then.
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's
 entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits, an hour to
-publish, and the units' stop limit). A job on an offline node doesn't hold up the others. A `run.json` that can't be
-read counts as a job.
+publish, and the units' stop limit). A job on a node that corosync has down doesn't hold up the others. Corosync's
+membership (`/cluster/status`) decides that, not the status Proxmox VE's node list shows: that one also goes when a
+node's `pvestatd` hangs, with its jobs still running. When the membership can't be read, every job holds. A `run.json`
+that can't be read counts as a job.
 
 What a job does when another holds its lock:
 
