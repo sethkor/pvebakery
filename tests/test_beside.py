@@ -115,6 +115,17 @@ class Beside(Helpers, bakery.BuildBase):
         self.assertNotIn("failed", self.state().get("hello", {}))
         self.assertEqual(pk.load_state(pk.STATE)["hello"]["backoff"]["stage"], "setup parent")
 
+    def test_a_parent_that_cant_be_named_now_isnt_a_failed_build(self):
+        """The mutex held too long, no quorum, a run.json that can't be read: they pass, so the next run builds."""
+        for e in (OSError(110, "the cluster's state lock stayed held"), ValueError("run.json unreadable")):
+            with self.subTest(e=e), mock.patch.object(pk, "name_parent", mock.Mock(side_effect=e)):
+                rc, out = self.run_it()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("failed at setup (run record)", self.posts[-1][1])
+                self.assertIn("Retries at the next run", self.posts[-1][1])
+                self.assertNotIn("hello", self.state())
+        self.assertEqual(self.run_it()[0], 0)
+
     def test_an_image_gone_from_the_bin_meanwhile_doesnt_stop_the_others(self):
         now = time.time()
         self.put(pk.BIN, IMAGE.format(2))
@@ -292,6 +303,33 @@ class Beside(Helpers, bakery.BuildBase):
         alert, text = self.posts[0]
         self.assertFalse(alert, "a routine notification")
         self.assertIn("was dropped, nothing published or recorded", text)
+
+    def stopped_in_the_clean_up(self, build):
+        """run_it, with systemd's stop as image <build> is cleaned up on the other node, after how the build ended."""
+        self.on_other()
+        staged = os.path.join(self.d, "staging", IMAGE.format(build))
+        with self.stop_at(f"rm -f {staged} {staged}.part"):
+            rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("systemd stopped the run", self.posts[-1][1])
+
+    def test_a_stop_as_a_dropped_build_is_cleaned_up_leaves_it_dropped(self):
+        rec = self.newer(self.built_once())
+        self.meanwhile(lambda: pk.write_json(pk.STATE, {"hello": rec}))
+        self.stopped_in_the_clean_up(2)
+        self.assertEqual([a for a, _ in self.posts], [False], "still a routine notification")
+        self.assertIn("was dropped, nothing published or recorded", self.posts[0][1])
+        self.assertEqual(self.state()["hello"], rec)
+
+    def test_a_stop_as_a_build_without_the_library_is_cleaned_up_isnt_recorded(self):
+        self.failed_once()
+        self.meanwhile(self.holding)
+        self.patch("LOCK_WAIT", 0)
+        self.patch("JOB_MAX", 0)
+        self.stopped_in_the_clean_up(1)
+        self.assertIn("Retries at the next run", self.posts[-1][1])
+        self.assertIn("the tested image wasn't published", self.posts[-1][1])
+        self.assertNotIn("hello", self.state())
 
     def test_a_failure_isnt_recorded_over_it_either(self):
         rec = self.newer(self.built_once())

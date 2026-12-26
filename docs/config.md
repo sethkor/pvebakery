@@ -506,7 +506,7 @@ entry below says what to change; read it before you deploy that release.
     60 to publish. `install.sh` rewrites the units.
   - **pvebakery now makes a directory in `/etc/pve/priv/lock`**, `pvebakery-state`, while it changes a shared state file:
     usually for well under a second, and up to 30 seconds while a node deletes an old parent image. One left by a
-    killed run is removed by itself after 2 minutes.
+    killed run needs no clean-up: the next job that wants it has Proxmox VE remove it, once it's 2 minutes old.
   - **`run.json` has a list, `jobs`,** and v0.14.0's four keys beside it, so a node on v0.14.0 and one on this release
     each see the other's job and wait. Between nodes that has a gap of milliseconds, as v0.14.0 reads the record and
     then writes it without a lock: upgrade every node before the next run. While jobs run on two nodes the record has

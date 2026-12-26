@@ -801,9 +801,10 @@ both under the mutex below. So a parent is either kept, or gone before the build
 `parents.json`, `waiting.json` and `run.json`. Each change is made under one mutex for the whole cluster, usually held
 for well under a second: it reads the file again and writes back only what it changed. The lifecycle also holds it
 while a node deletes an old parent image, for up to 30 seconds. The mutex is a directory in `/etc/pve/priv/lock`,
-Proxmox VE's own way of locking (its `cfs_lock`): only one node can make it, none can without quorum, and it expires
-120 s after its holder died. A holder writes nothing once it has had it for 60 s, and then leaves the directory to
-expire, as it may be another node's by then.
+Proxmox VE's own way of locking (its `cfs_lock`): only one node can make it, and none can without quorum. One left by
+a holder that died goes when the next job wants it: Proxmox VE removes it once another process asks and it hasn't
+changed for 120 s. A holder writes nothing once it has had it for 60 s, and then leaves the directory to expire, as it
+may be another node's by then.
 
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's

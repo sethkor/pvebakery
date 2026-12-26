@@ -368,7 +368,7 @@ def build(tree, name, state, now, commit="", publishing=None):
                         else ("vztmpl", distribution.LXC_EXT, instance.Container))
     try:   # said before the look below: from here on no refresh's or distribute's lifecycle deletes it
         jobs.name_parent(parent["file"])
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError) as e:   # it passes (the mutex, quorum): not recorded, as nothing before the build is
         raise instance.BuildFailed("setup", "run record", f"{cluster.run_path()} not written "
                                    f"({type(e).__name__}: {e})") from None
     if parent["file"] not in pve.cached_files(node, store):
@@ -697,7 +697,9 @@ def build(tree, name, state, now, commit="", publishing=None):
                 raise
             if isinstance(failed, instance.BuildFailed):
                 stop = recovery.restore_failed(e, failed)
-                stop.recorded = failed.recorded
+                if isinstance(failed, instance.Superseded):   # still nothing to record, nor an alert
+                    stop = instance.Superseded(stop.stage, stop.step, stop.detail)
+                stop.recorded, stop.record = failed.recorded, failed.record
                 raise stop from None
             log.line(f"{e.detail}, after {type(failed).__name__}")   # a bug here: it ends the run, as itself
 

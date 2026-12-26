@@ -265,6 +265,10 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
 - **Root on one node is root on all.** Root SSH between nodes is the cluster's, and its host keys are in the cluster
   filesystem, which every node's root can write; any node can write every node's image store and the cluster's
   state and secrets. A preferred build node also supplies the hash its image is copied back with.
+  When the run record has a job on another node, that SSH is also used to ask whether the job's process still runs: a
+  read of that node's boot ID and `/proc/<pid>/stat`, nothing else. Builds, refreshes, `distribute` and
+  `restore-image` ask it, and so do `run --dry-run`, the weekly summary and `purge`. That node's answer is trusted: a
+  false one can hold jobs up, or let one start beside its own.
 - **No egress control.** Build and test instances, and guests, reach whatever their network allows; pvebakery doesn't
   enforce an allowlist. Put build instances on a network of their own.
 - **The CVE scan never blocks.** It records counts in the manifest; a parent with no scanner, a scan that can't run
