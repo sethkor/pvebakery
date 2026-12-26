@@ -723,8 +723,9 @@ def refresh_template(tree, name, now, log):
                 OSError) as e:   # a Proxmox call that failed (an import, a resize, `template`): this node only
             detail = getattr(e, "stderr", None) or str(e)
             fails.append(f"{node}: {type(e).__name__}: {common.tail(str(detail), 2)}")
-            if common.before_tail(str(detail), 2):   # the ❌ has the last two lines
-                log.line(f"{name}: {node}: {type(e).__name__}, its earlier output: {common.before_tail(str(detail), 2)}")
+            earlier = common.before_tail(str(detail), 2)   # the ❌ has the last two lines
+            if earlier:
+                log.line(f"{name}: {node}: {type(e).__name__}, its earlier output: {earlier}")
             continue
         if part:
             done.append(part)
