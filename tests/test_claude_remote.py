@@ -15,9 +15,11 @@ SERVER = [(1, 0, 9 * DAY, "systemd"), (100, 1, 6 * DAY, "claude"), (101, 100, 6 
 
 
 class Idle(unittest.TestCase):
-    def idle(self, procs, pid="100", log_age=None, ps_exit=0, ctl_exit=0, find_exit=None, folder=True):
+    def idle(self, procs, pid="100", log_age=None, ps_exit=0, ctl_exit=0, find_exit=None, folder=True,
+             files=(), find_prints=""):
         """(exit code, stdout) with <procs> running and, with <log_age>, a transcript written that many seconds ago
-        (without <folder>, no transcript folder); <find_exit>: a fake find that finds nothing and exits so."""
+        (without <folder>, no transcript folder); <files>: more names just written beside it; <find_exit>: a fake find
+        that prints <find_prints> (a printf format) and exits so."""
         with tempfile.TemporaryDirectory() as d:
             logs = os.path.join(d, "rc", ".claude", "projects", "work")
             os.makedirs(logs if folder else os.path.join(d, "rc"))
@@ -26,6 +28,9 @@ class Idle(unittest.TestCase):
                 with open(path, "w", encoding="utf-8"):
                     pass
                 os.utime(path, (time.time() - log_age,) * 2)
+            for name in files:
+                with open(os.path.join(logs, name), "w", encoding="utf-8"):
+                    pass
             with open(SCRIPT, encoding="utf-8") as f:
                 script = f.read()
             self.assertEqual(script.count("home=/data/rc\n"), 1)
@@ -37,7 +42,7 @@ class Idle(unittest.TestCase):
                   f"cat <<'E'\n{listing}E\nexit {ps_exit}\n")
             fakes = [("systemctl", f"echo {pid}\nexit {ctl_exit}\n"), ("ps", ps)]
             if find_exit is not None:
-                fakes.append(("find", f"exit {find_exit}\n"))
+                fakes.append(("find", f"printf '{find_prints}'\nexit {find_exit}\n"))
             for name, body in fakes:
                 with open(os.path.join(bindir, name), "w", encoding="utf-8") as f:
                     f.write("#!/bin/sh\n" + body)
@@ -75,7 +80,28 @@ class Idle(unittest.TestCase):
     def test_a_recent_transcript_is_busy(self):
         code, out = self.idle(SERVER, log_age=600)
         self.assertEqual(code, 1)
-        self.assertIn("in the last 60 minutes", out)
+        self.assertEqual(out, "busy: files written in the last 60 minutes: 1 (session.jsonl)\n")
+
+    def test_the_servers_own_pointer_file_doesnt_count(self):
+        """bridge-pointer.json alone is idle; a transcript beside it is still busy, and the only one counted."""
+        pointer = ["bridge-pointer.json"]
+        self.assertEqual(self.idle(SERVER, files=pointer), (0, ""))
+        self.assertEqual(self.idle(SERVER, files=pointer, log_age=2 * 3600), (0, ""))
+        self.assertEqual(self.idle(SERVER, files=pointer, log_age=600),
+                         (1, "busy: files written in the last 60 minutes: 1 (session.jsonl)\n"))
+
+    def test_many_recent_files_are_counted_and_two_named(self):
+        """In the 200 characters pvebakery's log line keeps, however long the names are."""
+        code, out = self.idle(SERVER, files=[f"{i:04}{'x' * 200}" for i in range(1500)])
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"\Abusy: files written in the last 60 minutes: 1500 "
+                              r"\([0-9]{4}x{56}, [0-9]{4}x{56}\)\n\Z")
+        self.assertLessEqual(len(out), 200)
+
+    def test_odd_characters_in_a_name_dont_reach_the_log(self):
+        """One line, plain characters, and a newline in a name doesn't make it two files."""
+        self.assertEqual(self.idle(SERVER, files=["a\nb \x1b[31m$(id)*\u00e9"]),
+                         (1, "busy: files written in the last 60 minutes: 1 (a?b???31m??id????)\n"))
 
     def test_no_server_is_idle(self):
         self.assertEqual(self.idle([], pid="0"), (0, ""))
@@ -87,6 +113,11 @@ class Idle(unittest.TestCase):
         busy = (1, "busy: can't ask systemd for the server\n")
         self.assertEqual(self.idle(SERVER, pid="", ctl_exit=1), busy)
         self.assertEqual(self.idle(SERVER, pid=""), busy)
+
+    def test_a_find_that_fails_part_way_is_busy(self):
+        """Whatever it had printed by then."""
+        busy = (1, "busy: can't read the transcripts\n")
+        self.assertEqual(self.idle(SERVER, log_age=600, find_exit=1, find_prints="/a/b.jsonl\\0"), busy)
 
     def test_transcripts_that_cant_be_read_are_busy_and_none_yet_are_idle(self):
         self.assertEqual(self.idle(SERVER, find_exit=1), (1, "busy: can't read the transcripts\n"))
