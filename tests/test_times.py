@@ -27,7 +27,7 @@ class UtcTimes(unittest.TestCase):
         return decision, "; ".join(reasons)
 
     def test_a_recorded_failure_and_a_log_line_are_utc_with_a_z(self):
-        log = types.SimpleNamespace(line=lambda text: None)
+        log = types.SimpleNamespace(line=lambda text: None, file_line=lambda text: None)
         for now in (NOW, self.utc(2026, 10, 16, 2, 0)):   # a naive now is the node's local time
             state = {}
             pk.record_failure(state, "hello", {"recipe": "hello/1.0.0"}, {}, {}, now,
