@@ -79,6 +79,17 @@ def expire(days, log, now=None):
             log(f"lifecycle: {f} deleted for good from the recycle bin on {pve.here()} (after {days} days)")
 
 
+def size_gib():
+    """What deleting the whole bin would free, in GiB. Best effort, never raises."""
+    total = 0
+    try:
+        for f in in_bin():
+            total += os.stat(os.path.join(BIN, f)).st_blocks * 512
+    except OSError:   # one went meanwhile
+        pass
+    return total / 2**30
+
+
 def make_room(node, gib, log):
     """When <node> is this one and has under <gib> GiB free in STORAGE, delete the bin's images, oldest first, until it
     has (or the bin is empty). Free space is read once and each deleted file's blocks added to it: ZFS frees an

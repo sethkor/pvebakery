@@ -3,8 +3,10 @@ clean-up never takes a running build's for what a cut-off one left (cleanup.py).
 
 The token is "<node> <boot id> <pid> <start time> <started>": the node that runs the build, its process
 (waiting.queue_proc) and when the build began, in milliseconds. An instance has it in its note, on a line of its own
-(OWNER_LINE); a staging directory is named after it. Both are there from the moment the thing is: Proxmox writes tags
-and note in one go, and a directory is made with its name.
+(OWNER_LINE); a staging directory is named after it. A directory has its name from the start. An instance doesn't:
+while Proxmox imports its disks its config is only `lock: create`, and tags, name and note come in one go after that. So
+one with our tag has its note too, and a create that was cut off leaves a guest with neither, which no clean-up touches
+(instance.half_made).
 """
 import re
 

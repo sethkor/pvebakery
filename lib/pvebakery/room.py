@@ -17,14 +17,26 @@ from pvebakery import cluster, config, distribution, instance, jobs, pve, recycl
 
 ROOM_WAIT = 1800   # seconds a build waits for room beside others; it holds nothing then, so no two wait for each other
 ROOM_POLL = 30
+RIDE_OUT = 300   # seconds run.json may stay unwritable (no quorum) before that ends a build that's under way
+
+
+def ride_out(step):
+    """<step>(), which reads or changes run.json, tried for RIDE_OUT: the mutex, or quorum, comes back, and a build may
+    be hours in. Then a BuildFailed that isn't recorded."""
+    end = time.monotonic() + RIDE_OUT
+    while True:
+        try:
+            return step()
+        except (OSError, ValueError) as e:
+            if time.monotonic() >= end:
+                raise not_noted(e) from None
+            print(f"{config.LOG_PREFIX}: {cluster.run_path()}: {type(e).__name__}: {e}; trying again", file=sys.stderr)
+        time.sleep(jobs.LOCK_POLL)
 
 
 def noted(change):
-    """jobs.change_mine(<change>), or a BuildFailed that isn't recorded: the mutex, or quorum, comes back."""
-    try:
-        return jobs.change_mine(change)
-    except (OSError, ValueError) as e:
-        raise not_noted(e) from None
+    """jobs.change_mine(<change>), as ride_out does it."""
+    return ride_out(lambda: jobs.change_mine(change))
 
 
 def not_noted(e):
@@ -44,6 +56,11 @@ def others():
     return [e for e in entries if jobs.job_key(e) not in dead | away], dead | away
 
 
+def builds_beside():
+    """The job_keys of the other builds that keep room or a VMID, for NoRoom: one that only waits for it frees none."""
+    return {jobs.job_key(e) for e in others()[0] if e.get("space") or e.get("vmids")}
+
+
 def kept_on(entries, what, node):
     """How much `what` ("space", "memory") the jobs of <entries> keep on <node>."""
     return sum((e.get(what) or {}).get(node, 0) for e in entries)
@@ -55,6 +72,22 @@ def reserved_gib(node):
         return kept_on(others()[0], "space", node)
     except instance.BuildFailed:
         return 0
+
+
+def crowded(node, need, memory):
+    """Why a build that needs <need> GiB and <memory> MiB wouldn't fit on <node> now, beside what running builds keep
+    there; None when it would. For the choice of a node: take_room says for good."""
+    now = others()[0]
+    kept, free = kept_on(now, "space", node), pve.free_gib(node)
+    if free < need + kept:
+        return (f"only {free:.1f} GiB free in {config.STORAGE}{f', {kept} of it kept for other builds' if kept else ''}"
+                f", needs {need}")
+    kept = kept_on(now, "memory", node)
+    mib = memory_free(node) if kept else None
+    if kept and (mib is None or mib < memory + kept):
+        return (f"{'unknown' if mib is None else mib} MiB of memory available, {kept} of it kept for other builds, "
+                f"needs {memory}")
+    return None
 
 
 def claim_room(mine, now, node, space, memory, free, mib):
@@ -86,9 +119,11 @@ def take_room(node, space, memory, log):
         freed, free = {}, {}
         for n, gib in space.items():
             kept, need = kept_on(beside, "space", n), config.MIN_FREE_GIB + gib
-            # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
-            freed[n] = recycle.make_room(n, need + kept, log.line)
-            free[n] = max(freed[n], pve.free_gib(n))
+            # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late).
+            # Beside a build that keeps room, only if that makes enough: else this one waits, and the bin stays.
+            if not kept or (n == pve.here() and pve.free_gib(n) + recycle.size_gib() >= need + kept):
+                freed[n] = recycle.make_room(n, need + kept, log.line)
+            free[n] = max(freed.get(n, 0), pve.free_gib(n))
             if free[n] < need and not kept:
                 raise instance.BuildFailed("setup", "free space", f"only {free[n]:.1f} GiB free in {config.STORAGE} on "
                                            f"{n}; needs {need} for this build")
@@ -103,7 +138,8 @@ def take_room(node, space, memory, log):
             return freed, waited
         if waited > ROOM_WAIT:
             raise instance.NoRoom("setup", "room", f"no room beside {jobs.lock_holder('build', anywhere=True)} after "
-                                  f"{ROOM_WAIT // 60} minutes: {why}")
+                                  f"{ROOM_WAIT // 60} minutes: {why}",
+                                  [jobs.job_key(e) for e in beside if e.get("space")])
         if not told:
             log.line(f"room: waiting for {jobs.lock_holder('build', anywhere=True)}: {why}")
             told = True
@@ -118,15 +154,17 @@ def memory_free(node):
         return None
 
 
-def release_room():
-    """The build is over, but not its run: others may have its room. Best effort: its entry goes with the run."""
+def release_room(*keys):
+    """What this build keeps goes from its entry, for others to have: <keys>, or all of it when the build is over but
+    not its run. Best effort: its entry goes with the run."""
     def drop(mine, _):
-        for k in ("space", "memory", "vmids", "parent", "checked"):
+        for k in keys or ("space", "memory", "vmids", "parent", "checked"):
             mine.pop(k, None)
     try:
         jobs.change_mine(drop)
     except (OSError, ValueError, instance.Superseded) as e:
-        print(f"{config.LOG_PREFIX}: this build's room not given up before its run ends: {e}", file=sys.stderr)
+        print(f"{config.LOG_PREFIX}: {', '.join(keys) or 'the room'} this build kept isn't given up before its run "
+              f"ends: {e}", file=sys.stderr)
 
 
 def reserve_vmid(infra):
@@ -142,7 +180,7 @@ def reserve_vmid(infra):
             if not any(infra["vmidRange"][0] <= v <= infra["vmidRange"][1] for v in taken):
                 raise
             raise instance.NoRoom(e.stage, e.step, f"{e.detail} beside "
-                                  f"{jobs.lock_holder('build', anywhere=True)}") from None
+                                  f"{jobs.lock_holder('build', anywhere=True)}", builds_beside()) from None
 
         if claim_vmid(vmid, dead):   # else taken since it was looked up
             return vmid
@@ -150,10 +188,7 @@ def reserve_vmid(infra):
 
 def over_jobs():
     """The job_keys of run.json's jobs that are over. One whose node is offline isn't: it may run on, cut off."""
-    try:
-        return jobs.look(cluster.run_entries(again=True))[0]
-    except (OSError, ValueError) as e:
-        raise not_noted(e) from None
+    return ride_out(lambda: jobs.look(cluster.run_entries(again=True))[0])
 
 
 def vmids_in(entries, dead):
@@ -162,10 +197,8 @@ def vmids_in(entries, dead):
 
 def vmids_kept(dead):
     """The VMIDs run.json's other jobs keep, but those <dead>."""
-    try:
-        return vmids_in([e for e in cluster.run_entries(again=True) if jobs.job_key(e) != jobs.my_key()], dead)
-    except (OSError, ValueError) as e:
-        raise not_noted(e) from None
+    return ride_out(lambda: vmids_in([e for e in cluster.run_entries(again=True)
+                                      if jobs.job_key(e) != jobs.my_key()], dead))
 
 
 def claim_vmid(vmid, dead=None):

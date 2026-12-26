@@ -5,20 +5,23 @@ staging directory, removed by the next build that comes by. Other builds may be 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import base64
 import os
 import shlex
 import shutil
 import subprocess
 
-from pvebakery import cluster, instance, jobs, owner, pve, room
+from pvebakery import cluster, config, instance, jobs, owner, pve, room, schedule
 
 
 class Leftovers:
     """Tells what a cut-off build left from what a running one uses, for the build with owner token <mine>. What it
     asks the cluster is asked once: a process that's over stays over."""
 
-    def __init__(self, mine):
-        self.mine = mine
+    def __init__(self, mine, now):
+        """<now>: the run's, for the once-a-day warnings."""
+        self.mine, self.now = mine, now
+        self.spared = False   # an instance was left in the range: a VMID the build can't have
         self.states = {}
         self.online = self.strangers = None
 
@@ -55,11 +58,30 @@ class Leftovers:
                               got is None and self.may_be_strangers())
 
 
+    def in_doubt(self, got):
+        """Whether the thing with owner <got>, left alone, is one that no clean-up will ever take unless something
+        changes: its owner can't be read, or can't be asked about."""
+        return got == owner.UNREADABLE_OWNER or self.states.get(got) == "unknown"
+
+    def warn(self, key, text, log):
+        """A ⚠️ once a day: a build's log alone tells nobody, and the node may be gone for good."""
+        schedule.daily_warn("clean-up", f"leftover:{key}", self.now, f":warning: {config.LOG_PREFIX}: {text}", log)
+
+
+def shown(name):
+    """File name <name> for a log or a message: one that isn't UTF-8 has its odd bytes escaped."""
+    return name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def sweep_instances(node, infra, left, log):
     """The leftover instances on <node> in <infra>'s range destroyed. Each one's VMID is this build's (room.claim_vmid)
     before its owner is read for the last time and it goes: another build that found it too, or one that just made its
     own instance with that VMID, never has it destroyed under it."""
     for kind, what, destroy in (("qemu", "VM", instance.destroy_vm), ("lxc", "CT", instance.destroy_ct)):
+        for vmid in instance.half_made(node, infra, kind):
+            left.spared = True
+            log.line(f"{what} {vmid} on {node} left alone: it's being created, or that was cut off (lock: create, no "
+                     "tags), so whose it is can't be told; if nothing creates it, destroy it by hand")
         for vmid in instance.our_instances(node, infra, kind):
             try:
                 cfg = pve.pvesh_json("get", f"/nodes/{node}/{kind}/{vmid}/config")
@@ -68,11 +90,16 @@ def sweep_instances(node, infra, left, log):
                 if not why and not room.claim_vmid(vmid):
                     why = "another build has its VMID"
                 if why:
+                    left.spared = True
                     log.line(f"instance {what} {vmid} on {node} left alone: {why}")
+                    if left.in_doubt(made_by):
+                        left.warn(f"{node}:{vmid}", f"build instance {what} {vmid} on {node} (owner: {made_by}) isn't "
+                                  f"cleaned up: {why}", log)
                     continue
                 log.line(f"leftover instance {what} {vmid} on {node}: destroying")
                 destroy(node, vmid, log, made_by)
-            except instance.NotOurs as e:   # it changed hands since
+            except instance.NotOurs as e:   # it changed hands since, or is a copy of one
+                left.spared = True
                 log.line(f"instance {what} {vmid} on {node} left alone: {e}")
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 if vmid in instance.our_instances(node, infra, kind):
@@ -82,29 +109,36 @@ def sweep_instances(node, infra, left, log):
 
 def sweep_staging(node, staging, left, log):
     """What cut-off builds left in <staging> on <node> removed, so the space it holds counts as free. Raises OSError,
-    CalledProcessError or TimeoutExpired."""
+    ValueError, CalledProcessError or TimeoutExpired."""
     here = node == pve.here()
     if here:
         os.makedirs(staging, exist_ok=True)
         names = os.listdir(staging)
     else:
         q = shlex.quote(staging)
-        names = [x for x in pve.run_on(node, ["bash", "-c", f"mkdir -p {q} && find {q} -mindepth 1 -maxdepth 1 "
-                                              "-printf '%f\\0'"], timeout=120).split("\0") if x]
-    gone = []
+        # In base64: a name need not be UTF-8
+        out = pve.run_on(node, ["bash", "-c", f"set -o pipefail; mkdir -p {q} && find {q} -mindepth 1 -maxdepth 1 "
+                                              "-printf '%f\\0' | base64 -w0"], timeout=120)
+        names = [os.fsdecode(x) for x in base64.b64decode(out).split(b"\0") if x]
+    gone, doubt = [], []
     for f in sorted(names):
-        why = left.kept(owner.owner_of_dir(f))
+        got = owner.owner_of_dir(f)
+        why = left.kept(got)
         if not why:
             gone.append(f)
         else:
-            log.line(f"staging {f}{'' if here else ' on ' + node} left alone: {why}")
+            log.line(f"staging {shown(f)}{'' if here else ' on ' + node} left alone: {why}")
+            if left.in_doubt(got):
+                doubt.append(f"{shown(f)}: {why}")
+    if doubt:
+        left.warn(f"{node}:staging", f"in {staging} on {node}, not cleaned up: {'; '.join(doubt)}", log)
     for f in gone if here else ():
         path = os.path.join(staging, f)
         try:
             shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
         except FileNotFoundError:   # another build found it too
             continue
-        log.line(f"leftover staging file {f}: removed")
+        log.line(f"leftover staging file {shown(f)}: removed")
     if gone and not here:
         pve.run_on(node, ["rm", "-rf", *(os.path.join(staging, f) for f in gone)], timeout=120)
-        log.line(f"leftover staging files on {node}: {', '.join(gone)}: removed")
+        log.line(f"leftover staging files on {node}: {', '.join(map(shown, gone))}: removed")

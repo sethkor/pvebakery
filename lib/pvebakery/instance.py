@@ -145,11 +145,13 @@ class Superseded(BuildFailed):
 
 class NoRoom(BuildFailed):
     """The build would fit on its own but not beside the ones running, and they went on for too long: nothing is wrong,
-    so it's neither recorded nor backed off, and the next run tries again."""
+    so it's neither recorded nor backed off, and it runs again when one of them ends. <beside>: the job_keys (jobs.py)
+    of those builds."""
 
-    def __init__(self, stage, step, detail):
+    def __init__(self, stage, step, detail, beside=()):
         super().__init__(stage, step, detail)
         self.record = False
+        self.beside = set(beside)
 
 
 class NotOurs(RuntimeError):
@@ -1426,11 +1428,15 @@ def disk_gib(spec):
 
 
 def check_ours(what, cfg, made_by):
-    """Raises NotOurs unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG and its note names
-    <made_by>, the owner token it had when it was made or judged a leftover (None: no owner). Another build, or anyone,
-    may have made a new guest with that VMID since."""
+    """Raises NotOurs unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG, named as our
+    instances are (a clone made by hand has their tags and note, but another name) and its note names <made_by>, the
+    owner token it had when it was made or judged a leftover (None: no owner). Another build, or anyone, may have made a
+    new guest with that VMID since."""
     if TAG not in str(cfg.get("tags", "")).split(";"):
         raise NotOurs(f"{what} isn't tagged {TAG}; not destroying it")
+    name = str(cfg.get("name") or cfg.get("hostname") or "")   # a VM's, a container's
+    if not name.startswith(config.INSTANCE_PREFIX + "-"):
+        raise NotOurs(f"{what} is named {name or 'nothing'}, not {config.INSTANCE_PREFIX}-…; not destroying it")
     got = owner.owner_in_note(cfg.get("description"))
     if got != made_by:
         raise NotOurs(f"{what} has another owner ({got or 'none'}, not {made_by or 'none'}); not destroying it")
@@ -1471,6 +1477,24 @@ def our_instances(node, infra, kind="qemu"):
         if g.get("type") == kind and g.get("node") == node and a <= int(g.get("vmid", 0)) <= b \
                 and TAG in str(g.get("tags", "")).split(";"):
             out.append(int(g["vmid"]))
+    return sorted(out)
+
+
+def half_made(node, infra, kind):
+    """VMIDs in the build range on <node> whose guest is still being created, or was when that was cut off: Proxmox
+    first writes a config with nothing but `lock: create`, and the tags and note only once its disks are there. So it
+    can't be told whose it is."""
+    a, b = infra["vmidRange"]
+    out = []
+    for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm"):
+        if g.get("type") == kind and g.get("node") == node and a <= int(g.get("vmid", 0)) <= b \
+                and TAG not in str(g.get("tags", "")).split(";"):
+            try:
+                cfg = pve.pvesh_json("get", f"/nodes/{node}/{kind}/{g['vmid']}/config")
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):   # gone meanwhile
+                continue
+            if cfg.get("lock") == "create" and TAG not in str(cfg.get("tags", "")).split(";"):
+                out.append(int(g["vmid"]))
     return sorted(out)
 
 

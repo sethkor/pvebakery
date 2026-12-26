@@ -112,11 +112,11 @@ def my_key():
 
 def verdict(e, online, stale=True):
     """Whether the job of run.json entry <e> still runs: "live", "dead" or "unknown" (its node is offline, or can't be
-    asked). <online>: the nodes online, None when they can't be listed. An entry with no proc is v0.14.0's or older: one
-    here is over, as such a job holds the gate no newer one gets past (JobLock), and one elsewhere counts until it's
-    stale. <stale> False: one that can't be asked about stays "unknown", however old."""
+    asked, or this one's /proc can't be read). <online>: the nodes online, None when they can't be listed. An entry with
+    no proc is v0.14.0's or older: one here is over, as such a job holds the gate no newer one gets past (JobLock), and
+    one elsewhere counts until it's stale. <stale> False: one that can't be asked about stays "unknown", however old."""
     if e["node"] == pve.here():
-        return "live" if e.get("proc") and waiting.queue_proc(e["proc"].split()[1]) == e["proc"] else "dead"
+        return waiting.proc_here(e["proc"]) if e.get("proc") else "dead"
     stale = stale and time.time() - e["started"] > job_stale_after()
     if not e.get("proc"):
         return "dead" if stale else "live"
@@ -312,6 +312,8 @@ class JobLock:
         self.kind = "build" if recipe else "library"
         self.slot = 1   # a build's, once it has one
         self.frees = set()   # the kinds of job that may have waited for this one
+        self.since = None    # its place in line (time.time()): when it came, or took the lock without waiting
+        self.beside = None   # the job_keys of the builds that left this one no room, if its unit is to try again
         self.files = {}
 
     def __enter__(self):
@@ -456,6 +458,7 @@ def take_lock(lock, job, label, restart=True, windows=()):
             join()
             return f"an image job runs on {other}"
         try:
+            lock.since = waiting.queue_joined(key) or time.time()
             waiting.queue_drop(key)
         except OSError as e:   # left in line it would run again
             clear_job()
@@ -620,16 +623,39 @@ def finish_job(lock, done=None):
     ran, and given up) goes: it has just run, and its unit, still active, couldn't be started. The line is looked at
     before the lock is freed, so none behind goes first, and after, for a job that gave up in between (take_lock's last
     try finds the lock free, or this finds the job). A stop in here (clear_job may wait for the cluster's mutex) still
-    frees the lock and starts the line."""
+    frees the lock and starts the line.
+
+    A build that found no room beside others (<lock>.beside) goes back in line instead, for one of them to start when
+    it ends. It has freed no room, so it starts no build that waits for some, itself included; unless one of those
+    others ended since it looked, too early to see it in line: then nobody else would. SIGTERM is ignored from here, as
+    in take_lock: its unit may be restarted while this process still exits."""
+    def freed():
+        """Whether this job may have made room, or a build that was in its way has."""
+        if lock.beside is None:
+            return True
+        try:
+            return bool(lock.beside - {job_key(e) for e in room.others()[0]})
+        except instance.BuildFailed:   # can't tell: the daily run starts it
+            return False
     try:
+        if lock.beside is not None:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            done, key = None, done
+        try:
+            if lock.beside is not None:
+                waiting.queue_room(key, lock.recipe, lock.since)
+            elif done:
+                waiting.queue_done(done)
+        except OSError as e:
+            print(f"{config.LOG_PREFIX}: {waiting.queue_path()} not written ({e})", file=sys.stderr)
         clear_job()
-        start_waiting(done=done, kinds=lock.frees)
+        start_waiting(done=done, kinds=lock.frees, room=freed())
     finally:
         lock.free()
-        start_waiting(done=done, kinds=lock.frees)
+        start_waiting(done=done, kinds=lock.frees, room=freed())
 
 
-def start_waiting(only=None, done=None, kinds=None):
+def start_waiting(only=None, done=None, kinds=None, room=True):
     """waiting.queue_start on the runner: another node's jobs in line are the new runner's to start."""
     try:
         if not waiting.queue_read():
@@ -641,7 +667,7 @@ def start_waiting(only=None, done=None, kinds=None):
     if why:
         print(f"{config.LOG_PREFIX}: {why}; the jobs waiting for the lock are left to it", file=sys.stderr)
         return []
-    return waiting.queue_start(only, done, kinds)
+    return waiting.queue_start(only, done, kinds, room)
 
 
 # The library's small state files, in CLUSTER_LIB.

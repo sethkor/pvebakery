@@ -320,12 +320,12 @@ def build(tree, name, state, now, commit="", publishing=None):
     # directories stay (cleanup.py). This build's own directory comes with its first file, once there's room for it.
     top = os.path.join(os.path.dirname(config.IMPORT_DIR), "staging")
     staging = os.path.join(top, owner.owner_dir(made_by))
-    left = cleanup.Leftovers(made_by)
+    left = cleanup.Leftovers(made_by, now)
     cleanup.sweep_staging(runner, top, left, log)
     if node != runner:
         try:
             cleanup.sweep_staging(node, top, left, log)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:   # transient, like free space
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:   # it passes, as no room
             raise instance.BuildFailed("setup", "staging",
                                        f"{node}'s staging not emptied: {type(e).__name__}") from None
     # The VM instances' cloud-init user data (instance.USER_DATA), written to the build node's storage each build
@@ -575,6 +575,8 @@ def build(tree, name, state, now, commit="", publishing=None):
         reset = integrity.measure_reset(tv, log) if vm else None   # the warm pool's reset: VMs only
         tv.destroy()
         instances.remove(tv)
+        if jobs.MAX_BUILDS > 1:   # no more instances: another build may have their room while this one publishes
+            room.release_room("memory", "vmids")
         durations["test"] = round(time.monotonic() - t)
 
         # Publish on this node (distribute() copies it to the others and applies the lifecycle).
@@ -661,6 +663,8 @@ def build(tree, name, state, now, commit="", publishing=None):
         if published:   # a stop once the image was in <state>: not a failed build
             e.published = published
             raise
+        if e.step == "vmid" and left.spared:   # full with what the clean-up left alone: nothing wrong with the recipe
+            e.record = False
         if not e.record:
             raise
         if e.stage != "stopped" and node_lost(node, runner):
@@ -705,15 +709,16 @@ VMID_TRIES = 3
 def new_instance(make, instances, infra, source, disk_gib, **how):
     """<make>(vmid), an Instance or Container, created from <source> (Instance.create's <how>) and in <instances> for
     the build's clean-up. A guest made outside pvebakery can take the VMID between its choice and the create, which then
-    refuses it: that guest is left alone and another VMID tried, VMID_TRIES in all."""
+    says it exists: that guest is left alone and another VMID tried, VMID_TRIES in all. A create that fails
+    otherwise may still run on (its SSH connection dropped), so its instance stays in <instances>."""
     for left in reversed(range(VMID_TRIES)):
         inst = make(room.reserve_vmid(infra))
         instances.append(inst)
         try:
             inst.create(source, infra, disk_gib, **how)
             return inst
-        except subprocess.CalledProcessError:
-            if not left or not taken_by_another(inst):
+        except subprocess.CalledProcessError as e:
+            if not left or "already exists" not in str(e.stderr or "") or not taken_by_another(inst):
                 raise
             instances.remove(inst)
             inst.log.line(f"{inst.name}: VMID {inst.vmid} has just been taken by another guest; trying another")
@@ -744,7 +749,8 @@ def parent_there(node, store, file):
 
 def build_node(infra, runner, need, log):
     """Where this build runs: the infrastructure's preferredNode when it's online in the cluster
-    with <need> GiB free in STORAGE, else this node (the runner). Read once: a build doesn't move."""
+    with room for it there beside other builds (<need> GiB in STORAGE, and memory), else this node (the runner). Read
+    once: a build doesn't move."""
     want = infra.get("preferredNode")
     if not want or want == runner:
         return runner
@@ -752,8 +758,7 @@ def build_node(infra, runner, need, log):
         online, _ = pve.online_nodes()
         why = None if want in online else "offline or not in the cluster"
         if not why:
-            free = pve.free_gib(want)
-            why = f"only {free:.1f} GiB free in {config.STORAGE}, needs {need}" if free < need else None
+            why = room.crowded(want, need, infra["memoryMiB"])
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
         why = f"not readable ({type(e).__name__})"
     if why:
@@ -932,16 +937,17 @@ def run_pipeline_locked(tree, name, now, commit, state_path, reload=None):
         if jobs.take_lock(lock, f"build {name}", f"pipeline {name}", restart=again):
             return 1
         try:
-            return build_locked(tree, name, p, now, commit, state_path, lock, reload)
+            return build_locked(tree, name, p, now, commit, state_path, lock, reload, again)
         finally:
             jobs.finish_job(lock, f"build {name}" if again else None)
 
 
-def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
+def build_locked(tree, name, p, now, commit, state_path, lock, reload=None, again=False):
     """run_pipeline_locked's body, with the build's locks <lock> and its entry in run.json held. It takes the library
     too once the image is tested (publishing), and keeps it to the end: publishing, recording, copying, pruning and its
     guests' refresh go undisturbed. Refreshes may have run beside the build until then, from a newer tree than the one
-    it loaded, so what follows the build goes by the tree read again (<reload>)."""
+    it loaded, so what follows the build goes by the tree read again (<reload>). <again>: its unit can repeat it, so one
+    that finds no room beside others is started again when one of them ends (jobs.finish_job)."""
     try:
         state = load_state(state_path)
     except (ValueError, OSError, config.Invalid) as e:   # truncated, not JSON, wrong shape: say so, build nothing
@@ -984,8 +990,12 @@ def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
     except instance.NoRoom as e:
         result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
         metrics(result)
-        common.slack(f":warning: image pipeline {name} not built on {pve.here()}: {e.detail}. Retries at the next run",
-                     alert=False)
+        again = again and e.stage != "stopped"   # stopped as it cleaned up: an operator's stop takes it out of line
+        if again:
+            lock.beside = e.beside
+        common.slack(f":warning: image pipeline {name} not built on {pve.here()}: {e.detail}. "
+                     + ("It's in line, and starts when another build ends or at the next daily run" if again else
+                        "Retries at the next run"), alert=False)
         return 1
     except instance.BuildFailed as e:
         if e.recorded:
