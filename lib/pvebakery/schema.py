@@ -709,8 +709,8 @@ def _check_all(root, found):
         with found.document(w):
             rn = str(doc.get("recipe")) if isinstance(doc, dict) else ""
             want(rn not in unpublished, w, f"recipe {rn}'s images aren't published ({unpublished.get(rn)}: lifecycle "
-                                           "keep 0), so no guest can be made from one, even with the template disabled: "
-                                           "set keep to 1 or more, or delete the template")
+                                           "keep 0), so no guest can be made from one, even with the template "
+                                           "disabled: set keep to 1 or more, or delete the template")
             if isinstance(doc, dict) and doc.get("refresh") == "warm-pool":
                 check_warm_pool(doc, w, built, vmids, ranges, t["recipes"])
                 pools.append((w, doc))

@@ -959,7 +959,8 @@ def build_locked(tree, name, p, now, commit, state_path):
         failed = [x for x in lines if ": FAILED: " in x]
         common.slack(f":x: image {m['image']} built but "
               f"{'not copied to every node' if distribution.is_published(m) else 'distribute failed'} "
-              f"({dist_fails} failed); the next run retries:\n```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
+              f"({dist_fails} failed); the next run retries:\n"
+              f"```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
     return 0
 
 

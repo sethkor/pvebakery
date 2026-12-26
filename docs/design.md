@@ -484,8 +484,8 @@ runner's recycle bin). Raising `keep` from 0 makes the pipeline due if its last 
 built since `keep` became 0, run it once by hand (`pvebakery run <name>`), as its last image may be pruned already.
 
 A built-in parent that no recipe names (any version, enabled or not) keeps none of the builds its record,
-`parents.json`, lists: they're all deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
-whether it downloaded it or found it already there. `distribute` logs a line naming each unnamed parent when it starts
+`parents.json`, lists: they're all deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache`
+records every build it resolves, whether it downloaded it or found it already there. `distribute` logs a line naming each unnamed parent when it starts
 deleting its recorded builds, and skips a malformed entry in the record (that entry's builds are only trimmed to N).
 pvebakery treats a file in its storage named like a parent's build
 as its own: one downloaded there by hand is trimmed to the newest N too, and once `cache` has recorded that build
