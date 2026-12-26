@@ -778,10 +778,11 @@ pvebakery's tag, on the build node and the runner, and empties staging: with the
 of a run that was cut off. It takes the first free VMID, and checks free space, without reserving either. And builds
 would compete with each other, and with the guests, for the build node's CPU, memory and disk.
 
-**When a build publishes.** Once its image is tested, the build waits for a refresh, `distribute` or `restore-image`
-to end: until `jobs.max_minutes` have passed since it began, and at least 30 minutes. A refresh that starts meanwhile
-on that node lets it go first. If it never gets the library it publishes nothing, and the next run builds again. With
-the library held:
+**When a build publishes.** Once its image is tested, the build waits for a refresh, `distribute` or `restore-image` to
+end: until `jobs.max_minutes` have passed since it began, and at least 30 minutes. A refresh that starts meanwhile on
+that node lets it go first. If it never gets the library, or is stopped while it waits, it publishes and records
+nothing, and the next run builds again. Its unit has at least an hour left after the longest wait, to copy the image
+and refresh its guests. With the library held:
 
 - It reads the tree again. A refresh may have applied a newer one while it built, and pruning and refreshing its guests
   by the older one would undo that. If the tree no longer passes its checks, it publishes and copies its image, prunes
@@ -796,17 +797,19 @@ the library held:
 entry before it looks whether the file is there, and the lifecycle deletes a parent only after checking those entries,
 both under the mutex below. So a parent is either kept, or gone before the build looks, and then downloaded.
 
-**Shared state files.** Builds, refreshes and the daily run write some of the same files, `state.json`,
-`daily.json`, `parents.json`, `waiting.json` and `run.json`. Each change is made under one mutex for the whole cluster,
-held for well under a second: it reads the file again and writes back only what it changed. The mutex is a directory in
-`/etc/pve/priv/lock`, Proxmox VE's own way of locking (its `cfs_lock`): only one node can make it, none can without
-quorum, and it expires 120 s after its holder died. A holder writes nothing once it has had it for 60 s, and then
-leaves the directory to expire, as it may be another node's by then.
+**Shared state files.** Builds, refreshes and the daily run write some of the same files, `state.json`, `daily.json`,
+`parents.json`, `waiting.json` and `run.json`. Each change is made under one mutex for the whole cluster, usually held
+for well under a second: it reads the file again and writes back only what it changed. The lifecycle also holds it
+while a node deletes an old parent image, for up to 30 seconds. The mutex is a directory in `/etc/pve/priv/lock`,
+Proxmox VE's own way of locking (its `cfs_lock`): only one node can make it, none can without quorum, and it expires
+120 s after its holder died. A holder writes nothing once it has had it for 60 s, and then leaves the directory to
+expire, as it may be another node's by then.
 
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's
-entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits and the units'
-stop limit). A job on an offline node doesn't hold up the others. A `run.json` that can't be read counts as a job.
+entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits, an hour to
+publish, and the units' stop limit). A job on an offline node doesn't hold up the others. A `run.json` that can't be
+read counts as a job.
 
 What a job does when another holds its lock:
 
@@ -836,7 +839,8 @@ run starts. Every node runs the timers; each node that isn't the runner exits qu
 
 A build or a refresh that finds its lock taken joins a line, `waiting.json` in the cluster's state, and the lock goes
 to the jobs in the order they came. Builds and refreshes wait for different locks, so each waits only behind its own
-kind.
+kind. Among the refreshes, the scheduled one goes before those of guests by name while the `refreshWindow` of any
+enabled guest is open.
 
 ```mermaid
 flowchart LR

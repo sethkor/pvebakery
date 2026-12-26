@@ -65,8 +65,9 @@ warn:
 
 jobs:
   max_minutes: 240                  # the longest a build or refresh is meant to run (60-1440); its unit's start limit is
-                                    # this plus the 30-minute lock wait, counted from the unit's start, so a job that
-                                    # gets the lock at once may run up to this plus 30 minutes.
+                                    # this plus the 30-minute lock wait and, for a build, 90 minutes more (30 to wait
+                                    # for the image library, 60 to publish), counted from the unit's start, so a job
+                                    # that never waits may run that much longer.
                                     # After any change, on every node: install.sh again
                                     # (/usr/local/lib/pvebakery/current/install.sh --this-node), or
                                     # `pvebakery units /etc/systemd/system` + `systemctl daemon-reload`
