@@ -699,14 +699,15 @@ How a refresh fails:
   template's node, before the rest of a strategy's own (a same-identity VM's image check on the node it's on, say): a
   refresh that one of those later refuses may already have counted a busy window. Exit 0: the refresh goes ahead.
   Anything else, an agent error or a check that hangs included, is busy: nothing is touched, and the next window tries
-  again. A two-slots guest with a `dataVolume` is asked again shortly before its handover stops the old slot; busy then,
-  the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot is kept stopped, made
-  again at the next window. Each window it waits is counted in `idle.json` beside `holds.json` (two runs under 12 hours
-  apart are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a ⚠️ a day says so,
-  and it's still never forced, because cutting off whatever the guest was doing is the operator's call: `pvebakery
-  refresh --force <name>` skips the check. A refresh asked for by name without `--force` still asks, and counts nothing.
-  The count ends when the guest is refreshed or found up to date. A guest that isn't running, or a first launch, has
-  nothing to interrupt and isn't asked.
+  again. A two-slots guest with a `dataVolume` is asked again shortly before its handover stops the old slot; busy
+  then, the old slot keeps running, but the idle slot's rollback copy is already gone and the new slot is kept
+  stopped, made again at the next window. Each window it waits is counted in `idle.json` beside `holds.json` (two runs
+  under 12 hours apart are one window: the daily timer runs twice a night); from `maxSkips` windows on (default 7) a
+  ⚠️ a day says so, and it's still never forced, because cutting off whatever the guest was doing is the operator's
+  call: `pvebakery refresh --force <name>` skips the check. Setting a container's size while it runs interrupts
+  nothing and doesn't ask. A refresh asked for by name without `--force` still asks, and counts nothing. The count
+  ends when the guest is refreshed or found up to date. A guest that isn't running, or a first launch, has nothing to
+  interrupt and isn't asked.
 
 ## State and coordination
 

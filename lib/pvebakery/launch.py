@@ -219,9 +219,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
     and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
     work). A container asked for by name that differs in nothing but cores, memory or swap gets them while it runs
-    (resize.resize_ct), with no swap. Returns a one-line summary, or None if up to date or its idleCheck says the guest is
-    busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that was running
-    before still runs, or is put back) or another error.
+    (resize.resize_ct), with no swap. Returns a one-line summary, or None if up to date or its idleCheck says the
+    guest is busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that
+    was running before still runs, or is put back) or another error.
 
     An `onDemand` guest (a same-identity VM kept off between uses) is made, swapped and started only by a refresh asked
     for by name (<force>), which always swaps it onto a fresh root disk, even on the image it runs, and starts it. A

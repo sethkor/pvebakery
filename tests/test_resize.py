@@ -59,6 +59,10 @@ class Resize(Lxc, bakery.RefreshBase):
         return [x for x in self.calls()[self.before:].splitlines()
                 if "set /nodes/node2/lxc/9011/config" in x and any(k in x for k in ("--cores", "--memory", "--swap"))]
 
+    def checks(self):
+        """How many times CT 9011's health check has run."""
+        return sum("ssh-keygen -yf" in sc for n, sc in self.node()["scripts"] if n == "hello-ct-9011")
+
     def assert_never_stopped(self):
         """The same uptime and the same root filesystem."""
         calls = self.calls()[self.before:]
@@ -93,14 +97,14 @@ class Resize(Lxc, bakery.RefreshBase):
     def test_memory_alone_is_set_with_no_restart(self):
         self.lt["memoryMiB"] = 1024
         row = self.guests()["hello-ct"]
+        checks = self.checks()
         fails, out = self.refresh()
         self.assertEqual(fails, 0, out)
         self.assertIn("memoryMiB 512 → 1024: set while it runs (asked for by name)", out)
         self.assertEqual((self.sizes(), self.limit("memory.max")), ((1, 1024, 0), str(GIB)))
         self.assert_never_stopped()
         self.assertEqual(self.guests()["hello-ct"], row, "the same launch")
-        self.assertTrue(any("ssh-keygen -yf" in sc for n, sc in self.node()["scripts"] if n == "hello-ct-9011"),
-                        "its health check ran")
+        self.assertEqual(self.checks(), checks + 1, "its health check ran")
 
     def test_all_three_go_in_one_call_and_page_cache_isnt_memory_in_use(self):
         self.lt.update(cores=3, memoryMiB=256, swapMiB=128)
@@ -137,7 +141,8 @@ class Resize(Lxc, bakery.RefreshBase):
         fails, out = self.refresh(force=False)
         self.assertEqual(fails, 0, out)
         self.assertIn("template drift: memoryMiB 512 → 1024", out)
-        self.assertIn("`pvebakery refresh hello-ct` applies them now with no restart (set while it runs)",
+        self.assertIn("`pvebakery refresh hello-ct` applies them now with no restart (set while it runs, "
+                      "unless a secret changed too)",
                       self.posts[-1][1])
         self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
 
@@ -167,6 +172,12 @@ class Resize(Lxc, bakery.RefreshBase):
         self.lt["memoryMiB"] = 1024
         os.remove(os.path.join(self.secrets, "hello-ct-test-secret"))
         self.assert_failed(step="secrets")
+        self.assertEqual(self.sets(), [])
+
+    def test_a_fingerprint_key_that_cant_be_read_fails_it_too(self):
+        self.lt["memoryMiB"] = 1024
+        self.patch("fingerprint_key", lambda make=True: None)
+        self.assert_failed("whether a secret changed can't be told; nothing changed", step="secrets")
         self.assertEqual(self.sets(), [])
 
     def test_a_stopped_container_is_left_alone(self):
@@ -204,7 +215,7 @@ class Resize(Lxc, bakery.RefreshBase):
     def test_a_failed_health_check_puts_the_old_sizes_back(self):
         self.lt.update(cores=2, memoryMiB=1024)
         self.node(fail=["9011|ssh-keygen -yf"])
-        self.assert_failed("failed its health check", "It has its old sizes", step="health check")
+        self.assert_failed("failed its health check", "CT 9011 has its old sizes", step="health check")
         self.assertEqual((self.sizes(), self.limit("memory.max"), self.limit("cpuset.cpus.effective")),
                          ((1, 512, 0), str(512 * MIB), "0-0"))
         self.node(fail=[])
@@ -226,20 +237,34 @@ class Resize(Lxc, bakery.RefreshBase):
     def test_a_limit_the_container_didnt_get_is_a_failure(self):
         self.lt.update(cores=2, memoryMiB=1024)
         self.node(cgroup_stuck=["memory.max"])
-        self.assert_failed("it runs with memoryMiB 512, not 1024", "It has its old sizes")
+        self.assert_failed("it runs with memoryMiB 512, not 1024", "CT 9011 has its old sizes")
         self.assertEqual(self.sizes(), (1, 512, 0))
 
     def test_a_refused_set_leaves_it_as_it_was(self):
         self.lt["memoryMiB"] = 1024
         self.node(ct_set_ok=0)
         self.assert_failed("memoryMiB 512 → 1024 not applied to CT 9011", "CT is locked (backup)",
-                           "It has its old sizes")
+                           "It still has its old sizes")
         self.assertEqual((self.sizes(), len(self.sets())), ((1, 512, 0), 1), "nothing to put back")
+
+    def test_a_set_that_timed_out_is_followed_by_the_old_sizes(self):
+        """It may still land on the container's node, so an unchanged config isn't taken for an answer."""
+        self.lt["memoryMiB"] = 1024
+        real, late = pk.subprocess.run, []
+
+        def run(argv, *a, **kw):
+            if "--memory" in argv and not late:
+                late.append(1)
+                raise pk.subprocess.TimeoutExpired(argv, 120)
+            return real(argv, *a, **kw)
+        with mock.patch.object(pk.subprocess, "run", run):
+            self.assert_failed("TimeoutExpired", "It still has its old sizes")
+        self.assertEqual((self.sizes(), len(self.sets())), ((1, 512, 0), 1), "512 set again")
 
     def test_a_put_back_that_fails_too_says_so(self):
         self.lt["memoryMiB"] = 1024
         self.node(fail=["9011|ssh-keygen -yf"], ct_set_ok=1)
-        text = self.assert_failed("CT 9011 may still have the new sizes: putting memoryMiB 512 back failed",
+        text = self.assert_failed("CT 9011 may still have the new sizes", "putting memoryMiB 512 back failed",
                                   "CT is locked (backup)",
                                   "The refresh had failed first: CT 9011 failed its health check",
                                   step="restore")
@@ -265,7 +290,7 @@ class Resize(Lxc, bakery.RefreshBase):
         finally:
             signal.signal(signal.SIGTERM, previous)
         self.assertEqual(cm.exception.stage, "stopped")
-        self.assertIn("It has its old sizes", self.posts[-1][1])
+        self.assertIn("CT 9011 has its old sizes", self.posts[-1][1])
         self.assertEqual((self.sizes(), self.limit("memory.max")), ((1, 512, 0), str(512 * MIB)))
         self.assert_never_stopped()
 

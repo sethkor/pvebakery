@@ -191,7 +191,7 @@ def forced_drift(lt, name, cur, lxc, log):
     running: one that can't be read raises (secretsrc.read_secrets), before anything changed. A row with no
     fingerprint record, or one made with another key, counts as changed, so the guest swaps once (decision 2). A
     container that differs only in cores, memory or swap isn't swapped but resized (resize.size_only), which needs to
-    know that no secret changed: there a secret that can't be read is this refresh's failure, as it was the swap's."""
+    know that no secret changed: there a secret, or the fingerprint key, that can't be read fails this refresh."""
     active = cur.get("active")
     try:
         where = launch.guest_node(active) if active else None
@@ -221,6 +221,10 @@ def forced_drift(lt, name, cur, lxc, log):
     # None of its own: a template whose secrets were all removed needs no key, only its record's names
     key = secretprints.fingerprint_key(make=bool(values))
     if values and key is None:   # never a swap for it: no record could be written after, so it would swap each time
+        if lxc and resize.size_only(drift):   # nothing says whether a secret changed too, which needs a swap
+            raise instance.BuildFailed("refresh", "secrets", f"{drift_text(drift)} not applied: the secret fingerprint "
+                                       "key can't be read or made, so whether a secret changed can't be told; nothing "
+                                       "changed")
         log.line(f"{name}: the secret fingerprint key can't be read or made: secret drift not checked")
     elif read and (values or isinstance(cur.get("secrets"), dict)):
         secrets = secretprints.secret_drift(lt, cur, values, key)
@@ -258,7 +262,7 @@ def drift_warning(lt, name, g, lxc, image, now, log):
     how = ("a new VMID is a new guest, which no refresh makes: put the template's vmids back" if drift[0][0] == "vmids" else f"`{config.hint('refresh', name=name)}` applies them now with " + (
            ("a new slot from the same image, down a minute or two while its data volume moves over"
             if lt.get("dataVolume") else "no downtime (a new slot from the same image)") if lt["refresh"] == "two-slots"
-           else "no restart (set while it runs)" if lxc and resize.size_only(drift)
+           else "no restart (set while it runs, unless a secret changed too)" if lxc and resize.size_only(drift)
            else "a swap onto the same image (stopped for about a minute)") + ", or its next image does")
     schedule.daily_warn(name, f"drift:{name}", now, f":warning: guest {name}: {g.word} {g.vmid} is on its target image, but "
                f"its config differs from its launch template (a template change since it was made, or a change by "

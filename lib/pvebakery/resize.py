@@ -115,13 +115,15 @@ def set_sizes(g, values):
         time.sleep(SIZE_POLL)
 
 
-def sizes_back(g, old, log):
+def sizes_back(g, old, log, refused):
     """The sizes from before a resize that failed, set again and read back. Raises BuildFailed (step restore) if that
-    fails, or if the container has come to use more than they hold: it then keeps what it has."""
+    fails, or if the container has come to use more than they hold: it then keeps what it has. <refused>: Proxmox
+    answered the set with an error (a backup's lock, say), so nothing is set if nothing changed; one that timed out or was cut
+    off may still land on another node, so there the old sizes are always set."""
     text = ", ".join(f"{SIZE_FIELDS[k]} {'none' if v is None else v}" for k, v in old.items())
     try:
         g.follow()   # wherever HA has it now
-        if not size_mismatch(g, old):   # the set was refused (a backup's lock, say): nothing to put back
+        if refused and not size_mismatch(g, old):
             return
         over = not_fitting(cgroup_sizes(g), old)
         if over:
@@ -129,8 +131,9 @@ def sizes_back(g, old, log):
         set_sizes(g, old)
     except (*SIZE_ERRORS, instance.BuildFailed) as e:
         log.line(f"{g.name}: putting {text} back failed too: {recovery.failure_text(e)}")
-        raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} may still have the new sizes: putting {text} "
-                                   f"back failed ({recovery.failure_text(e)})") from None
+        raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} may still have the new sizes, which "
+                                   f"no drift warning will then report: putting {text} back failed "
+                                   f"({recovery.failure_text(e)})") from None
 
 
 def resize_ct(lt, name, cur, log):
@@ -138,7 +141,8 @@ def resize_ct(lt, name, cur, log):
     differs in nothing else (size_only): checked against what it uses now, set, read back, then its health check. A
     failure or a stop after that puts the old sizes back. guests.json isn't touched: the drift check reads the guest's
     own config. Returns the ✅'s summary, or None if the drift has gone since it was read. The memory check can't rule
-    out a container that grows in the moment before the set."""
+    out a container that grows in the moment before the set. There's no marker as a swap's: a run killed outright
+    (SIGKILL, the node down) between the set and the put-back leaves the template's sizes, unchecked."""
     vmid = cur["active"]
     g = guest.CtGuest(lt, vmid, log)
     try:
@@ -170,13 +174,13 @@ def resize_ct(lt, name, cur, log):
         with recovery.stop_deferred():
             log.line(f"{name}: resize failed ({recovery.failure_text(e)}); putting the old sizes back")
             try:
-                sizes_back(g, old, log)
+                sizes_back(g, old, log, isinstance(e, subprocess.CalledProcessError))
             except instance.BuildFailed as r:
                 raise recovery.restore_failed(e, r) from None
             if isinstance(e, instance.BuildFailed):
-                raise instance.BuildFailed(e.stage, e.step, f"{e.detail}. It has its old sizes") from None
+                raise instance.BuildFailed(e.stage, e.step, f"{e.detail}. CT {vmid} has its old sizes") from None
             if isinstance(e, SIZE_ERRORS):
                 raise instance.BuildFailed("refresh", "resize", f"{what} not applied to CT {vmid} "
-                                           f"({recovery.failure_text(e)}). It has its old sizes") from None
+                                           f"({recovery.failure_text(e)}). It still has its old sizes") from None
             raise
     return f"{name}: {what} applied to CT {vmid} while it ran, with no restart"
