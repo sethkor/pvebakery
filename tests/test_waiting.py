@@ -203,6 +203,24 @@ class Line(Base):
         self.assertIn("wasn't started", self.err.getvalue())
         self.assertNotIn("starting", self.read()["build hello"])
 
+    def test_a_unit_that_never_took_its_place_is_left_to_the_daily_run(self):
+        self.line(build_hello=self.entry(1.0, starting=time.time() - pk.START_GRACE - 1))
+        self.finish(self.held())
+        self.assertEqual(self.started(), [])
+        self.assertEqual(self.daily(), [BUILD.format("hello"), REFRESH])
+
+    def test_the_same_job_giving_up_between_the_two_looks_isnt_run_again(self):
+        real, looks = pk.start_waiting, []
+
+        def look(*a, **kw):
+            if looks:
+                self.line(build_hello=self.entry(1.0))
+            looks.append(1)
+            return real(*a, **kw)
+        self.patch("start_waiting", look)
+        self.finish(self.held(), "build hello")
+        self.assertEqual((len(looks), self.started(), self.read()), (2, [], {}))
+
     def test_a_line_that_isnt_json_keeps_no_job_from_running(self):
         bad = [{"since": "z"}, {"since": 1e99}, {"since": 1, "windows": ["x"]}, {"since": 1, "windows": 5},
                {"since": 1, "windows": [5]}, {"since": 1, "starting": "x"}, 3]

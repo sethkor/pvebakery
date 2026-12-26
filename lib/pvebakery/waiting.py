@@ -188,10 +188,13 @@ def queue_running():
         return None
 
 
-def queue_start(only=None):
+def queue_start(only=None, done=None):
     """Starts each entry nothing on this node waits as (it gave up, its process died, or it waited on another node),
-    first in line first; <only>: of these jobs alone. Each then waits in its place. Returns the jobs started. Never
-    raises for a unit that doesn't start or a file it can't write: the entry stays for the next release of the lock
+    first in line first; <only>: of these jobs alone (the daily run). Each then waits in its place. Returns the jobs
+    started. <done>: the job finishing now, whose entry (asked for again while it ran, and given up) goes: it has just
+    run, and a restart would stop its own unit. One started before that never took its place (its unit refuses: the
+    storage or the tree isn't right, say) is left to the daily run, or every job behind it would wait for it again.
+    Never raises for a unit that doesn't start or a file it can't write: the entry stays for the next release of the lock
     or the daily run. `restart`, not `start`: the unit of a job that has only just given up is still active while its
     process exits, and a start would join it and do nothing."""
     started = []
@@ -202,7 +205,13 @@ def queue_start(only=None):
                 e = line[k]
                 if k == running or queue_live(e) or 0 <= time.time() - (e.get("starting") or 0) < START_GRACE:
                     continue
-                if not e.get("restart"):   # its process died, and no unit can repeat it
+                if k == done:
+                    del line[k]
+                    print(f"{config.LOG_PREFIX}: {k} was asked for again while it ran, and gave up waiting: not run "
+                          "again")
+                elif e.get("starting") and only is None:
+                    continue
+                elif not e.get("restart"):   # its process died, and no unit can repeat it
                     del line[k]
                 elif only is None or k in only:
                     e.update(proc=None, starting=time.time())

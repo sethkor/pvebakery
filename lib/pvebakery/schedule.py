@@ -152,7 +152,7 @@ def daily(tree, now, state_path=None):
             started.append(name)
             print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
     # Always: a build refreshes only its own recipe's guests, so the others (a guest due in its window) need this
-    # run too. The refresh waits for the lock, so it follows the builds just started.
+    # run too. It waits its turn for the lock with the builds just started (waiting.queue_order).
     if "refresh" not in again:
         pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])
     return started
@@ -162,7 +162,8 @@ def start_line(decisions):
     """The daily run's look at the jobs waiting for the run lock (waiting.py): a build no longer due (up to date, or its
     pipeline disabled or gone; <decisions>: {enabled pipeline: plan()'s decision}) leaves the line, and one nothing
     waits as (its node restarted, or another node was the runner) is started again, before the builds newly due. One
-    whose source is down keeps its place. Returns the jobs started; best effort, as the due builds start anyway."""
+    whose source is down keeps its place. One that is "failed" or "backing off" is started: every run of a job takes
+    it out of the line, so it was asked for by hand since, as `pvebakery run` retries. Returns the jobs started; best effort, as the due builds start anyway."""
     try:
         line = waiting.queue_read()
         builds = {k: decisions.get(k.partition(" ")[2]) for k in line

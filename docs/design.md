@@ -782,7 +782,8 @@ flowchart LR
 - **A job that gave up is started again when the lock frees**, in its old place. The job that frees the lock starts the
   unit of every such job (`systemctl restart`), and each waits its turn. The notification comes each time one gives up.
 - **The daily run starts what nothing else did:** a job whose node restarted while it waited, one that waited on a
-  node that's no longer the runner, or one that gave up behind a job that was killed before it could start it. It also
+  node that's no longer the runner, one that gave up behind a job that was killed before it could start it, or one
+  whose unit was started again but exited before it joined the line (a storage or tree problem, say). It also
   drops a build that is no longer due (up to date, or its pipeline disabled or gone), and leaves one whose source is
   unreachable in line.
 - **A runner change doesn't run one twice.** A job that waited checks, once it has the lock, that its place is still

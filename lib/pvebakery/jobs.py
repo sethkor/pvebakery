@@ -248,7 +248,7 @@ def take_lock(lock, job, label, restart=True, windows=()):
             say(why)
             if joined:
                 waiting.queue_give_up(key)
-            if not joined or not try_lock():
+            if not joined or not restart or not try_lock():
                 return why
             waiting.queue_take_back(key)
             print(f"{config.LOG_PREFIX}: the lock is free after all; {label} starts", file=sys.stderr)
@@ -298,18 +298,13 @@ def finish_job(lock, done=None):
     (take_lock's last try finds the lock free, or this finds the job)."""
     clear_job()
     try:
-        same = waiting.queue_read().get(done) if done else None
-        if same and not waiting.queue_live(same):
-            waiting.queue_drop(done)
-            print(f"{config.LOG_PREFIX}: {done} was asked for again while it ran, and gave up waiting: not run again")
-        start_waiting()
-    except OSError as e:
-        print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}; no waiting job started", file=sys.stderr)
-    fcntl.flock(lock, fcntl.LOCK_UN)
-    start_waiting()
+        start_waiting(done=done)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+    start_waiting(done=done)
 
 
-def start_waiting(only=None):
+def start_waiting(only=None, done=None):
     """waiting.queue_start on the runner: another node's jobs in line are the new runner's to start."""
     try:
         if not waiting.queue_read():
@@ -321,7 +316,7 @@ def start_waiting(only=None):
     if why:
         print(f"{config.LOG_PREFIX}: {why}; the jobs waiting for the lock are left to it", file=sys.stderr)
         return []
-    return waiting.queue_start(only)
+    return waiting.queue_start(only, done)
 
 
 # The library's small state files, in CLUSTER_LIB.
