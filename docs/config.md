@@ -228,7 +228,8 @@ made with another key (lost or replaced), counts as changed and swaps once. The 
 api-key unchanged, db-password changed` (sorted by name), and the ✅ says `secret db-password changed: applied`; the
 refresh's `metrics.jsonl` line gets `"secrets": [names]`. Never a value, a fingerprint or the key. A secret that can't
 be read then, or a fingerprint key that can't be read or made, is a journal line and no secret drift: the refresh goes
-on with the template drift (whose swap reads the secrets again, and fails as any refresh does) or the up-to-date pass.
+on with the template drift (whose swap reads the secrets again, and fails as any refresh does; a container's change of
+[size alone](tree.md#a-containers-size) fails at once instead) or the up-to-date pass.
 If the guest's config can't be read again just before a same-identity swap, the secrets are still applied, and the ✅
 says `template drift not checked nor applied`.
 
@@ -417,7 +418,8 @@ A cluster-wide run record in `state.dir` also stops two jobs from overlapping, w
 | `slack.alerts_webhook_file` | `slack-webhook-alerts` | File for alerts, tried first for an alert (falls back to `webhook_file`); null: alerts go to `webhook_file` |
 | `command` | null | With `backend: command` (and required by it): an argv list run per event with JSON `{"level": "info" or "alert", "text": …}` on stdin, which must exit 0 within 20 s. The text has `<` and `>` removed, and so is an `@` followed by a letter, digit or `_` (so no `@name` mentions); any other `@` stays |
 
-A notification that can't be sent never fails a build or a refresh.
+Whatever the backend, pvebakery prints each event on stderr too, prefixed `<log_prefix>: `, so the journal (or the
+terminal, for a run by hand) always has it. A notification that can't be sent never fails a build or a refresh.
 
 ## `hooks`
 

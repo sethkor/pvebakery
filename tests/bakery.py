@@ -179,7 +179,8 @@ NODE_TOOLS = {"QM": "qm", "PVESM": "pvesm", "QEMU_IMG": "qemu-img", "PVESH": "pv
 
 class BuildBase(unittest.TestCase):
     """A stub node (self.stub, its directory self.d) with pvebakery's tools, paths and hooks pointed at it, run
-    in-process; notifications collected in self.posts as (alert, text). No tests of its own.
+    in-process; notifications collected in self.posts as (alert, text), and on stderr as common.slack's are. No tests
+    of its own.
 
     shared_lib: True puts the cluster's state (CLUSTER_LIB) in this node's lib, False in a directory of its own."""
 
@@ -211,7 +212,7 @@ class BuildBase(unittest.TestCase):
         self.patch("RUNNER_CHECK", ())
         self.patch("EXEC_POLL", 0)
         self.posts = []
-        self.patch("slack", lambda text, alert: self.posts.append((alert, text)) or True)
+        self.patch("slack", lambda text, alert: pk.journal(text) or self.posts.append((alert, text)) or True)
         self.parent = dict(VM_PARENT)
         self.patch("resolve", lambda s: self.parent)
         self.patch("security_index", lambda name: {})

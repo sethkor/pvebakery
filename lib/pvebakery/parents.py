@@ -89,11 +89,11 @@ def read_record(path):
             os.replace(path, bad)
         except OSError:
             bad = None
-        print(f"cache: {path} unreadable ({type(e).__name__}: {e}), starting a new one"
-              + (f"; the old one is {bad}" if bad else ""), file=sys.stderr)
         if bad:
             common.slack(f":warning: image pipeline cache on {pve.here()}: {os.path.basename(path)} unreadable "
-                  f"({type(e).__name__}), started a new one; the old one is kept as {bad}", alert=False)
+                  f"({type(e).__name__}: {e}), started a new one; the old one is kept as {bad}", alert=False)
+        else:
+            print(f"cache: {path} unreadable ({type(e).__name__}: {e}), starting a new one", file=sys.stderr)
         return {}
 
 

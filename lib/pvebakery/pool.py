@@ -269,5 +269,5 @@ def refresh_pool(tree, name, now, log):
     summary = (f"{name}: workers {' '.join(str(r['vmid']) for r in stale)} made from {image} for {d.name}"
                + (f", {' '.join(gone)} removed" if gone else "") + f", {len(good())} in its pool"
                + (f", {' '.join(waiting)} waiting for their node" if waiting else ""))
-    log.line(summary + f" ({round(time.monotonic() - t0)} s)")
+    log.line(f"{name}: refresh took {round(time.monotonic() - t0)} s")   # the summary itself is the ✅ (refresh_one)
     return summary
