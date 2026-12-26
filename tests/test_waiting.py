@@ -1,0 +1,357 @@
+"""The line of jobs waiting for the run lock (waiting.json: pvebakery.waiting, jobs.take_lock, jobs.finish_job): served
+in the order they came, one that gives up is started again when the lock frees, and none is lost or run twice when a
+node restarts or loses the runner role. On a stub node (bakery.BuildBase), where a started unit is a call in
+node.json's `started`; Overlap forks real processes and plays systemd for them."""
+import datetime
+import fcntl
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import bakery
+from bakery import LOCAL, NOW, OTHER, pk
+
+BUILD = "pvebakery@{}.service"
+REFRESH = "pvebakery-refresh.service"
+OPEN, SHUT = "00:00-23:59", "03:00-03:01"   # refreshWindows, at the time the fake clock below says (13:00 local)
+
+
+class Base(bakery.BuildBase):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.clib, exist_ok=True)
+        self.patch("TREE", pk.TREE)   # main() sets it from --root
+        self.patch("utc_now", lambda: datetime.datetime(2026, 10, 16, 3, 0, tzinfo=datetime.timezone.utc))
+        self.other = subprocess.Popen(["sleep", "600"])   # a process that waits as another job
+        self.addCleanup(self.end_other)
+
+    def end_other(self):
+        self.other.kill()
+        self.other.wait()
+
+    def entry(self, since, proc=None, **kw):
+        return {"since": since, "node": LOCAL, "proc": proc, "windows": [], "restart": True, **kw}
+
+    def line(self, **entries):
+        """waiting.json: build_x=… is job "build x"."""
+        pk.write_json(pk.queue_path(), {k.replace("_", " "): e for k, e in entries.items()})
+
+    def read(self):
+        return pk.load_json(pk.queue_path())
+
+    def live(self):
+        return pk.queue_proc(self.other.pid)
+
+    def lock(self):
+        f = open(os.path.join(pk.LIB, "run.lock"), "w")
+        self.addCleanup(f.close)
+        return f
+
+    def held(self):
+        f = self.lock()
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return f
+
+    def take(self, job="build hello", lock=None, **kw):
+        """take_lock, its stderr in self.err; run.lock is freed again unless the caller gives its <lock>."""
+        self.err, f = io.StringIO(), lock or self.lock()
+        try:
+            with mock.patch.object(sys, "stderr", self.err), redirect_stdout(self.err):
+                return pk.take_lock(f, job, job, **kw)
+        finally:
+            if not lock:
+                f.close()
+
+    def finish(self, lock, done=None):
+        self.err = io.StringIO()
+        with mock.patch.object(sys, "stderr", self.err), redirect_stdout(self.err):
+            pk.finish_job(lock, done)
+
+    def started(self):
+        return self.node().get("started", [])
+
+
+class Line(Base):
+    def test_a_build_that_gives_up_is_started_when_the_lock_frees(self):
+        holder = self.held()
+        self.patch("LOCK_WAIT", 0)
+        self.assertIn("still locked after 0 s", self.take())
+        e = self.read()["build hello"]
+        self.assertIsNone(e["proc"], "nothing waits as it now")
+        self.assertEqual(len(self.posts), 1)
+        self.assertIn("in line, and starts when the lock is free", self.posts[0][1])
+        self.finish(holder)
+        self.assertEqual(self.started(), [BUILD.format("hello")], "once, though the line is looked at twice")
+        self.patch("LOCK_WAIT", 1800)
+        lock = self.lock()
+        self.assertIsNone(self.take(lock=lock), "its unit gets the lock")
+        self.assertEqual(self.read(), {}, "and leaves the line")
+        self.finish(lock, "build hello")
+        self.assertEqual(self.started(), [BUILD.format("hello")], "not run twice")
+
+    def test_it_keeps_its_place_when_it_waits_again(self):
+        self.held()
+        self.patch("LOCK_WAIT", 0)
+        self.line(build_hello=self.entry(100.0, starting=time.time()))
+        self.take()
+        e = self.read()["build hello"]
+        self.assertEqual(e["since"], 100.0)
+        self.assertNotIn("starting", e)
+
+    def test_the_first_to_come_goes_first(self):
+        self.patch("LOCK_WAIT", 0)
+        self.line(build_first=self.entry(1.0, self.live()))
+        why = self.take()   # the lock is free, but another process has waited longer
+        self.assertIn("with build first next", why)
+        self.end_other()    # it died: its place holds nobody up
+        self.assertIsNone(self.take())
+        self.assertIn("build first", self.read(), "but isn't lost")
+
+    def test_one_just_started_again_goes_first_until_it_should_have_come(self):
+        self.line(build_first=self.entry(1.0, starting=time.time()))
+        self.assertEqual(pk.queue_ahead("build hello"), "build first")
+        self.line(build_first=self.entry(1.0, starting=time.time() - pk.START_GRACE - 1))
+        self.assertIsNone(pk.queue_ahead("build hello"))
+        self.line(build_first=self.entry(1.0, starting=time.time() + 9999))
+        self.assertIsNone(pk.queue_ahead("build hello"), "a clock put back holds nobody up")
+
+    def test_a_refresh_goes_first_only_while_a_window_is_open(self):
+        for window, first in ((OPEN, "refresh"), (SHUT, "build hello")):
+            self.line(build_hello=self.entry(1.0), refresh=self.entry(2.0, windows=[window]))
+            self.assertEqual(pk.queue_order(pk.queue_read())[0], first, window)
+
+    def test_a_job_already_waited_for_by_another_process_doesnt_run_too(self):
+        self.line(build_hello=self.entry(1.0, self.live()))
+        self.assertIn(f"process {self.other.pid} already waits", self.take())
+        self.assertEqual(self.read()["build hello"]["proc"], self.live(), "the other's place is untouched")
+        self.assertFalse(os.path.exists(os.path.join(self.clib, "run.json")))
+
+    def test_the_lock_freed_as_it_gave_up_is_taken(self):
+        holder = self.held()
+        self.patch("LOCK_WAIT", 0)
+        self.patch("slack", lambda text, alert: fcntl.flock(holder, fcntl.LOCK_UN) or True)
+        self.assertIsNone(self.take())
+        self.assertEqual(self.read(), {})
+
+    def test_the_lock_freed_as_it_gave_up_but_its_unit_already_started(self):
+        holder = self.held()
+        self.patch("LOCK_WAIT", 0)
+        real = pk.queue_give_up
+
+        def give_up(key):
+            real(key)
+            pk.finish_job(holder)
+        self.patch("queue_give_up", give_up)
+        self.assertIsNotNone(self.take(), "the unit runs it, not this process too")
+        self.assertEqual(self.started(), [BUILD.format("hello")])
+        self.assertIn("starting", self.read()["build hello"])
+
+    def test_a_job_no_unit_can_repeat_only_holds_a_place(self):
+        holder = self.held()
+        self.patch("LOCK_WAIT", 0)
+        self.take("refresh", restart=False)
+        self.assertEqual(self.read(), {})
+        self.assertNotIn("in line", self.posts[0][1])
+        self.line(**{"refresh #1": self.entry(1.0, "gone 1 1", restart=False)})   # its process was killed
+        self.finish(holder)
+        self.assertEqual((self.started(), self.read()), ([], {}))
+
+    def test_another_tree_or_state_isnt_the_units_job(self):
+        self.patch("TREE", os.path.abspath(pk.CFG["tree"]))
+        self.assertTrue(pk.repeatable(pk.STATE))
+        self.assertFalse(pk.repeatable("/tmp/other.json"))
+        self.patch("TREE", "/somewhere/else")
+        self.assertFalse(pk.repeatable())
+
+    def test_an_operators_stop_leaves_the_line_and_a_shutdown_doesnt(self):
+        self.held()
+        for system, stays in (("running", False), ("degraded", False), ("stopping", True), ("", True)):
+            self.node(system=system)
+            pk.queue_drop("build hello")
+            before = signal.signal(signal.SIGTERM, pk.stopped)
+            try:
+                with mock.patch.object(pk.time, "sleep", lambda s: signal.raise_signal(signal.SIGTERM)):
+                    self.assertIn("systemd stopped it", self.take())
+            finally:
+                signal.signal(signal.SIGTERM, before)
+            self.assertEqual("build hello" in self.read(), stays, system)
+
+    def test_ctrl_c_leaves_the_line(self):
+        self.held()
+        with mock.patch.object(pk.time, "sleep", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.take()
+        self.assertEqual(self.read(), {})
+
+    def test_the_same_job_asked_for_while_it_ran_isnt_run_again(self):
+        lock = self.held()
+        self.line(build_hello=self.entry(1.0), build_other=self.entry(2.0))
+        self.finish(lock, "build hello")
+        self.assertEqual(self.started(), [BUILD.format("other")])
+
+    def test_a_unit_that_doesnt_start_stays_in_line_and_holds_nobody_up(self):
+        self.line(build_hello=self.entry(1.0))
+        with mock.patch.object(pk, "SYSTEMCTL", "/nonexistent"):
+            self.finish(self.held())
+        self.assertIn("wasn't started", self.err.getvalue())
+        self.assertNotIn("starting", self.read()["build hello"])
+
+    def test_a_line_that_isnt_json_keeps_no_job_from_running(self):
+        for text in ("{", "[]", '{"build x": 3, "build y": {"since": "z"}}'):
+            with open(pk.queue_path(), "w", encoding="utf-8") as f:
+                f.write(text)
+            self.assertIsNone(self.take(), text)
+
+    def test_without_quorum_nothing_runs(self):
+        self.held()
+        self.patch("LOCK_WAIT", 0)
+        with mock.patch.object(pk, "write_json", side_effect=OSError("Read-only file system")):
+            self.assertIn("still locked", self.take())
+        self.assertIn("waits without a place in line", self.err.getvalue())
+
+    # ---- a node that restarts, or loses the runner role
+
+    def test_a_job_waiting_when_its_node_restarted_is_started_once(self):
+        self.line(build_hello=self.entry(1.0, f"another-boot {self.other.pid} 1"))
+        self.finish(self.held())
+        self.assertEqual(self.started(), [BUILD.format("hello")])
+
+    def test_a_job_that_waited_doesnt_run_once_another_node_is_the_runner(self):
+        holder = self.held()
+
+        def moved(seconds):
+            self.patch("RUNNER_NODE", OTHER)
+            fcntl.flock(holder, fcntl.LOCK_UN)
+        with mock.patch.object(pk.time, "sleep", moved):
+            self.assertIn(f"{OTHER} is the runner", self.take())
+        self.assertIn("build hello", self.read(), "the new runner's to start")
+        self.finish(self.held())
+        self.assertEqual(self.started(), [], "not from here")
+
+    def test_a_job_the_new_runner_took_over_doesnt_run_here_too(self):
+        for after in ({}, {"build_hello": self.entry(1.0, "b 1 1", node=OTHER)}):   # it ran there, or waits there
+            holder = self.held()
+
+            def taken(seconds, after=after, holder=holder):
+                self.line(**after)
+                fcntl.flock(holder, fcntl.LOCK_UN)
+            with mock.patch.object(pk.time, "sleep", taken):
+                self.assertIn("another run of it took its place", self.take())
+            self.assertEqual(self.read(), {k.replace("_", " "): e for k, e in after.items()})
+
+    def test_another_nodes_waiting_job_is_the_runners_to_start(self):
+        self.line(build_hello=self.entry(1.0, self.live(), node=OTHER))
+        self.finish(self.held())
+        self.assertEqual(self.started(), [BUILD.format("hello")])
+
+    # ---- the daily run, the dry run and the summary
+
+    def daily(self):
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(sys, "stderr", out):
+            pk.daily(self.tree, NOW)
+        return self.started()
+
+    def test_the_daily_run_starts_what_waits_once_and_first(self):
+        self.line(refresh=self.entry(1.0), build_hello=self.entry(2.0))
+        self.assertEqual(self.daily(), [REFRESH, BUILD.format("hello")])
+
+    def test_the_daily_run_drops_a_build_no_longer_due(self):
+        self.line(build_gone=self.entry(1.0), build_hello=self.entry(2.0))
+        with mock.patch.object(pk, "plan", lambda *a: [("hello", "up to date", ["x"])]):
+            self.assertEqual(self.daily(), [REFRESH])
+        self.assertEqual(self.read(), {})
+
+    def test_the_daily_run_keeps_a_build_whose_source_is_down(self):
+        self.line(build_hello=self.entry(2.0))
+        with mock.patch.object(pk, "plan", lambda *a: [("hello", "waiting", ["x"])]):
+            self.assertEqual(self.daily(), [REFRESH])
+        self.assertIn("build hello", self.read())
+
+    def test_a_running_job_is_never_started_again_over_itself(self):
+        self.line(build_hello=self.entry(1.0))
+        pk.write_json(os.path.join(self.clib, "run.json"),
+                      {"node": LOCAL, "pid": self.other.pid, "what": "build hello", "started": time.time()})
+        self.assertEqual(pk.queue_start(), [])
+        self.end_other()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.queue_start(), ["build hello"], "a mark whose process is gone is no running job")
+
+    def test_the_dry_run_and_the_summary_say_what_waits(self):
+        at = datetime.datetime(2026, 10, 16, 1, 5, tzinfo=datetime.timezone.utc).timestamp()
+        self.line(build_hello=self.entry(at), refresh=self.entry(at + 60))
+        src = os.path.join(self.d, "src.json")
+        with open(src, "w", encoding="utf-8") as f:
+            json.dump(bakery.SOURCES, f)
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(sys, "stderr", io.StringIO()):
+            rc = pk.main(["--root", bakery.TREE, "run", "--dry-run", "--state", pk.STATE, "--sources-file", src])
+            text = pk.summary(self.tree, NOW)
+        self.assertEqual(rc, 0)
+        self.assertRegex(out.getvalue(), r"pipeline hello: .+, waiting for the lock since 2026-10-16T01:05Z: ")
+        self.assertIn("guest refresh: waiting for the lock since 2026-10-16T01:06Z", out.getvalue())
+        self.assertIn("• build hello: waiting for the lock since 2026-10-16T01:05Z", text)
+
+
+class Overlap(Base):
+    """Real processes on one lock, each giving up long before the one before it is done."""
+
+    def job(self, name):
+        """Fork a process that is job <name>'s unit: it takes the lock, works for 0.6 s and notes its name."""
+        pid = os.fork()
+        if pid:
+            self.pids.append(pid)
+            return
+        try:
+            sys.stderr = sys.stdout = io.StringIO()
+            with open(os.path.join(pk.LIB, "run.lock"), "w") as lock:
+                if pk.take_lock(lock, name, name) is None:
+                    with open(self.ran, "a", encoding="utf-8") as f:
+                        f.write(name + "\n")
+                    time.sleep(0.6)
+                    pk.finish_job(lock, name)
+        finally:
+            os._exit(0)
+
+    def systemd(self):
+        """Fork a job for each unit asked for since the last look."""
+        units = self.started()[self.seen:]
+        self.seen += len(units)
+        for u in units:
+            self.job("refresh" if u == REFRESH else "build " + u.partition("@")[2].removesuffix(".service"))
+
+    def test_two_builds_and_a_refresh_all_run_in_order(self):
+        self.patch("LOCK_WAIT", 0.2)
+        self.patch("LOCK_POLL", 0.02)
+        self.ran, self.pids, self.seen = os.path.join(self.d, "ran"), [], 0
+        names = ["build one", "build two", "refresh"]
+        for n in names:
+            self.job(n)
+            time.sleep(0.1)
+        end = time.monotonic() + 30
+        ran = []
+        while len(ran) < 3 and time.monotonic() < end:
+            self.systemd()
+            time.sleep(0.05)
+            if os.path.exists(self.ran):
+                with open(self.ran, encoding="utf-8") as f:
+                    ran = f.read().split("\n")[:-1]
+        time.sleep(1)   # the last one finishes; anything started twice would show
+        self.systemd()
+        for pid in self.pids:
+            os.waitpid(pid, 0)
+        with open(self.ran, encoding="utf-8") as f:
+            self.assertEqual(f.read().split("\n")[:-1], names)
+        self.assertGreaterEqual(self.seen, 2, "both waiting jobs gave up and were started again")
+        self.assertEqual(self.read(), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

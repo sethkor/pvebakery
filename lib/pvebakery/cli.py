@@ -85,7 +85,7 @@ import sys
 
 from pvebakery import (common, config, distribution, dryrun, instance, integrity, jobs, launch, nodeinstall, parents,
                        pipeline, pve, purge, schedule, schema, secretprints, secretsrc, siteinit, sourcesetup, storage,
-                       times, units)
+                       times, units, waiting)
 
 BUSY_EXIT = 3   # refresh GUEST: nothing failed, but a guest named was busy (its idleCheck) and wasn't refreshed
 
@@ -348,7 +348,10 @@ def main(argv=None):
             with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
                 # Wait for a build (it refreshes only its own recipe's guests, from the tree it loaded): a pin or
                 # another guest's change mustn't wait for the next run.
-                if jobs.take_lock(lock, "refresh", "refresh"):
+                again = not a.guests and jobs.repeatable()   # what the refresh unit runs
+                windows = {lt["refreshWindow"] for lt in tree["launch-templates"].values()
+                           if lt["enabled"] and lt.get("refreshWindow")} if again else ()
+                if jobs.take_lock(lock, "refresh", "refresh", restart=again, windows=sorted(windows)):
                     return 1
                 try:
                     # With no names, the scheduled run: it checks up-to-date guests' secrets too (secretRotation)
@@ -370,7 +373,7 @@ def main(argv=None):
                         print(f"{config.LOG_PREFIX}: refresh: distribute: {dist} node(s) failed", file=sys.stderr)
                     fails += 1 if dist else 0
                 finally:
-                    jobs.clear_job()
+                    jobs.finish_job(lock, "refresh" if again else None)
         except instance.BuildFailed as e:   # stopped by systemd: refresh_each posts one at a guest; anywhere else, here
             if not getattr(e, "posted", False):
                 common.slack(f":x: guest refresh on {pve.here()} stopped by systemd outside a guest's refresh; "
@@ -400,7 +403,7 @@ def main(argv=None):
             try:
                 fails = distribution.distribute(tree)
             finally:
-                jobs.clear_job()
+                jobs.finish_job(lock)
         if fails:
             print(f"{config.LOG_PREFIX}: distribute: {fails} node(s) failed", file=sys.stderr)
         return 1 if fails else 0
@@ -427,7 +430,7 @@ def main(argv=None):
             try:
                 return distribution.restore_image(a.image)
             finally:
-                jobs.clear_job()
+                jobs.finish_job(lock)
     if a.cmd == "cache":
         fails = parents.cache(tree, a.parents, times.utc_now())
         if fails:
@@ -485,7 +488,12 @@ def main(argv=None):
                 print(name)
                 print(f"{config.LOG_PREFIX}: {name} due: {'; '.join(reasons)}", file=sys.stderr)
         return 0
+    # Whose turn hasn't come (a dry run given another --state reads nothing else of the cluster's)
+    line = waiting.queue_since() if a.state == config.STATE else {}
     for name, decision, reasons in results:
-        print(f"pipeline {name}: {decision}: {'; '.join(reasons)}")
+        wait = line.get(f"build {name}")
+        print(f"pipeline {name}: {decision}{', ' + wait if wait else ''}: {'; '.join(reasons)}")
+    if "refresh" in line:
+        print(f"guest refresh: {line['refresh']}")
     print("dry run: nothing built")
     return 0
