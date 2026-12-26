@@ -35,7 +35,7 @@ class Leftovers:
                 self.states[got] = "dead"
             else:
                 if e["node"] != pve.here() and self.online is None:
-                    self.online = jobs.nodes_online() or set()
+                    self.online = jobs.nodes_up()[0] or set()
                 self.states[got] = jobs.verdict(e, self.online, stale=False)
         return self.states[got]
 

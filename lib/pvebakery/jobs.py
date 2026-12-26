@@ -112,9 +112,10 @@ def my_key():
 
 def verdict(e, online, stale=True):
     """Whether the job of run.json entry <e> still runs: "live", "dead" or "unknown" (its node is offline, or can't be
-    asked, or this one's /proc can't be read). <online>: the nodes online, None when they can't be listed. An entry with
-    no proc is v0.14.0's or older: one here is over, as such a job holds the gate no newer one gets past (JobLock), and
-    one elsewhere counts until it's stale. <stale> False: one that can't be asked about stays "unknown", however old."""
+    asked, or this one's /proc can't be read). <online>: the nodes corosync has up (nodes_up), None when that can't be
+    read. An entry with no proc is v0.14.0's or older: one here is over, as such a job holds the gate no newer one gets
+    past (JobLock), and one elsewhere counts until it's stale. <stale> False: one that can't be asked about stays
+    "unknown", however old."""
     if e["node"] == pve.here():
         return waiting.proc_here(e["proc"]) if e.get("proc") else "dead"
     stale = stale and time.time() - e["started"] > job_stale_after()
@@ -136,24 +137,27 @@ def ask_node(e):
     return waiting.proc_verdict(e["proc"], text)
 
 
-def nodes_online():
-    """The nodes online, as a set; None when they can't be listed."""
+def nodes_up():
+    """(up, down): the nodes corosync has up, and those it has down; (None, none) when that can't be read."""
     try:
-        return set(pve.online_nodes()[0])
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return None
+        members = pve.cluster_members()
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError,
+            AttributeError):
+        return None, set()
+    return {n for n, up in members.items() if up}, {n for n, up in members.items() if not up}
 
 
 def look(entries):
-    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node is offline. Asked before the
-    mutex is taken, as it may take a while."""
-    online, dead, away = None, set(), set()
+    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node corosync says is down. One on
+    a node that is up but can't be asked, or that corosync doesn't name, is neither: it counts until it's stale. Asked
+    before the mutex is taken, as it may take a while."""
+    up, down, dead, away = None, set(), set(), set()
     if any(e["node"] != pve.here() for e in entries):
-        online = nodes_online()
+        up, down = nodes_up()
     for e in entries:
-        if verdict(e, online) == "dead":
+        if verdict(e, up) == "dead":
             dead.add(job_key(e))
-        elif online is not None and e["node"] != pve.here() and e["node"] not in online:
+        elif e["node"] != pve.here() and e["node"] in down:
             away.add(job_key(e))
     return dead, away
 

@@ -270,7 +270,7 @@ class AnyNode(bakery.BuildBase):
 
     def test_no_pvesh_counts_as_held(self):
         self.job(ELSEWHERE)
-        with mock.patch.object(pk, "online_nodes", side_effect=FileNotFoundError("pvesh")):
+        with mock.patch.object(pk, "cluster_members", side_effect=FileNotFoundError("pvesh")):
             self.assertEqual(pk.other_job(), ELSEWHERE)
 
     def test_an_unreadable_job_mark_counts_as_held(self):
@@ -366,6 +366,48 @@ class AnyNode(bakery.BuildBase):
         self.jobs(self.entry("build hello"), **{ELSEWHERE: "offline"})
         self.assertIsNone(pk.mark_job("build hello", "hello"))
         self.assertEqual([e["node"] for e in pk.run_entries()], [ELSEWHERE, LOCAL], "it may still run, cut off")
+
+    def refused_beside(self, entry):
+        """A build and a refresh are both refused beside <entry>, another node's, which stays."""
+        self.assertEqual(pk.other_job(), ELSEWHERE)
+        self.assertEqual(pk.mark_job("build hello", "hello"), ELSEWHERE)
+        self.assertEqual(pk.run_entries(), [entry])
+
+    def test_a_node_whose_pvestatd_is_silent_still_blocks(self):
+        """/nodes calls it "unknown", but corosync has it up."""
+        job = self.entry("build hello-files")
+        for text, rc in ((self.stat(), 0), ("", 255)):   # asked, or not to be reached
+            with self.subTest(rc=rc):
+                self.answers(text, rc)
+                self.jobs(job, **{ELSEWHERE: "unknown"})
+                self.assertEqual(pk.online_nodes(), ([LOCAL], [ELSEWHERE]))
+                self.refused_beside(job)
+
+    def test_a_job_blocks_until_stale_unless_corosync_says_its_node_is_down(self):
+        job = self.entry("build hello-files")
+        old = self.entry("build hello-files", age=pk.job_stale_after() + 60)
+        self.answers("", 255)
+
+        def unreadable():
+            raise subprocess.CalledProcessError(2, ["pvesh"], stderr="ipcc_send_rec failed")
+        for why, members in (("membership can't be read", unreadable), ("up", lambda: {LOCAL: True, ELSEWHERE: True}),
+                             ("in no cluster: this node alone", lambda: {LOCAL: True})):
+            with self.subTest(why):
+                self.jobs(job)
+                self.patch("cluster_members", members)
+                self.refused_beside(job)
+                self.jobs(old)
+                self.assertIsNone(pk.other_job(), "and stale")
+        self.patch("cluster_members", lambda: {LOCAL: True, ELSEWHERE: False})
+        self.jobs(job)
+        self.assertIsNone(pk.other_job(), "down")
+
+    def test_the_members_are_corosyncs_and_a_node_in_no_cluster_is_its_own(self):
+        self.node(nodes={LOCAL: "online", ELSEWHERE: "unknown", "node4": "offline"})
+        self.assertEqual(pk.cluster_members(), {LOCAL: True, ELSEWHERE: True, "node4": False})
+        self.node(nodes={LOCAL: "online"})
+        self.assertEqual(pk.cluster_members(), {LOCAL: True})
+        self.assertIsNone(pk.mark_job("refresh"), "and runs its jobs")
 
     def test_a_job_that_came_between_the_look_and_the_write_is_seen(self):
         """Two nodes that both found nothing running: the second one's check is made again under the mutex."""
