@@ -21,7 +21,7 @@ from unittest import mock
 
 import bakery
 from _build import SECRET, SECRET_TEXT, SRCS, Helpers
-from bakery import LOCAL, NOW, VM_PARENT, pk
+from bakery import LOCAL, NOW, OTHER, VM_PARENT, pk
 
 PAGE = "/var/www/hello/index.html"   # what hello's build phase writes (step Page)
 
@@ -1170,20 +1170,44 @@ class Build(Helpers, bakery.BuildBase):
         with self.assertRaisesRegex(RuntimeError, "no manifest of a published image"):
             pk.verify_image(LOCAL, m["file"])
 
-    def test_a_recipe_that_publishes_again_ignores_its_unpublished_builds(self):
-        """keep 0, then 2: a guest's image, and the ones every node gets, are the newest published ones."""
+    def test_a_keep_zero_build_on_another_node_stays_there(self):
+        """Built on the infrastructure's preferred node: never fetched to the runner, and deleted there."""
+        self.on_other()
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 0}
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
+        staging = os.path.join(os.path.dirname(pk.IMPORT_DIR), "staging")
+        c = self.calls()
+        self.assertIn(f"root@{OTHER} qemu-img convert", c, "exported there")
+        self.assertNotIn(f"root@{OTHER} cat {staging}", c, "not fetched")
+        staged = f"{staging}/img-hello-1.0.0-1.qcow2"
+        self.assertIn(f"rm -f {staged} {staged}.part", c, "deleted there")
+        self.assertEqual(os.listdir(pk.IMPORT_DIR), [VM_PARENT["file"]])
+
+    def test_a_recipe_that_publishes_again_is_due_and_its_guests_wait(self):
+        """keep 2, then 0, then 2: the older images are pruned, so nothing is offered to a guest until the next
+        build, which is due at once."""
+        lt = {"recipe": "hello"}
+        record = os.path.join(self.d, "cluster", "hello.json")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(record))
         self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 0}
-        for _ in range(2):   # as many as the keep after it: they mustn't use it up
-            with mock.patch.object(pk, "distribute", lambda *a, **k: 0):   # so the published build stays here
-                rc, out = self.run_it()
-            self.assertEqual(rc, 0, out)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(os.listdir(pk.IMPORT_DIR), [VM_PARENT["file"]], "the published one pruned")
+        self.assertFalse(os.path.exists(record), "no current image to name")
+        self.assertEqual(pk.plan(self.tree, self.state(), SRCS, NOW)[0][1], "up to date")
         self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 2}
-        self.assertEqual(pk.target_image(self.tree, {"recipe": "hello"}), "img-hello-1.0.0-1.qcow2")
-        self.node(nodes={LOCAL: "online", "node3": "online"})
-        self.distribute_quietly()
-        self.assertIn("img-hello-1.0.0-1.qcow2", os.listdir(self.remote("node3")))
+        self.assertIsNone(pk.target_image(self.tree, lt))
+        (_, decision, reasons), = pk.plan(self.tree, self.state(), SRCS, NOW)
+        self.assertEqual((decision, reasons), ("build", ["last build not published (lifecycle.keep was 0)"]))
+        self.assertFalse([x for x in self.distribute_quietly() if "img-hello-1.0.0-1 on " in x])
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(pk.target_image(self.tree, lt), "img-hello-1.0.0-3.qcow2")
+        self.assertIn("img-hello-1.0.0-3.qcow2", os.listdir(pk.IMPORT_DIR))
+        self.assertTrue(os.path.exists(record))
 
     # ---- the recycle bin
     def old_hello_here(self, n=4):

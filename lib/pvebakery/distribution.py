@@ -490,13 +490,14 @@ def unbin_pins(tree, log=print):
 
 def distribute(tree, log=print):
     """Every node online: the newest images of every recipe, as many as recipe_keep says (copied if missing, sha512
-    checked), older ones
-    of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py),
+    checked), older ones of ours deleted unless pinned or a guest still runs them (the runner's go into the
+    recycle bin, recycle.py),
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
     only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
-    previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
+    previous manifests to the cluster filesystem (no record for a recipe that keeps none).
+    Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
     # A distribution file holds only the lifecycle: every image goes to every online node's <STORAGE>:import (VM)
     # or :vztmpl (LXC).
@@ -713,12 +714,20 @@ def distribute(tree, log=print):
             if local not in failed_nodes:
                 failed_nodes.append(local)
     for rn, ms in published.items():
-        if ms:
+        record = os.path.join(CLUSTER_RECORDS, f"{rn}.json")
+        if not recipe_keep(tree, rn):
             try:
-                common.write_json(os.path.join(CLUSTER_RECORDS, f"{rn}.json"),
+                os.remove(record)
+            except FileNotFoundError:
+                pass
+            except OSError as e:   # as below
+                log(f"distribute: {record} not removed ({e})")
+        elif ms:
+            try:
+                common.write_json(record,
                            {"current": ms[0], "previous": ms[1] if len(ms) > 1 else None})
             except OSError as e:   # /etc/pve read-only without quorum: the next apply writes it
-                log(f"distribute: {CLUSTER_RECORDS}/{rn}.json not written ({e})")
+                log(f"distribute: {record} not written ({e})")
     if held_on:
         held_warning(held_on, log)
     not_archived = {f: archived[f] for f in sorted(archived, key=lambda f: bool(unarchivable(by_file.get(f))))
@@ -728,7 +737,7 @@ def distribute(tree, log=print):
     # Only the nodes whose distribution went through (a failed one may lack the image)
     ok = [n for n in nodes if n not in failed_nodes]
     for rn, ms in published.items():
-        if ms and recipe_keep(tree, rn):
+        if ms and is_published(manifests[rn][0]) and recipe_keep(tree, rn):
             log(f"{config.LOG_PREFIX}: {ms[0]['image']} on {', '.join(ok) or 'no node'}"
                 + (f" ({', '.join(failed_nodes)} failed)" if failed_nodes else ""))
     return fails

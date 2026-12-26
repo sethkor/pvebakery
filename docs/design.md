@@ -47,8 +47,8 @@ flowchart LR
 | `components/<name>/<x.y.z>.yml` | Component | AWSTOE format: phases `build`, `validate` and `test`, `{{ param }}` placeholders, and an optional sibling directory `<x.y.z>/` of files uploaded into the build instance |
 | `recipes/<name>/<x.y.z>.yml` | Recipe | `kind: vm` or `lxc`, the parent, its components in order with their parameters, the root disk size and an optional `baselineSkip`. A parameter may be `{resolve: <source>}`, filled in at build time |
 | `infrastructure/<name>.yml` | Infrastructure | Where and how build and test instances run: the build node rule, cores, memory, the VMID range, the network, `terminateOnFailure` |
-| `distribution/<name>.yml` | Distribution | How many images every node keeps (`lifecycle.keep`) |
-| `pipelines/<name>.yml` | Pipeline | The recipe, infrastructure and distribution, when it's due (`schedule`), `enabled`, and test-only secrets |
+| `distribution/<name>.yml` | Distribution | How many images every node keeps (`lifecycle.keep`), unless a pipeline sets its own |
+| `pipelines/<name>.yml` | Pipeline | The recipe, infrastructure and distribution, when it's due (`schedule`), `enabled`, its own `lifecycle.keep` and test-only secrets |
 | `launch-templates/<guest>.yml` | Launch template | A guest: VMIDs, node, size, network, secrets and files, health check, HA, replication, refresh strategy and window |
 | `launch-hooks/<name>.sh` | Launch hook | A script run as root on the node for a same-identity container (below) |
 
@@ -480,11 +480,11 @@ A pipeline with `keep: 0` publishes nothing: its image is built, tested and dele
 manifest stays as the build's record, marked `published: false`, with no `sha512`, `size` or `baseline`; the build
 number, the image's age and the security fixes it lacks go by it as usual. Images the recipe published before the
 change are pruned like any others at the next distribute (archived first with `hooks.archive` set, then through the
-runner's recycle bin).
+runner's recycle bin). Raising `keep` from 0 makes the pipeline due if its last build wasn't published; if it hasn't
+built since `keep` became 0, run it once by hand (`pvebakery run <name>`), as its last image may be pruned already.
 
-A built-in parent that no
-recipe names (any version, enabled or not) keeps none of the builds its record, `parents.json`, lists: they're all
-deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
+A built-in parent that no recipe names (any version, enabled or not) keeps none of the builds its record,
+`parents.json`, lists: they're all deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
 whether it downloaded it or found it already there. `distribute` logs a line naming each unnamed parent when it starts
 deleting its recorded builds, and skips a malformed entry in the record (that entry's builds are only trimmed to N).
 pvebakery treats a file in its storage named like a parent's build

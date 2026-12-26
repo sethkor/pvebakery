@@ -919,7 +919,8 @@ def build_locked(tree, name, p, now, commit, state_path):
             raise stop
         dist_fails = distribution.distribute(tree, log=dist_log)
     except instance.BuildFailed as e:   # systemd stopped the run before or while copying: it's published; say so
-        lines.append(f"distribute: stopped: {e.detail}: FAILED: the next run copies it")
+        lines.append(f"distribute: stopped: {e.detail}: FAILED: the next run "
+                     f"{'copies it' if distribution.is_published(m) else 'does it'}")
         dist_fails = 1
     nodes_line = next((x for x in lines if x.startswith(f"{config.LOG_PREFIX}: {m['image']} on ")), "")
     cves = m.get("cves") or {}
