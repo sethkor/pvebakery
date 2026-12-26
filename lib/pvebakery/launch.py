@@ -164,11 +164,13 @@ def check_image(node, image):
 
 
 def target_image(tree, lt):
-    """The image file a guest should run: the template's pin, else its recipe's newest published build."""
+    """The image file a guest should run: the template's pin, else its recipe's newest build. None until
+    there is one, or while the newest wasn't published (made while lifecycle.keep was 0, which pruned the older ones):
+    the next build is due."""
     if lt.get("pin"):
         return lt["pin"]
     ms = distribution.newest_manifests(tree).get(lt["recipe"]) or []
-    return ms[0]["file"] if ms else None
+    return ms[0]["file"] if ms and distribution.is_published(ms[0]) else None
 
 
 def recipe_disk(tree, image_file, lt=None):
