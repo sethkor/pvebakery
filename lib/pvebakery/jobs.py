@@ -82,6 +82,9 @@ PUBLISH_TIME = 3600   # seconds a build's unit has left after the longest wait f
 STOP_LIMIT = (-(-instance.PUT_BACK_WORST // 60) + 2) * 60   # the units' TimeoutStopSec: no put-back killed half done
 UNREADABLE = "unknown (run.json unreadable)"   # a node's name in the messages, when there's none to give
 ASK_TIMEOUT = 30   # seconds to ask another node about a job's process
+DOWN_GRACE = 30   # seconds a node must stay down before its jobs stop counting: a pve-cluster restart takes a few
+DOWN_POLL = 2
+DOWN_KNOWN = 600   # seconds without a look after which a node known to be down gets that grace again
 ASK_AGAIN = 60   # seconds before a build that waits for the library asks the other nodes again
 
 
@@ -144,21 +147,59 @@ def nodes_up():
     return {n for n, up in members.items() if up}, {n for n, up in members.items() if not up}
 
 
-def look(entries):
-    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node is down (nodes_up) and doesn't
-    answer when asked. A node whose pve-cluster service restarts is down too for a few seconds, and answers. One on a
-    node that is up but can't be asked, or that the cluster doesn't name, is neither: it counts until it's stale. A node
-    that doesn't answer is asked once, not for each of its entries. Asked before the mutex is taken, as it may take a
-    while (ASK_TIMEOUT a node)."""
-    up, down, dead, away, silent = None, set(), set(), set(), set()
-    if any(e["node"] != pve.here() for e in entries):
+# {node: when it was last seen down (time.monotonic())}, for each that stayed down for a whole DOWN_GRACE
+LONG_DOWN = {}
+
+
+def wait_down(nodes):
+    """Waits up to DOWN_GRACE for the down <nodes>, all together, and returns those that came back; None when the
+    membership can't be read meanwhile. The others go into LONG_DOWN."""
+    back, end = set(), time.monotonic() + DOWN_GRACE
+    while nodes - back and time.monotonic() < end:
+        time.sleep(DOWN_POLL)
         up, down = nodes_up()
+        if up is None:
+            return None
+        back |= nodes - down
+    LONG_DOWN.update(dict.fromkeys(nodes - back, time.monotonic()))
+    return back
+
+
+def look(entries):
+    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node is down (nodes_up), doesn't
+    answer when asked, and stays down for DOWN_GRACE.
+
+    A node whose pve-cluster service restarts is down too for a few seconds, with its jobs running. Asking alone can't
+    tell: root's authorized_keys there is a link into its /etc/pve, which is gone meanwhile, so it refuses the SSH. Once
+    it's back it's asked again. A job on a node that is up but can't be asked, or that the cluster doesn't name, is
+    neither dead nor away: it counts until it's stale. So does every job when the membership can't be read.
+
+    It may take a while, so it's never called under the mutex: a node that doesn't answer is asked once, for ASK_TIMEOUT
+    at most, and one grace serves all the nodes that are down. This process then neither asks a node that stayed down
+    nor waits for it again, until it's seen up or wasn't looked at for DOWN_KNOWN."""
+    up, down = nodes_up() if any(e["node"] != pve.here() for e in entries) else (None, set())
+    now = time.monotonic()
+    for n in list(LONG_DOWN) if up is not None else ():
+        if n in down and now - LONG_DOWN[n] <= DOWN_KNOWN:
+            LONG_DOWN[n] = now
+        else:
+            del LONG_DOWN[n]
+    dead, away, lost, silent = set(), set(), [], set(LONG_DOWN)
     for e in entries:
         got = verdict(e, None if up is None else up | down, silent)
         if got == "dead":
             dead.add(job_key(e))
         elif e["node"] != pve.here() and e["node"] in down and (got == "unknown" or not e.get("proc")):
-            away.add(job_key(e))   # v0.14.0's has no process to ask about
+            lost.append(e)   # v0.14.0's has no process to ask about
+    back = wait_down({e["node"] for e in lost} - LONG_DOWN.keys())
+    if back is None:
+        return dead, away
+    silent = set()
+    for e in lost:
+        if e["node"] not in back:
+            away.add(job_key(e))
+        elif verdict(e, back, silent) == "dead":
+            dead.add(job_key(e))
     return dead, away
 
 

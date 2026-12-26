@@ -70,7 +70,7 @@ def cluster_members():
     """{node: whether its cluster filesystem (pmxcfs) is with this node's}, for whether a job there may still run. Not
     online_nodes(): /nodes has a node as online only while its pvestatd sends figures, so one whose pvestatd hangs, or
     has just started, isn't, with its jobs still running. Here too a node can be down with its jobs running: for the
-    seconds its pve-cluster service, or this node's, takes to restart (jobs.look asks it). A node in no cluster lists
+    seconds its pve-cluster service, or this node's, takes to restart (jobs.look waits for it). A node in no cluster lists
     itself alone."""
     return {n["name"]: bool(n.get("online")) for n in pvesh_json("get", "/cluster/status") if n.get("type") == "node"}
 

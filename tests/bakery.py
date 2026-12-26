@@ -216,6 +216,8 @@ class BuildBase(unittest.TestCase):
         self.patch("RUNNER_NODE", LOCAL)
         self.patch("RUNNER_CHECK", ())
         self.patch("EXEC_POLL", 0)
+        self.patch("DOWN_GRACE", 0)   # no waiting for a node that is down
+        self.patch("LONG_DOWN", {})
         self.posts = []
         self.patch("slack", lambda text, alert: pk.journal(text) or self.posts.append((alert, text)) or True)
         self.parent = dict(VM_PARENT)
