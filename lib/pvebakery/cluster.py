@@ -138,7 +138,7 @@ def run_entries(again=False):
         entries = doc["jobs"] if "jobs" in doc else [{k: doc.get(k) for k in ("node", "pid", "what", "started")}]
         for e in entries:
             if not isinstance(e["node"], str):
-                raise ValueError("no node")
+                raise TypeError("no node")
             e["started"] = float(e["started"])
             if e.get("proc") is not None and not re.fullmatch(r"\S+ \d+ \d+", e["proc"]):
                 raise ValueError("no process")

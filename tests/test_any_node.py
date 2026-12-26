@@ -243,9 +243,9 @@ class AnyNode(bakery.BuildBase):
         self.node(nodes={self.local(): "online", ELSEWHERE: "online"})
         self.job(ELSEWHERE, age=pk.JOB_MAX + 60)   # past JOB_MAX, but its unit may still run: it got the lock at once
         self.assertEqual(pk.other_job(), ELSEWHERE)
-        self.job(ELSEWHERE, age=pk.JOB_MAX + 2 * pk.LOCK_WAIT + 60)   # stopped, but its put-back may still run
+        self.job(ELSEWHERE, age=pk.job_limit(True) + 60)   # stopped, but its put-back may still run
         self.assertEqual(pk.other_job(), ELSEWHERE)
-        self.job(ELSEWHERE, age=pk.JOB_MAX + 2 * pk.LOCK_WAIT + pk.STOP_LIMIT + 60)   # past both unit limits: stale
+        self.job(ELSEWHERE, age=pk.job_limit(True) + pk.STOP_LIMIT + 60)   # past both unit limits: stale
         self.assertIsNone(pk.other_job())
         os.remove(os.path.join(self.clib, "run.json"))
         self.main("distribute")
@@ -388,6 +388,22 @@ class AnyNode(bakery.BuildBase):
         pk.mark_job("build hello", "hello")
         pk.name_parent("x.qcow2")
         self.assertEqual([e["parent"] for e in pk.run_entries()], ["x.qcow2"])
+
+    def test_who_holds_the_library_is_never_this_job_nor_one_that_only_waits(self):
+        proc = pk.queue_proc(os.getpid())
+        mine = self.entry("build hello", LOCAL, proc=proc, phase="publish", library=False)
+        waits = self.entry("build hello-files", LOCAL, phase="publish", library=False)
+        refresh, away = self.entry("refresh", LOCAL, proc=f"{self.BOOT} 8 99"), self.entry("refresh")
+        for entries, here, anywhere in (
+                ([mine], "an unmarked job", "an unmarked job"),
+                ([mine, waits, refresh], "refresh since", "refresh since"),
+                ([mine, waits], "build hello-files since", "build hello-files since"),
+                ([mine, away], "an unmarked job", f"refresh on {ELSEWHERE} since")):
+            with self.subTest(entries=[e["what"] for e in entries]):
+                self.jobs(*entries)
+                self.assertTrue(pk.lock_holder("library").startswith(here), pk.lock_holder("library"))
+                got = pk.lock_holder("library", anywhere=True)
+                self.assertTrue(got.startswith(anywhere), got)
 
     # --- manifests on every node
 

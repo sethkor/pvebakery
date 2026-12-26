@@ -218,9 +218,9 @@ CONFIG = {
     "warn.source_down_days": (2, "days"),
     "warn.image_max_days": (35, "days"),
     # The longest a build or a refresh runs once it holds its lock (jobs.JOB_MAX): the build and refresh units'
-    # start limit is this plus the waits for its locks (units.job_start_min), and another node that can't ask about a
-    # job takes it for over only once that limit and the units' stop limit have passed (jobs.job_stale_after), so they
-    # move together.
+    # start limit is this plus the waits for its locks and a build's time to publish (jobs.job_limit), and another node
+    # that can't ask about a job takes it for over only once that limit and the units' stop limit have passed
+    # (jobs.job_stale_after), so they move together.
     "jobs.max_minutes": (240, "minutes"),
     # Which node runs the jobs (builds, refreshes, distribution, the cache, the timers'). Exactly one of: node: that
     # node's name; check: a command, exit 0 on that node, 1 on any other, anything else "can't tell". Neither set: no

@@ -195,14 +195,14 @@ class Config(ConfigBase):
                        "        archive: [/usr/local/sbin/keep, '{path}'], restore: [/a/get, '{dest}', '{baseline}']}\n"
                        "hints: {refresh: 'bake refresh {name}'}\njobs: {max_minutes: 570}\n")
         self.assertEqual(570 * 60, m.JOB_MAX, "the site's maximum")
-        self.assertEqual(630 * 60 + m.STOP_LIMIT, m.job_stale_after(),
+        self.assertEqual(690 * 60 + m.STOP_LIMIT, m.job_stale_after(),
                          "a run record is stale only after a build unit's start and stop limits")
         self.assertIn(f"TimeoutStopSec={m.STOP_LIMIT // 60}min\n",
                       m.render(None, "/x", None)["pvebakery-refresh.service"])
-        for name, limit in (("pvebakery@.service", 630), ("pvebakery-refresh.service", 600)):
+        for name, limit in (("pvebakery@.service", 690), ("pvebakery-refresh.service", 600)):
             self.assertIn(f"TimeoutStartSec={limit}min\n", m.render(None, "/x", None)[name],
-                          "the units' start limit moves with it: 570 + 30 minutes for the lock, and a build's 30 to "
-                          "publish")
+                          "the units' start limit moves with it: 570 + 30 minutes for the lock, and a build's 30 "
+                          "for the library and 60 to publish")
         self.assertEqual(("tank/bake", "tank", "/tank/bake", "bake", "tank-zfs", "bake-build"),
                          (m.DATASET, m.POOL, m.BASE, m.STORAGE, m.DISK_STORAGE, m.TAG))
         self.assertEqual("/etc/pve/priv/bake/lib/state.json", m.STATE)

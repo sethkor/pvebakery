@@ -4,7 +4,9 @@ its entry in run.json gone, another runner, a tree that no longer passes). On a 
 whatever runs beside the build is played from inside its test stage, in this process."""
 import copy
 import io
+import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -126,6 +128,51 @@ class Beside(Helpers, bakery.BuildBase):
 
     # ---- the library
 
+    def holding(self):
+        """A refresh on this node that holds the library, as another process: its JobLock, and its entry in run.json."""
+        other = subprocess.Popen(["sleep", "600"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        lock = pk.JobLock()
+        self.addCleanup(lock.__exit__)
+        self.assertTrue(lock.take(), "beside the build")
+        self.add_job(LOCAL, pk.queue_proc(other.pid))
+        return lock
+
+    def add_job(self, node, proc):
+        e = {"node": node, "pid": 7, "proc": proc, "what": "refresh", "recipe": None, "library": True,
+             "started": time.time()}
+        pk.change_run(lambda entries: entries.append(e))
+
+    def drop_job(self):
+        def drop(entries):
+            entries[:] = [e for e in entries if e["what"] != "refresh"]
+        pk.change_run(drop)
+
+    def each_wait(self, what):
+        """<what>(n) in place of the nth pause of the wait for the library."""
+        self.patch("LOCK_POLL", FREED_AT)
+        real, self.waits = time.sleep, 0
+
+        def sleep(s):
+            if s != FREED_AT:
+                return real(s)
+            self.waits += 1
+            self.assertLess(self.waits, 50, "waits for ever")
+            return what(self.waits)
+        p = mock.patch.object(pk.time, "sleep", sleep)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def failed_once(self):
+        """The same inputs, recorded as failed by an earlier build."""
+        def fail():
+            raise pk.BuildFailed("test", "smoke", "boom")
+        self.meanwhile(fail)
+        self.assertEqual(self.build()[0], 1)
+        self.assertIn("failed", self.state()["hello"])
+        self.posts.clear()
+
     def test_a_build_waits_for_the_library_before_it_publishes(self):
         refresh = pk.JobLock()
         self.addCleanup(refresh.__exit__)
@@ -146,17 +193,78 @@ class Beside(Helpers, bakery.BuildBase):
         self.assertEqual(self.images(), [IMAGE.format(1)])
 
     def test_a_build_that_never_gets_the_library_publishes_and_records_nothing(self):
-        refresh = pk.JobLock()
-        self.addCleanup(refresh.__exit__)
-        self.meanwhile(lambda: self.assertTrue(refresh.take()))
+        self.failed_once()   # so "retries at the next run" is only true once that failure is gone
+        self.meanwhile(self.holding)
         self.patch("LOCK_WAIT", 0)
         self.patch("JOB_MAX", 0)
-        rc, out = self.build()
+        rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.images(), [])
         self.assertIn("failed at publish (library lock)", self.posts[-1][1])
+        self.assertIn("(refresh since ", self.posts[-1][1], "who held it, not this build")
         self.assertIn("Retries at the next run", self.posts[-1][1])
         self.assertNotIn("hello", self.state())
+        self.assertEqual([e["what"] for e in pk.run_entries()], ["refresh"], "its own entry cleared")
+
+    def test_a_stop_while_it_waits_for_the_library_isnt_recorded(self):
+        self.failed_once()
+        self.meanwhile(lambda: self.add_job("node3", "b 7 7"))
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        self.patch("ask_node", lambda e: "live")
+        self.each_wait(lambda n: signal.raise_signal(signal.SIGTERM))
+        rc, out = self.run_it()
+        self.assertEqual((rc, self.waits), (1, 1), out)
+        self.assertIn("failed at stopped", self.posts[-1][1])
+        self.assertIn("Retries at the next run", self.posts[-1][1])
+        self.assertNotIn("hello", self.state(), "nor the earlier failure: the image passed its tests")
+        self.assertEqual(self.images(), [])
+        self.assertEqual(self.node()["vms"], {})
+
+    def test_a_wait_that_couldnt_be_written_down_is_written_at_the_next_try(self):
+        """Without it a refresh on this node would go first."""
+        refresh, real, fails, phases = pk.JobLock(), pk.change_mine, [], []
+        self.addCleanup(refresh.__exit__)
+
+        def change_mine(change):
+            if self.ran and not fails:   # past the parent's name: the first write of the wait
+                fails.append(1)
+                raise OSError(30, "Read-only file system")
+            return real(change)
+        self.patch("change_mine", change_mine)
+        self.meanwhile(lambda: self.assertTrue(refresh.take()))
+
+        def wait(n):
+            phases.append(pk.run_entries()[0].get("phase"))
+            if n == 2:
+                refresh.free()
+        self.each_wait(wait)
+        rc, out = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(phases, [None, "publish"])
+
+    def test_another_nodes_processes_are_asked_about_rarely(self):
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        asked = []
+        self.patch("ask_node", lambda e: asked.append(self.waits) or "live")
+        self.meanwhile(lambda: self.add_job("node3", "b 7 7"))
+        self.each_wait(lambda n: self.drop_job() if n == 10 else None)
+        rc, out = self.build()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.waits, asked), (10, [0]), "run.json is read at each try, the node asked once")
+
+    def test_a_state_that_cant_be_read_when_it_would_publish(self):
+        def broken():
+            with open(pk.STATE, "w", encoding="utf-8") as f:
+                f.write("{trunc")
+        self.built_once()
+        self.meanwhile(broken)
+        rc, out = self.build()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.images(), [IMAGE.format(1)])
+        self.assertIn("failed at publish (state)", self.posts[-1][1])
+        self.assertIn("Not recorded (", self.posts[-1][1])
+        with open(pk.STATE, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{trunc", "left for a look")
 
     # ---- another build of the same pipeline meanwhile
 
@@ -259,6 +367,16 @@ class Beside(Helpers, bakery.BuildBase):
             raise pk.Invalid("pipelines/hello.yml: nonsense")
         self.published_alone(*self.build(reload))
         self.assertTrue(any(a and "pipelines/hello.yml: nonsense" in t for a, t in self.posts), self.posts)
+
+    def test_copying_only_this_image_goes_on_past_a_node_that_fails(self):
+        self.built_once()
+        with open(os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        self.node(nodes={LOCAL: "online", "gone": "online", "node3": "online"}, unreachable=["gone"])
+        out = []
+        self.assertEqual(pk.copy_out(m, log=out.append), 1, out)
+        self.assertTrue(any("gone: FAILED" in x for x in out), out)
+        self.assertEqual(os.listdir(self.remote("node3")), [IMAGE.format(1)])
 
     def test_what_follows_the_build_goes_by_the_tree_as_it_is_then(self):
         newer, seen = copy.deepcopy(self.tree), []

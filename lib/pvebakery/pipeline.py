@@ -587,7 +587,15 @@ def build(tree, name, state, now, commit="", publishing=None):
             fetch_image(node, out_file, log)
         digest = common.sha512(out_file) if publish else None
         if publishing:   # from here to the run's end no refresh, distribute or restore-image runs
-            publishing()
+            try:
+                publishing()
+            except instance.BuildFailed as e:
+                # The image passed its tests, so nothing is wrong with the inputs, a stop while it waits included: not
+                # recorded, and no earlier failure of theirs keeps the next run from building it again.
+                e.record = False
+                for k in ("failed", "backoff"):
+                    state.get(name, {}).pop(k, None)
+                raise
         final = os.path.join(config.IMPORT_DIR if vm else config.VZTMPL_DIR, image + ext)
         if os.path.exists(final):   # next_build() makes this impossible unless files were moved by hand
             raise instance.BuildFailed("publish", "exists",

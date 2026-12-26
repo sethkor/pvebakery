@@ -465,6 +465,29 @@ class Kinds(Base):
         self.end_other()
         self.assertIsNone(self.take("refresh"), "nor is one that died")
 
+    def test_a_job_that_let_go_of_its_lock_but_still_lives_blocks_nobody(self):
+        """It was stopped as it cleared its entry, say, and is still posting: the lock is what counts on this node."""
+        for left, takes in (("build other", ["build hello"]), ("refresh", [NAMED])):
+            for job in takes:
+                self.running(left, library=left == "refresh")
+                self.assertIsNone(self.take(job), f"{job} after {left}")
+                self.assertEqual([e["what"] for e in pk.run_entries()], [job])
+                pk.clear_job()
+        self.running("build other", library=True, phase="publish")   # one that published
+        for job in ("refresh", "build hello"):
+            self.assertIsNone(self.take(job), job)
+            pk.clear_job()
+
+    def test_a_stop_as_a_job_ends_still_frees_the_lock_and_starts_the_line(self):
+        self.line(build_hello=self.entry(1.0))
+        lock = self.lock("build other")
+        self.assertTrue(lock.take())
+        self.patch("clear_job", mock.Mock(side_effect=pk.BuildFailed("stopped", "signal 15", "stop")))
+        with self.assertRaises(pk.BuildFailed):
+            self.finish(lock)
+        self.assertEqual(self.started(), [BUILD.format("hello")])
+        self.assertTrue(self.lock("build hello").take(), "free")
+
     def test_v0_14_0s_job_keeps_every_kind_out_and_is_kept_out_by_any(self):
         self.patch("LOCK_WAIT", 0)
         old = self.held()
