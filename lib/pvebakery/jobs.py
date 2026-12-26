@@ -108,9 +108,9 @@ def my_key():
 
 def verdict(e, online):
     """Whether the job of run.json entry <e> still runs: "live", "dead" or "unknown" (its node is offline, or can't be
-    asked). <online>: the nodes corosync has up (nodes_up), None when that can't be read. An entry with no proc is v0.14.0's or older: one
-    here is over, as such a job holds the gate no newer one gets past (JobLock), and one elsewhere counts until it's
-    stale."""
+    asked). <online>: the nodes corosync has up (nodes_up), None when that can't be read. An entry with no proc is
+    v0.14.0's or older: one here is over, as such a job holds the gate no newer one gets past (JobLock), and one
+    elsewhere counts until it's stale."""
     if e["node"] == pve.here():
         return "live" if e.get("proc") and waiting.queue_proc(e["proc"].split()[1]) == e["proc"] else "dead"
     stale = time.time() - e["started"] > job_stale_after()
