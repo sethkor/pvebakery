@@ -196,7 +196,8 @@ def summary(tree, now):
         age = (times.as_utc(now) - times.read_time(m["created"])).days
         cves = integrity.cve_text(m.get("cves"))
         res = "".join(f", {s} {v}" for s, v in sorted((m.get("resolved") or {}).items()) if s not in config.PARENTS)
-        lines.append(f"• {name}: {m['image']}, {age} d old, {cves}{res}")
+        unstored = "" if distribution.is_published(m) else " (not published)"
+        lines.append(f"• {name}: {m['image']}{unstored}, {age} d old, {cves}{res}")
     guests = common.load_json(guest.guests_path())
     for g, lt in sorted(tree["launch-templates"].items()):
         cur = guests.get(g) or {}

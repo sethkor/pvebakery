@@ -434,6 +434,22 @@ def lifecycle_keep(tree):
     return min(given) if given else DEFAULT_KEEP
 
 
+def recipe_keep(tree, rn):
+    """The newest builds of recipe <rn> each node keeps: its pipeline's own lifecycle.keep (0: the pipeline only
+    tests, and its builds aren't published at all), else lifecycle_keep's."""
+    for p in tree["pipelines"].values():
+        own = (p.get("lifecycle") or {}).get("keep")
+        if own is not None and p["recipe"].partition("/")[0] == rn:
+            return own
+    return lifecycle_keep(tree)
+
+
+def is_published(m):
+    """Whether manifest <m>'s image was stored: not for a build of a pipeline that keeps none (recipe_keep 0), whose
+    manifest is only its record. One from before the key was."""
+    return m.get("published", True) is not False
+
+
 def cached_parent_files():
     """The parent file names parents.json (config.PARENTS_RECORD) records, any parent, any build: every build cache()
     resolved, downloaded or found already there.
@@ -450,13 +466,13 @@ def cached_parent_files():
             if isinstance(b, dict) and isinstance(b.get("file"), str)}
 
 
-def held_warning(held_on, keep, log, now=None):
+def held_warning(held_on, log, now=None):
     """While the guests' images can't all be read the prune is held everywhere and storage grows by each build: a
     ⚠️ at most once a day (schedule.daily_warn), on top of each node's log line. Not an age limit: an image a guest
     on an offline node runs is the one it would be remade from, so it stays however long the node is gone."""
     total = sum(held_on.values())
     schedule.daily_warn("lifecycle", "lifecycle:held", now or times.utc_now(),
-                        f":warning: lifecycle: {total} image(s) beyond the newest {keep} kept on "
+                        f":warning: lifecycle: {total} image(s) beyond the newest lifecycle.keep kept on "
                         f"{', '.join(f'{n} ({c})' for n, c in sorted(held_on.items()))}: the guests' images can't "
                         f"all be read (a node with one of our guests offline, or pvesh failing), so nothing of ours "
                         f"is pruned and storage grows by each build until they can", types.SimpleNamespace(line=log))
@@ -473,17 +489,20 @@ def unbin_pins(tree, log=print):
 
 
 def distribute(tree, log=print):
-    """Every node online: the newest KEEP images of every recipe (copied if missing, sha512 checked), older ones
-    of ours deleted unless pinned or a guest still runs them (the runner's go into the recycle bin, recycle.py),
+    """Every node online: the newest images of every recipe, as many as recipe_keep says (copied if missing, sha512
+    checked), older ones of ours deleted unless pinned or a guest still runs them (the runner's go into the
+    recycle bin, recycle.py),
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
     only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
-    previous manifests to the cluster filesystem. Safe to repeat (a caller may run it on every apply; a build runs it
+    previous manifests to the cluster filesystem (no record for a recipe that keeps none, or whose newest
+    build wasn't published).
+    Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
-    # A distribution file holds only lifecycle.keep: every image goes to every online node's <STORAGE>:import (VM)
+    # A distribution file holds only the lifecycle: every image goes to every online node's <STORAGE>:import (VM)
     # or :vztmpl (LXC).
-    keep = lifecycle_keep(tree)
+    keep = lifecycle_keep(tree)   # the parents'; a recipe's images go by recipe_keep
     # A parent no recipe names any more keeps no build cache() recorded: cache() fetches it again if a recipe names it
     # later. Only the files parents.json records (a build there when cache() ran is recorded too, however it got
     # there): one of the same name it never recorded is only trimmed to the newest `keep`, as before. Safe beside a
@@ -500,6 +519,7 @@ def distribute(tree, log=print):
     for n in offline:
         log(f"distribute: {n} offline, skipped (the next apply catches it up)")
     manifests = newest_manifests(tree)
+    published = {rn: [m for m in ms if is_published(m)] for rn, ms in manifests.items()}
     created = {m["file"]: times.time_key(m.get("created")) for ms in manifests.values() for m in ms}
     # A launch template's pin (a rollback through a PR) is kept, and copied, however old it is.
     pins = {lt["pin"] for lt in tree["launch-templates"].values() if lt.get("pin")}
@@ -511,7 +531,7 @@ def distribute(tree, log=print):
         recycle.expire(days, log)
     except OSError as e:
         log(f"lifecycle: the recycle bin on {local} not expired: {type(e).__name__}: {e}")
-    wanted = {m["file"]: m for ms in manifests.values() for m in ms[:keep]
+    wanted = {m["file"]: m for rn, ms in published.items() for m in ms[:recipe_keep(tree, rn)]
               if os.path.exists(os.path.join(image_dir(m["file"]), m["file"]))}
     for ms in manifests.values():
         for m in ms:
@@ -519,7 +539,7 @@ def distribute(tree, log=print):
                 wanted[m["file"]] = m
     # An image a guest still runs is never pruned, however old: a guest left on it (a refresh held after a failure,
     # a template moved to another recipe) keeps its image to be remade from. None: the guests' images can't all be
-    # read, so no recipe image beyond the newest `keep` is pruned anywhere until they can.
+    # read, so no recipe image beyond its recipe_keep is pruned anywhere until they can.
     running = running_images()
 
     def ours(n):
@@ -541,14 +561,15 @@ def distribute(tree, log=print):
         return f.removesuffix(LXC_EXT).removesuffix(".qcow2") in running
 
     def beyond_keep(have):
-        """{recipe: its images among <have> beyond the newest `keep`, but those the runner still wants, oldest
+        """{recipe: its images among <have> beyond its newest recipe_keep, but those the runner still wants, oldest
         first}."""
         mine = {}
         for f in have:
             k = image_key(f)
             if k:
                 mine.setdefault(k[0], []).append(f)
-        return {r: [f for f in reversed(sorted(files, key=age, reverse=True)[keep:]) if f not in wanted]
+        return {r: [f for f in reversed(sorted(files, key=age, reverse=True)[recipe_keep(tree, r):])
+                    if f not in wanted]
                 for r, files in sorted(mine.items())}
 
     def age(f):
@@ -589,7 +610,7 @@ def distribute(tree, log=print):
         return archived[f]
 
     def prune(n):
-        """Lifecycle on <n>: per recipe the newest `keep` builds (never one the runner still wants, nor one a guest
+        """Lifecycle on <n>: per recipe the newest recipe_keep builds (never one the runner still wants, nor one a guest
         still runs), and the newest `keep` builds of each parent; of a parent no recipe names, none that cache()
         recorded."""
         have = ours(n)
@@ -610,8 +631,8 @@ def distribute(tree, log=print):
                 remove_file(n, local, f, log, to_bin=days > 0)
         if held:   # one line per node, not one per file
             held_on[n] = max(held_on.get(n, 0), len(held))
-            tell(n, f"lifecycle: {n}: {len(held)} image(s) beyond the newest {keep} kept: the guests' images can't be "
-                 "read")
+            tell(n, f"lifecycle: {n}: {len(held)} image(s) beyond the newest lifecycle.keep kept: the guests' "
+                 "images can't be read")
         for p in parentdefs.BUILTIN.values():
             # Newest first by the version in the name, in Debian's order (13.10-1 after 13.9-1), not the name's
             builds = (f for f in have if p.file_re.fullmatch(f))
@@ -693,23 +714,32 @@ def distribute(tree, log=print):
             fails += 1
             if local not in failed_nodes:
                 failed_nodes.append(local)
-    for rn, ms in manifests.items():
-        if ms:
+    for rn, ms in published.items():
+        record = os.path.join(CLUSTER_RECORDS, f"{rn}.json")
+        # None either while a recipe that publishes again waits for its build: its last published image was pruned
+        if not recipe_keep(tree, rn) or (manifests[rn] and not is_published(manifests[rn][0])):
             try:
-                common.write_json(os.path.join(CLUSTER_RECORDS, f"{rn}.json"),
+                os.remove(record)
+            except FileNotFoundError:
+                pass
+            except OSError as e:   # as below
+                log(f"distribute: {record} not removed ({e})")
+        elif ms:
+            try:
+                common.write_json(record,
                            {"current": ms[0], "previous": ms[1] if len(ms) > 1 else None})
             except OSError as e:   # /etc/pve read-only without quorum: the next apply writes it
-                log(f"distribute: {CLUSTER_RECORDS}/{rn}.json not written ({e})")
+                log(f"distribute: {record} not written ({e})")
     if held_on:
-        held_warning(held_on, keep, log)
+        held_warning(held_on, log)
     not_archived = {f: archived[f] for f in sorted(archived, key=lambda f: bool(unarchivable(by_file.get(f))))
                     if archived[f] is not None}   # else in the order tried
     if not_archived:
         archive_warning(not_archived, log)
     # Only the nodes whose distribution went through (a failed one may lack the image)
     ok = [n for n in nodes if n not in failed_nodes]
-    for rn, ms in manifests.items():
-        if ms:
+    for rn, ms in published.items():
+        if ms and is_published(manifests[rn][0]) and recipe_keep(tree, rn):
             log(f"{config.LOG_PREFIX}: {ms[0]['image']} on {', '.join(ok) or 'no node'}"
                 + (f" ({', '.join(failed_nodes)} failed)" if failed_nodes else ""))
     return fails
