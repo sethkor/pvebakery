@@ -485,8 +485,9 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `home-assistant`
-  or `github-actions-runner` example, or a script of yours reads `state.records` (below).
+- **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the
+  `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`
+  (below).
   - **A pipeline can keep its own number of images.** `lifecycle.keep` in a pipeline file applies to its recipe only, in
     place of the distribution files'. `0` is for a pipeline that only tests: it publishes nothing, and the images it
     published before are pruned at the next distribute ([tree.md](tree.md#pipelines)).
@@ -499,6 +500,10 @@ entry below says what to change; read it before you deploy that release.
   - **A build or a refresh that gives up waiting for the run lock is started again when the lock frees**, in its old
     place in line ([design](design.md#waiting-for-the-run-lock)). To stop one for good, `systemctl stop` its unit while
     it waits.
+  - **The `claude-remote` example's idle check can say idle again.** It took a file the Remote Control server keeps
+    writing for a session, so it could go on saying busy with none active. In a copy, take `claude-remote-idle.sh` from
+    the example in a new version of your component and recipe. The check that runs is the current image's, so the first
+    refresh onto the new one may need `pvebakery refresh NAME --force`.
   - **The `home-assistant` example installs `docker-cli`**, without which its image can't be built on Debian 13, and
     both examples' `apt-get` calls now wait for apt's lock. In a copy, take the install step from the example in a new
     version of your component and recipe.
