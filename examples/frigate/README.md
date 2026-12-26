@@ -8,14 +8,15 @@ needs no camera and no GPU to try; an Intel iGPU can be passed through. A comple
 
 OS: Debian 13 (the genericcloud image, moved to Debian's standard kernel); not built on Ubuntu.
 
-> **Built, launched, refreshed and rolled back on the CPU; the iGPU and NFS haven't been tried.** On 2026-12-25 this
-> tree ran with pvebakery 0.13.0 on a single Proxmox VE 9.3.1 node, itself a VM, with only the node's name changed (and,
-> for the rollbacks, a `pin` and a health check made to fail in a test copy), and snapshots turned on in Frigate. Its
-> image built, the VM launched and passed its health check, the login worked and port 5000 couldn't be reached from
-> another machine. A refresh onto a new image, a rollback by hand and one from a failing health check each kept the
-> configuration, the recorded events, the login and the MAC address. A line set on the VM by hand (`rng0`, not a GPU)
-> was kept too. Both images had Frigate 0.18.4, so a change of Frigate version hasn't been tried, up or down. The
-> [iGPU](#intel-igpu) and [NFS](#recordings) steps haven't been tried, and nor has a real camera.
+> **Built, launched, refreshed and rolled back on the CPU; refreshed, and put back after a failed health check, with
+> an Intel iGPU; NFS hasn't been tried.** On 2026-12-25 this tree ran with pvebakery 0.13.0 on a single Proxmox VE
+> 9.3.1 node, itself a VM, with only the node's name changed (and, for the rollbacks, a `pin` and a health check made
+> to fail in a test copy), and snapshots turned on in Frigate. Its image built, the VM launched and passed its health
+> check, the login worked and port 5000 couldn't be reached from another machine. A refresh onto a new image, a
+> rollback by hand and one from a failing health check each kept the configuration, the recorded events, the login and
+> the MAC address. A line set on the VM by hand (`rng0`, not a GPU) was kept too. Both images had Frigate 0.18.4, so a
+> change of Frigate version hasn't been tried, up or down. On 2026-12-26 a VM on a physical node ran it with [an iGPU
+> passed through](#intel-igpu). The [NFS](#recordings) steps haven't been tried, and nor has a real camera.
 
 | File | What |
 |---|---|
@@ -100,15 +101,31 @@ unreliable, which can corrupt it.
 ## Intel iGPU
 
 Frigate can detect objects with OpenVINO and decode video with VAAPI on an Intel iGPU, 6th generation (Skylake) or
-newer. **This hasn't been tried with this example yet.** What it rests on:
+newer.
 
-- **It should outlast a refresh and a rollback.** Both set only the root disk (`scsi0`) and any template field that
-  changed, and leave the rest of the VM's config alone, a `hostpci0` line included. That's from pvebakery's code, and
-  an `rng0` line set by hand was kept through both; a passed-through device hasn't been tried.
+**Tried on 2026-12-26** with pvebakery 0.13.0 and Frigate 0.18.4, on one physical Proxmox VE 9 node with an 8th
+generation Core i7 (UHD Graphics 630), on the sample clip. The tree had that site's own settings (names, network, a
+12 GiB root disk and a 4 GiB data volume, refreshed only by hand):
+
+- The kernel's counters showed the detector and the clip's decoding both running on the iGPU.
+- Two refreshes, and one whose health check was made to fail so that the old root disk went back, each kept the
+  `hostpci0` line, the recorded events, the login and the MAC address. The second refresh and the put-back were done
+  with Frigate already on the iGPU: its configuration was unchanged and it was on the iGPU again by itself. All of them
+  used the same image; a rollback to an older one by `pin` hasn't been tried with an iGPU.
+- Detection took about 12 ms a frame on the iGPU and 9 on the CPU, from a few readings, so it wasn't faster here.
+  How much work it takes off the CPU wasn't measured.
+- With the VM stopped and the line deleted, the commands at the end of this section gave the iGPU back to the node's
+  driver, without a reboot.
+
+Not tried: any other iGPU generation, `xe`, or a node whose screen is in use. How it works:
+
+- **It outlasts a refresh and a rollback.** Both set only the root disk (`scsi0`) and any template field that changed,
+  and leave the rest of the VM's config alone, a `hostpci0` line included.
 - **The kernel has the driver.** Debian's cloud kernel has no graphics drivers at all, so the component installs the
   standard one (`i915` and `xe`), with the firmware that 12th generation and newer iGPUs need.
 - **The machine type is Proxmox VE's default**, i440fx, since pvebakery sets none. PCI passthrough works on it, but
-  `pcie=1` doesn't: that needs q35. The VM's display is its serial console, so no virtual graphics card is in the way.
+  `pcie=1` doesn't: that needs q35. The VM's display is its serial console, so the iGPU is its only graphics card,
+  which is probably why it hung without `rombar=0` (step 2).
 
 The node gives up its iGPU while the VM runs: its own screen goes dark, and no other guest can use it (VirGL, or a
 container with `/dev/dri`). A screenless node you can reach only over the network is the usual case. Proxmox VE's
@@ -121,9 +138,14 @@ is on.
    ```sh
    lspci -nn | grep -Ei 'vga|display'
    qm shutdown 9092
-   qm set 9092 --hostpci0 0000:00:02.0
+   qm set 9092 --hostpci0 0000:00:02.0,rombar=0
    qm start 9092
    ```
+
+   Keep `rombar=0`, which hides the iGPU's own boot ROM from the VM. Without it, the tested VM hung before its
+   operating system: running, one core busy, nothing read from its disk and no guest agent. If that happens,
+   `qm stop 9092`, set the line again with `rombar=0` and start it. The node's kernel log may show one `i915` warning
+   as its driver lets go of the iGPU; the tested node carried on.
 
    Once it has booted, `qm guest exec 9092 -- ls /dev/dri` should list `renderD128`.
 3. Hand it to the container: `FRIGATE_DOCKER_ARGS=--device /dev/dri/renderD128` in the launch template's `files`, then
@@ -132,7 +154,17 @@ is on.
    (`hwaccel_args: preset-vaapi` under `ffmpeg:` forces it). Restart the unit as above.
 
 To undo it, reverse the steps: `device: CPU`, `FRIGATE_DOCKER_ARGS=` empty, then `qm set 9092 --delete hostpci0` with
-the VM stopped.
+the VM stopped. The node's own driver doesn't take the iGPU back by itself. As root on the node, with the VM
+still stopped, the address from step 2 and the driver the node used before (`i915` here):
+
+```sh
+echo 0000:00:02.0 > /sys/bus/pci/drivers/vfio-pci/unbind
+echo > /sys/bus/pci/devices/0000:00:02.0/driver_override
+echo 0000:00:02.0 > /sys/bus/pci/drivers/i915/bind
+```
+
+Then start the VM. Restarting the node instead should do the same, unless you set the node up to keep its driver off the
+iGPU; that wasn't tried.
 
 The iGPU ties the VM to its node, which is why the template leaves `ha` and `replicate` off. Without one, set both to
 `true`: HA then restarts the guest elsewhere if its node fails, with up to one replication interval of the database
