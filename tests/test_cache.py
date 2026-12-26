@@ -274,6 +274,17 @@ class Cache(unittest.TestCase):
             self.assertIn("parents.json unreadable", text)
             self.assertEqual(kw, {"alert": False}, "a routine notification, once: the next run finds no file")
 
+    def test_what_another_cache_recorded_meanwhile_is_kept(self):
+        theirs = {"newest": "13.6-1", "builds": {"13.6-1": {"file": LXC_SRC["file"], "nodes": {}}}}
+
+        def meanwhile():
+            pk.write_json(self.record, {"debian-13-standard": theirs})
+            return dict(VM_SRC)
+        self.src = meanwhile
+        self.assertEqual(self.run_cache()[0], 0)
+        self.assertEqual(self.rec()["debian-13-standard"], theirs)
+        self.assertEqual(self.rec()["debian-13-genericcloud"]["newest"], VM_SRC["version"])
+
     def test_a_record_that_cant_be_moved_aside_posts_nothing(self):
         with open(self.record, "w", encoding="utf-8") as f:
             f.write("{truncated")
