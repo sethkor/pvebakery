@@ -389,6 +389,14 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertIn(f"; on {LOCAL}", text, "one node online: the runner")
         self.assertFalse(os.listdir(os.path.join(self.d, "staging")), "staging emptied")
 
+    def test_keep_zero_publishes_no_container_image(self):
+        self.tree["pipelines"]["hello-ct"]["lifecycle"] = {"keep": 0}
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(self.image()))
+        self.assertFalse(os.listdir(os.path.join(self.d, "staging")), "staging emptied")
+        self.assertIn("; not published (lifecycle.keep 0)", self.posts[-1][1])
+
     # ---- distribution and the lifecycle
 
     def remote(self, node, store="vztmpl"):

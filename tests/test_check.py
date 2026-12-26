@@ -447,6 +447,26 @@ class Check(bakery.TreeCase):
         self.edit("distribution/keep-two.yml", lambda d: d.update(lifecycle={"kept": 2}))
         self.fails("unknown key kept")
 
+    def test_a_pipelines_own_keep(self):
+        """An integer from 0, under lifecycle; the distribution files' keep (at least 2) doesn't change."""
+        for n in (1, 7):
+            self.edit("pipelines/hello.yml", lambda d, n=n: d.update(lifecycle={"keep": n}))
+            t = pk.check_all(self.root)
+            self.assertEqual(pk.recipe_keep(t, "hello"), n)
+            self.assertEqual(pk.lifecycle_keep(t), 2)
+        self.edit("pipelines/hello.yml", lambda d: d.update(lifecycle={"keep": -1}))
+        self.fails("lifecycle keep ≥ 0")
+        self.edit("pipelines/hello.yml", lambda d: d.update(lifecycle={"recycleDays": 1}))
+        self.fails("unknown key recycleDays")
+
+    def test_keep_zero_is_refused_while_a_launch_template_uses_the_recipe(self):
+        """hello has a two-slots and a same-identity template, disabled ones too: none could be made. hello-ubuntu
+        has no template."""
+        self.edit("pipelines/hello-ubuntu.yml", lambda d: d.update(lifecycle={"keep": 0}))
+        self.assertEqual(pk.recipe_keep(pk.check_all(self.root), "hello-ubuntu"), 0)
+        self.edit("pipelines/hello.yml", lambda d: d.update(lifecycle={"keep": 0}))
+        self.fails("recipe hello's images aren't published (pipelines/hello.yml: lifecycle keep 0)")
+
     def test_removed_keys_are_refused_by_name(self):
         """Keys an earlier pvebakery checked but never used: a tree that still has one fails, naming it."""
         for path, change, key in (

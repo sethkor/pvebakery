@@ -4,7 +4,7 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 
-from pvebakery import config, integrity, pipeline, times, upstream
+from pvebakery import config, distribution, integrity, pipeline, times, upstream
 
 
 def recipe_sources(recipe):
@@ -15,6 +15,16 @@ def recipe_sources(recipe):
 
 
 # ---- the dry run -----------------------------------------------------------------------------------------
+
+def unpublished(tree, rn):
+    """Whether recipe <rn>'s pipeline publishes (recipe_keep) but its newest build wasn't: it was made while the
+    keep was 0, so no guest can be made until the next build. False where this node's manifests can't be read."""
+    try:
+        ms = distribution.newest_manifests(tree).get(rn) or []
+    except OSError:
+        return False
+    return bool(ms) and not distribution.is_published(ms[0]) and distribution.recipe_keep(tree, rn) > 0
+
 
 def plan(tree, state, sources, now, only=(), security=None):
     """[(pipeline, decision, [reasons])]; decision is build, up to date, waiting, failed, backing off or disabled
@@ -33,6 +43,8 @@ def plan(tree, state, sources, now, only=(), security=None):
             reasons.append("never built")
         elif last.get("recipe") != p["recipe"]:
             reasons.append(f"recipe {last.get('recipe')} → {p['recipe']}")
+        if last and unpublished(tree, rn):
+            reasons.append("last build not published (lifecycle.keep was 0)")
         for s in recipe_sources(recipe):
             cur = sources.get(s)
             if not isinstance(cur, dict) or "version" not in cur:
