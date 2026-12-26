@@ -118,8 +118,8 @@ def set_sizes(g, values):
 def sizes_back(g, old, log, refused):
     """The sizes from before a resize that failed, set again and read back. Raises BuildFailed (step restore) if that
     fails, or if the container has come to use more than they hold: it then keeps what it has. <refused>: Proxmox
-    answered the set with an error (a backup's lock, say), so nothing is set if nothing changed; one that timed out or was cut
-    off may still land on another node, so there the old sizes are always set."""
+    answered the set with an error (a backup's lock, say), so nothing is set if nothing changed; one that timed out
+    or was cut off may still land on another node, so there the old sizes are always set."""
     text = ", ".join(f"{SIZE_FIELDS[k]} {'none' if v is None else v}" for k, v in old.items())
     try:
         g.follow()   # wherever HA has it now
