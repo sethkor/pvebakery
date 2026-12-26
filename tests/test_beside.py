@@ -44,6 +44,10 @@ class Beside(Helpers, bakery.BuildBase):
         self.assertEqual(os.listdir(os.path.join(self.d, "staging")), [], "no staging left")
         return rc, out.getvalue()
 
+    def staged(self):
+        """The files in staging, whichever build's directory they're in."""
+        return [f for _, _, files in os.walk(os.path.join(self.d, "staging")) for f in files]
+
     def images(self):
         return sorted(f for f in os.listdir(pk.IMPORT_DIR) if f.startswith("img-"))
 
@@ -68,9 +72,9 @@ class Beside(Helpers, bakery.BuildBase):
         said, staged = [], []
 
         def distribute():
-            staged.extend(os.listdir(os.path.join(self.d, "staging")))
+            staged.extend(self.staged())
             said.extend(self.distribute())
-            self.assertEqual(os.listdir(os.path.join(self.d, "staging")), staged, "untouched")
+            self.assertEqual(self.staged(), staged, "untouched")
         self.meanwhile(distribute)
         rc, out = self.build()
         self.assertEqual(rc, 0, out)
@@ -304,11 +308,10 @@ class Beside(Helpers, bakery.BuildBase):
         self.assertFalse(alert, "a routine notification")
         self.assertIn("was dropped, nothing published or recorded", text)
 
-    def stopped_in_the_clean_up(self, build):
-        """run_it, with systemd's stop as image <build> is cleaned up on the other node, after how the build ended."""
+    def stopped_in_the_clean_up(self):
+        """run_it, with systemd's stop as its image is cleaned up on the other node, after how the build ended."""
         self.on_other()
-        staged = os.path.join(self.d, "staging", IMAGE.format(build))
-        with self.stop_at(f"rm -f {staged} {staged}.part"):
+        with self.stop_at(f"rm -rf {self.d}/staging/run_"):
             rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
         self.assertIn("systemd stopped the run", self.posts[-1][1])
@@ -316,7 +319,7 @@ class Beside(Helpers, bakery.BuildBase):
     def test_a_stop_as_a_dropped_build_is_cleaned_up_leaves_it_dropped(self):
         rec = self.newer(self.built_once())
         self.meanwhile(lambda: pk.write_json(pk.STATE, {"hello": rec}))
-        self.stopped_in_the_clean_up(2)
+        self.stopped_in_the_clean_up()
         self.assertEqual([a for a, _ in self.posts], [False], "still a routine notification")
         self.assertIn("was dropped, nothing published or recorded", self.posts[0][1])
         self.assertEqual(self.state()["hello"], rec)
@@ -326,7 +329,7 @@ class Beside(Helpers, bakery.BuildBase):
         self.meanwhile(self.holding)
         self.patch("LOCK_WAIT", 0)
         self.patch("JOB_MAX", 0)
-        self.stopped_in_the_clean_up(1)
+        self.stopped_in_the_clean_up()
         self.assertIn("Retries at the next run", self.posts[-1][1])
         self.assertIn("the tested image wasn't published", self.posts[-1][1])
         self.assertNotIn("hello", self.state())

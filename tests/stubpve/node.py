@@ -50,6 +50,10 @@ def save():   # atomically: a pipe's two ends (tar | zstd) read and write it at 
     with open(p + f".{os.getpid()}", "w") as f:
         json.dump(st, f)
     os.replace(p + f".{os.getpid()}", p)
+def taken(v):   # like Proxmox: no create over a VMID any guest on any node has
+    if v in vms or v in cts or any(str(o["vmid"]) == v for o in st.get("others", [])):
+        print(f"unable to create VM {v}: it already exists", file=sys.stderr)
+        sys.exit(255)
 def cgroup(v):
     # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
     # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. What it uses is
@@ -192,11 +196,13 @@ if me == "pct":
     v = a[1] if len(a) > 1 else ""
     if a[0] == "create":
         opts = dict(zip(a[3::2], a[4::2]))
+        taken(v)
         if st.get("pct_create_fail"):
             print("unable to create CT - no space", file=sys.stderr)
             sys.exit(255)
         os.makedirs(os.path.join(d, f"disk-subvol-{v}-disk-0", "etc", "cron.d"), exist_ok=True)   # the image's tree
         cts[v] = {"name": opts["--hostname"], "tags": opts["--tags"], "status": "stopped", "source": a[2],
+                  "description": opts.get("--description", "") + "\n",
                   "rootfs": f"{DISK}:subvol-{v}-disk-0,size={opts['--rootfs'].split(':')[1]}G"}
     elif a[0] == "start":
         cts[v]["status"] = "running"
@@ -288,10 +294,11 @@ if me == "qm":
     via = st.pop("via", None)   # run over ssh on that node (a build on the preferredNode)
     if a[0] == "create":
         opts = dict(zip(a[2::2], a[3::2]))
+        taken(v)
         # like Proxmox: the imported disk has its source's size (the parent 3G, our export the recipe's 4G)
         size = 4 if "staging" in opts["--scsi0"] else 3
         vms[v] = {"name": opts["--name"], "tags": opts["--tags"], "status": "stopped", "scsi0": opts["--scsi0"],
-                  "size": size, **({"node": via} if via else {})}
+                  "description": opts.get("--description", "") + "\n", "size": size, **({"node": via} if via else {})}
     elif a[0] == "disk" and a[1] == "resize":
         v, want = a[2], int(a[4].rstrip("G"))
         if want <= vms[v]["size"]:
@@ -453,6 +460,9 @@ elif me == "ssh":
     elif w[0] == "sha256sum":
         with open(w[1], "rb") as f:
             print(hashlib.sha256(f.read()).hexdigest() + "  " + w[1])
+    elif w[:2] == ["rm", "-rf"]:   # a build's staging directory, or what a cut-off one left
+        for x in w[2:]:
+            shutil.rmtree(x) if os.path.isdir(x) else os.path.lexists(x) and os.remove(x)
     elif w[0] == "rm":
         if os.path.exists(w[2]):
             os.remove(w[2])
@@ -493,9 +503,10 @@ elif me == "pvesh":
             + [{"type": "lxc", "vmid": int(k), "node": x.get("node", node), "tags": x["tags"], "name": x["name"],
                 "status": x["status"]} for k, x in cts.items()] + st.get("others", []))
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "get" and path.endswith("/config"):
-        x = cts.get(gp[4]) or next(({"tags": o.get("tags", "")} for o in st.get("others", [])
-                                    if str(o["vmid"]) == gp[4]), None)
-        out(x["cfg"] if "cfg" in x else {"rootfs": x.get("rootfs", ""), "tags": x["tags"]})
+        x = cts.get(gp[4]) or next(({"tags": o.get("tags", ""), "description": o.get("description", "")}
+                                    for o in st.get("others", []) if str(o["vmid"]) == gp[4]), None)
+        out(x["cfg"] if "cfg" in x else {"rootfs": x.get("rootfs", ""), "tags": x["tags"],
+                                       "description": x.get("description", "")})
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "get" and path.endswith("/status/current"):
         out({"status": cts[gp[4]]["status"]})
     # ---- containers through the API: made with Proxmox's three host keys in the new root filesystem
@@ -817,11 +828,16 @@ elif me == "pvesh":
         out([{"volid": f"{IMG}:import/" + f} for f in files if not f.endswith(".part")])
     elif a[0] == "get" and path.endswith("/config"):
         v = path.split("/")[4]
-        x = vms.get(v) or next(({"tags": o.get("tags", "")} for o in st.get("others", []) if str(o["vmid"]) == v), None)
+        x = vms.get(v) or next(({"tags": o.get("tags", ""), "description": o.get("description", "")}
+                                for o in st.get("others", []) if str(o["vmid"]) == v), None)
         if "cfg" in x:
             out(x["cfg"])
             sys.exit(0)
-        out({"scsi0": f"{DISK}:vm-{v}-disk-0,discard=on,size={x.get('size', 4)}G", "tags": x.get("tags", "")})
+        out({"scsi0": f"{DISK}:vm-{v}-disk-0,discard=on,size={x.get('size', 4)}G", "tags": x.get("tags", ""),
+             "description": x.get("description", "")})
+    elif a[0] == "get" and len(gp) == 4 and gp[3] == "status":   # memory: {node: MiB available}, else 64 GiB
+        free = st.get("memory", {}).get(gp[2], 65536) * 2**20
+        out({"memory": {"total": 128 * 2**30, "used": 128 * 2**30 - free, "free": free, "available": free}})
     elif a[0] == "get" and path.endswith(f"/storage/{DISK}/status"):
         out({"type": st.get("disk_type", "zfspool")})
     elif a[0] == "get" and path.endswith("/status/current"):

@@ -307,7 +307,8 @@ class BuildLxc(Lxc, bakery.BuildBase):
                     "--onboot 0", "name=eth0,bridge=vmbr0,ip=dhcp"):
             self.assertIn(opt, create.group(3))
         test = re.search(r"pct create (\d+) (\S+) --hostname bake-hello-ct-1-test", c)
-        self.assertEqual(test.group(2), os.path.join(self.d, "staging", "img-hello-ct-1.0.0-1.tar.zst"),
+        self.assertRegex(test.group(2), "^" + re.escape(os.path.join(self.d, "staging", "run_")) + "[^/]+"
+                         "/img-hello-ct-1.0.0-1.tar.zst$",
                          "the test container is made from the exported file, before it's published")
         self.assertNotIn("qm ", c, "no VM anywhere")
         build, tst = self.scripts("build"), self.scripts("test")

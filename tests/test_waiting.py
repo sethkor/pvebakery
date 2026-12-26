@@ -517,7 +517,11 @@ class Overlap(Base):
                 if pk.take_lock(lock, name, name) is None:
                     with open(self.ran, "a", encoding="utf-8") as f:
                         f.write(name + "\n")
-                    time.sleep(0.6)
+                    with open(self.ran + ".spans", "a", encoding="utf-8") as f:
+                        f.write("+")
+                        f.flush()
+                        time.sleep(0.6)
+                        f.write("-")
                     pk.finish_job(lock, name)
         finally:
             os._exit(0)
@@ -529,18 +533,18 @@ class Overlap(Base):
         for u in units:
             self.job("refresh" if u == REFRESH else "build " + u.partition("@")[2].removesuffix(".service"))
 
-    def test_two_builds_run_in_order_and_a_refresh_beside_the_first(self):
+    def run_all(self, names):
+        """Each of <names>'s jobs, 0.1 s apart, until every one has run; the order they ran in."""
         self.patch("LOCK_WAIT", 0.2)
         self.patch("LOCK_POLL", 0.02)
         self.patch("MUTEX_POLL", 0.01)
         self.ran, self.pids, self.seen = os.path.join(self.d, "ran"), [], 0
-        names = ["build one", "build two", "refresh"]
         for n in names:
             self.job(n)
             time.sleep(0.1)
         end = time.monotonic() + 30
         ran = []
-        while len(ran) < 3 and time.monotonic() < end:
+        while len(ran) < len(names) and time.monotonic() < end:
             self.systemd()
             time.sleep(0.05)
             if os.path.exists(self.ran):
@@ -550,10 +554,21 @@ class Overlap(Base):
         self.systemd()
         for pid in self.pids:
             os.waitpid(pid, 0)
-        with open(self.ran, encoding="utf-8") as f:
-            self.assertEqual(f.read().split("\n")[:-1], ["build one", "refresh", "build two"])
-        self.assertGreaterEqual(self.seen, 1, "the second build gave up and was started again")
         self.assertEqual(self.read(), {})
+        with open(self.ran, encoding="utf-8") as f:
+            return f.read().split("\n")[:-1]
+
+    def test_two_builds_run_in_order_and_a_refresh_beside_the_first(self):
+        self.assertEqual(self.run_all(["build one", "build two", "refresh"]), ["build one", "refresh", "build two"])
+        self.assertGreaterEqual(self.seen, 1, "the second build gave up and was started again")
+
+    def test_two_builds_at_once_and_the_third_after_one_of_them(self):
+        self.patch("MAX_BUILDS", 2)
+        self.assertEqual(self.run_all(["build one", "build two", "build three"]),
+                         ["build one", "build two", "build three"])
+        self.assertGreaterEqual(self.seen, 1, "the third gave up and was started again")
+        with open(self.ran + ".spans", encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("++-"), "two at once, never three")
 
 
 if __name__ == "__main__":
