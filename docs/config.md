@@ -392,7 +392,7 @@ warnings are counted in) is read in. Timestamps in state and manifests are alway
 
 | Key | Default | Meaning |
 |---|---|---|
-| `max_minutes` | `240` | The longest a build or a refresh is meant to run, in whole minutes (60-1440), though not an exact cap on its run time: the unit's limit counts from the unit's start, which includes up to the lock's 30-minute wait, so a job that gets the lock at once may run up to this plus 30 minutes after taking it. It sets both limits that bound a job, so they move together: the build and refresh units' `TimeoutStartSec` is this plus the lock's 30-minute wait (270 minutes by default), counted from the unit's start, and another node treats a job's run record as stale, and may start a job of its own, only once that limit and the units' stop limit (the time systemd lets a refresh's put-back finish after stopping it) have passed since the job started. The limit holds only for jobs the units run: a `pvebakery run` or `refresh` started by hand from a shell has none, and once its record goes stale another node may start a job beside it. Raise it for a refresh that can run longer, such as a `warm-pool` whose workers each wait long for their drain. After any change, with the same file on every node, rewrite the units on each and reload systemd: run `install.sh` again (`/usr/local/lib/pvebakery/current/install.sh --this-node`), or `pvebakery units /etc/systemd/system` (with `PVEBAKERY_CONFIG`, if the config isn't at the default path) then `systemctl daemon-reload`. Until then systemd keeps the limit the units were loaded with, and a unit left longer than the key allows (after lowering it) could outlast its run record |
+| `max_minutes` | `240` | The longest a build or a refresh is meant to run, in whole minutes (60-1440), though not an exact cap on its run time: the unit's limit counts from the unit's start, which includes up to 30 minutes' wait for its lock and, for a build, 30 more to publish its image, so a job that never waits may run that much longer. It sets both limits that bound a job, so they move together: the build and refresh units' `TimeoutStartSec` is this plus those waits (by default 300 minutes for a build, 270 for a refresh), counted from the unit's start, and another node that can't ask whether a job still runs takes it for over only once a build's limit and the units' stop limit (the time systemd lets a refresh's put-back finish after stopping it) have passed since the job started. The limit holds only for jobs the units run: a `pvebakery run` or `refresh` started by hand from a shell has none, and counts for as long as its node can say it runs. Raise it for a refresh that can run longer, such as a `warm-pool` whose workers each wait long for their drain. After any change, with the same file on every node, rewrite the units on each and reload systemd: run `install.sh` again (`/usr/local/lib/pvebakery/current/install.sh --this-node`), or `pvebakery units /etc/systemd/system` (with `PVEBAKERY_CONFIG`, if the config isn't at the default path) then `systemctl daemon-reload`. Until then systemd keeps the limit the units were loaded with, and a unit left longer than the key allows (after lowering it) could outlast its run record |
 
 ## `runner`
 
@@ -406,7 +406,8 @@ weekly summary alert, so a cluster never has two runners by accident.
 | `check` | null | An argv list (absolute path first), run on each node: exit 0 means "this node", 1 "not this node", anything else (or a crash or a 30 s timeout) "can't tell", which counts as not this node and alerts from the daily run. So is a check program missing from the node: a typo in its path alerts rather than leaving the cluster without a runner. For a runner that moves (a lease, an HA resource) |
 | `no_line` | null | With `check`: a regular expression with two groups (this node, the holder). Exit 1 is then a plain "no" only with one stderr line that matches it in full and whose two names differ; any other exit 1 is "can't tell". Null: any exit 1 is a plain no |
 
-A cluster-wide run record in `state.dir` also stops two jobs from overlapping, whichever node they start on.
+A cluster-wide run record in `state.dir` also keeps jobs that would clash from overlapping, whichever node they start
+on ([which jobs run side by side](design.md#which-jobs-run-side-by-side)).
 
 ## `notify`
 
@@ -487,6 +488,22 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **The release after v0.14.0**: nothing to change in the site config or the tree.
+  - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image. Two builds still
+    don't ([design](design.md#which-jobs-run-side-by-side)). So a guest with a `refreshWindow` no longer misses it
+    because of a build, and a guest of the recipe being built may be refreshed twice close together: for a changed
+    launch template or secret while the image builds, and onto the new image after it.
+  - **The node may need more memory at once:** a build's instance beside a refreshed guest's new slot.
+  - **A build may wait before it publishes**, for a refresh to end. If that takes longer than `jobs.max_minutes` since
+    the build began (and at least 30 minutes), its image is dropped and the next run builds again.
+  - **A build reads the tree again** before it prunes old images and refreshes its guests.
+  - **The build unit's start limit is 30 minutes longer** (300 minutes by default). `install.sh` rewrites the units.
+  - **pvebakery now makes a directory in `/etc/pve/priv/lock`**, `pvebakery-state`, for well under a second at a time.
+    One left by a killed run is removed by itself after 2 minutes.
+  - **`run.json` has a list, `jobs`,** and v0.14.0's four keys beside it, so nodes on v0.14.0 and on this release never
+    run a job at the same time. While jobs run on two nodes the record has no `node`, and v0.14.0 then says "unknown
+    (run.json unreadable)" and starts nothing. If you go back to v0.14.0 after a crash and it keeps saying that, with no
+    job running on any node, delete `run.json` in `state.dir`.
 - **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the
   `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`,
   `pvebakery summary`'s output or pvebakery's log lines (below).
@@ -955,6 +972,8 @@ These are fixed in the code today; each is a candidate for a setting:
   ([waiting for the run lock](design.md#waiting-for-the-run-lock)), a pipeline that
   failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
   after 20, 20 and 30 s.
+- A build that has its tested image ready waits for the image library until `jobs.max_minutes` after it began, and at
+  least 30 minutes ([which jobs run side by side](design.md#which-jobs-run-side-by-side)).
 - Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)). Images are amd64 only.
 - The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them:

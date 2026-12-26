@@ -279,10 +279,13 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   an older signed build (never an unsigned or arbitrary one).
 - **Debian's cloud image checksums rest on HTTPS alone.** Debian publishes no signature beside its cloud images'
   `SHA512SUMS`: whoever can serve `cloud.debian.org` with a valid certificate can pick the Debian VM parent.
-- **The run lock is advisory across nodes.** The run record in the cluster filesystem is read, then written, and
-  ignored once the job's unit limits have passed (`jobs.max_minutes`, plus the lock's 30-minute wait and the units'
-  stop limit); a job run by hand, outside the units, has no such limit, and its record goes stale all the same.
-  `cache` takes no lock. The runner rule is what keeps jobs to one node.
+- **A node cut off from the cluster isn't stopped.** Jobs on different nodes are kept apart by the run record in the
+  cluster filesystem, checked and written in one step under a cluster-wide lock (a directory in `/etc/pve/priv/lock`,
+  as Proxmox VE's own). A job whose node can't be asked is taken for over once its unit limits have passed, and one on
+  an offline node doesn't hold up the others at all: that node can't write the cluster's state, but a build it was
+  running goes on, on a third node too if it can still reach it over SSH, and the next build on that third node destroys
+  its instances. When it's back in the cluster it publishes and records nothing if another build of that pipeline was
+  recorded meanwhile. `cache` takes no lock.
 - **Hooks get guest-written data as root.** `hooks.export_journal` runs as root on the node against a volume the guest
   wrote: treat that input as hostile in the hook.
 - **An archived image comes back only as its manifest records it.** `restore-image` checks the image `hooks.restore`
