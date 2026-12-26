@@ -815,8 +815,9 @@ def run_pipeline(tree, name, now, commit="", state_path=None):
         # returned (the state, Slack)
         common.slack(f":x: image pipeline {name}: systemd stopped the run on {pve.here()} outside the build "
               f"steps (before the build, or while recording and posting its result: journalctl -u "
-              f"{config.UNIT_PREFIX}@{name}); a result it didn't record is built again, and an image it published is "
-              f"copied, by the next run", alert=True)
+              f"{config.UNIT_PREFIX}@{name}; what failed before the stop: the newest run.log under "
+              f"{os.path.join(config.LOGS, name)}); a result it didn't record is built again, "
+              f"and an image it published is copied, by the next run", alert=True)
         return 1
     finally:
         signal.signal(signal.SIGTERM, previous)

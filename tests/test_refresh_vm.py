@@ -1195,8 +1195,8 @@ class Refresh(bakery.RefreshBase):
         self.enable("hello-same")
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertIn(f"{IMG1} on {OTHER}: sha512", out)
-        self.assertIn("isn't its manifest's", out)
+        self.assertIn(f"{IMG1} on {OTHER}: sha512", self.posts[-1][1])
+        self.assertIn("isn't its manifest's", self.posts[-1][1])
         self.assertNotIn("9003", self.node().get("vms", {}), "no guest made from it")
 
     def test_a_refused_image_leaves_a_same_identity_guest_running_with_no_swap_marker_and_holds(self):
@@ -1209,7 +1209,7 @@ class Refresh(bakery.RefreshBase):
         self.tree["launch-templates"]["hello-same"]["pin"] = IMG1   # back to image 1, which isn't its file now
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertIn("isn't its manifest's", out)
+        self.assertIn("isn't its manifest's", self.posts[-1][1])
         self.assertEqual((self.vm(9003)["status"], self.disk_of()), ("running", disk), "never stopped, its disk kept")
         self.assertEqual(self.guests()["hello-same"]["image"], IMG2)
         self.assertNotIn("swap", self.guests()["hello-same"], "no marker: the next run doesn't resume a swap")
@@ -1258,7 +1258,7 @@ class Refresh(bakery.RefreshBase):
         self.tree["launch-templates"]["hello-same"]["pin"] = planted
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1, out)
-        self.assertIn(f"{planted}: no manifest of a published image records its sha512", out)
+        self.assertIn(f"{planted}: no manifest of a published image records its sha512", self.posts[-1][1])
         self.assertNotIn("9003", self.node().get("vms", {}))
 
     # ---- a same-identity swap cut off: killed mid-swap, put back by the next run

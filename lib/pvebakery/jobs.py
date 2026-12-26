@@ -170,6 +170,7 @@ def take_lock(lock, job, label, restart=True, windows=()):
     key = job if restart else f"{job} #{os.getpid()}"
     end = time.monotonic() + pipeline.LOCK_WAIT
     joined = waited = said = unplaced = False
+    given_up = None   # why, once told and out of the line's live jobs
 
     def say(why, then=None):
         nonlocal said
@@ -256,9 +257,11 @@ def take_lock(lock, job, label, restart=True, windows=()):
             say(why)
             if joined:
                 waiting.queue_give_up(key)
+                given_up = why
             if not joined or not restart or not try_lock():
                 ignore_stop()
                 return why
+            given_up = None
             waiting.queue_take_back(key)
             print(f"{config.LOG_PREFIX}: the lock is free after all; {label} starts", file=sys.stderr)
         why = claim()
@@ -275,6 +278,8 @@ def take_lock(lock, job, label, restart=True, windows=()):
         return say(f"{waiting.queue_path()}: {e}")
     except instance.BuildFailed:   # stopped() before it held both, perhaps inside mark_job after its write
         clear_job()
+        if given_up:   # already told, and its place kept for a restart, whose stop this is
+            return given_up
         why = f"systemd stopped it while it waited for run.lock (held by {lock_holder()})"
         if waiting.queue_shutdown():
             leave_line(key, stay=True)

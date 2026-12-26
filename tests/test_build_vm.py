@@ -800,6 +800,7 @@ class Build(Helpers, bakery.BuildBase):
         rc, out = self.run_it()
         self.assertEqual(rc, 1)
         self.assertIn("outside the build steps", self.posts[-1][1])
+        self.assertIn(f"the newest run.log under {pk.LOGS}/hello", self.posts[-1][1])
         self.assertTrue(self.posts[-1][0], "an alert, as a build's own stop")
         self.assertNotIn("failed", self.state()["hello"], "the build it published isn't recorded as failed")
         self.assertFalse(os.path.exists(os.path.join(pk.CLUSTER_LIB, "run.json")), "run.json cleared")

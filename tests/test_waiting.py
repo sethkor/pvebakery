@@ -188,6 +188,21 @@ class Line(Base):
         self.assertIsNotNone(self.take())
         self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
 
+    def test_a_restarts_stop_during_the_last_try_keeps_the_place_and_says_nothing_false(self):
+        self.held()
+        self.patch("LOCK_WAIT", 0)
+        real = pk.queue_give_up
+
+        def give_up(key):
+            real(key)
+            self.patch("queue_ahead", lambda k: signal.raise_signal(signal.SIGTERM))   # try_lock's first step
+        self.patch("queue_give_up", give_up)
+        signal.signal(signal.SIGTERM, pk.stopped)
+        self.assertIsNotNone(self.take())
+        self.assertNotIn("left the line", self.err.getvalue())
+        self.assertEqual(len(self.posts), 1, "the notice that it gave up")
+        self.assertIn("build hello", self.read(), "still in line")
+
     def test_a_job_that_gets_the_lock_can_still_be_stopped(self):
         signal.signal(signal.SIGTERM, pk.stopped)
         self.assertIsNone(self.take())

@@ -84,8 +84,11 @@ def export_journal(g, vol, image, what, log):
         why = common.tail(r.stderr or r.stdout or f"exit {r.returncode}", 2)
     except (subprocess.TimeoutExpired, OSError) as e:
         why = f"{type(e).__name__}: {e}"
+    why = " ".join(why.split())
+    if len(why) > 300:   # the ⚠️ has the last 300 characters
+        log.line(f"{g.name}: its journal's export failed: {why}")
     common.slack(f":warning: {g.lt['name']}: the journal of {g.word} {g.vmid}'s {vol} ({image}) on {g.node} wasn't exported "
-          f"before {what}: {' '.join(why.split())[-300:]}. The refresh went ahead without it.", alert=True)
+          f"before {what}: {why[-300:]}. The refresh went ahead without it.", alert=True)
     return False
 
 
@@ -708,7 +711,9 @@ def refresh_template(tree, name, now, log):
         try:
             part = refresh_template_node(tree, name, row, image, now, log)
         except instance.BuildFailed as e:
-            if e.stage == "stopped":   # systemd stopping the run: no further nodes
+            if e.stage == "stopped":   # systemd stopping the run: no further nodes, and no message with these
+                for x in fails + done:
+                    log.line(f"{name}: {x}")
                 raise
             # a refused image's "Nothing was changed." is this node's; the alert says the current template stays
             detail = e.detail.removesuffix(". Nothing was changed.") if e.step == "image check" else e.detail
