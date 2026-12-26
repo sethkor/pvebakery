@@ -22,8 +22,8 @@ import tarfile
 import time
 
 from pvebakery import (cleanup, cluster, common, config, distribution, dryrun, guest, instance, integrity, jobs, launch,
-                       owner, parentdefs, parents, pve, recovery, recycle, room, schedule, schema, secretsrc, times, upstream,
-                       waiting)
+                       owner, parentdefs, parents, pve, recovery, recycle, room, schedule, schema, secretsrc, times,
+                       upstream, waiting)
 
 
 def component_entry(tree, c, resolved):

@@ -522,11 +522,12 @@ wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties 
 - **Space:** the bin counts against the dataset's `storage.quota`, since moving an image in frees nothing. Before a
   build or a parent download fails for lack of room on the runner, the bin is emptied, oldest first, until there is
   room; each image deleted early is logged. An image that a launch template pins is left for the next refresh or
-  distribute to take out: a build empties the bin before it holds the library lock, so one may be doing that. Nothing else empties it early: the runner's logs and journals can still
-  fill the quota while the bin holds space, so size the quota for `recycleDays` of builds. A build makes room once
-  per node, for its largest need, and counts each deleted file's blocks as freed (ZFS frees them a few seconds
-  later). With snapshots on the dataset a delete frees nothing until they go, so that count is optimistic and a build
-  can start then run out of room: keep snapshots off `storage.dataset`, or leave room for them in the quota.
+  distribute to take out: a build empties the bin before it holds the library lock, so one may be doing that. Nothing
+  else empties it early: the runner's logs and journals can still fill the quota while the bin holds space, so size the
+  quota for `recycleDays` of builds. A build makes room once per node, for its largest need, and counts each deleted
+  file's blocks as freed (ZFS frees them a few seconds later). With snapshots on the dataset a delete frees nothing
+  until they go, so that count is optimistic and a build can start then run out of room: keep snapshots off
+  `storage.dataset`, or leave room for them in the quota.
 - **Logs:** `lifecycle: <file> moved to the recycle bin on <node>`, `… taken out of the recycle bin …`, `… deleted
   for good from the recycle bin …`, `… deleted early from the recycle bin …`.
 - **Limit:** the bin is the runner's. If another node becomes the runner, the old runner's bin stays where it is
@@ -849,12 +850,16 @@ then leaves the directory to expire, as it may be another node's by then.
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's
 entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits (three with
-`jobs.max_builds` above 1), an hour to publish, and the units' stop limit). A job on a node that the cluster has down,
-and that doesn't answer over SSH either, doesn't hold up the others. Down is by the cluster's membership
-(`/cluster/status`), not by the status Proxmox VE's node list shows: that one also goes when a node's `pvestatd` hangs,
-with its jobs still running. The membership is of Proxmox VE's cluster filesystem, so a node also leaves it for the
-seconds its `pve-cluster` service takes to restart, which is why it's asked. When the membership can't be read, every
-job holds. A `run.json` that can't be read counts as a job.
+`jobs.max_builds` above 1), an hour to publish, and the units' stop limit). A job on a node that the cluster has down
+doesn't hold up the others, once the node has stayed down for 30 seconds and doesn't answer. Down is by the cluster's
+membership (`/cluster/status`), not by the status Proxmox VE's node list shows: that one also goes when a node's
+`pvestatd` hangs, with its jobs still running.
+
+The 30 seconds are for a restart of `pve-cluster`, as a package update does. The membership is of Proxmox VE's cluster
+filesystem, so the node leaves it for a few seconds with its jobs running, and asking can't tell that from a node that's
+off: SSH to a node needs its `/etc/pve`, where root's authorized keys are, and that's gone meanwhile. A node that comes
+back in time is asked again. When the membership can't be read, every job holds. A `run.json` that can't be read counts
+as a job.
 
 What a job does when another holds its lock:
 

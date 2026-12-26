@@ -404,7 +404,6 @@ class AnyNode(bakery.BuildBase):
         self.assertIsNone(pk.other_job(), "down")
 
     def test_a_node_that_is_down_is_asked_before_its_job_stops_blocking(self):
-        """Its pve-cluster service restarts: the cluster has it down for a few seconds, its job running on."""
         job, key = self.entry("build hello-files"), pk.job_key
         self.answers(self.stat())
         self.jobs(job, **{ELSEWHERE: "offline"})
@@ -416,12 +415,102 @@ class AnyNode(bakery.BuildBase):
         self.assertEqual(pk.look([job]), (set(), {key(job)}), "no answer")
         self.assertIsNone(pk.other_job())
 
+    def membership(self, *states):
+        """The cluster has ELSEWHERE up (True), down (False) or can't be read (None), one state a reading, the last for
+        good; the clock moves only by sleeping. Returns the sleeps."""
+        states, now, slept = list(states), [1000.0], []
+
+        def members():
+            up = states.pop(0) if len(states) > 1 else states[0]
+            if up is None:
+                raise subprocess.CalledProcessError(2, ["pvesh"], stderr="ipcc_send_rec failed")
+            return {LOCAL: True, ELSEWHERE: up}
+
+        def sleep(s):
+            slept.append(s)
+            now[0] += s
+        self.patch("cluster_members", members)
+        self.patch("DOWN_GRACE", 30)
+        for name, stub in (("sleep", sleep), ("monotonic", lambda: now[0])):
+            p = mock.patch.object(pk.time, name, stub)
+            p.start()
+            self.addCleanup(p.stop)
+        self.pass_time = sleep
+        return slept
+
+    def refusing(self, *answers):
+        """Its answers when asked, the last for good; returns the list of who was asked about."""
+        answers, asked = list(answers), []
+
+        def ask(e):
+            asked.append(e["what"])
+            return answers.pop(0) if len(answers) > 1 else answers[0]
+        self.patch("ask_node", ask)
+        return asked
+
+    def test_a_pve_cluster_restart_doesnt_let_a_job_go(self):
+        """The node leaves the cluster and refuses SSH for a few seconds, its job running on: asked again once back."""
+        job = self.entry("build hello-files")
+        for answers, want in ((("unknown", "live"), (set(), set())), (("unknown", "dead"), ({pk.job_key(job)}, set())),
+                              (("unknown",), (set(), set()))):
+            with self.subTest(answers=answers):
+                slept = self.membership(False, False, False, True)
+                asked = self.refusing(*answers)
+                self.assertEqual(pk.look([job]), want)
+                self.assertEqual((len(slept), len(asked)), (3, 2))
+                self.assertEqual(pk.LONG_DOWN, {})
+
+    def test_a_node_that_stays_down_is_waited_for_once(self):
+        jobs = [self.entry("build hello-files"), self.entry("refresh", proc=f"{self.BOOT} 8 99")]
+        gone = (set(), set(map(pk.job_key, jobs)))
+        slept, asked = self.membership(False), self.refusing("unknown")
+        self.assertEqual(pk.look(jobs), gone)
+        self.assertEqual((sum(slept), len(asked)), (30, 1), "one wait for both")
+        self.assertEqual(pk.look(jobs), gone)
+        self.assertEqual((sum(slept), len(asked)), (30, 1), "known: neither asked nor waited for")
+        self.pass_time(pk.DOWN_KNOWN + 1)
+        slept.clear()
+        self.assertEqual(pk.look(jobs), gone)
+        self.assertEqual(sum(slept), 30, "it may have been back since")
+
+    def test_a_node_seen_up_gets_its_grace_again(self):
+        job = self.entry("build hello-files")
+        slept = self.membership(False)
+        self.refusing("unknown")
+        self.assertEqual(pk.look([job])[1], {pk.job_key(job)})
+        self.membership(True)
+        self.assertEqual(pk.look([job]), (set(), set()), "up, and it doesn't answer: it blocks")
+        slept = self.membership(False)
+        self.assertEqual(pk.look([job])[1], {pk.job_key(job)})
+        self.assertEqual(sum(slept), 30)
+
+    def test_membership_that_cant_be_read_meanwhile_lets_no_job_go(self):
+        self.membership(False, False, None)
+        self.refusing("unknown")
+        self.assertEqual(pk.look([self.entry("build hello-files")]), (set(), set()))
+        self.assertEqual(pk.LONG_DOWN, {})
+
+    def test_v0_14_0s_job_has_the_grace_too(self):
+        old = {**self.entry("build hello-files"), "proc": None}
+        for states, away in (((False, False, True), set()), ((False,), {pk.job_key(old)})):
+            with self.subTest(states=states):
+                slept = self.membership(*states)
+                self.assertEqual(pk.look([old]), (set(), away))
+                self.assertTrue(slept)
+
+    def test_nothing_is_waited_for_when_no_job_would_go(self):
+        slept = self.membership(False)
+        self.refusing("live")
+        self.assertEqual(pk.look([self.entry("refresh"), self.entry("refresh", LOCAL)])[1], set())
+        self.assertEqual(slept, [])
+
     def test_a_node_that_doesnt_answer_is_asked_once_a_look(self):
         entries = [self.entry("build hello-files"), self.entry("refresh", proc=f"{self.BOOT} 8 99")]
         for state in ("offline", "online"):
             for answer, times in (("unknown", 1), ("live", 2)):
                 with self.subTest(state=state, answer=answer):
                     asked = []
+                    self.patch("LONG_DOWN", {})
                     self.patch("ask_node", lambda e, answer=answer, asked=asked: asked.append(e) or answer)
                     self.jobs(**{ELSEWHERE: state})
                     away = set(map(pk.job_key, entries)) if (state, answer) == ("offline", "unknown") else set()
