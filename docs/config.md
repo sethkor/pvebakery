@@ -488,8 +488,8 @@ change it. One run of `check` names every key a release no longer accepts, in ev
 entry below says what to change; read it before you deploy that release.
 
 - **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the
-  `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`
-  (below).
+  `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`,
+  `pvebakery summary`'s output or pvebakery's log lines (below).
   - **A pipeline can keep its own number of images.** `lifecycle.keep` in a pipeline file applies to its recipe only, in
     place of the distribution files'. `0` is for a pipeline that only tests: it publishes nothing, and the images it
     published before are pruned at the next distribute ([tree.md](tree.md#pipelines)).
@@ -502,6 +502,11 @@ entry below says what to change; read it before you deploy that release.
   - **A build or a refresh that gives up waiting for the run lock is started again when the lock frees**, in its old
     place in line ([design](design.md#waiting-for-the-run-lock)). To stop one for good, `systemctl stop` its unit while
     it waits.
+  - **Every notification is also in the journal,** whatever `notify.backend` is. `pvebakery summary` now prints on
+    stderr, not stdout, and the `refresh NAME: FAILED:` log lines are gone: search for the ❌ text instead.
+  - **`pvebakery refresh NAME` sets a container's cores, memory or swap while it runs** when nothing else differs from
+    its launch template, instead of a swap that stops it ([tree.md](tree.md#a-containers-size)). The scheduled run still
+    only reports the difference.
   - **The `claude-remote` example's idle check can say idle again.** It took a file the Remote Control server keeps
     writing for a session, so it could go on saying busy with none active. In a copy, take `claude-remote-idle.sh` from
     the example in a new version of your component and recipe. The check that runs is the current image's, so the first
