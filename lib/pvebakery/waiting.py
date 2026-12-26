@@ -194,9 +194,9 @@ def queue_start(only=None, done=None):
     started. <done>: the job finishing now, whose entry (asked for again while it ran, and given up) goes: it has just
     run, and a restart would stop its own unit. One started before that never took its place (its unit refuses: the
     storage or the tree isn't right, say) is left to the daily run, or every job behind it would wait for it again.
-    Never raises for a unit that doesn't start or a file it can't write: the entry stays for the next release of the lock
-    or the daily run. `restart`, not `start`: the unit of a job that has only just given up is still active while its
-    process exits, and a start would join it and do nothing."""
+    Never raises for a unit that doesn't start or a file it can't write: the entry stays for the next release of the
+    lock or the daily run. `restart`, not `start`: the unit of a job that has only just given up is still active while
+    its process exits (ignoring the restart's SIGTERM: jobs.take_lock), and a start would join it and do nothing."""
     started = []
     try:
         with queue_change() as line:

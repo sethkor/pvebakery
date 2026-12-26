@@ -29,6 +29,8 @@ class Base(bakery.BuildBase):
         os.makedirs(self.clib, exist_ok=True)
         self.patch("TREE", pk.TREE)   # main() sets it from --root
         self.patch("utc_now", lambda: datetime.datetime(2026, 10, 16, 3, 0, tzinfo=datetime.timezone.utc))
+        # take_lock ignores SIGTERM once it gives up; its callers put their handler back, and so does each test here
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
         self.other = subprocess.Popen(["sleep", "600"])   # a process that waits as another job
         self.addCleanup(self.end_other)
 
@@ -152,6 +154,44 @@ class Line(Base):
         self.assertIsNotNone(self.take(), "the unit runs it, not this process too")
         self.assertEqual(self.started(), [BUILD.format("hello")])
         self.assertIn("starting", self.read()["build hello"])
+
+    def test_a_restart_as_it_gives_up_posts_no_false_stop(self):
+        """A job that finishes just then restarts this one's unit while its process still exits: the restart's SIGTERM
+        is no "systemd stopped the run" alert, and the caller's handler comes back."""
+        before = signal.getsignal(signal.SIGTERM)
+        real = pk.take_lock
+
+        def then_restarted(*a, **kw):
+            why = real(*a, **kw)
+            self.assertIsNotNone(why)
+            signal.raise_signal(signal.SIGTERM)
+            return why
+        self.held()
+        self.patch("LOCK_WAIT", 0)
+        self.patch("take_lock", then_restarted)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual([a for a, _ in self.posts], [False], "the notice that it gave up, and no alert")
+        self.assertIn("build hello", self.read(), "still in line")
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_a_job_displaced_as_it_gave_up_ignores_the_restarts_stop_too(self):
+        holder = self.held()
+        self.patch("LOCK_WAIT", 0)
+        real = pk.queue_give_up
+
+        def give_up(key):
+            real(key)
+            pk.finish_job(holder)
+        self.patch("queue_give_up", give_up)
+        signal.signal(signal.SIGTERM, pk.stopped)
+        self.assertIsNotNone(self.take())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+
+    def test_a_job_that_gets_the_lock_can_still_be_stopped(self):
+        signal.signal(signal.SIGTERM, pk.stopped)
+        self.assertIsNone(self.take())
+        self.assertIs(signal.getsignal(signal.SIGTERM), pk.stopped)
 
     def test_a_job_no_unit_can_repeat_only_holds_a_place(self):
         holder = self.held()
@@ -297,6 +337,16 @@ class Line(Base):
         self.line(build_hello=self.entry(1.0))   # or when its unit is started first
         self.assertEqual(self.run_it()[0], 1)
         self.assertEqual(self.read(), {})
+
+    def test_a_disabled_pipeline_with_another_state_or_tree_leaves_the_clusters_line_alone(self):
+        self.tree["pipelines"]["hello"]["enabled"] = False
+        self.line(build_hello=self.entry(1.0))
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(pk.run_pipeline(self.tree, "hello", NOW, state_path=os.path.join(self.d, "o.json")), 1)
+        self.assertIn("build hello", self.read(), "another --state")
+        self.patch("TREE", "/somewhere/else")
+        self.assertEqual(self.run_it()[0], 1)
+        self.assertIn("build hello", self.read(), "another --root")
 
     def test_the_daily_run_keeps_a_build_whose_source_is_down(self):
         self.line(build_hello=self.entry(2.0))

@@ -133,11 +133,11 @@ class UtcTimes(unittest.TestCase):
 
     def test_once_a_day_is_the_nodes_calendar_day(self):
         rec, posts = {}, []
-        bakery.patch(self, "slack", lambda text, alert: posts.append(text))
+        bakery.patch(self, "slack", lambda text, alert: pk.journal(text) or posts.append(text))
         err = io.StringIO()
         with redirect_stderr(err):
             self.assertTrue(pk.warn_once(rec, "k", self.utc(2026, 10, 16, 16, 15), "x"))   # 02:15 on the 17th
-        self.assertEqual(err.getvalue(), "pvebakery: x\n", "the journal has it too: notify none sends it nowhere else")
+        self.assertEqual(err.getvalue(), "pvebakery: x\n", "the journal has it, once")
         self.assertEqual(rec["alerted"]["k"], "2026-10-17")
         self.assertFalse(pk.warn_once(rec, "k", datetime.datetime(2026, 10, 17, 23, 0), "x"), "same local day")
         self.assertTrue(pk.warn_once(rec, "k", self.utc(2026, 10, 17, 14, 0), "x"), "00:00 on the 18th")

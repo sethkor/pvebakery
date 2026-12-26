@@ -1354,7 +1354,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", err):
             rc = pk.main(["summary"])
         self.assertEqual(rc, 1)
-        self.assertIn("summary: KeyError", err.getvalue())
+        self.assertEqual(err.getvalue().count("KeyError"), 1, "said once in the journal")
         self.assertTrue(self.posts[-1][0] and "weekly summary failed: KeyError" in self.posts[-1][1])
 
     def test_a_summary_that_cant_run_alerts_as_the_daily_run_does(self):

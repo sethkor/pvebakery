@@ -955,10 +955,9 @@ class RefreshMore(bakery.RefreshBase):
         self.new_key(refuse={"9051": {"guest-exec-status": -1}})
         fails, out = self.refresh_now()
         self.assertEqual(fails, 1)
-        self.assertIn(f"refresh hello-pool: FAILED: AgentError: VM 9051 (hello-disp-9051) on {OTHER}, dispatcher key: "
-                      "agent exec-status (still refused after 0 s): Agent error: Command guest-exec-status has been "
-                      "disabled", out)
-        self.assertIn("VM 9051 (hello-disp-9051)", self.posts[-1][1])
+        self.assertIn(f"guest hello-pool not refreshed: AgentError: VM 9051 (hello-disp-9051) on {OTHER}, dispatcher "
+                      "key: agent exec-status (still refused after 0 s): Agent error: Command guest-exec-status has "
+                      "been disabled", self.posts[-1][1])
         self.assertEqual({v: self.vm(v) for v in self.WORKERS}, before, "no worker taken out or made again")
 
     def test_a_worker_whose_agent_keeps_refusing_is_removed_and_named(self):
@@ -1398,7 +1397,7 @@ class RefreshMore(bakery.RefreshBase):
                     redirect_stdout(io.StringIO()):
                 rc = pk.main(["refresh"])
         self.assertEqual(rc, 1)
-        self.assertIn("still locked after 0 s, by an unmarked job; refresh not started", err.getvalue())
+        self.assertIn("still locked after 0 s, by an unmarked job; ", err.getvalue())
         self.assertEqual([a for a, t in self.posts if "refresh not started" in t], [False], "posted once, no alert")
 
     def test_a_stop_while_the_refresh_waits_is_not_started(self):

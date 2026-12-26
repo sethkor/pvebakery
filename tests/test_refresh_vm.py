@@ -129,7 +129,7 @@ class Refresh(bakery.RefreshBase):
         del st["rules"][self.RULE]   # the rule deleted by hand
         self.node(st)
         rc, out = self.run_it()   # build 2: 9002 can't join; it's removed, 9001 runs on
-        self.assertIn("refresh hello: FAILED: CalledProcessError: no such ha rule", out)
+        self.assertIn("guest hello not refreshed: CalledProcessError: no such ha rule", out)
         self.assertIsNone(self.vm(9002), "the half-made slot destroyed; its leave found no rule, nothing to do")
         self.assertEqual(self.vm(9001)["status"], "running")
         self.assertEqual(self.guests()["hello"]["active"], 9001)
