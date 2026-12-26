@@ -706,7 +706,7 @@ How a refresh fails:
 ```mermaid
 flowchart LR
   subgraph cluster["cluster filesystem (/etc/pve/priv, root-only, needs quorum)"]
-    ST["state.dir: last build per pipeline,<br/>guests, holds, idle counts,<br/>back-offs, run.json"]
+    ST["state.dir: last build per pipeline,<br/>guests, holds, idle counts,<br/>back-offs, run.json,<br/>waiting.json"]
     RC["state.records: per-recipe records"]
     SE["secrets.dir"]
   end
@@ -754,17 +754,15 @@ What a job does when another holds the lock:
 
 | Job | If the lock is taken |
 |---|---|
-| Build, refresh | Waits up to 30 minutes, then exits 1 without starting. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
+| Build, refresh | Waits up to 30 minutes, then exits 1 without starting, its place in line kept. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
 | `distribute` | Exits 0: a build or refresh distributes when it's done |
 | `restore-image` | Exits 1 at once: run it again when the other job is done |
 
-Waiting jobs have no queue order: each tries the lock every 5 seconds, and whichever tries first after it's free gets
-it. A job that gave up isn't started again when the lock frees, only by the next daily run (02:15 and 03:00) or by hand
-(`pvebakery run PIPELINE`, `pvebakery refresh GUEST`). So a build due while a long build and then a refresh hold the
-lock can wait until the next night.
+Waiting jobs get the lock in the order they came, and one that gave up is started again when the lock frees
+([waiting for the run lock](#waiting-for-the-run-lock)).
 
 The wait is only for a job on the same node. When `run.json` shows a job on another node, a build or refresh gives up
-at once, with the same notification.
+at once, with the same notification, and keeps its place in line.
 
 ## Schedules and notifications
 
@@ -773,6 +771,43 @@ builds, warn on stale images and unreachable or unverified sources, refresh due 
 summary on Mondays at 09:00 (each pipeline's image, its age and resolved versions, each guest's image, and any node
 on another pvebakery release), and a template unit per pipeline build plus one for the refresh run, which the daily
 run starts. Every node runs the timers; each node that isn't the runner exits quietly.
+
+### Waiting for the run lock
+
+A build or a refresh that finds the lock taken joins a line, `waiting.json` in the cluster's state, and the lock goes
+to the jobs in the order they came. A refresh goes before the builds while the `refreshWindow` of any enabled guest is
+open, because a build could outlast the window.
+
+```mermaid
+flowchart LR
+  J[build or refresh] --> L{lock free, and<br/>first in line?}
+  L -->|yes| R[runs, leaves the line] --> F[frees the lock]
+  L -->|no| W[waits in line,<br/>up to 30 minutes] --> L
+  W -->|30 minutes up| G[exits 1, notifies,<br/>keeps its place]
+  F -->|starts its unit again| G
+  G --> L
+```
+
+- **A job that gave up is started again when the lock frees**, in its old place. The job that frees the lock starts the
+  unit of every such job (`systemctl restart`), and each waits its turn. The notification comes each time one gives up.
+- **The daily run starts what nothing else did:** a job whose node restarted while it waited, one that waited on a
+  node that's no longer the runner, one that gave up behind a job that was killed before it could start it, or one
+  whose unit was started again but exited before it joined the line (a storage or tree problem, say). It also
+  drops a build that is no longer due (up to date, or its pipeline disabled or gone), and leaves one whose source is
+  unreachable in line.
+- **A runner change doesn't run one twice.** A job that waited checks, once it has the lock, that its place is still
+  its own and that its node is still the runner. If not, it exits and leaves the job to the node or process that has
+  taken it over.
+- **Stopping one:** `systemctl stop` on a waiting unit, or Ctrl-C on one run by hand, takes it out of the line. A stop
+  because the node is shutting down doesn't.
+- **What isn't started again:** a refresh of guests by name, and a run with another `--root` or `--state`, because no
+  unit does the same. They hold a place only while they wait. Nor is a job that gave up waiting for the same job: a
+  full `pvebakery refresh` asked for while one runs, say. To apply a change made since that one started, run it again.
+- **One case that does run twice:** a build started by hand in the seconds between the lock freeing and its unit, just
+  started again, joining the line. The unit then builds it once more.
+- `pvebakery run --dry-run` and the weekly summary show each waiting job, "waiting for the lock since …".
+- When `run.json` shows a job on another node, a build or a refresh gives up at once and keeps its place, for the
+  runner's next job to finish or its daily run.
 
 ### Release skew
 

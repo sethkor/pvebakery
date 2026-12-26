@@ -1,7 +1,8 @@
 """pvebakery.units: the systemd units pvebakery runs as, written for this site (`pvebakery units DIR`; install.sh).
 
 The daily run starts <unit_prefix>@<pipeline>.service for each due build and <unit_prefix>-refresh.service for the
-guests (schedule.py), so their names come from the site config's naming.unit_prefix, and every ExecStart runs the entry
+guests (schedule.py), and a job that frees the run lock restarts the units of those that gave up waiting for it
+(waiting.py), so their names come from the site config's naming.unit_prefix, and every ExecStart runs the entry
 this copy was started as (bin/pvebakery, through its realpath: the install's `current` symlink resolves to one release),
 with Environment=PVEBAKERY_CONFIG naming the site config the names came from. A unit file of that name that pvebakery
 didn't write (no HEADER) is never overwritten. Two timers: the daily run, twice (02:15 and 03:00: the same command,
