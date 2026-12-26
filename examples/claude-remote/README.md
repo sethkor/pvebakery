@@ -55,10 +55,11 @@ server runs.
 
 That happens only when `claude-remote-idle` (the `idleCheck`) exits 0, asked before the new slot is made and again once
 it's up, before the old slot stops (up to a few minutes before): nothing under `~/.claude/projects` or
-`~/.claude/child-logs` written in the last 60 minutes, and no session with a command running (a process that started
-over 5 minutes after its session did; what starts with the session, such as its MCP servers, doesn't count, nor does a
-command detached from its session). A session's own process isn't a sign of work: the server creates one as it starts,
-and keeps each one after its last message. Remote Control has no documented status interface, so that's what idle means
+`~/.claude/child-logs` written in the last 60 minutes (except `bridge-pointer.json`, which the server itself appears to
+go on writing with no session active), and no session with a command running (a process that started over 5 minutes
+after its session did; what starts with the session, such as its MCP servers, doesn't count, nor does a command
+detached from its session). A session's own process isn't a sign of work: the server creates one as it starts, and
+keeps each one after its last message. Remote Control has no documented status interface, so that's what idle means
 here. Busy, the refresh waits for the next night's window; after 7 nights a warning says so, and it is never forced.
 `pvebakery refresh --force claude-remote` refreshes it now,
 cutting off whatever runs.

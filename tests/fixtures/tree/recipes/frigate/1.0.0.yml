@@ -4,7 +4,7 @@
 # ghcr.io/blakeblackshear/frigate:<tag>` prints as Digest). A new Frigate release is a new recipe version with both
 # changed. The root disk holds nothing worth keeping: Frigate's /config is on the launch template's data volume.
 #
-# 16 GiB: Frigate's image is about 2 GiB to download and 6 GiB unpacked.
+# 16 GiB: Frigate's Docker image is about 2 GiB to download and 6 GiB unpacked.
 name: frigate
 version: 1.0.0
 description: Debian 13 VM running the Frigate container from a pinned image, configuration and database on a data volume
