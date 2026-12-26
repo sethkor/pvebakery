@@ -748,17 +748,18 @@ that became the runner while the old one was still busy starts nothing that woul
 
 ### Which jobs run side by side
 
-A guest's refresh can run while an image builds. Two builds can't, and neither can two jobs that change the images or
-the guests. There are two locks:
+A guest's refresh can run while an image builds. Two jobs that change the images or the guests can't run together, and
+nor can two builds, unless the site sets [`jobs.max_builds`](config.md#jobs) above 1: then up to that many builds of
+different recipes do. There are two kinds of lock:
 
 | Lock | Held by | Protects |
 |---|---|---|
-| **Build** | A build, for its whole run | Staging, the clean-up of build instances, their `vmidRange` |
+| **Build** | A build, for its whole run: one of `jobs.max_builds` slots, and its recipe | The number of builds at a time, and a recipe's build number |
 | **Library** | A refresh, `distribute` and `restore-image`, for their whole run; a build from when it publishes to its end | Images, manifests, baselines, the recycle bin, the per-recipe records, every guest and its records |
 
 ```mermaid
 flowchart LR
-  subgraph B["build lock: one build"]
+  subgraph B["a build slot, one build per recipe"]
     B1["build, test"] --> B2["waits for<br/>the library"]
     subgraph L["library lock"]
       B3["publish, record, copy,<br/>prune, own guests"]
@@ -768,15 +769,47 @@ flowchart LR
   R["refresh, distribute,<br/>restore-image"] -->|"hold it too,<br/>before or after"| L
 ```
 
-These are pvebakery's own rules, not a Proxmox VE limit. Each lock is a file lock on the node (`build.lock`,
-`library.lock`, freed with the process) and an entry in the cluster-wide `run.json`, so it holds whichever node a job
-starts on. Every job also holds `run.lock`, shared, for its whole run: v0.14.0 and earlier take it exclusively for any
-job, so their jobs and these never overlap on a node.
+These are pvebakery's own rules, not a Proxmox VE limit. Each lock is a file lock on the node (`library.lock`;
+`build.lock` for the first slot, `build-2.lock` and so on for the others, and `recipe-<name>.lock`; all freed with the
+process) and an entry in the cluster-wide `run.json`, so it holds whichever node a job starts on. Every job also holds
+`run.lock`, shared, for its whole run: v0.14.0 and earlier take it exclusively for any job, so their jobs and these
+never overlap on a node.
 
-**One build at a time**, because a build first destroys every VM and container in its `vmidRange` that carries
-pvebakery's tag, on the build node and the runner, and empties staging: with the lock held they can only be leftovers
-of a run that was cut off. It takes the first free VMID, and checks free space, without reserving either. And builds
-would compete with each other, and with the guests, for the build node's CPU, memory and disk.
+**One build at a time by default**, because builds compete with each other, and with the guests, for the build node's
+CPU, memory and disk. With `jobs.max_builds` above 1, builds of different recipes run side by side. Two builds of one
+recipe never do: they would use the same build number.
+
+**What a build made is marked as its own.** Each build and test instance has a line `pvebakery-owner: <node> <boot ID>
+<PID> <process start> <time>` in its notes, and each build has its own directory in staging, named the same way
+(`run_…`). A build starts by clearing what builds that were cut off left: the instances with pvebakery's build tag in
+its own `vmidRange`, on the build node and the runner, and the directories in staging. It goes by the owner:
+
+| The owner | What happens |
+|---|---|
+| Its process is gone, or its node has restarted | Destroyed, or deleted |
+| It still runs | Left alone |
+| Its node is offline or can't say | Left alone, however old, and logged: check it by hand |
+| The line can't be read, or there are two | Left alone, and logged: check it by hand |
+| There is none (an older pvebakery's) | Destroyed, unless a job of an older pvebakery may be running |
+
+The owner and the tag are read again right before each destroy, also when a build cleans up after itself, so a guest
+that took the VMID meanwhile is left alone. Don't edit the notes of a build instance you keep for a look
+(`terminateOnFailure: false`): the next build destroys it as before, once the build that made it has ended.
+
+**What a build keeps for itself.** Its `run.json` entry has, each checked and written in one step under the mutex below:
+
+- **A VMID** of its range, for the instance it's about to make. If a guest made outside pvebakery takes it first, the
+  build leaves that guest alone and takes another, up to three times.
+- **Disk space** in pvebakery's storage: twice the recipe's `rootDiskGiB` on the build node, and `rootDiskGiB` on the
+  runner when that's another node. `distribute`, `restore-image` and other builds leave it free, on top of the 10 GiB
+  margin. The storage that holds the instances' disks (`storage.disk`) isn't checked, as before.
+- **Memory**, the infrastructure's `memoryMiB`, on the build node. It's compared with what the node has available only
+  when another build runs there. ZFS's cache counts as used, so the figure is on the low side.
+
+A build that finds too little room beside another one waits up to 30 minutes for it, holding none of these meanwhile.
+Then it stops with a routine notification, isn't recorded as a failed build, and runs again at the next daily run. With
+no other build in the way, too little disk space is a failure at once, as it always was. What a running build has used
+already is counted twice, as used and as kept, so there may be fewer builds at once than would just fit.
 
 **When a build publishes.** Once its image is tested, the build waits for a refresh, `distribute` or `restore-image` to
 end: until `jobs.max_minutes` have passed since it began, and at least 30 minutes. A refresh that starts meanwhile on
@@ -795,7 +828,9 @@ and refresh its guests. With the library held:
 
 **Its parent image** is the one library file a build uses before then. It writes the parent's name in its `run.json`
 entry before it looks whether the file is there, and the lifecycle deletes a parent only after checking those entries,
-both under the mutex below. So a parent is either kept, or gone before the build looks, and then downloaded.
+both under the mutex below. So a parent is either kept, or gone before the build looks, and then downloaded. Of two
+builds with the same parent on one node, the later waits for the earlier one's download. A parent whose checksum is
+wrong is deleted, unless another running build has already found it right.
 
 **Shared state files.** Builds, refreshes and the daily run write some of the same files, `state.json`, `daily.json`,
 `parents.json`, `waiting.json` and `run.json`. Each change is made under one mutex for the whole cluster, usually held
@@ -808,21 +843,24 @@ may be another node's by then.
 
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's
-entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits, an hour to
-publish, and the units' stop limit). A job on an offline node doesn't hold up the others. A `run.json` that can't be
-read counts as a job.
+entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits (three with
+`jobs.max_builds` above 1), an hour to publish, and the units' stop limit). A job on an offline node doesn't hold up the
+others. A `run.json` that can't be read counts as a job.
 
 What a job does when another holds its lock:
 
 | Job | Waits for | If it's taken |
 |---|---|---|
-| Build | The build lock | Waits up to 30 minutes, then exits 1 without starting, its place in line kept. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
+| Build | A free slot, and any build of its recipe | Waits up to 30 minutes, then exits 1 without starting, its place in line kept. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
 | Refresh | The library | The same |
 | `distribute` | The library | Exits 0: a build or refresh distributes when it's done |
 | `restore-image` | The library | Exits 1 at once: run it again when the other job is done |
 
 Waiting jobs get the lock in the order they came, and one that gave up is started again when the lock frees,
 if its unit can repeat it ([waiting for the run lock](#waiting-for-the-run-lock)).
+
+**Several builds that are ready to publish** at once do so in the order they became ready. A refresh lets them go first,
+but only until it has waited 30 minutes: then it has the next turn, so neither can keep the other out.
 
 The wait is only for a job on the same node (a build about to publish waits for one on any). When `run.json` shows a
 job on another node that holds the lock, a build or refresh gives up at once, with the same notification, and keeps its
@@ -838,10 +876,11 @@ run starts. Every node runs the timers; each node that isn't the runner exits qu
 
 ### Waiting for the run lock
 
-A build or a refresh that finds its lock taken joins a line, `waiting.json` in the cluster's state, and the lock goes
-to the jobs in the order they came. Builds and refreshes wait for different locks, so each waits only behind its own
-kind. Among the refreshes, the scheduled one goes before those of guests by name while the `refreshWindow` of any
-enabled guest is open.
+A build or a refresh that finds its lock taken joins a line, `waiting.json` in the cluster's state, and the lock goes to
+the jobs in the order they came. Builds and refreshes wait for different locks, so each waits only behind its own kind.
+With `jobs.max_builds` above 1, a build goes once a slot is left after the builds ahead of it, and one whose recipe is
+building already doesn't hold up those behind it. Among the refreshes, the scheduled one goes before those of guests by
+name while the `refreshWindow` of any enabled guest is open.
 
 ```mermaid
 flowchart LR

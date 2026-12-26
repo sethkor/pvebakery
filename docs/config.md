@@ -392,6 +392,7 @@ warnings are counted in) is read in. Timestamps in state and manifests are alway
 
 | Key | Default | Meaning |
 |---|---|---|
+| `max_builds` | `1` | How many images may build at the same time, 1-8, each of a different recipe ([which jobs run side by side](design.md#which-jobs-run-side-by-side)). Above 1, a build keeps disk space, memory and a VMID for itself, and waits up to 30 minutes when there's too little beside another build; the build unit's start limit is those 30 minutes longer. Before setting it: have this release on every node; give each `vmidRange` that builds share at least one VMID per build, plus any instance kept with `terminateOnFailure: false`; and have room for every instance's disk in `storage.disk`, which pvebakery doesn't check. After any change, with the same file on every node, rewrite the units as for `max_minutes` |
 | `max_minutes` | `240` | The longest a build or a refresh is meant to run, in whole minutes (60-1440), though not an exact cap on its run time: the unit's limit counts from the unit's start, which includes up to 30 minutes' wait for its lock and, for a build, 90 more (30 to wait for the image library, 60 to copy its image and refresh its guests), so a job that never waits may run that much longer. It sets both limits that bound a job, so they move together: the build and refresh units' `TimeoutStartSec` is this plus those (by default 360 minutes for a build, 270 for a refresh), counted from the unit's start, and another node that can't ask whether a job still runs takes it for over only once a build's limit and the units' stop limit (the time systemd lets a refresh's put-back finish after stopping it) have passed since the job started. The limit holds only for jobs the units run: a `pvebakery run` or `refresh` started by hand from a shell has none, and counts for as long as its node can say it runs. Raise it for a refresh that can run longer, such as a `warm-pool` whose workers each wait long for their drain. After any change, with the same file on every node, rewrite the units on each and reload systemd: run `install.sh` again (`/usr/local/lib/pvebakery/current/install.sh --this-node`), or `pvebakery units /etc/systemd/system` (with `PVEBAKERY_CONFIG`, if the config isn't at the default path) then `systemctl daemon-reload`. Until then systemd keeps the limit the units were loaded with, and a unit left longer than the key allows (after lowering it) could outlast its run record |
 
 ## `runner`
@@ -489,8 +490,11 @@ change it. One run of `check` names every key a release no longer accepts, in ev
 entry below says what to change; read it before you deploy that release.
 
 - **The release after v0.14.0**: nothing to change in the site config or the tree.
-  - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image. Two builds still
-    don't ([design](design.md#which-jobs-run-side-by-side)). So a guest with a `refreshWindow` no longer misses it
+  - **New: [`jobs.max_builds`](#jobs), builds of different recipes at the same time.** The default is 1, one at a time
+    as before. Set it only once every node has this release: an older one doesn't know the key and refuses the config.
+    Remove it, and wait for the running builds to end, before going back.
+  - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image
+    ([design](design.md#which-jobs-run-side-by-side)). So a guest with a `refreshWindow` no longer misses it
     because of a build, and a guest of the recipe being built may be refreshed twice close together: for a changed
     launch template or secret while the image builds, and onto the new image after it. A refresh whose window is open no
     longer goes ahead of the builds in line, as they wait for different locks.
@@ -512,6 +516,17 @@ entry below says what to change; read it before you deploy that release.
     then writes it without a lock: upgrade every node before the next run. While jobs run on two nodes the record has
     no `node`, and v0.14.0 then says "unknown (run.json unreadable)" and starts nothing. If you go back to v0.14.0
     after a crash and it keeps saying that, with no job running on any node, delete `run.json` in `state.dir`.
+  - **Build instances say which build made them,** in a `pvebakery-owner:` line of their notes, and staging has a
+    directory per build. The clean-up of a cut-off build now goes by that. An instance or directory whose build still
+    runs, or whose node can't say whether it does, stays, and the build's log says so: with that node gone for good,
+    destroy it by hand. One with no owner, left by an earlier release, goes as before, unless a job of that release may
+    still run ([design](design.md#which-jobs-run-side-by-side)).
+  - **A guest that takes a build's VMID first is left alone,** and the build takes another VMID, up to three times. It
+    used to fail.
+  - **`distribute` and `restore-image` leave the disk space a running build needs,** so one may now report too little
+    room while an image builds. The next `distribute` copies the image; run `restore-image` again yourself.
+  - **A build that can't write its entry in `run.json`** (no quorum, say) stops without a back-off.
+  - **`pvebakery purge` names every running job,** not only one.
 - **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the
   `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`,
   `pvebakery summary`'s output or pvebakery's log lines (below).
@@ -976,7 +991,7 @@ These are fixed in the code today; each is a candidate for a setting:
   needs a test instance of at least 2048 MiB (`memoryMiB`, [tree.md](tree.md#infrastructure)): `check` refuses less
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,
-  a build waits up to 30 minutes for another build to end, and a refresh for the image library
+  a build waits up to 30 minutes for a build slot, and a refresh for the image library
   ([which jobs run side by side](design.md#which-jobs-run-side-by-side)), then exits and is started again when the lock frees if
   its unit can repeat it ([waiting for the run lock](design.md#waiting-for-the-run-lock)), a pipeline that
   failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
@@ -984,7 +999,8 @@ These are fixed in the code today; each is a candidate for a setting:
 - A build that has its tested image ready waits for the image library until `jobs.max_minutes` after it began, and at
   least 30 minutes; its unit then has at least 60 minutes left to publish it.
 - Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
-  `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)). Images are amd64 only.
+  `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)), besides what other running builds
+  keep there. It waits up to 30 minutes for room beside another build. Images are amd64 only.
 - The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them:
   [install.md](install.md#what-installsh-installs)), except the build and refresh units' start limit, which follows
-  [`jobs.max_minutes`](#jobs).
+  [`jobs.max_minutes` and `jobs.max_builds`](#jobs).
