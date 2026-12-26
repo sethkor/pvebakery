@@ -106,10 +106,10 @@ def claim_room(mine, now, node, space, memory, free, mib):
     return None
 
 
-def take_room(node, space, memory, log):
+def take_room(node, space, memory, log, pinned=()):
     """Keeps <space> ({node: GiB}, over config.MIN_FREE_GIB) and <memory> (MiB, on the build node <node>) for this
     build. Memory is looked at only when another build runs on <node>. Returns ({node: the free GiB its recycle bin was
-    emptied to, 0 if it wasn't}, the seconds it waited).
+    emptied to, 0 if it wasn't}, the seconds it waited). <pinned>: images that stay in the bin (recycle.make_room).
 
     Raises BuildFailed ("free space", backed off) when a node hasn't the room and no other build keeps any there. When
     one does, waits for it to end, up to ROOM_WAIT, then raises NoRoom."""
@@ -121,8 +121,8 @@ def take_room(node, space, memory, log):
             kept, need = kept_on(beside, "space", n), config.MIN_FREE_GIB + gib
             # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late).
             # Beside a build that keeps room, only if that makes enough: else this one waits, and the bin stays.
-            if not kept or (n == pve.here() and pve.free_gib(n) + recycle.size_gib() >= need + kept):
-                freed[n] = recycle.make_room(n, need + kept, log.line)
+            if not kept or (n == pve.here() and pve.free_gib(n) + recycle.size_gib(pinned) >= need + kept):
+                freed[n] = recycle.make_room(n, need + kept, log.line, pinned)
             free[n] = max(freed.get(n, 0), pve.free_gib(n))
             if free[n] < need and not kept:
                 raise instance.BuildFailed("setup", "free space", f"only {free[n]:.1f} GiB free in {config.STORAGE} on "

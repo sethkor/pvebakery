@@ -22,7 +22,7 @@ import tarfile
 import time
 
 from pvebakery import (cleanup, cluster, common, config, distribution, dryrun, guest, instance, integrity, jobs, launch,
-                       owner, parentdefs, parents, pve, recovery, room, schedule, schema, secretsrc, times, upstream,
+                       owner, parentdefs, parents, pve, recovery, recycle, room, schedule, schema, secretsrc, times, upstream,
                        waiting)
 
 
@@ -353,7 +353,7 @@ def build(tree, name, state, now, commit="", publishing=None):
     space = {node: 2 * recipe["rootDiskGiB"]}   # on the runner, if it isn't the build node: the image it publishes
     if publish:
         space.setdefault(runner, recipe["rootDiskGiB"])
-    freed_on, waited = room.take_room(node, space, infra["memoryMiB"], log)
+    freed_on, waited = room.take_room(node, space, infra["memoryMiB"], log, recycle.pins(tree))
     # The parent on the build node: a download that fails (a mirror blip, one still running, a timeout) isn't
     # recorded, but backed off like free space (BACKOFF).
     vm = recipe["kind"] == "vm"

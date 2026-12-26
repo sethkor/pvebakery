@@ -17,10 +17,10 @@ from pvebakery import cluster, common, config, parentdefs, pve, recycle, times, 
 
 # ---- the parent image cache ------------------------------------------------------------------------------
 
-def cache_parent(parent, src, node, timeout, freed=None):
+def cache_parent(parent, src, node, timeout, freed=None, pinned=()):
     """Make sure <node> holds this build of <parent>; returns 'cached' or 'downloaded'. Raises on failure. <freed>:
     None, empty the recycle bin for room first if it's needed; else a build's space check did, and this is its
-    estimate of the free GiB (ZFS may not show the room yet), used as make_room's would be."""
+    estimate of the free GiB (ZFS may not show the room yet), used as make_room's would be. <pinned>: make_room's."""
     content = "import" if config.PARENTS[parent] == "vm" else "vztmpl"
     if src["file"] in pve.cached_files(node, content):
         return "cached"
@@ -28,7 +28,7 @@ def cache_parent(parent, src, node, timeout, freed=None):
         raise RuntimeError(f"a download of {src['file']} is still running there (an earlier apply's?); the next "
                            "apply checks again")
     if freed is None:
-        freed = recycle.make_room(node, config.MIN_FREE_GIB, print)   # this node's bin, oldest first
+        freed = recycle.make_room(node, config.MIN_FREE_GIB, print, pinned)   # this node's bin, oldest first
     free = max(freed, pve.free_gib(node))
     if free < config.MIN_FREE_GIB:
         raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE} (needs {config.MIN_FREE_GIB}); not downloading")
@@ -144,7 +144,8 @@ def cache(tree, record_path, now):
                 fails += 1
                 continue
             try:
-                how = cache_parent(parent, src, n, min(config.DOWNLOAD_TIMEOUT, left))
+                how = cache_parent(parent, src, n, min(config.DOWNLOAD_TIMEOUT, left),
+                                   pinned=recycle.pins(tree))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
                     TypeError, AttributeError) as e:   # unexpected JSON from pvesh fails this node only
                 detail = (getattr(e, "stderr", None) or getattr(e, "output", None) or str(e))

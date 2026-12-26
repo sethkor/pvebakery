@@ -499,13 +499,20 @@ class Room(Base):
         self.add(space={LOCAL: 15})
         self.patch("ROOM_WAIT", -1)
         emptied = []
-        with mock.patch.object(pk, "make_room", lambda n, gib, log: emptied.append(gib) or gib):
-            with mock.patch.object(pk, "size_gib", lambda: 4), self.assertRaises(pk.NoRoom):
+        with mock.patch.object(pk, "make_room", lambda n, gib, log, pinned: emptied.append(gib) or gib):
+            with mock.patch.object(pk, "size_gib", lambda pinned: 4), self.assertRaises(pk.NoRoom):
                 self.room(30)
             self.assertEqual(emptied, [])
-            with mock.patch.object(pk, "size_gib", lambda: 5):
+            with mock.patch.object(pk, "size_gib", lambda pinned: 5):
                 self.room(30)
             self.assertEqual(emptied, [35])
+
+    def test_a_pinned_image_in_the_bin_counts_as_no_room(self):
+        os.makedirs(pk.BIN, exist_ok=True)
+        with open(os.path.join(pk.BIN, "img-hello-1.0.0-1.qcow2"), "wb") as f:
+            f.write(os.urandom(2**20))
+        self.assertGreater(pk.size_gib(), 0)
+        self.assertEqual(pk.size_gib({"img-hello-1.0.0-1.qcow2"}), 0)
 
     def test_a_few_seconds_without_quorum_dont_end_a_build(self):
         real, fails = pk.change_mine, [1, 1]
