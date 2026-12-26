@@ -500,9 +500,9 @@ warning. A guest still on an image older than the newest isn't compared.
 
 `pvebakery refresh <name>` of a container on its target image that differs from its launch template only in `cores`,
 `memoryMiB` or `swapMiB` sets them on the running container: no stop, the same root filesystem. The scheduled run only
-reports the drift, with this command. Any other difference, a changed secret (or
-one with no fingerprint recorded) or a new image swaps it as usual and applies the size with it. A VM's size always goes in with a swap. A secret, or the fingerprint key, that can't be read
-fails the refresh, since nothing then says whether one changed.
+reports the drift, with this command. Any other difference, a changed secret (or one with no fingerprint recorded) or
+a new image swaps it as usual and applies the size with it. A VM's size always goes in with a swap. A secret, or the
+fingerprint key, that can't be read fails the refresh, since nothing then says whether one changed.
 
 - **Refused** when the container uses more memory or swap than the new limit, with both numbers and nothing changed: a
   memory limit below what's in use gets processes killed, and the kernel doesn't take back swap already in use. Memory
