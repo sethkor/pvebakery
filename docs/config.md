@@ -517,8 +517,9 @@ entry below says what to change; read it before you deploy that release.
     while the recipe's keep is 0 or its newest build wasn't published. pvebakery never reads it; a script that does has
     to expect it missing.
   - **A build or a refresh that gives up waiting for the run lock is started again when the lock frees**, in its old
-    place in line ([design](design.md#waiting-for-the-run-lock)). To stop one for good, `systemctl stop` its unit while
-    it waits.
+    place in line, if its unit would do the same: not a refresh of guests by name, or a run with another `--root` or
+    `--state` ([design](design.md#waiting-for-the-run-lock)). To stop one for good, `systemctl stop` its unit while it
+    waits.
   - **Every notification is also in the journal,** whatever `notify.backend` is. `pvebakery summary` now prints on
     stderr, not stdout, and the `refresh NAME: FAILED:` log lines are gone: search for the ❌ text instead.
   - **`pvebakery refresh NAME` sets a container's cores, memory or swap while it runs** when nothing else differs from
@@ -968,8 +969,8 @@ These are fixed in the code today; each is a candidate for a setting:
   for a VM and warns for a container.
 - Time limits: the parent cache gets 600 s per run (each download at most 300 s), `storage` 300 s for all nodes,
   a build or a refresh waits up to 30 minutes for the run lock
-  ([one image job at a time](design.md#one-image-job-at-a-time)), then exits and is started again when the lock frees
-  ([waiting for the run lock](design.md#waiting-for-the-run-lock)), a pipeline that
+  ([one image job at a time](design.md#one-image-job-at-a-time)), then exits and is started again when the lock frees if
+  its unit can repeat it ([waiting for the run lock](design.md#waiting-for-the-run-lock)), a pipeline that
   failed waits 6 h before the daily run tries it again, and HTTP requests, notifications and `runner.check` time out
   after 20, 20 and 30 s.
 - A build that has its tested image ready waits for the image library until `jobs.max_minutes` after it began, and at
