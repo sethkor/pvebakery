@@ -15,7 +15,7 @@ import sys
 import time
 import types
 
-from pvebakery import cluster, common, config, guest, launch, parentdefs, pve, recycle, schedule, times, upstream
+from pvebakery import cluster, common, config, guest, launch, parentdefs, pve, recycle, room, schedule, times, upstream
 
 
 # ---- distribution, lifecycle and the CVE scan ----------------------------------------------------------------
@@ -405,9 +405,10 @@ def restore_image(name, log=print):
             except FileNotFoundError:
                 pass
     try:
-        free = pve.free_gib(pve.here())
-        if free < config.MIN_FREE_GIB + m.get("size", 0) / 2**30:
-            return fail(f"only {free:.1f} GiB free in {config.STORAGE}; {name} not restored")
+        free, kept = pve.free_gib(pve.here()), room.reserved_gib(pve.here())
+        if free < config.MIN_FREE_GIB + kept + m.get("size", 0) / 2**30:
+            return fail(f"only {free:.1f} GiB free in {config.STORAGE}"
+                        f"{f', {kept} of it kept for running builds' if kept else ''}; {name} not restored")
         os.makedirs(os.path.dirname(bdst), exist_ok=True)
         clean()   # a .part left by an earlier restore that was stopped
         fields = {"image": name, "dest": part, "baseline": bpart, "kind": image_kind(name, m),
@@ -507,10 +508,12 @@ def unbin_pins(tree, log=print):
 
 
 def need_room(n, m):
-    """Raises RuntimeError unless <n> has room in STORAGE for a copy of manifest <m>'s image."""
-    free = pve.free_gib(n)
-    if free < config.MIN_FREE_GIB + m["size"] / 2**30:
-        raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE}; {m['file']} not copied")
+    """Raises RuntimeError unless <n> has room in STORAGE for a copy of manifest <m>'s image, beside what running
+    builds keep there (room.py)."""
+    free, kept = pve.free_gib(n), room.reserved_gib(n)
+    if free < config.MIN_FREE_GIB + kept + m["size"] / 2**30:
+        raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE}"
+                           f"{f', {kept} of it kept for running builds' if kept else ''}; {m['file']} not copied")
 
 
 def copy_out(m, log=print):

@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import time
 
-from pvebakery import common, config, pve
+from pvebakery import common, config, owner, pve
 
 
 # ---- building and testing a VM image ----------------------------------------------------------------------
@@ -143,6 +143,19 @@ class Superseded(BuildFailed):
         self.record = False
 
 
+class NoRoom(BuildFailed):
+    """The build would fit on its own but not beside the ones running, and they went on for too long: nothing is wrong,
+    so it's neither recorded nor backed off, and the next run tries again."""
+
+    def __init__(self, stage, step, detail):
+        super().__init__(stage, step, detail)
+        self.record = False
+
+
+class NotOurs(RuntimeError):
+    """The guest with an instance's VMID isn't the one that was to be destroyed: left alone."""
+
+
 class OutputCut(Exception):
     """exec_large's output didn't arrive whole, or can't be taken: over its limit, a read short, cut, not base64 or
     past READ_DEADLINE, a sha256 that doesn't match, or not UTF-8. Never half of it."""
@@ -249,8 +262,14 @@ class Instance:
     (no SSH keys, no address needed); its qm commands run on that node."""
     cut = ()   # the streams the agent cut in the last exec(): see exec and stdout_cut
 
-    def __init__(self, node, vmid, name, log):
-        self.node, self.vmid, self.name, self.log = node, vmid, name, log
+    def __init__(self, node, vmid, name, log, made_by=None):
+        """<made_by>: the build's owner token (owner.owner_token), written in the instance's note as it's made; only an
+        instance with that note is destroyed."""
+        self.node, self.vmid, self.name, self.log, self.made_by = node, vmid, name, log, made_by
+
+    def note(self):
+        """create's options for the note that names its owner, none without one."""
+        return ["--description", owner.owner_note(self.made_by)] if self.made_by else []
 
     def run(self, argv, timeout=300, input=None):
         return pve.run_on(self.node, argv, timeout, input)
@@ -269,7 +288,7 @@ class Instance:
              "--serial0", "socket", "--vga", "serial0", "--agent", "enabled=1",
              "--net0", "virtio,bridge=" + infra["network"]["bridge"]
              + (f",tag={infra['network']['vlan']}" if infra["network"]["vlan"] else ""),
-             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0"], timeout=900)
+             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0", *self.note()], timeout=900)
         # Grow to the recipe's size; a test instance from our own export is already that size, and qm refuses a
         # resize to the size a disk has.
         if disk_gib(self.config()["scsi0"]) < disk_gib_want:
@@ -549,7 +568,7 @@ class Instance:
         self.run(["mv", "-f", out_file + ".part", out_file])
 
     def destroy(self):
-        destroy_vm(self.node, self.vmid, self.log)
+        destroy_vm(self.node, self.vmid, self.log, self.made_by)
 
 
 # An LXC build: the same stages with a container, driven by `pct exec` instead of the guest agent, exported as a
@@ -1309,7 +1328,7 @@ class Container(Instance):
              "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]),
              "--rootfs", f"{DISK_STORAGE}:{disk_gib_want}",
              "--net0", f"name=eth0,bridge={net['bridge']},ip=dhcp" + (f",tag={net['vlan']}" if net["vlan"] else ""),
-             "--onboot", "0"], timeout=900)
+             "--onboot", "0", *self.note()], timeout=900)
         if image:
             restore_etc(self.node, source, self.run([pve.PVESM, "path", self.disk()]).strip(), self.name, "test",
                         self.log)
@@ -1397,7 +1416,7 @@ class Container(Instance):
         self.run(["mv", "-f", out_file + ".part", out_file])
 
     def destroy(self):
-        destroy_ct(self.node, self.vmid, self.log)
+        destroy_ct(self.node, self.vmid, self.log, self.made_by)
 
 
 def disk_gib(spec):
@@ -1406,11 +1425,21 @@ def disk_gib(spec):
     return float(m.group(1)) * {"K": 2**-20, "M": 2**-10, "G": 1, "T": 1024}[m.group(2)] if m else 0
 
 
-def destroy_vm(node, vmid, log):
-    """Stop and destroy one of our instances: only a VM tagged TAG (checked here, not assumed)."""
-    cfg = pve.pvesh_json("get", f"/nodes/{node}/qemu/{vmid}/config")
+def check_ours(what, cfg, made_by):
+    """Raises NotOurs unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG and its note names
+    <made_by>, the owner token it had when it was made or judged a leftover (None: no owner). Another build, or anyone,
+    may have made a new guest with that VMID since."""
     if TAG not in str(cfg.get("tags", "")).split(";"):
-        raise RuntimeError(f"VM {vmid} isn't tagged {TAG}; not destroying it")
+        raise NotOurs(f"{what} isn't tagged {TAG}; not destroying it")
+    got = owner.owner_in_note(cfg.get("description"))
+    if got != made_by:
+        raise NotOurs(f"{what} has another owner ({got or 'none'}, not {made_by or 'none'}); not destroying it")
+
+
+def destroy_vm(node, vmid, log, made_by=None):
+    """Stop and destroy one of our instances: only a VM with our tag and the owner <made_by> (check_ours: read here,
+    not assumed)."""
+    check_ours(f"VM {vmid}", pve.pvesh_json("get", f"/nodes/{node}/qemu/{vmid}/config"), made_by)
     try:
         pve.run_on(node, [pve.QM, "stop", str(vmid), "--skiplock", "1"], timeout=120)
     except subprocess.CalledProcessError:
@@ -1420,11 +1449,9 @@ def destroy_vm(node, vmid, log):
     log.line(f"VM {vmid} destroyed")
 
 
-def destroy_ct(node, vmid, log):
-    """Stop and destroy one of our containers: only one tagged TAG (checked here, not assumed)."""
-    cfg = pve.pvesh_json("get", f"/nodes/{node}/lxc/{vmid}/config")
-    if TAG not in str(cfg.get("tags", "")).split(";"):
-        raise RuntimeError(f"CT {vmid} isn't tagged {TAG}; not destroying it")
+def destroy_ct(node, vmid, log, made_by=None):
+    """Stop and destroy one of our containers: only one with our tag and the owner <made_by> (check_ours)."""
+    check_ours(f"CT {vmid}", pve.pvesh_json("get", f"/nodes/{node}/lxc/{vmid}/config"), made_by)
     for argv in ([pve.PCT, "stop", str(vmid), "--skiplock", "1"],   # already stopped: fine
                  [pve.PCT, "unlock", str(vmid)]):   # pct destroy has no --skiplock: a create cut off leaves its lock
         try:
@@ -1436,8 +1463,8 @@ def destroy_ct(node, vmid, log):
 
 
 def our_instances(node, infra, kind="qemu"):
-    """VMIDs in the build range on <node> that carry TAG (VMs, or containers with kind lxc): leftovers of a run
-    that was cut off."""
+    """VMIDs in the build range on <node> that carry TAG (VMs, or containers with kind lxc): a
+    running build's, or left by one that was cut off (cleanup.sweep_instances tells which)."""
     a, b = infra["vmidRange"]
     out = []
     for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm"):
@@ -1447,10 +1474,11 @@ def our_instances(node, infra, kind="qemu"):
     return sorted(out)
 
 
-def free_vmid(infra):
+def free_vmid(infra, taken=()):
+    """The lowest VMID of <infra>'s range that no guest on any node has, nor <taken> (other builds' reservations)."""
     a, b = infra["vmidRange"]
     used = {int(g["vmid"]) for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm") if "vmid" in g}
     for v in range(a, b + 1):
-        if v not in used:
+        if v not in used and v not in taken:
             return v
     raise BuildFailed("setup", "vmid", f"no free VMID in {a}-{b}")

@@ -21,8 +21,8 @@ import sys
 import tarfile
 import time
 
-from pvebakery import (cluster, common, config, distribution, dryrun, guest, instance, integrity, jobs, launch,
-                       parentdefs, parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream,
+from pvebakery import (cleanup, cluster, common, config, distribution, dryrun, guest, instance, integrity, jobs, launch,
+                       owner, parentdefs, parents, pve, recovery, room, schedule, schema, secretsrc, times, upstream,
                        waiting)
 
 
@@ -254,8 +254,9 @@ def build(tree, name, state, now, commit="", publishing=None):
     """Build, test and publish one image of pipeline <name>; updates <state> in place. Returns the manifest.
     A pipeline whose lifecycle.keep is 0 publishes nothing: once tested, the image is deleted, and the manifest (marked
     `published: false`, with no sha512, size or baseline) is the build's record.
-    <publishing>: called once the image is tested and here, before anything of it goes into the library: it takes the
-    library lock, and raises a BuildFailed to have the image dropped instead.
+    <publishing>: called once the image is tested and here, before anything of it goes into the library, with the
+    seconds the build waited for room beside others: it takes the library lock, and raises a BuildFailed to have the
+    image dropped instead.
     Raises BuildFailed (the instances are gone and nothing is published, unless its `published` has the manifest: a
     stop during the cleanup after a good build) or another error."""
     p = tree["pipelines"][name]
@@ -276,6 +277,7 @@ def build(tree, name, state, now, commit="", publishing=None):
     log.line(f"pipeline {name}: building {image} (recipe {p['recipe']}, pvebakery {release}"
              + (f", commit {commit})" if commit else ")"))
     started, durations = time.monotonic(), {}
+    made_by = owner.owner_token(node, waiting.queue_proc(os.getpid()), time.time())   # on everything it makes
 
     # Sources, resolved now. Unreachable, or a checksum file whose signature doesn't verify (upstream.Unverified), is
     # transient: not recorded, so the next run tries again (and fetches the pair afresh).
@@ -312,20 +314,17 @@ def build(tree, name, state, now, commit="", publishing=None):
     need = config.MIN_FREE_GIB + 2 * recipe["rootDiskGiB"]
     node = build_node(infra, runner, need, log)
     # The export before it's published: beside IMPORT_DIR on the same dataset (…/store), so publishing is a rename,
-    # not a copy. On another build node its staging is the same path there, and the tested image comes back into
-    # this one's before it's published.
-    staging = os.path.join(os.path.dirname(config.IMPORT_DIR), "staging")
-    os.makedirs(staging, exist_ok=True)
-    # Staging leftovers of a run killed outright first (one build runs at a time, the build lock, and nothing but a
-    # build uses staging), so the space they hold counts as free below.
-    for f in os.listdir(staging):
-        path = os.path.join(staging, f)
-        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
-        log.line(f"leftover staging file {f}: removed")
+    # not a copy, in a directory of this build's own. On another build node its staging is the same path there, and the
+    # tested image comes back into this one's before it's published.
+    # Staging leftovers of a run killed outright first, so the space they hold counts as free below; other builds'
+    # directories stay (cleanup.py). This build's own directory comes with its first file, once there's room for it.
+    top = os.path.join(os.path.dirname(config.IMPORT_DIR), "staging")
+    staging = os.path.join(top, owner.owner_dir(made_by))
+    left = cleanup.Leftovers(made_by)
+    cleanup.sweep_staging(runner, top, left, log)
     if node != runner:
         try:
-            pve.run_on(node, ["bash", "-c", f"mkdir -p {shlex.quote(staging)} && "
-                          f"find {shlex.quote(staging)} -mindepth 1 -maxdepth 1 -exec rm -rf {{}} +"], timeout=120)
+            cleanup.sweep_staging(node, top, left, log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:   # transient, like free space
             raise instance.BuildFailed("setup", "staging",
                                        f"{node}'s staging not emptied: {type(e).__name__}") from None
@@ -335,9 +334,12 @@ def build(tree, name, state, now, commit="", publishing=None):
     if recipe["kind"] == "vm":
         try:
             d, q = shlex.quote(os.path.dirname(instance.SNIPPET_FILE)), shlex.quote(instance.SNIPPET_FILE)
-            out = pve.run_on(node, ["bash", "-c", f"install -d -m 755 {d} && cat > {q}.new && chmod 644 {q}.new && "
-                                f"{{ [ ! -e {q} ] || cmp -s {q}.new {q} || echo replaced; }} && mv -f {q}.new {q}"],
-                             timeout=60, input=instance.USER_DATA)
+            new = f"{q}.{owner.owner_dir(made_by)}.new"   # another build may write it now: each its own, then a rename
+            old = shlex.quote(f"{os.path.basename(instance.SNIPPET_FILE)}.{owner.RUN_DIR}*.new")   # a cut-off build's
+            out = pve.run_on(node, ["bash", "-c", f"install -d -m 755 {d} && "
+                                f"find {d} -maxdepth 1 -name {old} -mmin +60 -delete && cat > {new} && "
+                                f"chmod 644 {new} && {{ [ ! -e {q} ] || cmp -s {new} {q} || echo replaced; }} && "
+                                f"mv -f {new} {q}"], timeout=60, input=instance.USER_DATA)
             if "replaced" in out:   # a site's own file of that name, or one changed by hand: said, then replaced
                 log.line(f"setup: {instance.SNIPPET_FILE} on {node} differed from pvebakery's cloud-init user data; "
                          "replaced (naming.snippet names a file pvebakery owns)")
@@ -347,30 +349,22 @@ def build(tree, name, state, now, commit="", publishing=None):
     # The export (staging) and STORAGE's import share the dataset's quota: room for the image twice over, plus the
     # guard the cache keeps, before anything is written. Not recorded, but backed off (BACKOFF): the next run after
     # the back-off tries again, once there may be room.
-    needs = {}   # per node, the largest: one make_room each (a second would re-read free space before ZFS frees it)
-    room = [(node, need)]
+    # Kept for this build until it ends, so neither another nor a copy counts on it; beside another build it may wait.
+    space = {node: 2 * recipe["rootDiskGiB"]}   # on the runner, if it isn't the build node: the image it publishes
     if publish:
-        room.append((runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"]))
-    for n_, gib in room:
-        needs[n_] = max(needs.get(n_, 0), gib)
-    freed_on = {}   # per node, make_room's estimate of its free GiB (0: nothing deleted)
-    for n_, gib in needs.items():
-        # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
-        freed = freed_on[n_] = recycle.make_room(n_, gib, log.line)
-        free = max(freed, pve.free_gib(n_))   # the runner, if it isn't the build node: room for the image it publishes
-        if free < gib:
-            raise instance.BuildFailed("setup", "free space", f"only {free:.1f} GiB free in {config.STORAGE} on {n_}; "
-                                       f"needs {gib} for this build")
+        space.setdefault(runner, recipe["rootDiskGiB"])
+    freed_on, waited = room.take_room(node, space, infra["memoryMiB"], log)
     # The parent on the build node: a download that fails (a mirror blip, one still running, a timeout) isn't
     # recorded, but backed off like free space (BACKOFF).
     vm = recipe["kind"] == "vm"
     store, ext, kind = (("import", ".qcow2", instance.Instance) if vm
                         else ("vztmpl", distribution.LXC_EXT, instance.Container))
     try:   # said before the look below: from here on no refresh's or distribute's lifecycle deletes it
-        jobs.name_parent(parent["file"])
+        before = jobs.name_parent(parent["file"])
     except (OSError, ValueError) as e:   # it passes (the mutex, quorum): not recorded, as nothing before the build is
         raise instance.BuildFailed("setup", "run record", f"{cluster.run_path()} not written "
                                    f"({type(e).__name__}: {e})") from None
+    room.wait_parent(parent["file"], before, node, store, log)
     if parent["file"] not in pve.cached_files(node, store):
         try:
             # The room the check above made, by its estimate: free space may not show it yet
@@ -394,12 +388,10 @@ def build(tree, name, state, now, commit="", publishing=None):
         try:
             if not parentdefs.parent_of_file(parent["file"]):
                 raise OSError(f"{parent['file']} isn't a parent's name")   # deletes only what's ours
-            if node == runner:
-                os.remove(path)
-            else:
-                pve.run_on(node, ["rm", "-f", path], 60)
-            gone = "deleted, so the next run downloads it again"
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            gone = ("deleted, so the next run downloads it again" if room.drop_bad_parent(
+                parent["file"], node, lambda limit: os.remove(path) if node == runner else
+                pve.run_on(node, ["rm", "-f", path], limit)) else "kept: another build uses it")
+        except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             gone = f"not deleted ({type(e).__name__}): delete it by hand"
         raise instance.BuildFailed("setup", "parent", f"{parent['file']} on {node}: {algo} {got[:12]}… isn't the "
                                    f"index's {str(parent.get(algo))[:12]}…; {gone}")
@@ -408,6 +400,8 @@ def build(tree, name, state, now, commit="", publishing=None):
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, IndexError, ValueError) as e:
         raise instance.BuildFailed("setup", "parent", f"{parent['file']} on {node} not readable to hash "
                                    f"({type(e).__name__})") from None
+    if jobs.MAX_BUILDS > 1:
+        room.parent_checked()
     # The test stage's secrets (testSecrets: a credential a test phase needs), read now so a missing one stops the
     # build before anything is created. Recorded: a missing file doesn't fix itself, so retrying and posting ❌ on
     # every run would be noise. Which secrets were readable is an input of that failure (secrets_present, plan()), so
@@ -448,26 +442,28 @@ def build(tree, name, state, now, commit="", publishing=None):
     try:
         # Everything from here is recorded when it fails, so the next run doesn't start the same inputs again.
         # (Sources, the pipeline's fit, free space and the parent download above are handled before.)
-        # Leftovers of a run killed outright: every VM or container tagged ours in the range is one (the lock).
+        # Leftovers of a run killed outright: a VM or container tagged ours in the range whose build is surely over.
         # On the build node and on this one: a build may have run on either.
         for n_ in dict.fromkeys((node, runner)):
-            for old in instance.our_instances(n_, infra):
-                log.line(f"leftover instance VM {old} on {n_}: destroying")
-                instance.destroy_vm(n_, old, log)
-            for old in instance.our_instances(n_, infra, "lxc"):
-                log.line(f"leftover instance CT {old} on {n_}: destroying")
-                instance.destroy_ct(n_, old, log)
+            cleanup.sweep_instances(n_, infra, left, log)
+        os.makedirs(staging)   # inside this `try`, whose clean-up removes it
+        if node != runner:
+            try:
+                pve.run_on(node, ["mkdir", "-p", staging], timeout=60)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:   # backed off, as above
+                unmade = instance.BuildFailed("setup", "staging", f"{staging} not made on {node}: {type(e).__name__}")
+                unmade.record = False
+                raise unmade from None
 
         # Build stage: build instance, upgrade, build + validate phases, packages, seal, export.
         stage = "build"
         fam = integrity.family_of(recipe["parent"])   # its parent's package family: the upgrade, seal and the rest
         t = time.monotonic()
-        b = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-build", log)
-        instances.append(b)
         # A family's bootstrap (apk's: bash) first: every step after it runs under bash.
         try:
-            b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"],
-                     bootstrap=fam.bootstrap)
+            b = new_instance(lambda vmid: kind(node, vmid, f"{config.INSTANCE_PREFIX}-{name}-{n}-build", log, made_by),
+                             instances, infra, f"{config.STORAGE}:{store}/{parent['file']}", recipe["rootDiskGiB"],
+                             bootstrap=fam.bootstrap)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
                 OSError) as e:
             if parent_there(node, store, parent["file"]):
@@ -560,9 +556,9 @@ def build(tree, name, state, now, commit="", publishing=None):
         # Test stage: a fresh instance from the new image, every component's test phase.
         stage = "test"
         t = time.monotonic()
-        tv = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-test", log)
-        instances.append(tv)
-        tv.create(out_file, infra, recipe["rootDiskGiB"], image=True)   # a container: its cron and shadow files back
+        # A container (image=True): its cron and shadow files back
+        tv = new_instance(lambda vmid: kind(node, vmid, f"{config.INSTANCE_PREFIX}-{name}-{n}-test", log, made_by),
+                          instances, infra, out_file, recipe["rootDiskGiB"], image=True)
         if recipe.get("keepAutoUpdates"):   # apt's (dnf's) timers live in the image: held here, before any test runs
             code, out, err = tv.exec(fam.test_hold, 1200, "test-hold-apt")
             log.step("test-hold-apt", out, err)
@@ -588,7 +584,7 @@ def build(tree, name, state, now, commit="", publishing=None):
         digest = common.sha512(out_file) if publish else None
         if publishing:   # from here to the run's end no refresh, distribute or restore-image runs
             try:
-                publishing()
+                publishing(waited)
             except instance.BuildFailed as e:
                 # The image passed its tests, so nothing is wrong with the inputs, a stop while it waits included: not
                 # recorded, and no earlier failure of theirs keeps the next run from building it again.
@@ -683,25 +679,59 @@ def build(tree, name, state, now, commit="", publishing=None):
                             inst.destroy()
                         except Exception as e:   # report, keep going: the next run's leftover sweep retries
                             log.line(f"couldn't destroy {'VM' if vm else 'CT'} {inst.vmid}: {type(e).__name__}: {e}")
-                for f in (out_file, out_file + ".part", out_file + ".fetch"):
-                    if os.path.exists(f):
-                        os.remove(f)
+                if os.path.isdir(staging):
+                    shutil.rmtree(staging)
                 if node != runner:
-                    try:   # the next build there empties its staging anyway
-                        pve.run_on(node, ["rm", "-f", out_file, out_file + ".part"], timeout=60)
+                    try:   # else a later build there does it (cleanup.sweep_staging)
+                        pve.run_on(node, ["rm", "-rf", staging], timeout=60)
                     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
-                        log.line(f"{node}: staging not emptied ({type(e).__name__}); its next build does it")
+                        log.line(f"{node}: staging not emptied ({type(e).__name__}); a later build there does it")
         except instance.BuildFailed as e:   # that stop: it ends the run, and says what the build came to
             if failed is None:
                 e.published = published
                 raise
             if isinstance(failed, instance.BuildFailed):
                 stop = recovery.restore_failed(e, failed)
-                if isinstance(failed, instance.Superseded):   # still nothing to record, nor an alert
-                    stop = instance.Superseded(stop.stage, stop.step, stop.detail)
+                if isinstance(failed, (instance.Superseded, instance.NoRoom)):   # still not recorded, nor an alert
+                    stop = type(failed)(stop.stage, stop.step, stop.detail)
                 stop.recorded, stop.record = failed.recorded, failed.record
                 raise stop from None
             log.line(f"{e.detail}, after {type(failed).__name__}")   # a bug here: it ends the run, as itself
+
+
+VMID_TRIES = 3
+
+
+def new_instance(make, instances, infra, source, disk_gib, **how):
+    """<make>(vmid), an Instance or Container, created from <source> (Instance.create's <how>) and in <instances> for
+    the build's clean-up. A guest made outside pvebakery can take the VMID between its choice and the create, which then
+    refuses it: that guest is left alone and another VMID tried, VMID_TRIES in all."""
+    for left in reversed(range(VMID_TRIES)):
+        inst = make(room.reserve_vmid(infra))
+        instances.append(inst)
+        try:
+            inst.create(source, infra, disk_gib, **how)
+            return inst
+        except subprocess.CalledProcessError:
+            if not left or not taken_by_another(inst):
+                raise
+            instances.remove(inst)
+            inst.log.line(f"{inst.name}: VMID {inst.vmid} has just been taken by another guest; trying another")
+    raise AssertionError("unreachable")
+
+
+def taken_by_another(inst):
+    """Whether the guest with <inst>'s VMID, on any node, isn't <inst>. False when there's none or it can't be read:
+    then the create failed for a reason of its own."""
+    try:
+        g = next((g for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm")
+                  if int(g.get("vmid", 0)) == inst.vmid), None)
+        if g is None:
+            return False
+        cfg = pve.pvesh_json("get", f"/nodes/{g['node']}/{g['type']}/{inst.vmid}/config")
+        return owner.owner_in_note(cfg.get("description")) != inst.made_by
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def parent_there(node, store, file):
@@ -895,8 +925,9 @@ def run_pipeline_locked(tree, name, now, commit, state_path, reload=None):
         return 1
     os.makedirs(config.LIB, exist_ok=True)
     with jobs.JobLock(p["recipe"].partition("/")[0]) as lock:
-        # A build waits up to LOCK_WAIT for another build to end; a refresh waits the same way for whatever holds the
-        # library. Only distribute gives way: a build and a refresh each distribute when they're done.
+        # A build waits up to LOCK_WAIT for a build slot, and for another build of its recipe to end; a refresh waits
+        # the same way for whatever holds the library. Only distribute gives way: a build and a refresh each distribute
+        # when they're done.
         again = jobs.repeatable(state_path)
         if jobs.take_lock(lock, f"build {name}", f"pipeline {name}", restart=again):
             return 1
@@ -907,8 +938,8 @@ def run_pipeline_locked(tree, name, now, commit, state_path, reload=None):
 
 
 def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
-    """run_pipeline_locked's body, with the build lock <lock> and its entry in run.json held. It takes the library too
-    once the image is tested (publishing), and keeps it to the end: publishing, recording, copying, pruning and its
+    """run_pipeline_locked's body, with the build's locks <lock> and its entry in run.json held. It takes the library
+    too once the image is tested (publishing), and keeps it to the end: publishing, recording, copying, pruning and its
     guests' refresh go undisturbed. Refreshes may have run beside the build until then, from a newer tree than the one
     it loaded, so what follows the build goes by the tree read again (<reload>)."""
     try:
@@ -921,10 +952,10 @@ def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
     t = time.monotonic()
     before = copy.deepcopy(state.get(name) or {})
 
-    def publishing():
+    def publishing(waited):
         """The library, then a check that nobody built this pipeline meanwhile: a node that was cut off from the cluster
         doesn't stop the new runner's builds, and its own build must not then go over theirs."""
-        jobs.take_library(lock, t)
+        jobs.take_library(lock, t, waited)
         try:
             cur = load_state(state_path).get(name)
         except (ValueError, OSError, config.Invalid) as e:
@@ -949,6 +980,12 @@ def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
         metrics(result)
         common.slack(f":warning: image pipeline {name}: this build on {pve.here()} was dropped, nothing published or "
                      f"recorded: {e.detail}", alert=False)
+        return 1
+    except instance.NoRoom as e:
+        result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
+        metrics(result)
+        common.slack(f":warning: image pipeline {name} not built on {pve.here()}: {e.detail}. Retries at the next run",
+                     alert=False)
         return 1
     except instance.BuildFailed as e:
         if e.recorded:
@@ -987,6 +1024,8 @@ def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
               f"{'published' if distribution.is_published(m) else 'built and tested'} on {pve.here()}, "
               f"{state_file(e)} not recorded "
               f"({type(e).__name__}: {e}); the next run may build it again", alert=True)
+    if jobs.MAX_BUILDS > 1:
+        room.release_room()
     # Distribute: every online node gets it; the lifecycle prunes old builds. A failure here leaves the image
     # published on this node and is retried by the next `distribute`.
     lines = []
@@ -1076,7 +1115,11 @@ def prune_logs(now):
             continue
         for run_dir in os.listdir(pdir):
             path = os.path.join(pdir, run_dir)
-            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+            try:
+                old = os.path.isdir(path) and os.path.getmtime(path) < cutoff
+            except FileNotFoundError:   # another build prunes them too
+                continue
+            if old:
                 shutil.rmtree(path, ignore_errors=True)
 
 

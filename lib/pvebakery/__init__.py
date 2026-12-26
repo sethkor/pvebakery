@@ -19,12 +19,15 @@ and PyYAML only. The modules, lowest first:
     schema        the tree loaded and checked
     upstream      the dependency sources a recipe resolves
     parents       the parent image cache on every node
+    owner         which build made an instance or a staging directory: written on it, read back
     instance      a build instance (a VM or a container) and the scripts it runs
     pipeline      one pipeline's build: build, test, publish; the state and back-offs
     integrity     security fixes, the integrity baseline, the CVE scan, the reset measurement
     distribution  every published image on every node, and the lifecycle
     storage       the pipeline's own datasets and Proxmox storage on every node
     jobs          the runner, the build and library locks, which job may run beside which
+    cleanup       what a cut-off build left, told from a running build's, and removed
+    room          what a build reserves beside another: disk space, memory, a VMID, its parent's download
     waiting       the line of jobs waiting for a lock
     units         the systemd units pvebakery runs as, written for the site (pvebakery units)
     secretsrc     a launch template's secrets, read before its guest changes

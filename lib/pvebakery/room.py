@@ -1,0 +1,214 @@
+"""pvebakery.room: what a build needs beside the others that run: disk space and memory on its nodes, a VMID, and its
+parent's download. Each is kept for it in its entry of run.json (cluster.py), checked and written in one step under the
+cluster's mutex, so two builds never count on the same room.
+
+An entry's keys: `space` {node: GiB} and `memory` {node: MiB} the build may use, `vmids` [the one it uses now], `on` the
+node it builds on, `checked` true once its parent's digest was right. A running build's use is counted twice, in what
+its node says is used and in what it keeps: that errs towards fewer builds at a time.
+
+A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
+call, which is where tests patch it.
+"""
+import subprocess
+import sys
+import time
+
+from pvebakery import cluster, config, distribution, instance, jobs, pve, recycle
+
+ROOM_WAIT = 1800   # seconds a build waits for room beside others; it holds nothing then, so no two wait for each other
+ROOM_POLL = 30
+
+
+def noted(change):
+    """jobs.change_mine(<change>), or a BuildFailed that isn't recorded: the mutex, or quorum, comes back."""
+    try:
+        return jobs.change_mine(change)
+    except (OSError, ValueError) as e:
+        raise not_noted(e) from None
+
+
+def not_noted(e):
+    failure = instance.BuildFailed("setup", "run record", f"{cluster.run_path()} not written ({type(e).__name__}: {e})")
+    failure.record = False
+    return failure
+
+
+def others():
+    """(entries, over): run.json's other jobs that count, and the job_keys of those that don't: over, or their node
+    offline."""
+    try:
+        entries = [e for e in cluster.run_entries(again=True) if jobs.job_key(e) != jobs.my_key()]
+    except (OSError, ValueError) as e:
+        raise not_noted(e) from None
+    dead, away = jobs.look(entries)
+    return [e for e in entries if jobs.job_key(e) not in dead | away], dead | away
+
+
+def kept_on(entries, what, node):
+    """How much `what` ("space", "memory") the jobs of <entries> keep on <node>."""
+    return sum((e.get(what) or {}).get(node, 0) for e in entries)
+
+
+def reserved_gib(node):
+    """The GiB running builds keep on <node>, but this process's: a copy leaves them. 0 when it can't be told."""
+    try:
+        return kept_on(others()[0], "space", node)
+    except instance.BuildFailed:
+        return 0
+
+
+def claim_room(mine, now, node, space, memory, free, mib):
+    """take_room's <space> and <memory> in entry <mine>, given <free> ({node: GiB}) and <mib> of memory (None: not
+    known), beside the jobs <now>: None once they are, else why not."""
+    for n, gib in space.items():
+        kept, need = kept_on(now, "space", n), config.MIN_FREE_GIB + gib
+        if free[n] < need + kept:
+            return (f"{free[n]:.1f} GiB free in {config.STORAGE} on {n}, {kept} of it kept for other builds; "
+                    f"needs {need}")
+    kept = kept_on(now, "memory", node)
+    if kept and (mib is None or mib < memory + kept):   # None: that build came while this one looked
+        return (f"{'unknown' if mib is None else mib} MiB of memory available on {node}, {kept} of it kept for other "
+                f"builds; needs {memory}")
+    mine.update(on=node, space=dict(space), memory={node: memory})
+    return None
+
+
+def take_room(node, space, memory, log):
+    """Keeps <space> ({node: GiB}, over config.MIN_FREE_GIB) and <memory> (MiB, on the build node <node>) for this
+    build. Memory is looked at only when another build runs on <node>. Returns ({node: the free GiB its recycle bin was
+    emptied to, 0 if it wasn't}, the seconds it waited).
+
+    Raises BuildFailed ("free space", backed off) when a node hasn't the room and no other build keeps any there. When
+    one does, waits for it to end, up to ROOM_WAIT, then raises NoRoom."""
+    began, told = time.monotonic(), False
+    while True:
+        beside, over = others()
+        freed, free = {}, {}
+        for n, gib in space.items():
+            kept, need = kept_on(beside, "space", n), config.MIN_FREE_GIB + gib
+            # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late)
+            freed[n] = recycle.make_room(n, need + kept, log.line)
+            free[n] = max(freed[n], pve.free_gib(n))
+            if free[n] < need and not kept:
+                raise instance.BuildFailed("setup", "free space", f"only {free[n]:.1f} GiB free in {config.STORAGE} on "
+                                           f"{n}; needs {need} for this build")
+        mib = memory_free(node) if kept_on(beside, "memory", node) else None
+
+        why = noted(lambda mine, now, free=free, over=over, mib=mib: claim_room(mine, [e for e in now if jobs.job_key(e)
+                    not in over], node, space, memory, free, mib))
+        waited = time.monotonic() - began
+        if why is None:
+            if told:
+                log.line(f"room: there is now, after {round(waited)} s")
+            return freed, waited
+        if waited > ROOM_WAIT:
+            raise instance.NoRoom("setup", "room", f"no room beside {jobs.lock_holder('build', anywhere=True)} after "
+                                  f"{ROOM_WAIT // 60} minutes: {why}")
+        if not told:
+            log.line(f"room: waiting for {jobs.lock_holder('build', anywhere=True)}: {why}")
+            told = True
+        time.sleep(ROOM_POLL)
+
+
+def memory_free(node):
+    """pve.free_mib(<node>), None when it can't be read: then this build waits, or runs alone, as without a figure."""
+    try:
+        return pve.free_mib(node)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return None
+
+
+def release_room():
+    """The build is over, but not its run: others may have its room. Best effort: its entry goes with the run."""
+    def drop(mine, _):
+        for k in ("space", "memory", "vmids", "parent", "checked"):
+            mine.pop(k, None)
+    try:
+        jobs.change_mine(drop)
+    except (OSError, ValueError, instance.Superseded) as e:
+        print(f"{config.LOG_PREFIX}: this build's room not given up before its run ends: {e}", file=sys.stderr)
+
+
+def reserve_vmid(infra):
+    """A VMID of <infra>'s range for this build's next instance: no guest has it, and no other build of pvebakery's has
+    or takes it. One reservation at a time: the instance made with the last one is gone, or keeps its VMID by being
+    there. Raises BuildFailed when the range is full, NoRoom when it's other builds that fill it."""
+    while True:
+        dead = over_jobs()
+        taken = vmids_kept(dead)
+        try:
+            vmid = instance.free_vmid(infra, taken)
+        except instance.BuildFailed as e:
+            if not any(infra["vmidRange"][0] <= v <= infra["vmidRange"][1] for v in taken):
+                raise
+            raise instance.NoRoom(e.stage, e.step, f"{e.detail} beside "
+                                  f"{jobs.lock_holder('build', anywhere=True)}") from None
+
+        if claim_vmid(vmid, dead):   # else taken since it was looked up
+            return vmid
+
+
+def over_jobs():
+    """The job_keys of run.json's jobs that are over. One whose node is offline isn't: it may run on, cut off."""
+    try:
+        return jobs.look(cluster.run_entries(again=True))[0]
+    except (OSError, ValueError) as e:
+        raise not_noted(e) from None
+
+
+def vmids_in(entries, dead):
+    return {v for e in entries if jobs.job_key(e) not in dead for v in e.get("vmids") or ()}
+
+
+def vmids_kept(dead):
+    """The VMIDs run.json's other jobs keep, but those <dead>."""
+    try:
+        return vmids_in([e for e in cluster.run_entries(again=True) if jobs.job_key(e) != jobs.my_key()], dead)
+    except (OSError, ValueError) as e:
+        raise not_noted(e) from None
+
+
+def claim_vmid(vmid, dead=None):
+    """<vmid> kept for this build: for its next instance, or a leftover's while it destroys that. False when another
+    build has it, but those <dead> (over_jobs, asked here if None)."""
+    dead = over_jobs() if dead is None else dead
+
+    def claim(mine, now):
+        if vmid in vmids_in(now, dead):
+            return False
+        mine["vmids"] = [vmid]
+        return True
+    return noted(claim)
+
+
+def wait_parent(file, before, node, content, log):
+    """Waits while a build of <before> (job_keys: those that named parent <file> on <node> before this one) downloads
+    it, up to config.DOWNLOAD_TIMEOUT: that one ended, checked it, or the file is there (<content>, as
+    pve.cached_files)."""
+    end, told = time.monotonic() + config.DOWNLOAD_TIMEOUT, False
+    while before and time.monotonic() < end and file not in pve.cached_files(node, content):
+        if not any(jobs.job_key(e) in before and e.get("parent") == file and not e.get("checked")
+                   for e in others()[0]):
+            return
+        if not told:
+            log.line(f"parent: waiting for another build's download of {file} to {node}")
+            told = True
+        time.sleep(jobs.LOCK_POLL)
+
+
+def parent_checked():
+    """This build's parent has the right digest: no other build deletes it from here on (drop_bad_parent)."""
+    noted(lambda mine, _: mine.update(checked=True))
+
+
+def drop_bad_parent(file, node, remove):
+    """<remove>(timeout) deletes parent <file> from <node>, unless another build found it good and may be using it
+    (False then). One that has yet to check it finds the wrong file too, or none. Raises as <remove> and mutex do."""
+    dead, _ = jobs.look(cluster.run_entries(again=True))
+    with cluster.mutex() as section:
+        if any(e.get("parent") == file and e.get("on") == node and e.get("checked") for e in cluster.run_entries()
+               if jobs.job_key(e) not in dead and jobs.job_key(e) != jobs.my_key()):
+            return False
+        section.check(distribution.PARENT_RM)
+        remove(distribution.PARENT_RM)
+    return True

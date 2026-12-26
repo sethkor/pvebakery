@@ -222,6 +222,9 @@ CONFIG = {
     # that can't ask about a job takes it for over only once that limit and the units' stop limit have passed
     # (jobs.job_stale_after), so they move together.
     "jobs.max_minutes": (240, "minutes"),
+    # How many builds may run at the same time, each of another recipe (jobs.MAX_BUILDS). The units' limits move with it
+    # too: above 1, a build may wait for room beside another (room.ROOM_WAIT).
+    "jobs.max_builds": (1, "builds"),
     # Which node runs the jobs (builds, refreshes, distribution, the cache, the timers'). Exactly one of: node: that
     # node's name; check: a command, exit 0 on that node, 1 on any other, anything else "can't tell". Neither set: no
     # node runs them (they refuse and say so): the default, so a cluster never has two runners by accident. Fails
@@ -329,6 +332,10 @@ def _cfg_check(path, key, node, value):
     if kind == "minutes":
         if type(value) is not int or not 60 <= value <= 1440:
             raise _cfg_err(path, node, f"{key}: a whole number of minutes (60-1440), not {value!r}")
+        return value
+    if kind == "builds":
+        if type(value) is not int or not 1 <= value <= 8:
+            raise _cfg_err(path, node, f"{key}: a whole number of builds (1-8), not {value!r}")
         return value
     if kind == "choice":
         if value not in check[1:]:
@@ -724,7 +731,8 @@ IMAGE_PREFIX = CFG["naming.image_prefix"]   # an image file is <IMAGE_PREFIX>-<r
 # one copy for every node, a few KB, read-only without quorum), so whichever node is the runner has the same slots,
 # workers and builds. Manifests and baselines (too big and too many for the cluster filesystem's 1 MiB per file and
 # 128 MiB in all) stay in LIB on the runner and are copied to every node by `distribute`; run.lock, build.lock,
-# library.lock and waiting.lock stay in LIB (locks on this node). Writes to the cluster's files go through cluster.py.
+# build-<n>.lock, recipe-<recipe>.lock, library.lock and waiting.lock stay in LIB (locks on this node).
+# Writes to the cluster's files go through cluster.py.
 CLUSTER_LIB = CFG["state.dir"]
 STATE = env("STATE", CLUSTER_LIB + "/state.json")
 # What `cache` put where, with the hash it checked.
