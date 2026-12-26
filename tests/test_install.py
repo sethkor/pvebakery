@@ -836,13 +836,14 @@ class Units(unittest.TestCase):
                 pk.render("kt-units", bad, None)
 
     def test_the_limits_come_from_the_code(self):
-        """A build or refresh may run its job's maximum plus the lock's wait; systemd's stop never cuts a put-back."""
+        """A build or refresh may run its job's maximum plus the lock's wait, and a build the wait to publish too;
+        systemd's stop never cuts a put-back."""
         u = pk.render("kt-units", "/x", None)
-        for name in ("kt-units@.service", "kt-units-refresh.service"):
+        for name, waits in (("kt-units@.service", 2), ("kt-units-refresh.service", 1)):
             with self.subTest(unit=name):
                 start = int(u[name].split("TimeoutStartSec=")[1].split("min")[0])
                 stop = int(u[name].split("TimeoutStopSec=")[1].split("min")[0])
-                self.assertGreaterEqual(start * 60, pk.JOB_MAX + pk.LOCK_WAIT)
+                self.assertGreaterEqual(start * 60, pk.JOB_MAX + waits * pk.LOCK_WAIT)
                 self.assertGreaterEqual(stop * 60, pk.PUT_BACK_WORST)
                 self.assertIn("\nKillMode=mixed\n", u[name], "a stop never signals the put-back's own calls")
 

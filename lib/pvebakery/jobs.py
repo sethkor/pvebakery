@@ -1,19 +1,18 @@
 """pvebakery.jobs: which node runs the jobs (runner.check), a job's record anywhere in the cluster, the
-run lock (its line of waiting jobs: waiting.py), and the cluster's state files.
+locks (their line of waiting jobs: waiting.py), and the cluster's state files.
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
 import datetime
 import fcntl
-import json
 import os
 import signal
 import subprocess
 import sys
 import time
 
-from pvebakery import common, config, instance, pipeline, pve, times, waiting
+from pvebakery import cluster, common, config, instance, pipeline, pve, times, waiting
 
 TIMER_RUNS = {"daily": "daily run", "summary": "weekly summary"}   # the timers' runs, as their alerts name them
 
@@ -64,83 +63,230 @@ def is_runner():
 
 
 # ---- a job anywhere in the cluster --------------------------------------------------------------------------------
-# run.lock serialises the image jobs on one node. A job also writes CLUSTER_LIB/run.json (node, pid, what, started), so
-# a node that became the runner while the old runner was still up and busy never starts a build or refresh beside one
-# still running there: the run.json of another node that's online, younger than job_stale_after(), counts as the lock
-# held. One that can't be written (no quorum) fails the job before it starts. JOB_MAX is jobs.max_minutes. The record
-# is written once the lock is held, but the unit's start limit (units.job_start_min: JOB_MAX plus the lock's wait)
-# counts from the unit's start, so a job that got the lock at once may run JOB_MAX + LOCK_WAIT past its record's start:
-# the record counts as held for all of that and for the unit's stop limit after it, in which systemd lets a refresh's
-# put-back finish (job_stale_after). A job run by hand, outside the units, has no such limit: its record still goes
-# stale then.
+# Two locks. A build holds the build lock for its whole run: one build at a time. The library lock is for whatever
+# changes the images, their records or a guest: a refresh, distribute and restore-image hold it for their whole run, a
+# build from when it publishes. So a refresh runs beside a build, but never beside another job that changes the same
+# things.
+#
+# On one node each is a file lock in LIB (JobLock), freed with its process. Across nodes it's the job's entry in
+# run.json (cluster.py), checked and written in one step under the cluster's mutex: a node that became the runner while
+# the old runner was still up and busy never starts a job beside one still running there that needs the same lock. An
+# entry that can't be written (no quorum) fails the job before it starts.
+#
+# An entry counts until its process is known to have ended (verdict). When that can't be asked, it counts for
+# job_stale_after(): JOB_MAX is jobs.max_minutes, and a build's unit may run (units.job_start_min) for JOB_MAX plus two
+# waits, for the build lock and for the library, then for its stop limit, in which systemd lets a refresh's put-back
+# finish.
 JOB_MAX = config.CFG["jobs.max_minutes"] * 60
 STOP_LIMIT = (-(-instance.PUT_BACK_WORST // 60) + 2) * 60   # the units' TimeoutStopSec: no put-back killed half done
+UNREADABLE = "unknown (run.json unreadable)"   # a node's name in the messages, when there's none to give
+ASK_TIMEOUT = 30   # seconds to ask another node about a job's process
 
 
 def job_stale_after():
-    """Seconds after its start that another node's run record stops counting as a job: the unit's whole start limit
-    (JOB_MAX plus the lock's wait) and its stop limit."""
-    return JOB_MAX + pipeline.LOCK_WAIT + STOP_LIMIT
+    """Seconds after its start that a job on another node stops counting when that node can't say whether it still
+    runs: a build unit's whole start limit and its stop limit."""
+    return JOB_MAX + 2 * pipeline.LOCK_WAIT + STOP_LIMIT
+
+
+def job_key(e):
+    """What tells one entry of run.json from any other."""
+    return e["node"], e.get("proc"), e["started"] if e.get("proc") is None else None
+
+
+def my_key():
+    return pve.here(), waiting.queue_proc(os.getpid()), None
+
+
+def verdict(e, online):
+    """Whether the job of run.json entry <e> still runs: "live", "dead" or "unknown" (its node is offline, or can't be
+    asked). <online>: the nodes online, None when they can't be listed. An entry with no proc is v0.14.0's or older: one
+    here is over, as such a job holds the gate no newer one gets past (JobLock), and one elsewhere counts until it's
+    stale."""
+    if e["node"] == pve.here():
+        return "live" if e.get("proc") and waiting.queue_proc(e["proc"].split()[1]) == e["proc"] else "dead"
+    stale = time.time() - e["started"] > job_stale_after()
+    if not e.get("proc"):
+        return "dead" if stale else "live"
+    got = ask_node(e) if online and e["node"] in online else "unknown"
+    return "dead" if got == "unknown" and stale else got
+
+
+def ask_node(e):
+    """verdict() of entry <e> from its own node, over the nodes' root SSH."""
+    argv = ["cat", "/proc/sys/kernel/random/boot_id", f"/proc/{e['proc'].split()[1]}/stat"]
+    try:
+        text = pve.run_on(e["node"], argv, timeout=ASK_TIMEOUT)
+    except subprocess.CalledProcessError as x:   # the process is gone: cat exits 1, the boot id printed all the same
+        text = (x.output or "") if x.returncode == 1 else ""
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        text = ""
+    return waiting.proc_verdict(e["proc"], text)
+
+
+def look(entries):
+    """(dead, away): the job_keys of <entries> whose job is over, and of those whose node is offline. Asked before the
+    mutex is taken, as it may take a while."""
+    online, dead, away = None, set(), set()
+    if any(e["node"] != pve.here() for e in entries):
+        try:
+            online = set(pve.online_nodes()[0])
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+            pass
+    for e in entries:
+        if verdict(e, online) == "dead":
+            dead.add(job_key(e))
+        elif online is not None and e["node"] != pve.here() and e["node"] not in online:
+            away.add(job_key(e))
+    return dead, away
+
+
+def conflict(entries, recipe, library):
+    """The first of <entries> a job can't run beside, or None. <recipe>: a build's; <library>: it needs the library. An
+    entry with no proc (v0.14.0's or older) is a job that holds everything."""
+    for e in entries:
+        if not e.get("proc") or (library and e.get("library")) or (recipe and e.get("recipe")):
+            return e
+    return None
 
 
 def other_job():
-    """The node another image job runs on, or None. A run.json that can't be read counts as held (fails closed)."""
+    """The node another node's job runs on, whatever it holds, or None. A run.json that can't be read counts as a job
+    (fails closed); an offline node's job doesn't."""
     try:
-        with open(os.path.join(config.CLUSTER_LIB, "run.json"), encoding="utf-8") as f:
-            j = json.load(f)
-        node, started = j["node"], float(j["started"])
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, KeyError, TypeError):
-        return "unknown (run.json unreadable)"
-    if node == pve.here() or time.time() - started > job_stale_after():
-        return None
-    try:
-        online, _ = pve.online_nodes()
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return node
-    return node if node in online else None
+        entries = cluster.run_entries(again=True)
+    except (OSError, ValueError):
+        return UNREADABLE
+    dead, away = look(entries)
+    return next((e["node"] for e in entries if e["node"] != pve.here() and job_key(e) not in dead | away), None)
 
 
-def mark_job(what):
-    common.write_json(os.path.join(config.CLUSTER_LIB, "run.json"),
-               {"node": pve.here(), "pid": os.getpid(), "what": what, "started": time.time()})
+def mark_job(what, recipe=None):
+    """This process's entry in run.json: a build of <recipe>, or with none a job that holds the library from its start.
+    None once written, else the node of a job it can't run beside, checked in the same step. Entries whose job is over
+    go. An offline node's job doesn't stand in the way, but its entry stays until it's stale: it may run on, cut off.
+    Raises OSError when it can't be written."""
+    me = {"node": pve.here(), "pid": os.getpid(), "proc": waiting.queue_proc(os.getpid()), "what": what,
+          "recipe": recipe, "library": recipe is None, "started": time.time()}
+    try:
+        dead, away = look(cluster.run_entries(again=True))
+
+        def add(entries):
+            entries[:] = [e for e in entries if job_key(e) not in dead and job_key(e) != my_key()]
+            other = conflict([e for e in entries if job_key(e) not in away], recipe, recipe is None)
+            if other:
+                return other["node"]
+            entries.append(me)
+            return None
+        return cluster.change_run(add)
+    except ValueError:
+        return UNREADABLE
+
+
+def change_mine(change):
+    """<change> on this process's own entry, and a list of the others. Raises Superseded when it's gone: another node
+    judged this job over and may have started it again. Raises as cluster.change_run does."""
+    def alter(entries):
+        mine = next((e for e in entries if job_key(e) == my_key()), None)
+        if mine is None:
+            raise instance.Superseded("publish", "run record", f"this run's entry in {cluster.run_path()} is gone: "
+                                      "another node took it for dead")
+        return change(mine, [e for e in entries if e is not mine])
+    return cluster.change_run(alter)
+
+
+def name_parent(file):
+    """Records that this build uses parent <file>, before it looks whether the file is there: from then on no lifecycle
+    deletes it (distribution.drop_parent)."""
+    change_mine(lambda mine, others: mine.update(parent=file))
 
 
 def clear_job():
-    """Removes run.json if it's still this job's mark (node and pid): after a takeover past job_stale_after() another
-    node's may be there, and that one stays."""
-    path = os.path.join(config.CLUSTER_LIB, "run.json")
+    """This process's entry in run.json goes, and the file with the last one."""
+    def drop(entries):
+        entries[:] = [e for e in entries if job_key(e) != my_key()]
     try:
-        with open(path, encoding="utf-8") as f:
-            j = json.load(f)
-        mine = (pve.here(), os.getpid())
-        if not isinstance(j, dict) or (j.get("node"), j.get("pid")) != mine:
-            return
-        os.remove(path)
-    except FileNotFoundError:
+        cluster.change_run(drop)
+    except ValueError:   # unreadable: not provably ours, left
+        print(f"{config.LOG_PREFIX}: {cluster.run_path()} unreadable, left as it is", file=sys.stderr)
+    except OSError as e:   # read-only without quorum: this process gone, the entry counts for nothing (verdict)
+        print(f"{config.LOG_PREFIX}: {cluster.run_path()} not changed ({e})", file=sys.stderr)
+
+
+def since(e):
+    """When entry <e>'s job started: "HH:MMZ", with the date when it isn't today (UTC)."""
+    at = datetime.datetime.fromtimestamp(e["started"], times.UTC)
+    return times.stamp(at, "%H:%M" if at.date() == times.utc_now().date() else times.MINUTE)
+
+
+def lock_holder(kind=None):
+    """Who holds this node's <kind> lock ("build", "library"; None: either), from run.json: "<what> since HH:MMZ". Only
+    this node's entries name the holder; with none, or none readable, "an unmarked job"."""
+    try:
+        for e in cluster.run_entries(again=True):
+            if e["node"] == pve.here() and (not e.get("proc") or kind is None or (
+                    e.get("recipe") if kind == "build" else e.get("library") or e.get("phase") == "publish")):
+                return f"{e['what']} since {since(e)}"
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         pass
-    except ValueError:   # unreadable: not provably ours, left (it expires: job_stale_after)
-        print(f"{config.LOG_PREFIX}: {path} unreadable, left as it is", file=sys.stderr)
-    except OSError as e:   # read-only without quorum: it expires (job_stale_after), and this node's own never blocks it
-        print(f"{config.LOG_PREFIX}: {config.CLUSTER_LIB}/run.json not removed ({e})", file=sys.stderr)
+    return "an unmarked job"
 
 
-def lock_holder():
-    """Who holds this node's run.lock, from run.json (a job marks it once it has the lock): "<what> since HH:MMZ"
-    (YYYY-MM-DDTHH:MMZ when it isn't today, UTC). Only this node's mark names the holder: another node's (a
-    takeover's leftover) says nothing about this lock, so it, a missing or unreadable one, or distribute in the
-    moment before it marks, reads "an unmarked job"."""
+def running():
+    """{job: "running since <time>"} of the jobs running on any node, for the dry run and the weekly summary; {} when
+    run.json can't be read (a dry run without root)."""
     try:
-        with open(os.path.join(config.CLUSTER_LIB, "run.json"), encoding="utf-8") as f:
-            j = json.load(f)
-        if j["node"] != pve.here():
-            return "an unmarked job"
-        at = datetime.datetime.fromtimestamp(float(j["started"]), times.UTC)
-        since = times.stamp(at, "%H:%M" if at.date() == times.utc_now().date() else times.MINUTE)
-        return f"{j['what']} since {since}"
-    except (OSError, ValueError, KeyError, TypeError):
-        return "an unmarked job"
+        entries = cluster.run_entries(again=True)
+        dead, away = look(entries)
+        return {e["what"]: f"running since {since(e)}" + ("" if e["node"] == pve.here() else f" on {e['node']}")
+                for e in entries if job_key(e) not in dead | away}
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return {}
+
+
+class JobLock:
+    """This node's locks for one job, files in LIB: a build of <recipe> holds build.lock, and library.lock from when it
+    publishes; any other job library.lock. Every job also holds run.lock, the gate, shared: v0.14.0 and older take it
+    exclusively for any job, so theirs and these never overlap here, and purge tests it. A `with` closes them all."""
+
+    def __init__(self, recipe=None):
+        self.recipe = recipe
+        self.kind = "build" if recipe else "library"
+        self.frees = set()   # the kinds of job that may have waited for this one
+        self.files = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for f in self.files.values():
+            f.close()
+
+    def flock(self, name, how):
+        """True once this job has <name>.lock (LOCK_SH, LOCK_EX), False if another holds it."""
+        if name not in self.files:
+            self.files[name] = open(os.path.join(config.LIB, name + ".lock"), "w")
+        try:
+            fcntl.flock(self.files[name], how | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+    def take(self):
+        """The gate and this job's own lock, both or neither, without waiting."""
+        if not self.flock("run", fcntl.LOCK_SH):
+            return False
+        if not self.flock(self.kind, fcntl.LOCK_EX):
+            self.free()
+            return False
+        self.frees = {self.kind}
+        return True
+
+    def free(self, *names):
+        """<names>' locks given up; all of them with none named."""
+        for name in names or tuple(self.files):
+            if name in self.files:
+                fcntl.flock(self.files[name], fcntl.LOCK_UN)
 
 
 LOCK_POLL = 5   # seconds between a waiting job's tries
@@ -153,7 +299,7 @@ def repeatable(state_path=None):
 
 
 def take_lock(lock, job, label, restart=True, windows=()):
-    """run.lock (the open file <lock>) and run.json for <job> ("build hello", "refresh"). Returns None once it holds
+    """<lock> (a JobLock) and an entry in run.json for <job> ("build hello", "refresh"). Returns None once it holds
     both; otherwise why <label> didn't start, posted as a routine notification with the holder, so a job that gives up
     is never silent.
 
@@ -200,15 +346,13 @@ def take_lock(lock, job, label, restart=True, windows=()):
                 unplaced = True
 
     def try_lock():
-        """True with run.lock held and nobody before this job in line."""
-        if waiting.queue_ahead(key):
+        """True with the lock held and nobody before this job in line."""
+        if waiting.queue_ahead(key) or lock.kind == "library" and publishing():
             return False
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not lock.take():
             return False
         if waiting.queue_ahead(key):   # it came while this one took the lock
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.free()
             return False
         return True
 
@@ -220,14 +364,14 @@ def take_lock(lock, job, label, restart=True, windows=()):
             join()
             if time.monotonic() > end:
                 ahead = waiting.queue_ahead(key)
-                if ahead and not waiting.queue_running():
+                if ahead and not waiting.queue_running(lock.kind):
                     return f"not its turn after {pipeline.LOCK_WAIT} s: {ahead} goes first"
-                return f"still locked after {pipeline.LOCK_WAIT} s, by {lock_holder()}"
+                return f"still locked after {pipeline.LOCK_WAIT} s, by {lock_holder(lock.kind)}"
             time.sleep(LOCK_POLL)
         return None
 
     def claim():
-        """None with run.json written and the place in line given up, else why not. run.lock is held."""
+        """None with run.json written and the place in line given up, else why not. The lock is held."""
         if joined:
             waiting.queue_mine(key)
         else:   # straight to the lock: another process may be waiting to run the same job
@@ -235,14 +379,13 @@ def take_lock(lock, job, label, restart=True, windows=()):
         why = is_runner() if waited else None
         if why:
             return why
-        other = other_job()
+        try:
+            other = mark_job(job, lock.recipe)
+        except OSError as e:   # no quorum: nothing in the cluster could record the job either
+            return f"{config.CLUSTER_LIB}/run.json not written ({e})"
         if other:
             join()
             return f"an image job runs on {other}"
-        try:
-            mark_job(job)
-        except OSError as e:   # no quorum: nothing in the cluster could record the job either
-            return f"{config.CLUSTER_LIB}/run.json not written ({e})"
         try:
             waiting.queue_drop(key)
         except OSError as e:   # left in line it would run again
@@ -283,7 +426,7 @@ def take_lock(lock, job, label, restart=True, windows=()):
         clear_job()
         if given_up:   # already told, and its place kept for a restart, whose stop this is
             return given_up
-        why = f"systemd stopped it while it waited for run.lock (held by {lock_holder()})"
+        why = f"systemd stopped it while it waited for its lock (held by {lock_holder(lock.kind)})"
         if waiting.queue_shutdown():
             leave_line(key, stay=True)
             return say(why)
@@ -310,21 +453,77 @@ def leave_line(key, stay):
         print(f"{config.LOG_PREFIX}: {waiting.queue_path()} not written ({e}); {key} may start again", file=sys.stderr)
 
 
+def publishing():
+    """Whether a build on this node waits to publish its tested image: it goes before any refresh."""
+    try:
+        entries = cluster.run_entries(again=True)
+    except (OSError, ValueError):   # no job gets past mark_job then
+        return False
+    return any(e["node"] == pve.here() and e.get("phase") == "publish" and not e.get("library")
+               and verdict(e, None) == "live" for e in entries)
+
+
+def take_library(lock, started):
+    """The library for a build that has its tested image ready, on top of the JobLock <lock> it holds. Waits for a
+    refresh, distribute or restore-image to end, on any node, until JOB_MAX after <started> (time.monotonic(): when the
+    build began) and at least LOCK_WAIT; then raises a BuildFailed that isn't recorded, so the next run builds again.
+    Raises Superseded when another node has taken this build for dead. Nothing is published before this returns."""
+    end = max(started + JOB_MAX, time.monotonic() + pipeline.LOCK_WAIT)
+    lock.frees.add("library")
+    told = False
+
+    def claim():
+        """The node of a job that holds the library, None once this one does."""
+        try:
+            dead, away = look(cluster.run_entries(again=True))
+
+            def change(mine, others):
+                mine["phase"] = "publish"
+                other = conflict([e for e in others if job_key(e) not in dead | away], None, True)
+                if other or not have:
+                    return other["node"] if other else pve.here()
+                mine["library"] = True
+                return None
+            return change_mine(change)
+        except ValueError:
+            return UNREADABLE
+        except OSError as e:   # no quorum: it may come back
+            return f"an unknown node ({e})"
+    while True:
+        have = lock.flock("library", fcntl.LOCK_EX)
+        busy = claim() if have or not told else pve.here()   # nothing new to say in run.json
+        if busy is None:
+            return
+        if have:   # held here, but not in the cluster: another job here must not wait for it
+            lock.free("library")
+        if time.monotonic() > end:
+            e = instance.BuildFailed("publish", "library lock", f"another image job on {busy} still held the image "
+                                     f"library ({lock_holder('library')}); the tested image wasn't published")
+            e.record = False
+            raise e
+        if not told:
+            print(f"{config.LOG_PREFIX}: the image is tested; waiting to publish it: an image job runs on {busy}",
+                  flush=True)
+            told = True
+        time.sleep(LOCK_POLL)
+
+
 def finish_job(lock, done=None):
-    """The end of a job that held run.lock (the open file <lock>): run.json cleared, the lock freed, and the jobs that
-    gave up waiting for it started again. <done>: this job's own key, whose entry (the same job, asked for again while
-    it ran, and given up) goes: it has just run, and its unit, still active, couldn't be started. The line is looked at
-    before the lock is freed, so none behind goes first, and after, for a job that gave up in between
-    (take_lock's last try finds the lock free, or this finds the job)."""
+    """The end of a job that held <lock> (a JobLock): its entry in run.json gone, the lock freed, and the jobs that
+    gave up waiting for it started again: builds after a build, a refresh after a job that held the library. <done>:
+    this job's own key, whose entry (the same job, asked for again while it ran, and given up) goes: it has just run,
+    and its unit, still active, couldn't be started. The line is looked at before the lock is freed, so none behind
+    goes first, and after, for a job that gave up in between (take_lock's last try finds the lock free, or this finds
+    the job)."""
     clear_job()
     try:
-        start_waiting(done=done)
+        start_waiting(done=done, kinds=lock.frees)
     finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-    start_waiting(done=done)
+        lock.free()
+    start_waiting(done=done, kinds=lock.frees)
 
 
-def start_waiting(only=None, done=None):
+def start_waiting(only=None, done=None, kinds=None):
     """waiting.queue_start on the runner: another node's jobs in line are the new runner's to start."""
     try:
         if not waiting.queue_read():
@@ -336,7 +535,7 @@ def start_waiting(only=None, done=None):
     if why:
         print(f"{config.LOG_PREFIX}: {why}; the jobs waiting for the lock are left to it", file=sys.stderr)
         return []
-    return waiting.queue_start(only, done)
+    return waiting.queue_start(only, done, kinds)
 
 
 # The library's small state files, in CLUSTER_LIB.

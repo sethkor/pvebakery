@@ -1,7 +1,7 @@
 """pvebakery.units: the systemd units pvebakery runs as, written for this site (`pvebakery units DIR`; install.sh).
 
 The daily run starts <unit_prefix>@<pipeline>.service for each due build and <unit_prefix>-refresh.service for the
-guests (schedule.py), and a job that frees the run lock restarts the units of those that gave up waiting for it
+guests (schedule.py), and a job that frees its lock restarts the units of those that gave up waiting for it
 (waiting.py), so their names come from the site config's naming.unit_prefix, and every ExecStart runs the entry
 this copy was started as (bin/pvebakery, through its realpath: the install's `current` symlink resolves to one release),
 with Environment=PVEBAKERY_CONFIG naming the site config the names came from. A unit file of that name that pvebakery
@@ -17,19 +17,20 @@ import sys
 
 from pvebakery import config, jobs, pipeline
 
-# Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes) plus the run
-# lock's wait, so systemd stops only a run that hung or ran past what the
-# cluster allows; a component step may set a longer timeoutSeconds, and a build that long is stopped here and alerts. A
-# stop limit of the worst-case put-back (jobs.STOP_LIMIT, from instance.PUT_BACK_WORST), rounded up, so systemd never
-# kills one half done. KillMode=mixed: a stop's SIGTERM goes to pvebakery alone, never to the ssh, pvesh and qm calls a
-# put-back or a build's or failed refresh's cleanup is making (recovery.stop_deferred keeps the stop until it's done);
-# anywhere else pvebakery itself kills the command a stop cuts short, but not what that command had started on this node
-# (an extract's tar), which runs on until systemd SIGKILLs whatever is left once pvebakery has exited: a cleanup that
-# meets it (a volume still busy) leaves the volume to the next run. A run record counts as held through both
-# (jobs.job_stale_after).
-def job_start_min():
-    """The build and refresh units' TimeoutStartSec, in minutes: JOB_MAX plus the lock's wait, rounded up."""
-    return -(-(jobs.JOB_MAX + pipeline.LOCK_WAIT) // 60)
+# Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes) plus the
+# wait for its lock, and for a build the wait for the library before it publishes, so systemd stops only a run that
+# hung or ran past what the cluster allows; a component step may set a longer timeoutSeconds, and a build that long is
+# stopped here and alerts. A stop limit of the worst-case put-back (jobs.STOP_LIMIT, from instance.PUT_BACK_WORST),
+# rounded up, so systemd never kills one half done. KillMode=mixed: a stop's SIGTERM goes to pvebakery alone, never to
+# the ssh, pvesh and qm calls a put-back or a build's or failed refresh's cleanup is making (recovery.stop_deferred
+# keeps the stop until it's done); anywhere else pvebakery itself kills the command a stop cuts short, but not what
+# that command had started on this node (an extract's tar), which runs on until systemd SIGKILLs whatever is left once
+# pvebakery has exited: a cleanup that meets it (a volume still busy) leaves the volume to the next run. A run record
+# counts as held through both (jobs.job_stale_after).
+def job_start_min(waits=1):
+    """The refresh unit's TimeoutStartSec, in minutes: JOB_MAX plus the lock's wait, rounded up. A build's has two
+    <waits>: for the build lock, and for the library (jobs.take_library)."""
+    return -(-(jobs.JOB_MAX + waits * pipeline.LOCK_WAIT) // 60)
 
 
 STOP_MIN = jobs.STOP_LIMIT // 60
@@ -70,10 +71,9 @@ def render(prefix=None, bin_path=None, config_file=False):
         return (f"{head}[Unit]\nDescription=pvebakery: {desc}\n\n[Timer]\n"
                 + "".join(f"OnCalendar={w}\n" for w in when) + extra
                 + "Persistent=true\n\n[Install]\nWantedBy=timers.target\n")
-    job_start = f"{job_start_min()}min"
     return {
-        f"{p}@.service": service("image pipeline %i", "run %i", job_start, f"{STOP_MIN}min", heavy=True),
-        f"{p}-refresh.service": service("refresh guests from launch templates", "refresh", job_start,
+        f"{p}@.service": service("image pipeline %i", "run %i", f"{job_start_min(2)}min", f"{STOP_MIN}min", heavy=True),
+        f"{p}-refresh.service": service("refresh guests from launch templates", "refresh", f"{job_start_min()}min",
                                         f"{STOP_MIN}min", heavy=True),
         f"{p}-daily.service": service("daily dependency check, builds and refreshes", "daily", "30min",
                                       after="After=network-online.target pve-cluster.service\n"

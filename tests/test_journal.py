@@ -114,7 +114,7 @@ class Builds(Real):
 
     def test_a_job_that_gives_up_on_the_lock_says_so_once(self):
         self.patch("is_runner", lambda: None)
-        self.patch("other_job", lambda: "node9")
+        self.patch("mark_job", lambda *a: "node9")
         self.once("not started", self.run_it()[1])
 
 

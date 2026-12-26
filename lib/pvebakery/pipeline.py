@@ -6,6 +6,7 @@ A name used from another of pvebakery's modules is read as that module's attribu
 call, which is where tests patch it.
 """
 import base64
+import copy
 import datetime
 import hashlib
 import io
@@ -20,8 +21,9 @@ import sys
 import tarfile
 import time
 
-from pvebakery import (common, config, distribution, dryrun, guest, instance, integrity, jobs, launch, parentdefs,
-                       parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream, waiting)
+from pvebakery import (cluster, common, config, distribution, dryrun, guest, instance, integrity, jobs, launch,
+                       parentdefs, parents, pve, recovery, recycle, schedule, schema, secretsrc, times, upstream,
+                       waiting)
 
 
 def component_entry(tree, c, resolved):
@@ -248,10 +250,12 @@ def next_build(rn, prev):
     return max(used) + 1
 
 
-def build(tree, name, state, now, commit=""):
+def build(tree, name, state, now, commit="", publishing=None):
     """Build, test and publish one image of pipeline <name>; updates <state> in place. Returns the manifest.
     A pipeline whose lifecycle.keep is 0 publishes nothing: once tested, the image is deleted, and the manifest (marked
     `published: false`, with no sha512, size or baseline) is the build's record.
+    <publishing>: called once the image is tested and here, before anything of it goes into the library: it takes the
+    library lock, and raises a BuildFailed to have the image dropped instead.
     Raises BuildFailed (the instances are gone and nothing is published, unless its `published` has the manifest: a
     stop during the cleanup after a good build) or another error."""
     p = tree["pipelines"][name]
@@ -312,8 +316,8 @@ def build(tree, name, state, now, commit=""):
     # this one's before it's published.
     staging = os.path.join(os.path.dirname(config.IMPORT_DIR), "staging")
     os.makedirs(staging, exist_ok=True)
-    # Staging leftovers of a run killed outright first (only one runs at a time: the lock), so the space they hold
-    # counts as free below.
+    # Staging leftovers of a run killed outright first (one build runs at a time, the build lock, and nothing but a
+    # build uses staging), so the space they hold counts as free below.
     for f in os.listdir(staging):
         path = os.path.join(staging, f)
         shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
@@ -362,6 +366,11 @@ def build(tree, name, state, now, commit=""):
     vm = recipe["kind"] == "vm"
     store, ext, kind = (("import", ".qcow2", instance.Instance) if vm
                         else ("vztmpl", distribution.LXC_EXT, instance.Container))
+    try:   # said before the look below: from here on no refresh's or distribute's lifecycle deletes it
+        jobs.name_parent(parent["file"])
+    except (OSError, ValueError) as e:
+        raise instance.BuildFailed("setup", "run record", f"{cluster.run_path()} not written "
+                                   f"({type(e).__name__}: {e})") from None
     if parent["file"] not in pve.cached_files(node, store):
         try:
             # The room the check above made, by its estimate: free space may not show it yet
@@ -456,7 +465,19 @@ def build(tree, name, state, now, commit=""):
         b = kind(node, instance.free_vmid(infra), f"{config.INSTANCE_PREFIX}-{name}-{n}-build", log)
         instances.append(b)
         # A family's bootstrap (apk's: bash) first: every step after it runs under bash.
-        b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"], bootstrap=fam.bootstrap)
+        try:
+            b.create(f"{config.STORAGE}:{store}/{parent['file']}", infra, recipe["rootDiskGiB"],
+                     bootstrap=fam.bootstrap)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+                OSError) as e:
+            if parent_there(node, store, parent["file"]):
+                raise
+            # Deleted since it was hashed, by hand or by a lifecycle's `rm` that outlived its time limit: no fault of
+            # the recipe's, so backed off, and the next run downloads it again
+            gone = instance.BuildFailed("setup", "parent", f"{parent['file']} went from {node} while the build "
+                                        f"instance was made from it ({type(e).__name__})")
+            gone.record = False
+            raise gone from None
         code, out, err = b.exec(fam.upgrade, instance.UPGRADE_TIMEOUT)
         log.step("build-upgrade", out, err)
         if code != 0:
@@ -565,6 +586,8 @@ def build(tree, name, state, now, commit=""):
         if publish and node != runner:
             fetch_image(node, out_file, log)
         digest = common.sha512(out_file) if publish else None
+        if publishing:   # from here to the run's end no refresh, distribute or restore-image runs
+            publishing()
         final = os.path.join(config.IMPORT_DIR if vm else config.VZTMPL_DIR, image + ext)
         if os.path.exists(final):   # next_build() makes this impossible unless files were moved by hand
             raise instance.BuildFailed("publish", "exists",
@@ -634,6 +657,8 @@ def build(tree, name, state, now, commit=""):
         if published:   # a stop once the image was in <state>: not a failed build
             e.published = published
             raise
+        if not e.record:
+            raise
         if e.stage != "stopped" and node_lost(node, runner):
             raise lost_failure(node, e, log) from None
         record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
@@ -667,6 +692,14 @@ def build(tree, name, state, now, commit=""):
                 stop.recorded = failed.recorded
                 raise stop from None
             log.line(f"{e.detail}, after {type(failed).__name__}")   # a bug here: it ends the run, as itself
+
+
+def parent_there(node, store, file):
+    """Whether parent <file> is in STORAGE on <node>, or that can't be told."""
+    try:
+        return file in pve.cached_files(node, store)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return True
 
 
 def build_node(infra, runner, need, log):
@@ -820,11 +853,12 @@ def stopped(signum, frame):
                       "systemd stopped the run (its time limit, or systemctl stop); instances destroyed")
 
 
-def run_pipeline(tree, name, now, commit="", state_path=None):
-    """`run <pipeline>`: the lock, the state, Slack and the metrics line around build(). Returns 0 or 1."""
+def run_pipeline(tree, name, now, commit="", state_path=None, reload=None):
+    """`run <pipeline>`: the lock, the state, Slack and the metrics line around build(). Returns 0 or 1. <reload>:
+    reads and checks the tree again, for what follows the build (build_locked); None: <tree> as it is."""
     previous = signal.signal(signal.SIGTERM, stopped)
     try:
-        return run_pipeline_locked(tree, name, now, commit, state_path or config.STATE)
+        return run_pipeline_locked(tree, name, now, commit, state_path or config.STATE, reload)
     except instance.BuildFailed:   # a stop outside build()'s own handling: between the lock and build(), or after it
         # returned (the state, Slack)
         common.slack(f":x: image pipeline {name}: systemd stopped the run on {pve.here()} outside the build "
@@ -837,7 +871,7 @@ def run_pipeline(tree, name, now, commit="", state_path=None):
         signal.signal(signal.SIGTERM, previous)
 
 
-def run_pipeline_locked(tree, name, now, commit, state_path):
+def run_pipeline_locked(tree, name, now, commit, state_path, reload=None):
     p = tree["pipelines"][name]
     if not p["enabled"]:
         print(f"{config.LOG_PREFIX}: pipeline {name} is disabled", file=sys.stderr)
@@ -850,20 +884,23 @@ def run_pipeline_locked(tree, name, now, commit, state_path):
             print(f"{config.LOG_PREFIX}: {waiting.queue_path()}: {e}", file=sys.stderr)
         return 1
     os.makedirs(config.LIB, exist_ok=True)
-    with open(os.path.join(config.LIB, "run.lock"), "w") as lock:
-        # A build waits up to LOCK_WAIT for the lock (a refresh or another build may hold it: a caller may start them
-        # together); a refresh waits the same way. Only distribute gives way: a build distributes when it's done.
+    with jobs.JobLock(p["recipe"].partition("/")[0]) as lock:
+        # A build waits up to LOCK_WAIT for another build to end; a refresh waits the same way for whatever holds the
+        # library. Only distribute gives way: a build and a refresh each distribute when they're done.
         again = jobs.repeatable(state_path)
         if jobs.take_lock(lock, f"build {name}", f"pipeline {name}", restart=again):
             return 1
         try:
-            return build_locked(tree, name, p, now, commit, state_path)
+            return build_locked(tree, name, p, now, commit, state_path, lock, reload)
         finally:
             jobs.finish_job(lock, f"build {name}" if again else None)
 
 
-def build_locked(tree, name, p, now, commit, state_path):
-    """run_pipeline_locked's body, with run.lock and run.json held."""
+def build_locked(tree, name, p, now, commit, state_path, lock, reload=None):
+    """run_pipeline_locked's body, with the build lock <lock> and its entry in run.json held. It takes the library too
+    once the image is tested (publishing), and keeps it to the end: publishing, recording, copying, pruning and its
+    guests' refresh go undisturbed. Refreshes may have run beside the build until then, from a newer tree than the one
+    it loaded, so what follows the build goes by the tree read again (<reload>)."""
     try:
         state = load_state(state_path)
     except (ValueError, OSError, config.Invalid) as e:   # truncated, not JSON, wrong shape: say so, build nothing
@@ -872,16 +909,37 @@ def build_locked(tree, name, p, now, commit, state_path):
         return 1
     prune_logs(now)
     t = time.monotonic()
+    before = copy.deepcopy(state.get(name) or {})
+
+    def publishing():
+        """The library, then a check that nobody built this pipeline meanwhile: a node that was cut off from the cluster
+        doesn't stop the new runner's builds, and its own build must not then go over theirs."""
+        jobs.take_library(lock, t)
+        try:
+            cur = load_state(state_path).get(name)
+        except (ValueError, OSError, config.Invalid) as e:
+            unread = instance.BuildFailed("publish", "state", f"{state_path} unreadable ({type(e).__name__}: {e})")
+            unread.record = False
+            raise unread from None
+        if recorded_part(cur) != recorded_part(before):
+            raise instance.Superseded("publish", "state", f"{state_path} has another build's result for {name} since "
+                                      "this one started")
     result = {"event": "pipeline", "pipeline": name, "recipe": p["recipe"], "commit": commit,
               "at": times.stamp(now)}
     stop = None
     try:
         try:
-            m = build(tree, name, state, now, commit)
+            m = build(tree, name, state, now, commit, publishing)
         except instance.BuildFailed as e:
             if e.published is None:
                 raise
             m, stop = e.published, e   # stopped after a good build: recorded below, then not copied nor refreshed
+    except instance.Superseded as e:
+        result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
+        metrics(result)
+        common.slack(f":warning: image pipeline {name}: this build on {pve.here()} was dropped, nothing published or "
+                     f"recorded: {e.detail}", alert=False)
+        return 1
     except instance.BuildFailed as e:
         if e.recorded:
             retry = "Retries when an input changes"
@@ -891,7 +949,11 @@ def build_locked(tree, name, p, now, commit, state_path):
             retry = f"Retries from {times.stamp(now + config.BACKOFF, '%H:%M')} ({config.BACKOFF_H} h back-off)"
         else:   # a source unreachable, the build node lost, a stop: nothing to wait out
             retry = "Retries at the next run"
-        save_state(state_path, state, now)
+        try:
+            if not record_state(state_path, name, state.get(name) or {}, now, before):
+                retry = "Not recorded: another build of it was, meanwhile"
+        except (OSError, ValueError, config.Invalid) as x:   # no quorum, say: the ❌ still goes out
+            retry = f"Not recorded ({type(x).__name__}: {x}), so it retries at the next run"
         result.update(result="failed", stage=e.stage, step=e.step, duration=round(time.monotonic() - t))
         metrics(result)
         if isinstance(e, secretsrc.SecretUnavailable):   # a testSecrets source: build() posted its ⚠️ a day, no ❌
@@ -908,11 +970,12 @@ def build_locked(tree, name, p, now, commit, state_path):
               alert=True)
         raise
     try:
-        save_state(state_path, state, now)
-    except OSError as e:   # /etc/pve/priv read-only without quorum: published, but the next run may build it again
+        record_state(state_path, name, state[name], now)
+    except (OSError, ValueError, config.Invalid) as e:
+        # /etc/pve/priv read-only without quorum: published, but the next run may build it again
         common.slack(f":x: image pipeline {name}: {m['image']} "
               f"{'published' if distribution.is_published(m) else 'built and tested'} on {pve.here()}, "
-              f"{os.path.basename(getattr(e, 'filename', None) or 'state').removesuffix('.new')} not recorded "
+              f"{state_file(e)} not recorded "
               f"({type(e).__name__}: {e}); the next run may build it again", alert=True)
     # Distribute: every online node gets it; the lifecycle prunes old builds. A failure here leaves the image
     # published on this node and is retried by the next `distribute`.
@@ -932,10 +995,18 @@ def build_locked(tree, name, p, now, commit, state_path):
             pass
         if not failed:
             print(x, flush=True)
+    alone, bad_tree = None, False   # why only this image is copied: nothing pruned, no guest refreshed
     try:
         if stop:
             raise stop
-        dist_fails = distribution.distribute(tree, log=dist_log)
+        try:
+            tree = reload() if reload else tree
+        except (config.Invalid, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            why = str(e).splitlines()[0][:250] if str(e) else type(e).__name__
+            alone, bad_tree = f"the tree doesn't pass its checks any more ({why})", True
+        alone = alone or jobs.is_runner()
+        dist_fails = (distribution.copy_out(m, log=dist_log) if alone else
+                      distribution.distribute(tree, log=dist_log))
     except instance.BuildFailed as e:   # systemd stopped the run before or while copying: it's published; say so
         lines.append(f"distribute: stopped: {e.detail}: FAILED: the next run "
                      f"{'copies it' if distribution.is_published(m) else 'does it'}")
@@ -967,10 +1038,14 @@ def build_locked(tree, name, p, now, commit, state_path):
               f"({dist_fails} failed); the next run retries:\n"
               f"```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
     stopped_early = any(x.startswith("distribute: stopped") for x in lines)
+    if alone:   # an alert when the tree is what's wrong: nothing else would say its guests wait
+        common.slack(f":warning: image {m['image']} built on {pve.here()}, but {alone}: old images aren't pruned and "
+                     f"its guests aren't refreshed; the runner's next refresh does both", alert=bad_tree)
     try:   # guests made from this recipe move to the new image (two slots: no downtime)
         mine = [g for g, lt in tree["launch-templates"].items() if lt["enabled"] and lt["recipe"] == m["recipe"]]
         # (an empty list would mean "every guest" to refresh_all: no guest of this recipe, no refresh)
-        if mine and not stopped_early:   # systemd is stopping the run: leave the guests for the next refresh
+        # (stopped_early: systemd is stopping the run, so the guests are left for the next refresh)
+        if mine and not stopped_early and not alone:
             # The time now, not when the run started: a long build mustn't swap a guest after its window closed.
             launch.refresh_all(tree, times.utc_now(), mine, clock=times.utc_now)
     except instance.BuildFailed:   # stopped mid-refresh: refresh_all has said so; the image is published either way
@@ -997,8 +1072,12 @@ def prune_logs(now):
 
 def metrics(record):
     os.makedirs(config.LOGS, exist_ok=True)
-    with open(os.path.join(config.LOGS, "metrics.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, sort_keys=True) + "\n")
+    # One write, appended by the kernel: a build and a refresh may each add a line at the same time
+    fd = os.open(os.path.join(config.LOGS, "metrics.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
+    finally:
+        os.close(fd)
 
 
 def backoff_path(state_path):
@@ -1067,18 +1146,47 @@ def load_refs_sidecar(path, state):
             state[name]["testSecretRefs"] = r
 
 
-def save_state(path, state, now):
+def recorded_part(rec):
+    """Of a pipeline's record, what state.json holds: a build's result. Not its back-off, which lapses by itself, or
+    the refs beside it."""
+    return {k: v for k, v in (rec or {}).items() if k not in ("backoff", "testSecretRefs")}
+
+
+def record_state(path, name, rec, now, before=None):
+    """Pipeline <name>'s record, <rec>, into the state files, read again under the cluster's mutex: another pipeline's
+    build may have written its own since this run read them. <before>: the record this run started from; if the file has
+    another by now, nothing is written and it returns False, else True. Raises OSError (its filename says which file)
+    or what load_state does."""
+    with cluster.mutex() as section:
+        state = load_state(path)
+        if before is not None and recorded_part(state.get(name)) != recorded_part(before):
+            return False
+        state[name] = rec
+        save_state(path, state, now, section.check)
+        return True
+
+
+def state_file(e):
+    """The state file that OSError <e> names, for a message; "state" when it names none of them."""
+    f = os.path.basename(str(getattr(e, "filename", None) or "")).removesuffix(".new")
+    return f if f.endswith(".json") else "state"
+
+
+def save_state(path, state, now, check=lambda: None):
     """state.json, then backoff.json, then the refs sidecar, each from its part of <state> (load_state's shape);
     back-offs over by <now> are dropped, so the file doesn't keep them, and refs whose failure a good build cleared.
     The sidecar appears with a pipeline's first recorded failure even with no source entries (record_failure records
-    `testSecretRefs` as {}), on purpose: a source entry added later then differs and retries. Raises OSError (its
-    filename says which file)."""
+    `testSecretRefs` as {}), on purpose: a source entry added later then differs and retries. <check>: called before
+    each write (cluster.Section). Raises OSError (its filename says which file)."""
     backoffs = {n: rec["backoff"] for n, rec in state.items() if rec.get("backoff")
                 and times.as_utc(now) < times.read_time(rec["backoff"]["at"]) + config.BACKOFF}
     side = ("backoff", "testSecretRefs")
+    check()
     common.write_json(path, {n: {k: v for k, v in rec.items() if k not in side} for n, rec in state.items()
                       if set(rec) - set(side)})
+    check()
     common.write_json(backoff_path(path), backoffs)
     refs = {n: rec["testSecretRefs"] for n, rec in state.items() if rec.get("failed") and "testSecretRefs" in rec}
     if refs or os.path.exists(refs_sidecar_path(path)):
+        check()
         common.write_json(refs_sidecar_path(path), refs)
