@@ -165,7 +165,7 @@ def target_image(tree, lt):
     """The image file a guest should run: the template's pin, else its recipe's newest published build."""
     if lt.get("pin"):
         return lt["pin"]
-    ms = distribution.newest_manifests(tree).get(lt["recipe"]) or []
+    ms = [m for m in distribution.newest_manifests(tree).get(lt["recipe"]) or [] if distribution.is_published(m)]
     return ms[0]["file"] if ms else None
 
 

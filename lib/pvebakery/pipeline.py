@@ -246,6 +246,8 @@ def next_build(rn, prev):
 
 def build(tree, name, state, now, commit=""):
     """Build, test and publish one image of pipeline <name>; updates <state> in place. Returns the manifest.
+    A pipeline whose lifecycle.keep is 0 publishes nothing: once tested, the image is deleted, and the manifest (marked
+    `published: false`, with no sha512, size or baseline) is the build's record.
     Raises BuildFailed (the instances are gone and nothing is published, unless its `published` has the manifest: a
     stop during the cleanup after a good build) or another error."""
     p = tree["pipelines"][name]
@@ -255,6 +257,7 @@ def build(tree, name, state, now, commit=""):
     node = runner = pve.here()
     prev = state.get(name) or {}
     n = next_build(rn, prev)
+    publish = distribution.recipe_keep(tree, rn) > 0
     image = f"{config.IMAGE_PREFIX}-{rn}-{rv}-{n}"
     # A failed attempt and the next one share a build number until one succeeds; the time (UTC; prune_logs goes by
     # mtime, never by the name) keeps their logs apart.
@@ -337,7 +340,10 @@ def build(tree, name, state, now, commit=""):
     # guard the cache keeps, before anything is written. Not recorded, but backed off (BACKOFF): the next run after
     # the back-off tries again, once there may be room.
     needs = {}   # per node, the largest: one make_room each (a second would re-read free space before ZFS frees it)
-    for n_, gib in ((node, need), (runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"])):
+    room = [(node, need)]
+    if publish:
+        room.append((runner, config.MIN_FREE_GIB + recipe["rootDiskGiB"]))
+    for n_, gib in room:
         needs[n_] = max(needs.get(n_, 0), gib)
     freed_on = {}   # per node, make_room's estimate of its free GiB (0: nothing deleted)
     for n_, gib in needs.items():
@@ -552,19 +558,20 @@ def build(tree, name, state, now, commit=""):
 
         # Publish on this node (distribute() copies it to the others and applies the lifecycle).
         stage = "publish"
-        if node != runner:
+        if publish and node != runner:
             fetch_image(node, out_file, log)
-        digest = common.sha512(out_file)
+        digest = common.sha512(out_file) if publish else None
         final = os.path.join(config.IMPORT_DIR if vm else config.VZTMPL_DIR, image + ext)
         if os.path.exists(final):   # next_build() makes this impossible unless files were moved by hand
             raise instance.BuildFailed("publish", "exists",
                                        f"{final} already exists; published images are never replaced")
         components = [component_entry(tree, c, resolved) for c in recipe["components"]]   # before the move
-        os.makedirs(os.path.dirname(final), exist_ok=True)
-        shutil.move(out_file, final)
+        if publish:   # else the clean-up below deletes it, here and on the build node
+            os.makedirs(os.path.dirname(final), exist_ok=True)
+            shutil.move(out_file, final)
         manifest = {
             "image": image, "recipe": rn, "version": rv, "build": n, "kind": recipe["kind"], "file": image + ext,
-            "sha512": digest, "size": os.path.getsize(final), "created": times.stamp(now),
+            "created": times.stamp(now),
             "commit": commit, "pvebakery": release, "pipeline": name, "node": node,
             "rootDiskGiB": recipe["rootDiskGiB"],
             "parent": {"source": recipe["parent"], "version": parent["version"], "file": parent["file"],
@@ -579,6 +586,11 @@ def build(tree, name, state, now, commit=""):
                          "metaSkip": list(integrity.BASELINE_META_SKIP), "skipLinks": list(skip_links),
                          "skipShm": list(skip_shm)},
         }
+        if publish:
+            manifest.update(sha512=digest, size=os.path.getsize(final))
+        else:
+            manifest["published"] = False
+            del manifest["baseline"]   # no guest will run it, so there's nothing to audit
         if reset is not None:
             manifest["reset"] = reset
         if recipe.get("expectsSecrets"):   # for an audit: what the image's software reads from the guest's secrets
@@ -586,10 +598,11 @@ def build(tree, name, state, now, commit=""):
         if recipe.get("agentPermissive") is False:   # its guests' agent is the package's: no guest-exec, confined
             manifest["agentPermissive"] = False
         manifest["packages"] = [x for x in manifest["packages"] if x]
-        bdir = os.path.join(config.LIB, "baselines")
-        os.makedirs(bdir, exist_ok=True)
-        with open(os.path.join(bdir, image + ".files.gz"), "wb") as f:
-            f.write(baseline)
+        if publish:
+            bdir = os.path.join(config.LIB, "baselines")
+            os.makedirs(bdir, exist_ok=True)
+            with open(os.path.join(bdir, image + ".files.gz"), "wb") as f:
+                f.write(baseline)
         common.write_json(os.path.join(config.LIB, "images", rn, f"{rv}-{n}.json"), manifest)
         state[name] = {"recipe": p["recipe"], "sources": versions, "built": manifest["created"], "build": n,
                        "image": image,
@@ -597,7 +610,8 @@ def build(tree, name, state, now, commit=""):
                                                                  prev.get("securityTried"), seen, fam.name)}
         published = manifest
         log.line(f"pipeline {name}: {image} built and tested in {round(time.monotonic() - started)} s, "
-                 f"{config.STORAGE}:{store}/{image}{ext} on {runner}"
+                 + (f"{config.STORAGE}:{store}/{image}{ext} on {runner}" if publish else
+                    "not published (lifecycle.keep 0)")
                  + (f", built on {node}" if node != runner else ""))
         return manifest
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
@@ -882,7 +896,8 @@ def build_locked(tree, name, p, now, commit, state_path):
     try:
         save_state(state_path, state, now)
     except OSError as e:   # /etc/pve/priv read-only without quorum: published, but the next run may build it again
-        common.slack(f":x: image pipeline {name}: {m['image']} published on {pve.here()}, "
+        common.slack(f":x: image pipeline {name}: {m['image']} "
+              f"{'published' if distribution.is_published(m) else 'built and tested'} on {pve.here()}, "
               f"{os.path.basename(getattr(e, 'filename', None) or 'state').removesuffix('.new')} not recorded "
               f"({type(e).__name__}: {e}); the next run may build it again", alert=True)
     # Distribute: every online node gets it; the lifecycle prunes old builds. A failure here leaves the image
@@ -920,7 +935,8 @@ def build_locked(tree, name, p, now, commit, state_path):
     common.slack(f":white_check_mark: image {m['image']} built and tested "
           f"(parent {m['parent']['source']} {m['parent']['version']}, {len(m['packages'])} packages, "
           f"{cve_text}{reset_text}, {round((time.monotonic() - t) / 60)} min, commit {(commit or '?')[:7]}); "
-          f"{'on ' + nodes_line.split(' on ', 1)[1] if nodes_line else 'distribution: see the log'}"
+          + ("not published (lifecycle.keep 0)" if not distribution.is_published(m) else
+             'on ' + nodes_line.split(' on ', 1)[1] if nodes_line else 'distribution: see the log')
           + (f"; test secrets from file source {', '.join(testsecret_file_sources(p))}: testing only"
              if testsecret_file_sources(p) else ""), alert=False)
     stopped_early = any(x.startswith("distribute: stopped") for x in lines)
@@ -934,8 +950,9 @@ def build_locked(tree, name, p, now, commit, state_path):
         pass
     if dist_fails:
         failed = [x for x in lines if ": FAILED: " in x]
-        common.slack(f":x: image {m['image']} built but not copied to every node ({dist_fails} failed); the next "
-              f"run retries:\n```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
+        common.slack(f":x: image {m['image']} built but "
+              f"{'not copied to every node' if distribution.is_published(m) else 'distribute failed'} "
+              f"({dist_fails} failed); the next run retries:\n```{common.tail(chr(10).join(failed), 6).replace('```', '')}```", alert=True)
     return 0
 
 

@@ -331,7 +331,7 @@ many are kept. See [hello/distribution/every-node.yml](../examples/hello/distrib
 |---|---|---|
 | `name` | yes | As the file name |
 | `description` | no | Free text |
-| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent; of a parent no recipe names, none that `pvebakery cache` recorded) on each node. The smallest `keep` set in any distribution file applies to every recipe; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
+| `lifecycle.keep` | no | An integer ≥ 2: the newest images kept per recipe (and per parent; of a parent no recipe names, none that `pvebakery cache` recorded) on each node. The smallest `keep` set in any distribution file applies to every recipe whose [pipeline](#pipelines) sets none of its own; 5 when no file sets one. An image a launch template pins, or a guest still runs, is never pruned ([design](design.md#distribution-and-lifecycle)) |
 | `lifecycle.recycleDays` | no | An integer from 0 to 365 (default 7): the days an image the lifecycle prunes stays in the runner's recycle bin before it is deleted for good. The smallest value set in any distribution file applies; `0` turns the bin off (and empties it). Pin an image in a launch template to take it back out ([design](design.md#the-recycle-bin)) |
 
 Removed keys `nodes` and `storage` are refused by name: delete them.
@@ -351,6 +351,7 @@ Removed keys `nodes` and `storage` are refused by name: delete them.
 | `distribution` | yes | The name of a `distribution/<name>.yml` |
 | `schedule.startCondition` | yes | `dependency-updates-available` or `expression-match-only` (below) |
 | `schedule.maxAgeDays` | yes | 1 to 30. The pipeline is due once its newest build is this many days old |
+| `lifecycle.keep` | no | An integer ≥ 0: the newest images of this pipeline's recipe kept on each node, instead of the distribution files' `keep`. `1` keeps no older one to go back to. `0` is for a pipeline that only tests: it builds and tests on the same schedule, but stores no image, and `check` refuses it while a launch template (even a disabled one) names the recipe ([design](design.md#distribution-and-lifecycle)) |
 | `testSecrets` | no | A list of secrets a test phase needs, each a name (letters, digits, `_ . -`, starting with a letter, digit or `_`, as `secrets`) of a file in the site's `secrets.dir`, or `{source: <name>, ref: <ref>, as: <name>}` to read it from a [secret source](config.md#secretssources), checked as a launch template's are (no `{from, as}` form). Each name once. Read before any instance is made, and written only into the test instance at `guest.test_secrets_dir/<name>` (default `/run/pvebakery/secrets`, a tmpfs), never into the build instance or the image. A missing or unreadable file fails the build at setup, recorded; adding it starts a build at the next run. A source entry that fails: below |
 | `enabled` | yes | `true` or `false`. A disabled pipeline is skipped by the daily run, `pvebakery run <name>` refuses it, and the dry run shows `disabled (would: …)`. It still counts as the recipe's pipeline for launch templates |
 

@@ -1033,7 +1033,8 @@ class Build(Helpers, bakery.BuildBase):
         with mock.patch.object(pk, "running_images", lambda: None):
             self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
         self.assertEqual(len([f for f in os.listdir(r) if f.startswith("img-hello-")]), 6, "none pruned")
-        self.assertIn("lifecycle: node3: 4 image(s) beyond the newest 2 kept: the guests' images can't be read", out)
+        self.assertIn("lifecycle: node3: 4 image(s) beyond the newest lifecycle.keep kept: the guests' images can't be "
+                      "read", out)
         self.assertEqual(sorted(f for f in os.listdir(r) if f.startswith("debian-")), parents[1:],
                          "the oldest parent goes")
 
@@ -1048,9 +1049,9 @@ class Build(Helpers, bakery.BuildBase):
                 self.assertEqual(pk.distribute(self.tree, log=[].append), 0)
             self.assertEqual(len(posted), 1, posted)
             self.assertTrue(posted[0][1], "an alert")
-            self.assertIn("lifecycle: 4 image(s) beyond the newest 2 kept on node3 (4)", posted[0][0])
+            self.assertIn("lifecycle: 4 image(s) beyond the newest lifecycle.keep kept on node3 (4)", posted[0][0])
             day2 = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
-            pk.held_warning({"node3": 4}, 2, [].append, now=day2)
+            pk.held_warning({"node3": 4}, [].append, now=day2)
             self.assertEqual(len(posted), 2, "the next day, again")
         with mock.patch.object(pk, "running_images", lambda: set()), \
                 mock.patch.object(pk, "slack", lambda text, alert: posted.append((text, alert)) or True):
@@ -1105,6 +1106,84 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(pk.lifecycle_keep(self.tree), 3)
         self.tree["distribution"] = {}
         self.assertEqual(pk.lifecycle_keep(self.tree), 5)
+
+    def test_a_pipelines_own_keep_is_its_recipes_only(self):
+        """pipelines/<name>.yml's lifecycle.keep: more or fewer than the distribution files' smallest, for that
+        recipe's images alone; the parents and the other recipes go by the distribution files'."""
+        r = self.node3_with_old_builds()   # hello's 0.9.0-1, 1.0.0-2 to -6; keep-two's keep: 2
+        others = [f"img-hello-files-1.0.0-{n}.qcow2" for n in range(1, 5)]
+        parents = [f"debian-13-genericcloud-amd64-202610{d:02d}-2600.qcow2" for d in (1, 2, 3)]
+        for f in others + parents:
+            with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+
+        def left(prefix):
+            return sorted(f for f in os.listdir(r) if f.startswith(prefix))
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 4}
+        self.assertEqual((pk.recipe_keep(self.tree, "hello"), pk.recipe_keep(self.tree, "hello-files")), (4, 2))
+        self.distribute_quietly()
+        self.assertEqual(left("img-hello-1.0.0-"), [f"img-hello-1.0.0-{n}.qcow2" for n in range(3, 7)])
+        self.assertEqual(left("img-hello-files-"), others[2:])
+        self.assertEqual(left("debian-"), parents[1:])
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 1}
+        self.distribute_quietly()
+        self.assertEqual(left("img-hello-1.0.0-"), ["img-hello-1.0.0-6.qcow2"])
+        self.assertEqual((left("img-hello-files-"), left("debian-")), (others[2:], parents[1:]))
+        self.tree["pipelines"]["hello"]["lifecycle"] = {}   # without keep: the distribution files'
+        self.assertEqual(pk.recipe_keep(self.tree, "hello"), 2)
+
+    def test_keep_zero_clears_the_images_already_there_but_one_a_guest_runs(self):
+        r = self.node3_with_old_builds()
+        here = self.old_hello_here()
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 0}
+        with mock.patch.object(pk, "running_images", lambda: {"img-hello-0.9.0-1"}):
+            self.assertEqual(pk.distribute(self.tree, log=[].append), 0)
+        self.assertEqual([f for f in os.listdir(r) if f.startswith("img-hello-")], ["img-hello-0.9.0-1.qcow2"])
+        self.assertEqual([f for f in os.listdir(pk.IMPORT_DIR) if f.startswith("img-hello-")], [])
+        self.assertEqual(self.binned(), here, "the runner's go through the recycle bin, as any pruned image")
+
+    def test_keep_zero_builds_and_tests_but_publishes_nothing(self):
+        """The image is tested and gone; its manifest stays, as the build's record: the next build's number, the age
+        and the security fixes go by it."""
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 0}
+        self.tree["launch-templates"] = {}
+        for n in (1, 2):
+            rc, out = self.run_it()
+            self.assertEqual(rc, 0, out)
+            self.assertIn(f"pipeline hello: img-hello-1.0.0-{n} built and tested in ", out)
+            self.assertIn("not published (lifecycle.keep 0)", out)
+            alert, text = self.posts[-1]
+            self.assertFalse(alert)
+            self.assertIn("; not published (lifecycle.keep 0)", text)
+            self.assertEqual(self.state()["hello"]["build"], n)
+        self.assertEqual(len(self.scripts("test")), 4, "each build's test phase and CVE scan ran")
+        self.assertEqual(os.listdir(pk.IMPORT_DIR), [VM_PARENT["file"]], "no image here")
+        r = self.remote("node3")
+        self.assertEqual([f for f in (os.listdir(r) if os.path.isdir(r) else []) if f.startswith("img-")], [])
+        self.assertFalse(os.listdir(os.path.join(self.d, "staging")), "nor in staging")
+        self.assertFalse(os.path.exists(os.path.join(pk.LIB, "baselines", "img-hello-1.0.0-2.files.gz")))
+        m = pk.newest_manifests(self.tree)["hello"][0]
+        self.assertEqual((m["image"], m["published"]), ("img-hello-1.0.0-2", False))
+        self.assertEqual(m["packages"], ["base-files 13.8", "bash 5.2.37-2"])
+        self.assertFalse({"sha512", "size", "baseline"} & set(m))
+        with self.assertRaisesRegex(RuntimeError, "no manifest of a published image"):
+            pk.verify_image(LOCAL, m["file"])
+
+    def test_a_recipe_that_publishes_again_ignores_its_unpublished_builds(self):
+        """keep 0, then 2: a guest's image, and the ones every node gets, are the newest published ones."""
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 0}
+        for _ in range(2):   # as many as the keep after it: they mustn't use it up
+            with mock.patch.object(pk, "distribute", lambda *a, **k: 0):   # so the published build stays here
+                rc, out = self.run_it()
+            self.assertEqual(rc, 0, out)
+        self.tree["pipelines"]["hello"]["lifecycle"] = {"keep": 2}
+        self.assertEqual(pk.target_image(self.tree, {"recipe": "hello"}), "img-hello-1.0.0-1.qcow2")
+        self.node(nodes={LOCAL: "online", "node3": "online"})
+        self.distribute_quietly()
+        self.assertIn("img-hello-1.0.0-1.qcow2", os.listdir(self.remote("node3")))
 
     # ---- the recycle bin
     def old_hello_here(self, n=4):

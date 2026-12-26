@@ -640,12 +640,13 @@ def _check_all(root, found):
 
     built = {}   # recipe name -> kind, for each recipe a pipeline builds
     building = {}   # recipe name -> the version its pipeline builds (launched_version)
+    unpublished = {}   # recipe name -> its pipeline's file, for each whose lifecycle.keep is 0
     for name, doc in t["pipelines"].items():
         w = f"pipelines/{name}.yml"
         with found.document(w):
             removed(doc.get("schedule"), f"{w}: schedule", "expression")   # before anything that can end the check
             keys(doc, w, ("name", "recipe", "infrastructure", "distribution", "schedule", "enabled"),
-                 ("description", "testSecrets"))
+                 ("description", "testSecrets", "lifecycle"))
             early_secrets(doc.get("testSecrets"), w, "testSecrets entry", from_form=False)
             s = doc["schedule"]
             keys(s, f"{w}: schedule", ("startCondition", "maxAgeDays"))
@@ -653,6 +654,11 @@ def _check_all(root, found):
                  "startCondition: dependency-updates-available or expression-match-only")
             want(is_int(s["maxAgeDays"], 1, 30), w, "maxAgeDays: 1 to 30 (at least monthly)")
             want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+            if "lifecycle" in doc:   # optional: this recipe's own keep (distribution.recipe_keep)
+                keys(doc["lifecycle"], f"{w}: lifecycle", (), ("keep",))
+                if "keep" in doc["lifecycle"]:
+                    want(is_int(doc["lifecycle"]["keep"], 0), w,
+                         "lifecycle keep ≥ 0 (0: build and test only, no image is published)")
             # A VM name or container hostname: 63 at most. Checked with a 4-digit build number (pipeline.next_build:
             # one counter per recipe, never reset), which a recipe built every day reaches only after 27 years:
             # enough that a longer one isn't worth refusing names that fit today
@@ -679,6 +685,8 @@ def _check_all(root, found):
             want(rv in t["recipes"].get(rn, {}), w, f"recipe {doc['recipe']} doesn't exist (<name>/<x.y.z>)")
             want(rn not in built, w, f"recipe {rn} already has a pipeline")
             built[rn] = t["recipes"][rn][rv]["kind"]
+            if (doc.get("lifecycle") or {}).get("keep") == 0:
+                unpublished[rn] = w
             building[rn] = rv
             want(doc["infrastructure"] in t["infrastructure"], w, f"no infrastructure/{doc['infrastructure']}.yml")
             want(doc["distribution"] in t["distribution"], w, f"no distribution/{doc['distribution']}.yml")
@@ -699,6 +707,10 @@ def _check_all(root, found):
     for name, doc in t["launch-templates"].items():
         w = f"launch-templates/{name}.yml"
         with found.document(w):
+            rn = str(doc.get("recipe")) if isinstance(doc, dict) else ""
+            want(rn not in unpublished, w, f"recipe {rn}'s images aren't published ({unpublished.get(rn)}: lifecycle "
+                                           "keep 0), so no guest can be made from one, even with the template disabled: "
+                                           "set keep to 1 or more, or delete the template")
             if isinstance(doc, dict) and doc.get("refresh") == "warm-pool":
                 check_warm_pool(doc, w, built, vmids, ranges, t["recipes"])
                 pools.append((w, doc))
@@ -1236,7 +1248,8 @@ def published_image_warnings(t):
     for name, lt in sorted(t["launch-templates"].items()):
         if lt.get("refresh") not in ("two-slots", "same-identity") or lt.get("pin"):
             continue
-        ms = manifests.get(lt.get("recipe")) or []
+        ms = [m for m in manifests.get(lt.get("recipe")) or []
+              if not isinstance(m, dict) or distribution.is_published(m)]
         m = ms[0] if ms and isinstance(ms[0], dict) else {}
         k = distribution.image_key(m["file"]) if isinstance(m.get("file"), str) else None
         es = m.get("expectsSecrets")

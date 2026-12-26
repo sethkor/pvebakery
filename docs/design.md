@@ -473,7 +473,16 @@ Every published image, its manifest and its baseline are copied to every online 
 over the cluster's root SSH, with host keys pinned by the cluster's `ssh_known_hosts`, and the checksum is checked
 again on arrival. Each node keeps the newest N images per recipe, and the newest N of each parent a recipe names. N is
 the smallest `lifecycle.keep` set in any distribution file, applied to every recipe and parent alike, or 5 when none
-sets one. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2. A built-in parent that no
+sets one. So a distribution with `keep: 2` beside one with `keep: 3` makes every node keep 2. A pipeline's own
+`lifecycle.keep` replaces N for its recipe's images only.
+
+A pipeline with `keep: 0` publishes nothing: its image is built, tested and deleted, and never copied or archived. Its
+manifest stays as the build's record, marked `published: false`, with no `sha512`, `size` or `baseline`; the build
+number, the image's age and the security fixes it lacks go by it as usual. Images the recipe published before the
+change are pruned like any others at the next distribute (archived first with `hooks.archive` set, then through the
+runner's recycle bin).
+
+A built-in parent that no
 recipe names (any version, enabled or not) keeps none of the builds its record, `parents.json`, lists: they're all
 deleted, and `pvebakery cache` downloads it again once a recipe names it. `cache` records every build it resolves,
 whether it downloaded it or found it already there. `distribute` logs a line naming each unnamed parent when it starts
