@@ -5,6 +5,7 @@ import io
 import os
 import shutil
 import signal
+import subprocess
 from contextlib import redirect_stdout
 from unittest import mock
 
@@ -260,6 +261,14 @@ class Resize(Lxc, bakery.RefreshBase):
         self.patch("cgroup_sizes", cgroup_sizes)
         text = self.assert_failed("CT 9011 couldn't be checked after its new sizes were refused", step="restore")
         self.assertNotIn("may still have", text)
+
+    def test_a_read_that_fails_after_the_set_isnt_called_a_refusal(self):
+        self.lt["memoryMiB"] = 1024
+
+        def mismatch(g, values):
+            raise subprocess.CalledProcessError(255, ["pvesh", "get"], "", "no answer")
+        self.patch("size_mismatch", mismatch)
+        self.assert_failed("CT 9011 may still have the new sizes", "no answer", step="restore")
 
     def test_a_set_that_timed_out_is_followed_by_the_old_sizes(self):
         """It may still land on the container's node, so an unchanged config isn't taken for an answer."""

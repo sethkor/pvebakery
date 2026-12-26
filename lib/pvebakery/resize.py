@@ -29,6 +29,10 @@ SIZE_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError
                AttributeError, RuntimeError)
 
 
+class SizesRefused(instance.BuildFailed):
+    """Proxmox answered the set itself with an error (a backup's lock, say)."""
+
+
 def size_only(drift, secrets=()):
     """Whether a container's drift is only what can be set while it runs."""
     return bool(drift) and not secrets and all(f in SIZE_FIELDS.values() for f, _, _ in drift)
@@ -103,8 +107,11 @@ def size_mismatch(g, values):
 
 def set_sizes(g, values):
     """Set <values> (config lines; cores None: no such line) on the running container, and wait until it runs with
-    them."""
-    pve.pvesh("set", g.api("/config"), *configdrift.config_args(values))
+    them. Raises SizesRefused if the set fails, or BuildFailed or one of SIZE_ERRORS after it."""
+    try:
+        pve.pvesh("set", g.api("/config"), *configdrift.config_args(values))
+    except subprocess.CalledProcessError as e:
+        raise SizesRefused("refresh", "resize", recovery.failure_text(e)) from None
     end = time.monotonic() + SIZE_WAIT
     while True:
         wrong = size_mismatch(g, values)
@@ -176,13 +183,13 @@ def resize_ct(lt, name, cur, log):
         with recovery.stop_deferred():
             log.line(f"{name}: resize failed ({recovery.failure_text(e)}); putting the old sizes back")
             try:
-                sizes_back(g, old, log, isinstance(e, subprocess.CalledProcessError))
+                sizes_back(g, old, log, isinstance(e, SizesRefused))
             except instance.BuildFailed as r:
                 raise recovery.restore_failed(e, r) from None
-            if isinstance(e, instance.BuildFailed):
-                raise instance.BuildFailed(e.stage, e.step, f"{e.detail}. CT {vmid} has its old sizes") from None
-            if isinstance(e, SIZE_ERRORS):
+            if isinstance(e, (*SIZE_ERRORS, SizesRefused)):
                 raise instance.BuildFailed("refresh", "resize", f"{what} not applied to CT {vmid} "
                                            f"({recovery.failure_text(e)}). It still has its old sizes") from None
+            if isinstance(e, instance.BuildFailed):
+                raise instance.BuildFailed(e.stage, e.step, f"{e.detail}. CT {vmid} has its old sizes") from None
             raise
     return f"{name}: {what} applied to CT {vmid} while it ran, with no restart"
