@@ -518,14 +518,20 @@ entry below says what to change; read it before you deploy that release.
     after a crash and it keeps saying that, with no job running on any node, delete `run.json` in `state.dir`.
   - **Build instances say which build made them,** in a `pvebakery-owner:` line of their notes, and staging has a
     directory per build. The clean-up of a cut-off build now goes by that. An instance or directory whose build still
-    runs, or whose node can't say whether it does, stays, and the build's log says so: with that node gone for good,
-    destroy it by hand. One with no owner, left by an earlier release, goes as before, unless a job of that release may
-    still run ([design](design.md#which-jobs-run-side-by-side)).
-  - **A guest that takes a build's VMID first is left alone,** and the build takes another VMID, up to three times. It
-    used to fail.
+    runs stays. So does one whose node can't say whether it does, or whose owner line can't be read: a ⚠️ once a day
+    names it, and if no build uses it (its node is gone for good, say), destroy it by hand. One with no owner, left by
+    an earlier release, goes as before, unless a job of that release may still run
+    ([design](design.md#which-jobs-run-side-by-side)).
+  - **A guest that takes a build's VMID first is left alone,** and the build tries another, three VMIDs in all. It used
+    to fail.
   - **`distribute` and `restore-image` leave the disk space a running build needs,** so one may now report too little
     room while an image builds. The next `distribute` copies the image; run `restore-image` again yourself.
-  - **A build that can't write its entry in `run.json`** (no quorum, say) stops without a back-off.
+  - **A build that can't write its entry in `run.json`** (no quorum, say) tries for up to 5 minutes, then stops without
+    being recorded as failed or backed off.
+  - **Staging on another build node that can't be cleared or made** is backed off for 6 hours, not recorded as a failed
+    build.
+  - **Don't switch a node to a commit from between v0.14.0 and this release while a build runs:** those don't know the
+    owners, so their clean-up would destroy another build's instance.
   - **`pvebakery purge` names every running job,** not only one.
 - **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the
   `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`,
@@ -998,7 +1004,7 @@ These are fixed in the code today; each is a candidate for a setting:
   after 20, 20 and 30 s.
 - A build that has its tested image ready waits for the image library until `jobs.max_minutes` after it began, and at
   least 30 minutes; its unit then has at least 60 minutes left to publish it, if the image was ready within
-  `jobs.max_minutes`.
+  `jobs.max_minutes`, not counting a wait for room beside another build.
 - Free space: a build needs 10 GiB plus twice the recipe's `rootDiskGiB` free on its build node, and 10 GiB plus
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)), besides what other running builds
   keep there. It waits up to 30 minutes for room beside another build. Images are amd64 only.

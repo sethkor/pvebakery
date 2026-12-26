@@ -788,18 +788,20 @@ its own `vmidRange`, on the build node and the runner, and the directories in st
 |---|---|
 | Its process is gone, or its node has restarted | Destroyed, or deleted |
 | It still runs | Left alone |
-| Its node is offline or can't say | Left alone, however old, and logged: check it by hand |
-| The line can't be read, or there are two | Left alone, and logged: check it by hand |
+| Its node is offline or can't say | Left alone, however old, with an alert once a day: check it by hand |
+| The line can't be read, or there are two | Left alone, with an alert once a day: check it by hand |
 | There is none (an older pvebakery's) | Destroyed, unless a job of an older pvebakery may be running |
 
-The owner and the tag are read again right before each destroy, also when a build cleans up after itself, so a guest
-that took the VMID meanwhile is left alone. Don't edit the notes of a build instance you keep for a look
+The owner, the tag and the name (`naming.instance_prefix`) are read again right before each destroy, also when a build
+cleans up after itself, so a guest that took the VMID meanwhile is left alone, and so is a clone of an instance. While
+Proxmox creates a guest it has no tags, name or notes yet, only `lock: create`: one cut off just then is left alone too,
+and named in the log of each build that uses the range. Don't edit the notes of a build instance you keep for a look
 (`terminateOnFailure: false`): the next build destroys it as before, once the build that made it has ended.
 
 **What a build keeps for itself.** Its `run.json` entry has, each checked and written in one step under the mutex below:
 
 - **A VMID** of its range, for the instance it's about to make. If a guest made outside pvebakery takes it first, the
-  build leaves that guest alone and takes another, up to three times.
+  build leaves that guest alone and tries another, three VMIDs in all.
 - **Disk space** in pvebakery's storage: twice the recipe's `rootDiskGiB` on the build node, and `rootDiskGiB` on the
   runner when that's another node. `distribute`, `restore-image` and other builds leave it free, on top of the 10 GiB
   margin. The storage that holds the instances' disks (`storage.disk`) isn't checked, as before.
@@ -807,16 +809,17 @@ that took the VMID meanwhile is left alone. Don't edit the notes of a build inst
   when another build runs there. ZFS's cache counts as used, so the figure is on the low side.
 
 A build that finds too little room beside another one waits up to 30 minutes for it, holding none of these meanwhile.
-Then it stops with a routine notification, isn't recorded as a failed build, and runs again at the next daily run. With
-no other build in the way, too little disk space is a failure at once, as it always was. What a running build has used
-already is counted twice, as used and as kept, so there may be fewer builds at once than would just fit.
+Then it stops with a routine notification, isn't recorded as a failed build, and goes back in line in its old place: its
+unit is started again when one of those builds ends, or by the next daily run. With no other build in the way, too
+little disk space is a failure at once, as it always was. What a running build has used already is counted twice, as
+used and as kept, so there may be fewer builds at once than would just fit.
 
 **When a build publishes.** Once its image is tested, the build waits for a refresh, `distribute` or `restore-image` to
 end: until `jobs.max_minutes` have passed since it began, and at least 30 minutes. A refresh that starts meanwhile on
 that node lets it go first. If it never gets the library, or is stopped while it waits, it publishes and records
-nothing, and the next run builds again. If its image was ready within `jobs.max_minutes`, its unit has at least an hour
-left after the longest wait, to copy the image and refresh its guests; a build that took longer may have less. With the
-library held:
+nothing, and the next run builds again. If its image was ready within `jobs.max_minutes` (not counting a wait for room
+beside another build), its unit has at least an hour left after the longest wait, to copy the image and refresh its
+guests; a build that took longer may have less. With the library held:
 
 - It reads the tree again. A refresh may have applied a newer one while it built, and pruning and refreshing its guests
   by the older one would undo that. If the tree no longer passes its checks, it publishes and copies its image, prunes
@@ -835,12 +838,12 @@ wrong is deleted, unless another running build has already found it right.
 
 **Shared state files.** Builds, refreshes and the daily run write some of the same files, `state.json`, `daily.json`,
 `parents.json`, `waiting.json` and `run.json`. Each change is made under one mutex for the whole cluster, usually held
-for well under a second: it reads the file again and writes back only what it changed. The lifecycle also holds it
-while a node deletes an old parent image, for up to 30 seconds. The mutex is a directory in `/etc/pve/priv/lock`,
-Proxmox VE's own way of locking (its `cfs_lock`): only one node can make it, and none can without quorum. One left by
-a holder that died goes when the next job wants it: Proxmox VE removes it once another process asks and it hasn't
-changed for 120 s. A holder writes nothing once it has had it for 60 s, and then leaves the directory to expire, as it
-may be another node's by then.
+for well under a second: it reads the file again and writes back only what it changed. The lifecycle also holds it while
+a node deletes an old parent image, and a build while it deletes a parent whose checksum is wrong, for up to 30 seconds.
+The mutex is a directory in `/etc/pve/priv/lock`, Proxmox VE's own way of locking (its `cfs_lock`): only one node can
+make it, and none can without quorum. One left by a holder that died goes when the next job wants it: Proxmox VE removes
+it once another process asks and it hasn't changed for 120 s. A holder writes nothing once it has had it for 60 s, and
+then leaves the directory to expire, as it may be another node's by then.
 
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's
