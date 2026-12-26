@@ -496,7 +496,8 @@ def distribute(tree, log=print):
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
     only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
     Returns the number of failures; one node failing doesn't stop the others. Also writes each recipe's current and
-    previous manifests to the cluster filesystem (no record for a recipe that keeps none).
+    previous manifests to the cluster filesystem (no record for a recipe that keeps none, or whose newest
+    build wasn't published).
     Safe to repeat (a caller may run it on every apply; a build runs it
     after publishing)."""
     # A distribution file holds only the lifecycle: every image goes to every online node's <STORAGE>:import (VM)
@@ -715,7 +716,8 @@ def distribute(tree, log=print):
                 failed_nodes.append(local)
     for rn, ms in published.items():
         record = os.path.join(CLUSTER_RECORDS, f"{rn}.json")
-        if not recipe_keep(tree, rn):
+        # None either while a recipe that publishes again waits for its build: its last published image was pruned
+        if not recipe_keep(tree, rn) or (manifests[rn] and not is_published(manifests[rn][0])):
             try:
                 os.remove(record)
             except FileNotFoundError:

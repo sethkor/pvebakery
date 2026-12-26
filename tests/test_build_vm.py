@@ -1203,6 +1203,7 @@ class Build(Helpers, bakery.BuildBase):
         (_, decision, reasons), = pk.plan(self.tree, self.state(), SRCS, NOW)
         self.assertEqual((decision, reasons), ("build", ["last build not published (lifecycle.keep was 0)"]))
         self.assertFalse([x for x in self.distribute_quietly() if "img-hello-1.0.0-1 on " in x])
+        self.assertFalse(os.path.exists(record), "nor recorded as current")
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
         self.assertEqual(pk.target_image(self.tree, lt), "img-hello-1.0.0-3.qcow2")
