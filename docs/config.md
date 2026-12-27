@@ -492,8 +492,12 @@ entry below says what to change; read it before you deploy that release.
 - **The release after v0.15.0**: nothing to change in the site config or the tree.
   - **New: [`jobs.max_builds`](#jobs), builds of different recipes at the same time.** The default is 1, one at a time
     as before. Set it only once every node has this release: an older one doesn't know the key and refuses the config.
-    Before going back, remove it if it's there, even at 1, and wait for the running builds to end. A config made from
-    this release's `examples/pvebakery.yaml`, as `pvebakery init` does, has it.
+    A config made from this release's `examples/pvebakery.yaml`, as `pvebakery init` does, has it.
+  - **Before going back to v0.15.0 or older, wait for every running build to end** (`pvebakery run --dry-run` shows
+    them), then remove `jobs.max_builds` from the config on every node if it's there, even at 1. v0.15.0's clean-up goes
+    by the build tag, not by who made an instance, so it can destroy the instance and staging of a build that's still
+    running. It normally waits for that build to end, on any node, but not when the build's own node is offline or cut
+    off from the cluster.
   - **Build instances say which build made them,** in a `pvebakery-owner:` line of their notes, and staging has a
     directory per build. The clean-up of a cut-off build now goes by that. An instance or directory whose build still
     runs stays. So does one whose node can't say whether it does, or whose owner line can't be read: a ⚠️ once a day
@@ -510,8 +514,6 @@ entry below says what to change; read it before you deploy that release.
     minutes, or for as long as it waits to publish, then stops without being recorded as failed or backed off.
   - **Staging on another build node that can't be cleared or made** is backed off for 6 hours, not recorded as a failed
     build.
-  - **Don't go back to v0.15.0 while a build runs:** it doesn't know the owners, so its clean-up would destroy another
-    build's instance.
   - **`pvebakery purge` names every running job,** not only one.
 - **v0.15.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `claude-remote`
   example (below).

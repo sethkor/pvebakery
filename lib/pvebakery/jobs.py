@@ -211,8 +211,8 @@ def look(entries):
 def conflict(entries, recipe, library):
     """The first of <entries> a job can't run beside, or None. <recipe>: a build's, which can't run beside one of the
     same recipe, or beside MAX_BUILDS others; <library>: it needs the library. An entry with no proc (v0.14.0's or
-    older) is a job that holds everything, and a build whose entry isn't `owned` runs beside no other: its version takes
-    any instance with the build tag for a leftover."""
+    older) is a job that holds everything, and a build whose entry isn't `owned` (v0.15.0's) runs beside no other: its
+    clean-up takes any instance with the build tag for a leftover."""
     builds = 0
     for e in entries:
         if not e.get("proc") or (library and e.get("library")):
@@ -251,10 +251,11 @@ def mark_job(what, recipe=None, slot=1):
         me["slot"] = slot
 
     def let_go(e):
-        """Whether entry <e>, of a job on this node, is of one that has let go of a lock this one now holds."""
+        """Whether entry <e>, of a job on this node, is of one that has let go of a lock this one now holds. A build
+        with no slot is v0.15.0's: it held build.lock (JobLock)."""
         if e["node"] != pve.here() or bool(e.get("recipe")) != bool(recipe):
             return False
-        return not recipe or e.get("slot", 1) == slot or ("slot" in e and e["recipe"] == recipe)
+        return not recipe or "slot" not in e or e["slot"] == slot or e["recipe"] == recipe
     try:
         dead, away = look(cluster.run_entries(again=True))
 
@@ -353,9 +354,10 @@ def running():
 
 class JobLock:
     """This node's locks for one job, files in LIB: a build of <recipe> holds recipe-<recipe>.lock and a slot, one of
-    build.lock and build-2.lock to build-<MAX_BUILDS>.lock, and library.lock from when it publishes; any other job
-    library.lock. Every job also holds run.lock, the gate, shared: v0.14.0 and older take it
-    exclusively for any job, so theirs and these never overlap here, and purge tests it. A `with` closes them all."""
+    build-1.lock to build-<MAX_BUILDS>.lock, and library.lock from when it publishes; any other job library.lock. Two
+    are shared, for older releases, which take them exclusively, so that theirs and these never overlap here: run.lock,
+    the gate, by every job (v0.14.0 and older take it for any job; purge tests it), and build.lock by every build
+    (v0.15.0 takes it for a build, whose clean-up destroys any other's instance). A `with` closes them all."""
 
     def __init__(self, recipe=None):
         self.recipe = recipe
@@ -394,11 +396,11 @@ class JobLock:
         return True
 
     def take_slot(self):
-        """True with the recipe's lock and a build slot, the lowest that's free."""
-        if not self.flock(f"recipe-{self.recipe}", fcntl.LOCK_EX):
+        """True with the recipe's lock and a build slot, the lowest that's free, and no build of v0.15.0's here."""
+        if not self.flock("build", fcntl.LOCK_SH) or not self.flock(f"recipe-{self.recipe}", fcntl.LOCK_EX):
             return False
         for n in range(1, MAX_BUILDS + 1):
-            if self.flock("build" if n == 1 else f"build-{n}", fcntl.LOCK_EX):
+            if self.flock(f"build-{n}", fcntl.LOCK_EX):
                 self.slot = n
                 return True
         return False

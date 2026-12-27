@@ -172,7 +172,7 @@ sha256. It upgrades in place, and offers the new release to the other nodes as a
 
 ## Rolling back
 
-To go back to the release before, run this on one node, as root:
+First read what [Upgrading](config.md#upgrading) says about going back from the release you're on. To go back to the release before, run this on one node, as root:
 
 ```sh
 /usr/local/lib/pvebakery/current/install.sh --rollback

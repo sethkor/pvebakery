@@ -40,7 +40,7 @@ class Leftovers:
         return self.states[got]
 
     def may_be_strangers(self):
-        """Whether a job may run that writes no owner on what it makes: one of v0.14.0 or older, or any run.json can't
+        """Whether a job may run that writes no owner on what it makes: one of v0.15.0 or older, or any run.json can't
         tell about."""
         if self.strangers is None:
             try:

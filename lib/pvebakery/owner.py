@@ -59,7 +59,7 @@ def owner_of_dir(name):
 def why_kept(got, mine, state, strangers):
     """Why the thing with owner <got> (owner_in_note, owner_of_dir) isn't a leftover, or None when it's one, and may be
     destroyed. <mine>: this build's token; <state>: what's known of the owner's process ("live", "dead", "unknown");
-    <strangers>: a job runs, or may, that writes no owner (one of an older pvebakery). Only a dead owner makes a
+    <strangers>: a job runs, or may, that writes no owner (one of v0.15.0 or older). Only a dead owner makes a
     leftover, or no owner when no job could have made it: anything in doubt is kept."""
     if got is None:
         return "it has no owner, and a job of an older pvebakery may still run" if strangers else None
