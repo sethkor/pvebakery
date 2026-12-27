@@ -488,7 +488,19 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **The release after v0.14.0**: nothing to change in the site config or the tree.
+- **v0.15.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `claude-remote`
+  example (below).
+  - **Security: the `claude-remote` example's launch script no longer changes, as root, a directory inside `rc`'s
+    home.** `rc` could put a symlink there, and root then changed the link's target, which could have given `rc` root
+    inside that guest ([GHSA-495f-8pv5-q8cp](https://github.com/sethkor/pvebakery/security/advisories/GHSA-495f-8pv5-q8cp)).
+    In a copy, take `claude-remote-launch.sh` from the example in a new version of your component and recipe.
+  - **Before you refresh that guest onto the new image, look at its data volume.** `/data` should be root's; `/data/rc`,
+    `/data/rc/work` and `/data/log` directories, not symlinks; and `/data/.pvebakery-created` a plain file. If any
+    isn't, treat the guest as compromised. If all are, that isn't proof it wasn't: `rc` could have put things back
+    since. The new script stops the launch when `/data` isn't root's, or `/data/rc` or `/data/log` is a symlink, and the
+    refresh then goes back to the old slot, which still runs the old script.
+  - **A VM's data volume whose `.pvebakery-created` isn't a plain file now fails the launch or refresh.** Root followed a
+    link there before. Containers already refused one.
   - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image. Two builds still
     don't ([design](design.md#which-jobs-run-side-by-side)). So a guest with a `refreshWindow` no longer misses it
     because of a build, and a guest of the recipe being built may be refreshed twice close together: for a changed
