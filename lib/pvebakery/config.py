@@ -732,7 +732,7 @@ IMAGE_PREFIX = CFG["naming.image_prefix"]   # an image file is <IMAGE_PREFIX>-<r
 # workers and builds. Manifests and baselines (too big and too many for the cluster filesystem's 1 MiB per file and
 # 128 MiB in all) stay in LIB on the runner and are copied to every node by `distribute`; run.lock, build.lock,
 # build-<n>.lock, recipe-<recipe>.lock, library.lock and waiting.lock stay in LIB (locks on this node).
-# Writes to the cluster's files go through cluster.py.
+# Writes to the cluster's files go through cluster.py. A new file here goes in purge.STATE_FILES too.
 CLUSTER_LIB = CFG["state.dir"]
 STATE = env("STATE", CLUSTER_LIB + "/state.json")
 # What `cache` put where, with the hash it checked.

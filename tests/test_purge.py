@@ -326,6 +326,56 @@ class Purge(unittest.TestCase):
         self.assertIn(f"{secrets} left: it still holds app-password", out)
         self.assertFalse(os.path.exists(self.priv))
 
+    def test_state_in_directories_of_its_own_set_elsewhere_goes_altogether(self):
+        """Every directory set elsewhere, one inside another, with nothing in them but what pvebakery writes."""
+        top = os.path.join(self.d, "elsewhere")
+        lib, secrets = os.path.join(top, "lib"), os.path.join(top, "secrets")
+        for k, v in (("CLUSTER_RECORDS", top), ("CLUSTER_LIB", lib), ("SECRETS_DIR", secrets)):
+            bakery.patch(self, k, v)
+        self.put(top, "hello.json", text='{"current": {}, "previous": {}}\n')
+        for f in pk.module("purge").STATE_FILES:
+            self.put(lib, f, text="{}\n")
+        os.makedirs(secrets)
+        os.remove(os.path.join(lib, "run.json"))   # no job runs
+        rc, out = self.main("--state", "--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(top), out)
+        self.assertNotIn(" left", out)
+
+    def test_state_with_nothing_of_its_own_elsewhere_only_names_what_stays(self):
+        shared = os.path.join(self.d, "shared")
+        for k in ("CLUSTER_RECORDS", "CLUSTER_LIB", "SECRETS_DIR"):
+            bakery.patch(self, k, shared)
+        bakery.patch(self, "SOURCES_DIR", os.path.join(self.d, "none", "pvebakery", "sources"))
+        kept = [self.put(shared, f"file{n:02}") for n in range(12)]
+        rc, out = self.main("--state", tty=True)
+        self.assertEqual((rc, self.prompts), (0, []), out)
+        self.assertIn("pvebakery purge --state: nothing to remove", out)
+        self.assertRegex(out, r"shared left: it still holds file00, .*, file09 and 2 more \(not removed")
+        self.assertEqual([f for f in kept if not os.path.isfile(f)], [])
+
+    def test_state_says_which_file_elsewhere_it_could_not_remove(self):
+        lib = os.path.join(self.d, "state")
+        bakery.patch(self, "CLUSTER_LIB", lib)
+        stuck = self.put(lib, "state.json", text="{}\n")
+        real = os.remove
+
+        def remove(path, *a, **kw):
+            if path == stuck:
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, *a, **kw)
+        with mock.patch("os.remove", remove):
+            rc, out = self.main("--state", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"--state: removing {stuck} FAILED", out)
+        self.assertIn(f"{lib} left: it still holds state.json", out)
+
+    def test_every_state_file_is_one_purge_knows(self):
+        """Each file a module keeps in state.dir: one missing from STATE_FILES would stay behind."""
+        paths = [pk.STATE, pk.PARENTS_RECORD, pk.guests_path(), pk.daily_path(), pk.run_path(), pk.queue_path(),
+                 pk.holds_path(), pk.idle_path(), pk.backoff_path(pk.STATE), pk.refs_sidecar_path(pk.STATE)]
+        self.assertEqual(sorted(map(os.path.basename, paths)), sorted(pk.module("purge").STATE_FILES))
+
     def test_needs_a_part_and_root(self):
         rc, out = self.main()
         self.assertEqual(rc, 2, out)

@@ -44,8 +44,10 @@
     pvebakery purge [--storage] [--state] [--yes]
                                                  root, on any node: --storage: the Proxmox storage, then each
                                                  online node's dataset with every image in it (refused while a
-                                                 guest's config names the storage or an image job runs); --state:
-                                                 /etc/pve/priv/pvebakery, the secret sources' credentials too;
+                                                 guest's config names the storage, another storage is inside the
+                                                 dataset or an image job runs); --state: /etc/pve/priv/pvebakery,
+                                                 the secret sources' credentials too (in a directory set elsewhere,
+                                                 only the files pvebakery writes);
                                                  storage first, each after asking ([y/N]; --yes: without)
     pvebakery secret-source test SOURCE REF      root, on each node that can be the runner: read REF from the secret
           [--guest NAME]                         source SOURCE once, as a refresh would, and say how it went, never

@@ -300,14 +300,19 @@ this order:
    `run` make them again). A node's dataset is destroyed only when it's mounted where the site config says,
    carries the marker `pvebakery storage` leaves (`lib/.initialized`) and holds no dataset but its `store`, `lib`
    and `log`; any other is named and left. It's refused when a `zfspool` storage's pool (the one behind
-   `storage.disk`, say) is the dataset or inside it, so guests' disks never go with it. An offline or
-   unreachable node is named, with what to run once it's back: `pvebakery purge --storage` again, or `zfs destroy -r
-   rpool/pvebakery` on that node.
+   `storage.disk`, say) is the dataset or inside it, so guests' disks never go with it, and when another storage's
+   path is inside the dataset's mountpoint (one under an ID `storage.pve_id` had before, say, which the guests using
+   it name): once no guest uses that storage, remove it (`pvesh delete /storage/<ID>`, which deletes no file) and run
+   `purge` again. An offline or unreachable node is named, with what to run once it's back: `pvebakery purge
+   --storage` again, or `zfs destroy -r rpool/pvebakery` on that node.
 2. **`--state`**: `/etc/pve/priv/pvebakery`, once for the cluster: the state, the records, the secrets guests were
-   given and the secret sources' credentials in its `sources/` (the site config's `state.dir`, `state.records` and
-   `secrets.dir`, if you moved them; a credential file a source names elsewhere stays). It refuses a path in
-   `/etc/pve` that isn't below `/etc/pve/priv/`, and one that holds the site config or the tree or is inside the
-   tree.
+   given and the secret sources' credentials in its `sources/` (a credential file a source names elsewhere stays).
+   What's in that directory goes whole, by its name pvebakery's own. If the site config sets `state.dir`,
+   `state.records` or `secrets.dir` elsewhere, that directory may hold others' files too, so only what pvebakery
+   writes there goes: the state files, the recipes' records and the secret fingerprint key. **Every file in a
+   `secrets.dir` elsewhere stays**, container host keys included: delete them yourself. What stays is named, and such
+   a directory is removed only when nothing is left in it. It refuses a path in `/etc/pve` that isn't below
+   `/etc/pve/priv/`, and one that holds the site config or the tree or is inside the tree.
 
 Each part first lists what goes, the number of image files on each node included, and asks (`[y/N]`); `--yes` skips
 the question. With no terminal (a script, say) and no `--yes`, it removes nothing. `--state` isn't done after a
@@ -318,7 +323,7 @@ It refuses, before removing anything:
 - while an image job (a build, a refresh, `distribute`) runs anywhere in the cluster;
 - with `--storage`, while any guest's config, on any node, names `pvebakery:` anywhere: a disk, a `cicustom`
   snippet (a guest started from an image keeps one), a snapshot's. It lists their VMIDs: destroy those guests, or
-  take the storage out of their config, first.
+  take the storage out of their config, first. It looks again after the question.
 
 It never touches a guest or its disks (on `storage.disk`, `local-zfs` by default), the site config, the tree or the
 software. Until `install.sh --uninstall` removes the timers, the runner's daily run alerts that it didn't run,
