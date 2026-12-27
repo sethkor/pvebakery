@@ -146,10 +146,26 @@ class StaleRunner(bakery.RefreshBase):
         self.assertIn("refresh hello: not refreshed", out)
         self.assertEqual(len(self.alerts()), 1, self.posts)
         self.assertIn("hello (state.json records build 2, the newest manifest here is build 1)", self.alerts()[0])
-        self.assertIn("guests not refreshed: hello", self.alerts()[0])
+        self.assertIn("guests not refreshed while it's behind: hello", self.alerts()[0])
         self.assertEqual(pk.manifests_behind(), {"hello": (2, 1)})
         self.refresh_now()
         self.assertEqual(len(self.alerts()), 1, "once a day")
+
+    def test_an_on_demand_guest_is_named_only_when_its_refresh_was_asked_for(self):
+        """The scheduled run leaves an onDemand guest alone whatever the manifests say, so being behind isn't why."""
+        self.tree["launch-templates"]["hello-same"].update(onDemand=True, ha=False, replicate=False)
+        self.enable("hello-same")
+        self.on_build_2()
+        line = "refresh hello-same: not refreshed"
+        _, out = self.refresh_now()
+        self.assertIn("refresh hello: not refreshed", out)
+        self.assertNotIn(line, out)
+        self.assertNotIn("hello-same", self.alerts()[0])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            pk.refresh_all(self.tree, NOW, ("hello-same",), force=True)
+        self.assertIn(line, out.getvalue())
+        self.assertIsNone(self.vm(9003), "and not made from an older build")
 
     def test_a_pin_is_still_followed_while_the_manifests_are_behind(self):
         """A pin names its image itself, so nothing is guessed from this node's manifests."""
