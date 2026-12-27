@@ -211,12 +211,12 @@ class SecurityIndex(PinnedTestKey):
                           ("busybox-binsh", "1.37.0-r30", "busybox"), ("zlib", "1.3.1-r2", None)])
         opened = []
 
-        def urlopen(req, timeout):
-            opened.append(req.full_url)
-            return io.BytesIO(index)
+        def fetch_raw(url):
+            opened.append(url)
+            return index
         fixes = secdb({"openssl": {"3.5.10-r0": ["CVE-2026-2"]}, "zlib": {"1.3.1-r3": ["CVE-2026-9"]},
                        "gone": {"1.0-r1": ["CVE-2026-8"]}})
-        with mock.patch("urllib.request.urlopen", urlopen):
+        with mock.patch.object(pk, "fetch_raw", fetch_raw):
             got = pk.apk_index(fixes, "alpine-security", SECDB)
             self.assertEqual(opened, [APKINDEX])
             self.assertEqual(got, {"openssl": "3.5.10-r0", "libcrypto3": "3.5.10-r0", "libssl3": "3.5.10-r0",
@@ -288,7 +288,7 @@ class SecurityIndex(PinnedTestKey):
                     pk.apkindex_signed(bad)
                 with self.assertRaises(ValueError):
                     pk.parse_apkindex(bad)
-        with mock.patch("urllib.request.urlopen", lambda req, timeout: io.BytesIO(bytes(tampered))), \
+        with mock.patch.object(pk, "fetch_raw", lambda url: bytes(tampered)), \
                 self.assertRaisesRegex(ValueError, "doesn't verify"):
             pk.apk_index(secdb({"musl": {"1.2.6-r4": ["CVE-2026-1"]}}), "alpine-security", SECDB)
 

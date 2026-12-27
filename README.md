@@ -189,7 +189,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 | `pvebakery notify [--alert] TEXT` | any node, as root | Post TEXT through `notify.backend` and print it on stderr, as the jobs do (`--alert`: as an alert); exit 1 if it didn't go. A refresh's re-apply unit runs it when the after-readback hook stays busy or fails |
 | `pvebakery units DIR` | a node | Write the systemd units, named for `naming.unit_prefix` (`install.sh` runs it) |
 | `pvebakery install-nodes [NODE ...] [--all-nodes] [--with-op \| --rollback X.Y.Z \| --uninstall]` | a node, as root | This node's release onto the cluster's other online nodes that have none or an older one, over the cluster's root SSH, after asking (`NODE`: only those, without asking; `--all-nodes`: every one, without; `--with-op`: 1Password's `op` on each too; `--rollback`: instead, that older release, from `/usr/local/lib/pvebakery`, onto the nodes on a newer one; `--uninstall`: instead, each node's own `install.sh --uninstall`); `install.sh` runs it, and `install.sh --rollback` and `--uninstall` ([docs/install.md](docs/install.md#rolling-back), [uninstalling](docs/install.md#uninstalling)) |
-| `pvebakery purge [--storage] [--state] [--yes]` | any node, as root | What pvebakery made beside its software, removed: `--storage`, the `pvebakery` Proxmox storage, then each online node's dataset with every image in it (refused while a guest's config names the storage, or an image job runs); `--state`, `/etc/pve/priv/pvebakery` (the state, the records, the secrets guests were given and the secret sources' credentials). Storage first, each after asking (`--yes`: without). Never a guest or its disks, the site config, the tree or the software ([docs/install.md](docs/install.md#removing-the-storage-and-the-state)) |
+| `pvebakery purge [--storage] [--state] [--yes]` | any node, as root | What pvebakery made beside its software, removed: `--storage`, the `pvebakery` Proxmox storage, then each online node's dataset with every image in it (refused while a guest's config names the storage, another storage is inside the dataset, or an image job runs); `--state`, `/etc/pve/priv/pvebakery` (the state, the records, the secrets guests were given and the secret sources' credentials), and only the files pvebakery writes in a directory the site config set elsewhere. Storage first, each after asking (`--yes`: without). Never a guest or its disks, the site config, the tree or the software ([docs/install.md](docs/install.md#removing-the-storage-and-the-state)) |
 
 `pvebakery --help` lists them with their options, and `--version` says the release.
 
@@ -268,10 +268,10 @@ launch template changed; here it finds `hello` up to date.
 pvebakery refresh hello
 ```
 
-From here, [examples/](examples/) has five more trees: `hello-ct` (a container), a GitHub Actions runner image,
-labgate's API gateway in a container, Claude Code's Remote Control server, refreshed only when idle, and a throwaway
-nested Proxmox VE test node. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
-and its README says what it shows.
+From here, [examples/](examples/) has more trees, among them `hello-ct` (a container), a GitHub Actions runner image,
+AdGuard Home and Pi-hole, Home Assistant, Immich, Claude Code's Remote Control server, refreshed only when idle, and a
+throwaway nested Proxmox VE test node: [examples/README.md](examples/README.md) lists them all with what each shows.
+Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml).
 The timers are on already: from here the daily run builds `hello` when it's due.
 
 **6. Tear it down.** When you're done, this removes what the walkthrough made: the guest's two VMs and their disks,
@@ -290,8 +290,10 @@ rm /etc/pve/pvebakery/pvebakery.yaml
 rm -r /etc/pvebakery/tree
 ```
 
-With no site config, the timers do nothing again. To remove pvebakery itself, its timers and every release on each
-node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall` ([Uninstalling](docs/install.md#uninstalling)).
+With neither a site config nor any state, the timers do nothing again. (With the config gone but the state still there,
+without the `purge` above, their runs fail: pvebakery takes the config for lost.) To remove pvebakery itself, its
+timers and every release on each node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall`
+([Uninstalling](docs/install.md#uninstalling)).
 
 ## Install
 

@@ -275,7 +275,7 @@ def _command_value(source, spec, ref, guest_name, log):
         p.stdout.close()
         p.stderr.close()
     for line in err.decode("utf-8", "replace").strip().splitlines()[-3:]:
-        log.line(f"secret source {source}: {line}")
+        log.journal_line(f"secret source {source}: {line}")   # never a build's run.log
     if why == "timeout":
         raise _Failed(f"no answer in {timeout} s", temporary=True)
     if why == "too much":
@@ -446,6 +446,8 @@ class _JournalLog:
 
     def line(self, text):
         syslog.syslog(syslog.LOG_INFO, text)
+
+    journal_line = line   # pipeline.Log's
 
 
 def try_source(source, ref, guest_name=None, out=print, log=None, err=None):

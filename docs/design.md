@@ -63,7 +63,8 @@ Like a linter, it reports every problem it finds in one run, one line each namin
 every unknown key in a document (at its top level, in its mappings such as a pipeline's
 `schedule` or a `network`, and deeper in, such as a component's step or a list's entries), and each document's first
 other problem (which ends that document's check; a missing top-level key ends it before the keys deeper in are
-looked at; a document that refers to one that failed isn't checked further, rather than told it doesn't exist).
+looked at; a document that refers to one that failed isn't checked further, rather than told it doesn't exist). A
+file or directory that can't be read (a dangling symlink, say) is one of those problems too.
 Run it in your tree's CI; the commands that build or refresh run it first and stop on any error.
 
 ## Dependency sources
@@ -748,7 +749,8 @@ How a refresh fails:
   runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values put back
   if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
   (`resize.resize_scheduled`), last in an up-to-date guest's pass: after the rotation check, since a rotation's swap
-  applies the sizes itself, and never in a build's refreshes. Every resize has an entry
+  applies the sizes itself (one that fails is followed by a ⚠️ if they still differ, `launch.rotation_left_size`), and
+  never in a build's refreshes. Every resize has an entry
   in `holds.json` under a key of its own (`size:<guest>`: the image, the launch template's hash, the step, the old sizes
   and the cgroup limits it had), written before the set and removed when it ends well or changed nothing. One that failed once anything had
   changed keeps it, with the step that failed, and the scheduled run doesn't try it again until the image or the
@@ -945,8 +947,9 @@ place in line.
 
 ## Schedules and notifications
 
-`install.sh` writes the units (`pvebakery units`): the daily timer at 02:15 and 03:00 (resolve sources, start due
-builds, warn on stale images and unreachable or unverified sources, refresh due guests, read each node's release), the weekly
+`install.sh` writes the units (`pvebakery units`), their timers in the site's `timezone` (else each node's own): the
+daily timer at 02:15 and 03:00 (resolve sources, start due builds, warn on stale images and unreachable or unverified
+sources, refresh due guests, read each node's release), the weekly
 summary on Mondays at 09:00 (each pipeline's image, its age and resolved versions, each guest's image, and any node
 on another pvebakery release), and a template unit per pipeline build plus one for the refresh run, which the daily
 run starts. Every node runs the timers; each node that isn't the runner exits quietly.

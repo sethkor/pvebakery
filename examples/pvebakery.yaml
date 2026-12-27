@@ -54,7 +54,8 @@ guest:                              # inside guests
   config_dir: /etc/pvebakery        # /etc/<name>: config files by convention, secrets in <dir>/secrets; both skipped
   test_secrets_dir: /run/pvebakery/secrets # a test instance's testSecrets: under /run, a tmpfs
 
-timezone: null                      # refreshWindow is read in this IANA zone; null: the node's own
+timezone: null                      # refreshWindow is read, and the timers run, in this IANA zone; null: the
+                                    # node's own. After any change, on every node: install.sh again
 
 refresh:
   replicate_schedule: "*/15"        # Proxmox replication schedule for guests with replicate: true

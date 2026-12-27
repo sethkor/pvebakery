@@ -45,6 +45,95 @@ class ScanSiteData(unittest.TestCase):
         code, out = self.scan(content, *args)
         self.assertEqual(code, 0, out)
 
+    def scan_files(self, files, *args, gone=()):
+        """A git work tree of <files> (path: bytes), committed; those in <gone> then removed by a second commit."""
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
+                       GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
+            for path, data in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+                with open(os.path.join(d, path), "wb") as f:
+                    f.write(data)
+            for c in (["init", "-q"], ["add", "."], ["commit", "-qm", "one"],
+                      *([["rm", "-q", *gone], ["commit", "-qm", "two"]] if gone else [])):
+                subprocess.run(["git", "-C", d, *c], check=True, env=env)
+            r = subprocess.run(["bash", SCAN, *args, d], check=False, capture_output=True, text=True)
+            return r.returncode, r.stdout
+
+    def test_utf16(self):
+        """Every other byte is a NUL, so git and the scan could take the file for a binary one and pass it."""
+        text = f"first\nhost {dotted(10, 7, 7, 7)} here\nlast\n"
+        for enc in ("utf-16", "utf-16-le", "utf-16-be"):
+            with self.subTest(enc=enc):
+                code, out = self.scan_files({"f.txt": text.encode(enc)})
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"f.txt:2: private-ipv4: {dotted(10, 7, 7, 7)}", out)
+                code, out = self.scan_files({"f.txt": text.encode(enc), "g": b"g\n"}, "--history", gone=["f.txt"])
+                self.assertEqual(code, 1, out)
+                self.assertIn(f": private-ipv4: {dotted(10, 7, 7, 7)}", out)
+        self.assertEqual(self.scan_files({"f.txt": "nothing here\n".encode("utf-16")}, "--history")[0], 0)
+
+    def test_every_line_ending_counts_one_line(self):
+        for end in ("\n", "\r\n", "\r"):
+            for enc in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(end=end, enc=enc):
+                    text = end.join(("first", "", f"host {dotted(10, 7, 7, 7)}", "last"))
+                    code, out = self.scan_files({"f.txt": text.encode(enc)})
+                    self.assertEqual((code, out), (1, f"f.txt:3: private-ipv4: {dotted(10, 7, 7, 7)}\n"))
+
+    def test_a_binary_files_strings_in_the_tree(self):
+        """Its NULs end strings as often as they pad them: "ab", an address and "1" are three strings, not one."""
+        data = b"\x7fELF\0ab" + b"\0" + dotted(10, 7, 7, 7).encode() + b"\0" + b"1\0\n"
+        for args, gone in (((), ()), (("--history",), ("x.bin",))):
+            with self.subTest(args=args):
+                code, out = self.scan_files({"x.bin": data, "g": b"g\n"}, *args, gone=gone)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.count(f"private-ipv4: {dotted(10, 7, 7, 7)}\n"), 2 if gone else 1, out)
+
+    def test_a_files_name_is_scanned(self):
+        ip = dotted(10, 7, 7, 7)
+        code, out = self.scan_files({f"hosts/{ip}/notes.txt": b"nothing\n", "clean.txt": b"nothing\n"})
+        self.assertEqual(code, 1, out)
+        self.assertEqual(out, f"hosts/{ip}/notes.txt: in its path: private-ipv4: {ip}\n")
+
+    def test_a_symlinks_name_and_target_are_scanned(self):
+        """Both are published; what it points to isn't, unless it's in the tree itself."""
+        name, target = dotted(10, 7, 7, 7), dotted(10, 8, 8, 8)
+        with tempfile.TemporaryDirectory() as d:
+            tree = os.path.join(d, "tree")
+            os.mkdir(tree)
+            with open(os.path.join(d, "outside"), "w") as f:
+                f.write(f"{dotted(10, 9, 9, 9)}\n")
+            os.symlink(f"/srv/{target}", os.path.join(tree, f"to-{name}"))
+            os.symlink("../outside", os.path.join(tree, "z"))
+            r = subprocess.run(["bash", SCAN, tree], check=False, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, f"to-{name}: in its path: private-ipv4: {name}\n"
+                                                       f"to-{name}:1: private-ipv4: {target}\n"))
+
+    def test_an_address_beside_a_word_character(self):
+        ip = dotted(10, 7, 7, 7)
+        for line in (f"host_{ip}", f"{ip}_eth0", f"srv{ip}", f"{ip}via"):
+            with self.subTest(line=line):
+                self.assertHit(line + "\n", "private-ipv4")
+        self.assertHit("_" + coloned("fd12", "3456", "789a", "", "1") + "_\n", "private-ipv6")
+        mac = coloned("bc", "24", "11", "aa", "bb", "cc")
+        for line in (f"nic_{mac}", f"{mac}_", f"hw{mac}x"):
+            with self.subTest(line=line):
+                self.assertHit(line + "\n", "mac")
+
+    def test_a_version_is_no_address(self):
+        self.assertClean(f"v{dotted(1, 2, 3, 4)} and (V{dotted(1, 2, 3, 4)})\n")
+        self.assertHit(f"srv{dotted(8, 8, 4, 4)}\n", ": ipv4:")
+
+    def test_zero_padded_octets(self):
+        self.assertHit(f"host {dotted('010', '007', '007', '007')}\n", "private-ipv4")
+        self.assertHit(f"wan {dotted('008', '008', '004', '004')}\n", ": ipv4:")
+        self.assertClean(f"{dotted('192', '000', '002', '010')} {dotted('000', '000', '000', '000')}\n")
+
+    def test_twelve_hex_digits_arent_taken_for_a_mac(self):
+        """A MAC without separators can't be told from a commit id or a UUID's last group: a site lists its own."""
+        self.assertClean("commit bc2411aabbcc\n")
+
     def test_private_ipv4(self):
         for ip in (dotted(10, 1, 2, 3), dotted(172, 20, 0, 1), dotted(192, 168, 7, 9), dotted(100, 64, 0, 1)):
             self.assertHit(f"host {ip} here\n", "private-ipv4")

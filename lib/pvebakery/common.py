@@ -172,12 +172,16 @@ def write_json(path, data):
 
 
 def load_json(path):
+    """The JSON object in <path>; no file: {} (a first run). Raises ValueError when it isn't JSON, or is JSON but not an
+    object: read as empty, a damaged guests.json would say no guest was ever made."""
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
     except FileNotFoundError:
         return {}
+    if not isinstance(d, dict):   # a ValueError, as for a file that isn't JSON: callers handle both as one
+        raise ValueError(f"{path}: expected a JSON object, not {type(d).__name__}")   # noqa: TRY004
+    return d
 
 
 def release():

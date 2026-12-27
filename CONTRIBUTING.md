@@ -33,8 +33,10 @@ When they do open:
   `tools/denylist.example`). Examples use documentation addresses (RFC 5737 `192.0.2.0/24`, RFC 3849 `2001:db8::/32`),
   the documentation MAC block (RFC 7042 `00:00:5e:00:53:xx`), `example.com`/`example.net`, and generic node names
   (`node1`, `node2`), as `examples/README.md` lists.
-  `--history` also scans committed binaries' bytes, so a short pattern (an IPv4 or IPv6 address, a MAC) could one
-  day match random bytes in one; that finding stays in history for good, and the fix is a narrow
+  It reads file paths and UTF-16 text too, and an address beside a letter or an underscore; a MAC written without its
+  separators passes (it looks like a commit id), so list your own in your denylist.
+  It also scans binaries' bytes, so a short pattern (an IPv4 or IPv6 address, a MAC) could one day match random bytes
+  in one; in a commit, that finding stays in history for good, and the fix is a narrow
   `tools/site-data-allow` entry, merged to `main`, for that exact match (anchored, its dots escaped, as the
   file's header shows). The entry applies to the whole repository and its history, later commits and `--denylist`
   matches included, not only to that binary: before merging one, the reviewer confirms the value isn't an address
@@ -48,13 +50,14 @@ When they do open:
 
 ## Fuzzing
 
-Two [Atheris](https://github.com/google/atheris) harnesses in `tests/fuzz/` fuzz the parsers that take outside input
+Three [Atheris](https://github.com/google/atheris) harnesses in `tests/fuzz/` fuzz the parsers that take outside input
 most directly: `fuzz_tree_check.py`, the tree check (`schema.check_all`, one document of `examples/hello` at a time),
-and `fuzz_file_source.py`, a `file` secret source's file (`secretsrc._file_value`). Each treats the parser's own
-refusal (`config.Invalid`, `secretsrc._Failed`) as fine; any other exception, or one input taking over 10 s, is a
-finding. Their seed corpora are `tests/fuzz/corpus/<harness>/`: add an input there when it reaches something new (a
-tree check seed's first line names the document it replaces). `.github/workflows/fuzz.yml` runs each for 60 s every
-week and on Run workflow; it isn't a pull request check, and `tests/run.sh` never collects the harnesses.
+`fuzz_site_config.py`, the site config (`config.load_config`), and `fuzz_file_source.py`, a `file` secret source's
+file (`secretsrc._file_value`). Each treats the parser's own refusal (`config.Invalid`, `config.ConfigError`,
+`secretsrc._Failed`) as fine; any other exception, or one input taking over 10 s, is a finding. Their seed corpora
+are `tests/fuzz/corpus/<harness>/`: add an input there when it reaches something new (a tree check seed's first line
+names the document it replaces). `.github/workflows/fuzz.yml` runs each for 60 s every week and on Run workflow; it
+isn't a pull request check, and `tests/run.sh` never collects the harnesses.
 
 To run one locally (Linux x86_64 and CPython 3.12 to 3.14, which atheris has wheels for; a Debian 13 container will
 do), in a venv:
@@ -74,15 +77,16 @@ issue, and a maintainer deletes its run's logs (public in this repository) once 
 
 ## Before you push (maintainers)
 
-`tools/pre-push-site-data.sh` is a pre-push hook that scans the tree and the commits being pushed against your own
-denylist (kept outside the repo, by default `~/.config/pvebakery/denylist`). Its header says how to install it through
-`core.hooksPath`, so that a tool which rewrites `.git/hooks/pre-push` in every clone can't silently replace it.
-A branch must be the checkout's `HEAD`. A release tag (below) passes when its commit is already on the remote's
-default branch, and its name, tagger and message are scanned the same way. Its signature's base64 is left out of the
-scan only when `git verify-tag` verifies it (an SSH key in your local `main`'s `.github/allowed_signers`, so update
-your `main` first if your key was only just added, or a PGP key in your keyring); a PGP signature's armour headers are
-still scanned. It refuses a tag whose signature doesn't verify (showing `git verify-tag`'s own reason), a tag of a tag,
-and any tag pushed from a coding agent's session.
+`tools/pre-push-site-data.sh` is a pre-push hook that scans the tree, the commits being pushed and the branch's name
+against your own denylist (kept outside the repo, by default `~/.config/pvebakery/denylist`). Its header says how to
+install it through `core.hooksPath`, so that a tool which rewrites `.git/hooks/pre-push` in every clone can't
+silently replace it. A branch must be the checkout's `HEAD`. A release tag (below) passes when its commit is already
+on the remote's default branch, and its name, tagger and message are scanned the same way. Its signature's base64 is
+left out of the scan only when `git verify-tag` verifies it (an SSH key in your local `main`'s
+`.github/allowed_signers`, so update your `main` first if your key was only just added, or a PGP key in your
+keyring); a PGP signature's armour headers are still scanned. The hook refuses a tag whose
+signature doesn't verify (showing `git verify-tag`'s own reason), a tag of a tag, and any tag pushed from a coding
+agent's session. A PGP-signed tag that passes it is still no release: that takes an SSH signature (below).
 
 ## Releasing (maintainers)
 
@@ -107,12 +111,13 @@ rest. A tag push on its own releases nothing.
    automated session (CI, a coding agent) can reach: a signature is the one thing a consumer checks that a stolen
    GitHub login alone can't make.
 3. **Actions → Release → Run workflow**, branch `main`, version `vX.Y.Z`. The workflow refuses unless you started
-   it, on `main`, and `tools/verify-release-tag.sh` passes (vX.Y.Z, matching `VERSION`, signed by an allowed key, on
-   `main`'s first-parent history) with the tag on the commit the run is for. Then it runs the CI checks again on that
-   commit and publishes the tarball, `SHA256SUMS`, and a build provenance attestation of the tarball, attached as
+   it, on `main`, and `tools/verify-release-tag.sh` passes (vX.Y.Z, made under that name, matching `VERSION`, signed
+   by an allowed SSH key, on `main`'s first-parent history) with the tag on the commit the run is for. Then it runs
+   the CI checks again on that commit and, if the tag is still the one it verified, publishes the tarball,
+   `SHA256SUMS`, and a build provenance attestation of the tarball, attached as
    `pvebakery-vX.Y.Z.tar.gz.sigstore.json` (README.md, "Install", checks the sha256; docs/install.md, "Checking a
-   release's provenance", the attestation). If `main` moved between the tag and the run, it refuses: tag the new head
-   with a new version.
+   release's provenance", the attestation). If `main` moved between the tag and the run, it refuses: tag the new
+   head with a new version.
 
 Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on
 (it should be), a published release can't be changed at all. Because a release is a Run workflow on `main`, its

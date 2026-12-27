@@ -8,8 +8,9 @@
 # is for (tools/verify-release-tag.sh, then main's head). The checks (ci.yml) run again on that commit; then the
 # tarball (git archive, without CI and tests: the build step's pathspecs), SHA256SUMS and a build provenance
 # attestation of the tarball, in GitHub's attestation store and attached as its Sigstore bundle,
-# pvebakery-vX.Y.Z.tar.gz.sigstore.json (OpenSSF Scorecard's Signed-Releases looks at release files). Only the
-# publish job can write, and it runs nothing from the repo.
+# pvebakery-vX.Y.Z.tar.gz.sigstore.json (OpenSSF Scorecard's Signed-Releases looks at release files). Before the
+# attestation the tag must still be the object that was verified. Only the publish job can write, and it runs
+# nothing from the repo.
 name: Release
 
 on:
@@ -33,6 +34,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       tag: ${{ steps.who.outputs.tag }}
+      object: ${{ steps.verify.outputs.object }}
     steps:
       - name: Who, which version, and from main
         id: who
@@ -63,6 +65,7 @@ jobs:
             { echo "::error::no tag $TAG: push the signed tag on main's head first (CONTRIBUTING.md, Releasing)"; exit 1; }
       # This run's checkout is main's, so the script and the signers are main's too
       - name: Check the tag (vX.Y.Z, VERSION, signed by an allowed key, on main) and that it is this run's commit
+        id: verify
         env:
           TAG: ${{ steps.who.outputs.tag }}
         run: |
@@ -70,6 +73,7 @@ jobs:
           at=$(git rev-parse "refs/tags/$TAG^{commit}")
           [[ $at == "$GITHUB_SHA" ]] || { echo "::error::$TAG is on $at, not this run's $GITHUB_SHA (main's head" \
             "when it started): tag main's head, then run this again"; exit 1; }
+          echo "object=$(git rev-parse "refs/tags/$TAG")" >> "$GITHUB_OUTPUT"   # for publish, which checks it again
 
   checks:
     needs: version
@@ -123,6 +127,20 @@ jobs:
         with:
           name: dist
           path: dist
+      # The checks and the build took minutes, or days when "Re-run failed jobs" runs this job alone. The tag's object,
+      # not only its commit: one made again on the same commit may not be signed. First, as an attestation is public
+      # for good
+      - name: The tag is still the one the version job verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERIFIED: ${{ needs.version.outputs.object }}
+        run: |
+          now=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha) ||
+            { echo "::error::can't read the tag $TAG again"; exit 1; }
+          [[ -n $VERIFIED && $now == "$VERIFIED" ]] || { echo "::error::$TAG is $now now, not the ${VERIFIED:-?}" \
+            "that was verified: it moved while this ran. Nothing is released"; exit 1; }
       # GitHub attests only in a public repository on this plan, so a private one (staging) releases without it
       - name: Attest the tarball's build provenance
         id: attest

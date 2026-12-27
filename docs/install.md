@@ -94,7 +94,11 @@ doesn't look for the lock, unless this one's `--rollback` runs it: don't start o
 It never writes your site config, your tree or anything in pvebakery's image storage.
 
 Until there's a site config, the timers exit quietly, so nothing builds yet. They do the same on every node that
-isn't the runner. So all nodes can have the timers on, and the runner can move from one node to another.
+isn't the runner. So all nodes can have the timers on, and the runner can move from one node to another. A node
+with no site config where pvebakery's state shows it was set up is different: the timers' runs fail there
+([config.md](config.md)). That's a config that went missing, or an older install's per-node
+`/etc/pvebakery/pvebakery.yaml` that only some nodes have: move it to `/etc/pve/pvebakery/pvebakery.yaml`, which every
+node sees ([how](#moving-the-site-config-to-etcpve)).
 
 ## The other nodes
 
@@ -138,8 +142,8 @@ quorum.
   setting, and what the cluster filesystem means for it.
 - While `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
 
-**When to run install.sh again.** The systemd units carry three settings from the site config: `naming.unit_prefix`,
-`jobs.max_minutes` and `jobs.max_builds`. If you set any, run this on every node once the config is written:
+**When to run install.sh again.** The systemd units carry four settings from the site config: `naming.unit_prefix`,
+`timezone`, `jobs.max_minutes` and `jobs.max_builds`. If you set any, run this on every node once the config is written:
 
 ```sh
 /usr/local/lib/pvebakery/current/install.sh --this-node
@@ -304,14 +308,19 @@ this order:
    `run` make them again). A node's dataset is destroyed only when it's mounted where the site config says,
    carries the marker `pvebakery storage` leaves (`lib/.initialized`) and holds no dataset but its `store`, `lib`
    and `log`; any other is named and left. It's refused when a `zfspool` storage's pool (the one behind
-   `storage.disk`, say) is the dataset or inside it, so guests' disks never go with it. An offline or
-   unreachable node is named, with what to run once it's back: `pvebakery purge --storage` again, or `zfs destroy -r
-   rpool/pvebakery` on that node.
+   `storage.disk`, say) is the dataset or inside it, so guests' disks never go with it, and when another storage's
+   path is inside the dataset's mountpoint (one under an ID `storage.pve_id` had before, say, which the guests using
+   it name): once no guest uses that storage, remove it (`pvesh delete /storage/<ID>`, which deletes no file) and run
+   `purge` again. An offline or unreachable node is named, with what to run once it's back: `pvebakery purge
+   --storage` again, or `zfs destroy -r rpool/pvebakery` on that node.
 2. **`--state`**: `/etc/pve/priv/pvebakery`, once for the cluster: the state, the records, the secrets guests were
-   given and the secret sources' credentials in its `sources/` (the site config's `state.dir`, `state.records` and
-   `secrets.dir`, if you moved them; a credential file a source names elsewhere stays). It refuses a path in
-   `/etc/pve` that isn't below `/etc/pve/priv/`, and one that holds the site config or the tree or is inside the
-   tree.
+   given and the secret sources' credentials in its `sources/` (a credential file a source names elsewhere stays).
+   What's in that directory goes whole, by its name pvebakery's own. If the site config sets `state.dir`,
+   `state.records` or `secrets.dir` elsewhere, that directory may hold others' files too, so only what pvebakery
+   writes there goes: the state files, the recipes' records and the secret fingerprint key. **Every file in a
+   `secrets.dir` elsewhere stays**, container host keys included: delete them yourself. What stays is named, and such
+   a directory is removed only when nothing is left in it. It refuses a path in `/etc/pve` that isn't below
+   `/etc/pve/priv/`, and one that holds the site config or the tree or is inside the tree.
 
 Each part first lists what goes, the number of image files on each node included, and asks (`[y/N]`); `--yes` skips
 the question. With no terminal (a script, say) and no `--yes`, it removes nothing. `--state` isn't done after a
@@ -322,7 +331,7 @@ It refuses, before removing anything:
 - while an image job (a build, a refresh, `distribute`) runs anywhere in the cluster;
 - with `--storage`, while any guest's config, on any node, names `pvebakery:` anywhere: a disk, a `cicustom`
   snippet (a guest started from an image keeps one), a snapshot's. It lists their VMIDs: destroy those guests, or
-  take the storage out of their config, first.
+  take the storage out of their config, first. It looks again after the question.
 
 It never touches a guest or its disks (on `storage.disk`, `local-zfs` by default), the site config, the tree or the
 software. Until `install.sh --uninstall` removes the timers, the runner's daily run alerts that it didn't run,
