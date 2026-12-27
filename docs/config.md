@@ -67,7 +67,8 @@ filesystem, so it stays on each node (`tree`, below).
 
 `$PVEBAKERY_CONFIG` is the only environment variable for operators. The others pvebakery reads (`PVEBAKERY_ROOT`,
 `PVEBAKERY_BASE`, `PVEBAKERY_NODE`, `PVEBAKERY_MOUNTS` and more) are hooks for its test suite: they override the
-config without its checks, and some switch safety checks off. Never set them on a node.
+config without its checks, and some switch safety checks off. Never set them on a node. The one that would replace
+every upstream with a local file, `PVEBAKERY_SOURCES`, does nothing unless `PVEBAKERY_TESTING=1` is set too.
 
 Every setting has a default, but the defaults name no runner: set `runner.node` or `runner.check`
 ([`runner`](#runner)). A full example with each default is
@@ -469,7 +470,7 @@ built in ([Not configurable](#not-configurable-yet)).
 | `type` | Keys | Fields | Resolves |
 |---|---|---|---|
 | `github-release` | `repo` (`owner/name`), `asset` (a file name; `{version}` is filled in), `notes_sha` (optional) | `version`, `sha256` | The repository's latest release (from `api.github.com`): its tag `v<x.y.z>` (or `<x.y.z>`) without the `v`, and the sha256 GitHub records for the asset. With `notes_sha: <marker>`, the release notes' own `<!-- BEGIN SHA <marker> -->` line, if there is one, must agree |
-| `apt` | `index` (an `https://` URL of a `Packages` index), `package` | `version` | The newest version of `package` in the index |
+| `apt` | `index` (an `https://` URL of a `Packages` index), `package` | `version` | The newest version of `package` in the index, in dpkg's order (`2.0~rc1` is older than `2.0`; an epoch counts first) |
 
 Each value is checked (a name, a URL, an asset with no field but `{version}`), and a resolved version must look like a
 Debian version, or a release's tag like `[v]<x.y.z>`: either goes into the build's steps. pvebakery resolves; the

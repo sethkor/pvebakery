@@ -4,7 +4,9 @@ pvebakery.yaml's `sources`), fetched and parsed: resolve().
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import functools
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -12,18 +14,53 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-from pvebakery import config, parentdefs, pgpkey, pve
+from pvebakery import config, integrity, parentdefs, pgpkey, pve
 
 
 # ---- dependency sources ----------------------------------------------------------------------------------
 
+# Bytes fetch_raw takes of one response, which the root runner holds in memory. The biggest built-in one is an APKINDEX
+# (2.5 MB, checked 2026-12-27); a site's `apt` source may name a whole archive's uncompressed Packages, tens of MB.
+FETCH_MAX = 256 << 20
+
+
+class HttpsStays(urllib.request.HTTPRedirectHandler):
+    """Follows redirects as urllib does, but never from https to anything else: the sources that rest on HTTPS alone
+    (docs/threat-model.md) would then rest on nothing. Refused as the HTTPError of the redirect itself."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+        if req.type == "https" and scheme != "https":
+            raise urllib.error.HTTPError(req.full_url, code, f"redirect from https to {scheme} refused", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(HttpsStays)
+
+
+def check_whole(r, size, what):
+    """ConnectionError if <size>, the bytes read of response <r> to its end, is less than its Content-Length:
+    http.client says so itself only for a read() with no size. A response that gives no length can't be checked."""
+    want = r.headers.get("Content-Length") or ""
+    if re.fullmatch(r"[0-9]{1,18}", want) and size < int(want):
+        raise ConnectionError(f"{what} cut short: {size} of {want} bytes")
+
+
 def fetch_raw(url):
-    """<url>'s body, as bytes: what a signature is checked over."""
-    req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
-    with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-        return r.read()
+    """<url>'s body, as bytes: what a signature is checked over. ValueError over FETCH_MAX bytes; a body cut short is a
+    ConnectionError, an outage."""
+    with open_stream(url) as r:
+        try:
+            data = r.read(FETCH_MAX + 1)
+        except http.client.IncompleteRead as e:   # a chunked body
+            raise ConnectionError(f"{url} cut short ({e})") from None
+        if len(data) > FETCH_MAX:
+            raise ValueError(f"{url} is over {FETCH_MAX} bytes")
+        check_whole(r, len(data), url)
+    return data
 
 
 def fetch(url):
@@ -31,9 +68,10 @@ def fetch(url):
 
 
 def open_stream(url):
-    """<url>'s response, to read in parts: a file too big to hold in memory (verify_signed_image's image)."""
+    """<url>'s response, to read in parts: a file too big to hold in memory (verify_signed_image's image). An https
+    <url> is never redirected off https (HttpsStays)."""
     req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
-    return urllib.request.urlopen(req, timeout=config.TIMEOUT)
+    return _opener.open(req, timeout=config.TIMEOUT)
 
 
 SQV = "/usr/bin/sqv"   # Sequoia's signature verifier: apt's and pveam's on Proxmox VE 9 (pve-manager depends on it)
@@ -44,6 +82,13 @@ class Unverified(ValueError):
     signature, another key's, its keyring wrong, sqv missing or failing; an image that isn't its checksum file's):
     may be tampering, so the daily run warns at once, not after warn.source_down_days as for a source it can't reach.
     A ValueError, so every caller still fails closed."""
+
+
+def signature_refused(e):
+    """HTTPError <e>, for a signature whose checksum file or image is there, isn't an outage: any client error but the
+    ones that mean "later" (408, 425 and 429). A server error may be one, so it warns only after
+    warn.source_down_days."""
+    return 400 <= e.code < 500 and e.code not in (408, 425, 429)
 
 
 def pinned_keyring(p):
@@ -103,10 +148,10 @@ def verify_signed_image(p, src, timeout, workdir):
     resolve_parent returns it) before any node downloads it: fetch the image from src["url"] into a temporary file
     under <workdir>, within <timeout> seconds, and check that it hashes to the digest its checksum file gave
     (src[p.checksum], which the node's download is then checked against) and that its signature, beside it, verifies
-    over it by the pinned key. So the bytes a node accepts are the bytes the key signed. Raises Unverified (a 404 for
-    the signature, a digest or signature that doesn't match); a network error or timeout raises as it is (an
-    outage, retried at the next apply). Each build is checked once per process, and a refusal stands for the rest
-    of it (the next run checks again)."""
+    over it by the pinned key. So the bytes a node accepts are the bytes the key signed. Raises Unverified (a signature
+    that's refused or gone (signature_refused), a digest or signature that doesn't match); a network error, a timeout
+    or an image cut short raises as it is (an outage, retried at the next apply). Each build is checked once per
+    process, and a refusal stands for the rest of it (the next run checks again)."""
     key = (p.name, src["url"], src[p.checksum])
     if key in _verified:
         return
@@ -127,9 +172,9 @@ def _verify_signed_image(p, src, timeout, workdir):
     try:
         sig = fetch_raw(sig_url)
     except urllib.error.HTTPError as e:   # the image is there: a signature gone is no outage
-        if e.code != 404:
+        if not signature_refused(e):
             raise
-        raise Unverified(f"parent {p.name}: no {sig_url.rsplit('/', 1)[1]} beside its image (HTTP 404)") from None
+        raise Unverified(f"parent {p.name}: no {sig_url.rsplit('/', 1)[1]} beside its image (HTTP {e.code})") from None
     end = time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix="pvebakery-image-", dir=workdir) as d:
         paths = {n: os.path.join(d, n) for n in ("image", "sig")}
@@ -145,6 +190,7 @@ def _verify_signed_image(p, src, timeout, workdir):
                     raise TimeoutError(f"{src['file']}: not fetched within {timeout} s to check its signature")
                 h.update(chunk)
                 f.write(chunk)
+            check_whole(r, size, src["file"])   # before the digest: a cut connection isn't tampering
         if h.hexdigest() != src[p.checksum]:
             raise Unverified(f"parent {p.name}: {src['file']} as fetched has {p.checksum} {h.hexdigest()[:12]}..., "
                              f"not its checksum file's {src[p.checksum][:12]}...")
@@ -209,13 +255,17 @@ def parse_stanzas(text):
 
 def parse_pve_template(rows, package):
     """The newest amd64 build of <package> in a Proxmox VE template index: <rows> as the node's API lists it (GET
-    /nodes/<node>/aplinfo: dicts with package, version, location or template, sha512sum), or the index's own text."""
+    /nodes/<node>/aplinfo: dicts with package, version, location or template, sha512sum), or the index's own text. A
+    row with no version is skipped; ValueError when none is left."""
     if isinstance(rows, str):
         rows = parse_stanzas(rows)
     rows = [d for d in rows if isinstance(d, dict) and d.get("package") == package   # zstd, or xz (AlmaLinux's)
             and re.search(r"_amd64\.tar\.(zst|xz)$", str(d.get("location") or d.get("template") or ""))]
     if not rows:
         raise ValueError(f"{package} amd64 not in the template index")
+    rows = [d for d in rows if d.get("version")]
+    if not rows:
+        raise ValueError(f"{package} amd64 has no version in the template index")
     best = max(rows, key=lambda d: vkey(str(d["version"])))
     sha = str(best.get("sha512sum") or "")
     if not re.fullmatch(r"[0-9a-f]{128}", sha):
@@ -225,11 +275,19 @@ def parse_pve_template(rows, package):
 
 
 def parse_apt_version(packages, package):
-    """The newest version of <package> in an apt Packages index (by version, not by order)."""
-    vers = [d["version"] for d in parse_stanzas(packages) if d.get("package") == package and "version" in d]
+    """The newest version of <package> in an apt Packages index, in dpkg's order (integrity.deb_cmp: 2.0~rc1 is older
+    than 2.0, and an epoch comes first), not the index's. A version dpkg wouldn't take is skipped."""
+    vers = []
+    for d in parse_stanzas(packages):
+        if d.get("package") == package and "version" in d:
+            try:
+                integrity.deb_split(d["version"])
+            except ValueError:
+                continue
+            vers.append(d["version"])
     if not vers:
-        raise ValueError(f"{package} not in the index")
-    return max(vers, key=vkey)
+        raise ValueError(f"{package} not in the index, or with no version dpkg would take")
+    return max(vers, key=functools.cmp_to_key(integrity.deb_cmp))
 
 
 def notes_sha(marker):
@@ -296,9 +354,9 @@ def resolve_parent(p):
     """A built-in parent's newest build (<p> its parentdefs.Parent): {version, file, and the digest under its
     algorithm's name; url for a cloud image}. The file must be one of p's names (file_re), or it couldn't be pruned
     or checked later: raises otherwise. A cloud image's checksum file with a `signature` over it is used only once sqv
-    has checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing (404),
-    raises Unverified, so the parent fails and keeps what's cached. A signature over the image itself (p.signs
-    "image") can only be checked over the image: verify_signed_image, before a node downloads it
+    has checked that signature against the pinned key (verify_signed): one that doesn't verify, or is missing or refused
+    (signature_refused), raises Unverified, so the parent fails and keeps what's cached. A signature over the image
+    itself (p.signs "image") can only be checked over the image: verify_signed_image, before a node downloads it
     (parents.cache_parent)."""
     if p.source == "cloud-index":
         flat = p.folder == ""   # every build's file directly in the index, beside one checksum file or its own
@@ -312,9 +370,9 @@ def resolve_parent(p):
             try:
                 sig = fetch_raw(f"{p.index}{d}{sig_name}")
             except urllib.error.HTTPError as e:   # its checksum file is there: a signature gone is no outage
-                if e.code != 404:
+                if not signature_refused(e):
                     raise
-                raise Unverified(f"parent {p.name}: no {sig_name} beside {sums_name} (HTTP 404)") from None
+                raise Unverified(f"parent {p.name}: no {sig_name} beside {sums_name} (HTTP {e.code})") from None
             verify_signed(p, sums, sig)
             sums = sums.decode("utf-8", "replace")
         else:   # no signature upstream (Debian's), or one over the image (verify_signed_image's): HTTPS alone here
