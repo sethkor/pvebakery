@@ -452,11 +452,32 @@ class RefreshMore(bakery.RefreshBase):
         self.run_it()
         self.run_it()
         g = self.guests()
-        g["hello-same"]["previous"] = None   # e.g. a guests.json from before "previous" held the disk
+        # a drop an earlier swap left pending without its image (the disk wasn't its `previous`), and no `previous`
+        g["hello-same"]["previous"] = None
+        g["hello-same"]["drop"] = {f"local-zfs:vm-{SAME}-disk-0": {"image": None, "exported": False}}
         with open(pk.GUESTS, "w", encoding="utf-8") as f:
             json.dump(g, f)
         self.run_it()
         self.assertEqual(self.exports(), [[f"local-zfs:vm-{SAME}-disk-0", "hello-same", f"unknown-vm-{SAME}-disk-0"]])
+        self.assertNotIn(f"local-zfs:vm-{SAME}-disk-0", self.unused(), "dropped")
+
+    def test_an_old_root_disk_guests_json_never_recorded_is_left_detached(self):
+        # a guests.json that lost its `previous` (or one from before it held the disk): the rollback can't be told
+        # from a volume detached by hand, so it's neither exported nor deleted, and the ✅ names it
+        self.enable("hello-same")
+        self.run_it()
+        self.run_it()
+        g = self.guests()
+        g["hello-same"]["previous"] = None
+        with open(pk.GUESTS, "w", encoding="utf-8") as f:
+            json.dump(g, f)
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.exports(), [])
+        self.assertIn(f"local-zfs:vm-{SAME}-disk-0", self.unused())
+        self.assertEqual(len(self.unused()), 2, "and the new rollback")
+        ok = [t for a, t in self.posts if not a and "hello-same refreshed" in t][-1]
+        self.assertIn(f"local-zfs:vm-{SAME}-disk-0 left detached", ok)
+        self.assertEqual([t for a, t in self.posts if a], [], "no alert")
 
     def test_a_half_made_slot_is_destroyed_without_an_export(self):
         self.enable("hello")
