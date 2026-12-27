@@ -179,8 +179,8 @@ def load_json(path):
             d = json.load(f)
     except FileNotFoundError:
         return {}
-    if not isinstance(d, dict):
-        raise ValueError(f"{path}: expected a JSON object, not {type(d).__name__}")
+    if not isinstance(d, dict):   # a ValueError, as for a file that isn't JSON: callers handle both as one
+        raise ValueError(f"{path}: expected a JSON object, not {type(d).__name__}")   # noqa: TRY004
     return d
 
 

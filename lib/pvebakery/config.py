@@ -281,6 +281,10 @@ class _ConfigLoader(yaml.SafeLoader):
             raise yaml.composer.ComposerError(None, None, "aliases aren't allowed", self.peek_event().start_mark)
         return super().compose_node(parent, index)
 
+
+class _SiteLoader(_ConfigLoader):
+    """The site config's: a value it can't read is named, with why. Not for a secrets file (secretsrc.py), whose errors
+    never quote it."""
     def construct_object(self, node, deep=False):
         try:
             return super().construct_object(node, deep)
@@ -592,7 +596,7 @@ def load_config(path):
     if len(data) > CONFIG_MAX:
         raise ConfigError(f"{path}: over {CONFIG_MAX // 1024} KiB")
     try:
-        loader = _ConfigLoader(data.decode("utf-8"))
+        loader = _SiteLoader(data.decode("utf-8"))
         try:
             node = loader.get_single_node()
             if node is not None:
