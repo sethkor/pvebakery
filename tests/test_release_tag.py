@@ -67,13 +67,13 @@ class VerifyReleaseTag(unittest.TestCase):
         self.git("-c", "gpg.format=ssh", "-c", f"user.signingkey={self.keys[key][0]}", "tag", *how,
                  *(["-m", f"pvebakery {tag}"] if how else []), tag, at or self.merge)
 
-    def verify(self, tag):
-        r = subprocess.run(["bash", VERIFY, tag, self.signers, "main"], cwd=self.d, env=ENV, capture_output=True,
+    def verify(self, tag, **env):
+        r = subprocess.run(["bash", VERIFY, tag, self.signers, "main"], cwd=self.d, env=ENV | env, capture_output=True,
                            text=True, check=False)
         return r.returncode, r.stdout + r.stderr
 
-    def assertRefused(self, tag, why):
-        code, out = self.verify(tag)
+    def assertRefused(self, tag, why, **env):
+        code, out = self.verify(tag, **env)
         self.assertEqual(code, 1, out)
         self.assertIn(why, out)
 
@@ -99,6 +99,28 @@ class VerifyReleaseTag(unittest.TestCase):
     def test_a_key_not_in_the_file_is_refused(self):
         self.tag("v0.1.0", key="other")
         self.assertRefused("v0.1.0", "isn't signed by a key in")
+
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgconf"), "needs gpg")
+    def test_a_pgp_signature_is_refused_even_one_git_verifies(self):
+        """git verify-tag takes any key in the caller's PGP keyring: only an SSH key in the file may sign a release."""
+        home = os.path.join(os.path.dirname(self.d), "g")
+        os.mkdir(home, 0o700)
+        env = {"GNUPGHOME": home}
+        self.addCleanup(subprocess.run, ["gpgconf", "--kill", "all"], env=ENV | env, check=False, capture_output=True)
+        subprocess.run(["gpg", "--batch", "--pinentry-mode", "loopback", "--passphrase", "", "--quick-gen-key",
+                        "release <release@example.org>", "ed25519", "sign", "never"], env=ENV | env, check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", self.d, "-c", "gpg.format=openpgp", "-c", "user.signingkey=release@example.org",
+                        "tag", "-s", "-m", "pvebakery v0.1.0", "v0.1.0", self.merge], env=ENV | env, check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", self.d, "verify-tag", "v0.1.0"], env=ENV | env, check=True, capture_output=True)
+        self.assertRefused("v0.1.0", "isn't signed by a key in", **env)
+
+    def test_a_signed_tag_under_another_name_is_refused(self):
+        """The signature covers the name in the tag object, not the ref it was pushed as."""
+        self.tag("v0.1.0-rc1")
+        self.git("update-ref", "refs/tags/v0.1.0", self.git("rev-parse", "refs/tags/v0.1.0-rc1"))
+        self.assertRefused("v0.1.0", "was signed as v0.1.0-rc1")
 
     def test_no_allowed_signer_is_refused(self):
         self.tag("v0.1.0")

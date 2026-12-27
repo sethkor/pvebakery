@@ -128,6 +128,11 @@ class Log:
         with open(os.path.join(self.dir, "run.log"), "a", encoding="utf-8") as f:
             f.write(f"{at} {text}\n")
 
+    def journal_line(self, text):
+        """<text> in the journal only (the terminal, for a run by hand), not run.log, which more users may read: a
+        secret source's stderr."""
+        print(text, flush=True)
+
     def step_file(self, name):
         """The file step <name>'s whole output goes to: stdout, then `--- stderr ---` and stderr, each attempt's."""
         return os.path.join(self.dir, re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".log")
@@ -285,6 +290,8 @@ def build(tree, name, state, now, commit="", publishing=None):
     for s in dryrun.recipe_sources(recipe):
         try:
             resolved[s] = upstream.resolve(s)
+        except instance.BuildFailed:   # systemd stopping the run (stopped), not the source
+            raise
         except Exception as e:
             why = "unverified" if isinstance(e, upstream.Unverified) else "unreachable"
             raise instance.BuildFailed("setup", s, f"source {why}: {type(e).__name__}: {e}") from None
@@ -321,13 +328,12 @@ def build(tree, name, state, now, commit="", publishing=None):
     top = os.path.join(os.path.dirname(config.IMPORT_DIR), "staging")
     staging = os.path.join(top, owner.owner_dir(made_by))
     left = cleanup.Leftovers(made_by, now)
-    cleanup.sweep_staging(runner, top, left, log)
-    if node != runner:
+    for where in dict.fromkeys((runner, node)):
         try:
-            cleanup.sweep_staging(node, top, left, log)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:   # it passes, as no room
-            raise instance.BuildFailed("setup", "staging",
-                                       f"{node}'s staging not emptied: {type(e).__name__}") from None
+            cleanup.sweep_staging(where, top, left, log)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:   # as no room is
+            raise instance.BuildFailed("setup", "staging", f"{where}'s staging not emptied: {type(e).__name__}"
+                                       + (f": {e}" if isinstance(e, OSError) else "")) from None
     # The VM instances' cloud-init user data (instance.USER_DATA), written to the build node's storage each build
     # (the runner's own included), replaced whole: pvebakery's own, so the site has nothing to install and a file
     # changed by hand is put back before it's used.
@@ -575,8 +581,11 @@ def build(tree, name, state, now, commit="", publishing=None):
         b.destroy()
         instances.remove(b)
         durations["build"] = round(time.monotonic() - t)
-        log.line(f"build stage: {image}{ext} exported ({pve.run_on(node, ['stat', '-c', '%s', out_file]).strip()} "
-                 f"bytes{'' if node == runner else ' on ' + node})")
+        try:
+            size = pve.run_on(node, ["stat", "-c", "%s", out_file]).strip()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):   # for this line alone
+            size = "unknown"
+        log.line(f"build stage: {image}{ext} exported ({size} bytes{'' if node == runner else ' on ' + node})")
 
         # Test stage: a fresh instance from the new image, every component's test phase.
         stage = "test"
@@ -624,9 +633,6 @@ def build(tree, name, state, now, commit="", publishing=None):
             raise instance.BuildFailed("publish", "exists",
                                        f"{final} already exists; published images are never replaced")
         components = [component_entry(tree, c, resolved) for c in recipe["components"]]   # before the move
-        if publish:   # else the clean-up below deletes it, here and on the build node
-            os.makedirs(os.path.dirname(final), exist_ok=True)
-            shutil.move(out_file, final)
         manifest = {
             "image": image, "recipe": rn, "version": rv, "build": n, "kind": recipe["kind"], "file": image + ext,
             "created": times.stamp(now),
@@ -645,7 +651,7 @@ def build(tree, name, state, now, commit="", publishing=None):
                          "skipShm": list(skip_shm)},
         }
         if publish:
-            manifest.update(sha512=digest, size=os.path.getsize(final))
+            manifest.update(sha512=digest, size=os.path.getsize(out_file))
         else:
             manifest["published"] = False
             del manifest["baseline"]   # no guest will run it, so there's nothing to audit
@@ -656,17 +662,22 @@ def build(tree, name, state, now, commit="", publishing=None):
         if recipe.get("agentPermissive") is False:   # its guests' agent is the package's: no guest-exec, confined
             manifest["agentPermissive"] = False
         manifest["packages"] = [x for x in manifest["packages"] if x]
-        if publish:
-            bdir = os.path.join(config.LIB, "baselines")
-            os.makedirs(bdir, exist_ok=True)
-            with open(os.path.join(bdir, image + ".files.gz"), "wb") as f:
-                f.write(baseline)
-        common.write_json(os.path.join(config.LIB, "images", rn, f"{rv}-{n}.json"), manifest)
-        state[name] = {"recipe": p["recipe"], "sources": versions, "built": manifest["created"], "build": n,
-                       "image": image,
-                       "securityTried": integrity.security_tried(manifest["packages"], index,
-                                                                 prev.get("securityTried"), seen, fam.name)}
-        published = manifest
+        # A stop from here on waits until the image, its manifest and <state> all say it's published, and then ends the
+        # run as one after a good build (e.published below): between them it would leave an image nothing records.
+        with recovery.stop_deferred():
+            if publish:   # else the clean-up below deletes it, here and on the build node
+                os.makedirs(os.path.dirname(final), exist_ok=True)
+                shutil.move(out_file, final)
+                bdir = os.path.join(config.LIB, "baselines")
+                os.makedirs(bdir, exist_ok=True)
+                with open(os.path.join(bdir, image + ".files.gz"), "wb") as f:
+                    f.write(baseline)
+            common.write_json(os.path.join(config.LIB, "images", rn, f"{rv}-{n}.json"), manifest)
+            state[name] = {"recipe": p["recipe"], "sources": versions, "built": manifest["created"], "build": n,
+                           "image": image,
+                           "securityTried": integrity.security_tried(manifest["packages"], index,
+                                                                     prev.get("securityTried"), seen, fam.name)}
+            published = manifest
         log.line(f"pipeline {name}: {image} built and tested in {round(time.monotonic() - started)} s, "
                  + (f"{config.STORAGE}:{store}/{image}{ext} on {runner}" if publish else
                     "not published (lifecycle.keep 0)")
@@ -833,7 +844,10 @@ def fetch_image(node, out_file, log):
         os.remove(part)
         raise instance.BuildFailed("publish", "copy", f"{os.path.basename(out_file)} from {node}: sha512 "
                                    f"{got[:12]}… isn't {want[:12]}…; not published")
-    pve.run_on(node, ["rm", "-f", out_file], 60)
+    try:
+        pve.run_on(node, ["rm", "-f", out_file], 60)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:   # build()'s clean-up tries again
+        log.line(f"publish: {os.path.basename(out_file)} not removed from {node}'s staging yet ({type(e).__name__})")
     os.replace(part, out_file)
     log.line(f"publish: {os.path.basename(out_file)} copied from {node}, sha512 checked")
 
@@ -979,7 +993,10 @@ def build_locked(tree, name, p, now, commit, state_path, lock, reload=None, agai
         common.slack(f":x: image pipeline {name} not run: {state_path} unreadable ({type(e).__name__}: {e})",
                      alert=True)
         return 1
-    prune_logs(now)
+    try:
+        prune_logs(now)
+    except OSError as e:   # housekeeping: the next run tries again
+        print(f"{config.LOG_PREFIX}: old run logs not pruned: {type(e).__name__}: {e}", file=sys.stderr)
     t = time.monotonic()
     before = copy.deepcopy(state.get(name) or {})
 

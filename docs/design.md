@@ -954,8 +954,9 @@ place in line.
 
 ## Schedules and notifications
 
-`install.sh` writes the units (`pvebakery units`): the daily timer at 02:15 and 03:00 (resolve sources, start due
-builds, warn on stale images and unreachable or unverified sources, refresh due guests, read each node's release), the weekly
+`install.sh` writes the units (`pvebakery units`), their timers in the site's `timezone` (else each node's own): the
+daily timer at 02:15 and 03:00 (resolve sources, start due builds, warn on stale images and unreachable or unverified
+sources, refresh due guests, read each node's release), the weekly
 summary on Mondays at 09:00 (each pipeline's image, its age and resolved versions, each guest's image, and any node
 on another pvebakery release), and a template unit per pipeline build plus one for the refresh run, which the daily
 run starts. Every node runs the timers; each node that isn't the runner exits quietly.

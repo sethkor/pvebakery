@@ -154,18 +154,22 @@ class SignedImage(unittest.TestCase):
                     "sha512": hashlib.sha512(self.data).hexdigest()}
         self.fetches = []
 
-    def check(self, data=None, sig=..., src=None):   # sig None: a 404
+    def check(self, data=None, sig=..., src=None, code=404, length=None):   # sig None: an HTTP <code>
+        """<length>: the image's Content-Length, when it isn't <data>'s."""
         pages = {"https://images.example/d/img-1.asc": self.sig if sig is ... else sig}
 
         def raw(u):
             self.fetches.append(u)
             if pages[u] is None:
-                raise urllib.error.HTTPError(u, 404, "Not Found", {}, None)
+                raise urllib.error.HTTPError(u, code, "No", {}, None)
             return pages[u]
+
+        class Response(io.BytesIO):
+            headers = {"Content-Length": str(length)} if length is not None else {}
 
         def stream(u):
             self.fetches.append(u)
-            return io.BytesIO(self.data if data is None else data)
+            return Response(self.data if data is None else data)
         with mock.patch.object(pk, "fetch_raw", raw), mock.patch.object(pk.module("upstream"), "open_stream", stream):
             pk.verify_signed_image(self.p, src or self.src, 60, self.dir)
 
@@ -199,6 +203,28 @@ class SignedImage(unittest.TestCase):
         with self.assertRaisesRegex(pk.Unverified, r"no img-1\.asc beside its image \(HTTP 404\)"):
             self.check(sig=None)
         self.assertFalse(pk.module("upstream")._verified, "nothing recorded as checked")
+
+    def test_a_truncated_image_is_an_outage_and_fetched_again(self):
+        """A connection cut half way (http.client's read1 then just ends): no tampering, so no refusal that stands for
+        every node in the run."""
+        whole = len(self.data)
+        with self.assertRaisesRegex(OSError, f"cut short: 100 of {whole} bytes"):
+            self.check(data=self.data[:100], length=whole)
+        self.assertEqual(os.listdir(self.dir), [])
+        self.check(length=whole)
+        self.assertEqual(len(self.fetches), 4, "asked for again, and passed")
+
+    def test_a_signature_refused_with_another_client_error_is_unverified(self):
+        for code in (401, 403, 410):
+            pk.module("upstream")._refused.clear()
+            with self.subTest(code=code), self.assertRaisesRegex(pk.Unverified, rf"\(HTTP {code}\)"):
+                self.check(sig=None, code=code)
+
+    def test_a_signature_that_may_come_back_is_an_outage(self):
+        for code in (408, 429, 500, 503):
+            with self.subTest(code=code), self.assertRaises(urllib.error.HTTPError):
+                self.check(sig=None, code=code)
+        self.check()
 
     def test_an_image_over_the_limit_is_refused(self):
         with mock.patch.object(pk.module("upstream"), "IMAGE_MAX", 100), mock.patch.object(pk, "CHUNK", 64), \

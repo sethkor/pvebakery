@@ -21,7 +21,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.request
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -322,9 +321,7 @@ def security_index(name):
     fam = FAMILIES[feed.family]
     index = {}
     for url in feed.urls:
-        req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
-        with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-            part = fam.parse_index(r.read(), name, url)
+        part = fam.parse_index(upstream.fetch_raw(url), name, url)
         if len(part) < feed.minimum:   # a security archive lists hundreds: an empty parse is a format change
             raise ValueError(f"{url} parsed to {len(part)} packages")
         for p, v in part.items():
@@ -333,11 +330,31 @@ def security_index(name):
     return index
 
 
+PACKAGES_MAX = 256 << 20   # bytes one Packages.xz may decompress to (noble-security universe's: 8 MB, 2026-12-27)
+
+
+def unxz_capped(data, limit):
+    """The one xz stream <data> decompressed, or ValueError: over <limit> bytes (a small xz can decompress to
+    gigabytes), cut short, damaged, or with anything after it."""
+    import lzma
+    d = lzma.LZMADecompressor()
+    try:
+        out = d.decompress(data, limit + 1)
+    except lzma.LZMAError as e:
+        raise ValueError(f"not a whole xz stream ({e})") from None
+    if len(out) > limit:
+        raise ValueError(f"over {limit} bytes decompressed")
+    if not d.eof:
+        raise ValueError("the xz stream is cut short")
+    if d.unused_data:
+        raise ValueError("data after the xz stream")
+    return out
+
+
 def deb_index(data, name, url=None):
     """{package: newest version} from one xz-compressed apt Packages file (<data>, its bytes; <name>, for the log;
     <url>, where it came from, unused: the file is the whole index)."""
-    import lzma
-    return parse_packages(lzma.decompress(data).decode("utf-8", "replace"), name)
+    return parse_packages(unxz_capped(data, PACKAGES_MAX).decode("utf-8", "replace"), name)
 
 
 def transient(e):
@@ -351,6 +368,8 @@ def try_security_index(name):
     """security_index(<name>), or None and the error (printed for the caller's log) when it can't be had."""
     try:
         return security_index(name), None
+    except instance.BuildFailed:   # systemd stopping the run (pipeline.stopped), not the index
+        raise
     except Exception as e:   # unreachable or unreadable: say so, build nothing for it
         print(f"{config.LOG_PREFIX}: {name} unreadable ({type(e).__name__}: {e})", file=sys.stderr)
         return None, e
@@ -551,10 +570,11 @@ def match_skip_shm(path, head, rules, recorded, data):
 
 
 def sum_name(line):
-    """The file name in one `sha256sum` line (bytes): unescaped when the line starts with a backslash."""
+    """The file name in one `sha256sum` line (bytes): unescaped when the line starts with a backslash (coreutils writes
+    a newline, a carriage return and a backslash in a name as \\n, \\r and \\\\)."""
     name = line.partition(b"  ")[2]
     if line.startswith(b"\\"):
-        name = re.sub(rb"\\(.)", lambda m: b"\n" if m.group(1) == b"n" else m.group(1), name)
+        name = re.sub(rb"\\(.)", lambda m: {b"n": b"\n", b"r": b"\r"}.get(m.group(1), m.group(1)), name)
     return name.decode("utf-8", "surrogateescape")
 
 
@@ -890,9 +910,7 @@ def rpm_index(data, name, url):
     (fetched beside it) must match the sha256 repomd.xml gives it, or ValueError. <name>, for the log."""
     href, sha = repomd_updateinfo(data)
     base = url.rsplit("/repodata/", 1)[0]
-    req = urllib.request.Request(f"{base}/{href}", headers={"User-Agent": config.USER_AGENT})
-    with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-        blob = r.read()
+    blob = upstream.fetch_raw(f"{base}/{href}")
     if hashlib.sha256(blob).hexdigest() != sha:
         raise ValueError(f"{base}/{href} isn't the file repomd.xml names (sha256 differs)")
     if href.endswith(".gz"):
@@ -1376,10 +1394,7 @@ def apk_index(data, name, url):
     release, repo, fixes = parse_secdb(data, name)
     if (release, repo) != m.groups():
         raise ValueError(f"{url} holds {release} {repo}'s fixes")
-    req = urllib.request.Request(APKINDEX_URL.format(release=release, repo=repo),
-                                 headers={"User-Agent": config.USER_AGENT})
-    with urllib.request.urlopen(req, timeout=config.TIMEOUT) as r:
-        origins = parse_apkindex(r.read())
+    origins = parse_apkindex(upstream.fetch_raw(APKINDEX_URL.format(release=release, repo=repo)))
     return {p: fixes[o] for p, o in origins.items() if o in fixes}
 
 
