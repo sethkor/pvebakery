@@ -578,8 +578,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         if g.exists():
                             kept = g.discard()
                             if kept:   # the next run would take it as the guest, and swap it
-                                kept += (f", but destroy the half-made VM {vmid} first (`qm destroy {vmid} "
-                                         "--purge 1`), or it's taken as the guest")
+                                kept += (f" once you've also destroyed the half-made VM {vmid}, after the volume is "
+                                         f"moved or freed (`qm destroy {vmid} --purge 1`): else it's taken as the guest")
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
                     raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None

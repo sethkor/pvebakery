@@ -1674,6 +1674,24 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIsNone(self.on()["previous"])
         self.assertIn(f"• template runner-ephemeral on {OTHER}: VM 9024 from {IMG2}", pk.summary(self.tree, NOW))
 
+    def test_a_new_image_waits_while_the_older_template_is_still_cloned(self):
+        self.templates()
+        self.run_it()
+        self.node(linked=["9023"])
+        self.run_it()
+        self.posts.clear()
+        self.run_it()   # 1.0.0-3: the only free VMID is 9023's, and it's still in use
+        self.assertEqual(self.vm(9023)["image"], IMG1, "left as it was")
+        self.assertEqual(self.vm(9024)["image"], IMG2)
+        self.assertEqual(self.on()["active"], 9024, "the current template stays current")
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn(f"guest runner-ephemeral not refreshed (template): {OTHER}: VM 9023, the older template, isn't "
+                      "destroyed yet", alert)
+        self.assertIn("still in use by linked cloned", alert)
+        self.node(linked=[])
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertEqual(self.vm(9023)["image"], IMG3, "once it's free, the next refresh")
+
     def test_an_older_template_with_a_volume_no_config_names_stays(self):
         # https://github.com/sethkor/pvebakery/issues/315
         self.templates()
@@ -1721,24 +1739,6 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIsNotNone(self.vm(9024))
         self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9024-disk-4"])
         self.assertEqual(self.on()["active"], 9023, "the current one stays")
-
-    def test_a_new_image_waits_while_the_older_template_is_still_cloned(self):
-        self.templates()
-        self.run_it()
-        self.node(linked=["9023"])
-        self.run_it()
-        self.posts.clear()
-        self.run_it()   # 1.0.0-3: the only free VMID is 9023's, and it's still in use
-        self.assertEqual(self.vm(9023)["image"], IMG1, "left as it was")
-        self.assertEqual(self.vm(9024)["image"], IMG2)
-        self.assertEqual(self.on()["active"], 9024, "the current template stays current")
-        alert = [t for a, t in self.posts if a][-1]
-        self.assertIn(f"guest runner-ephemeral not refreshed (template): {OTHER}: VM 9023, the older template, isn't "
-                      "destroyed yet", alert)
-        self.assertIn("still in use by linked cloned", alert)
-        self.node(linked=[])
-        self.assertEqual(self.refresh_again(), 0)
-        self.assertEqual(self.vm(9023)["image"], IMG3, "once it's free, the next refresh")
 
     def test_a_template_vmid_that_isnt_ours_stops_it_before_anything(self):
         self.templates()
