@@ -1,6 +1,7 @@
 """What pvebakery accepts from an upstream it fetches from (pvebakery.upstream, and integrity's security indexes): how
 much, over what, and which errors are an outage. urllib's own handlers answer from a table of pages, so its redirects
 and errors are the real ones; nothing leaves the machine."""
+import http.client
 import io
 import lzma
 import os
@@ -98,6 +99,28 @@ class Sizes(Web):
         with self.assertRaisesRegex(ValueError, "over 1000 bytes decompressed"):
             pk.deb_index(lzma.compress(b"Package: a\nVersion: 1\n" + b"\n" * 1000), "debian-security")
         self.assertEqual(pk.deb_index(lzma.compress(b"Package: a\nVersion: 1\n"), "debian-security"), {"a": "1"})
+
+    def test_only_one_whole_xz_stream(self):
+        """Never part of an index read as all of it."""
+        data = lzma.compress(b"Package: a\nVersion: 1\n" * 50)
+        for bad, why in ((data[:-20], "cut short"), (data + data, "data after"), (b"not xz", "not a whole xz stream")):
+            with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
+                pk.deb_index(bad, "debian-security")
+
+    def test_a_response_cut_short_is_an_outage(self):
+        """http.client says nothing of it for a read() with a size."""
+        self.page(URL, b"x" * 10, **{"Content-Length": "100"})
+        with self.assertRaisesRegex(ConnectionError, "cut short: 10 of 100 bytes") as e:
+            pk.fetch_raw(URL)
+        self.assertTrue(pk.transient(e.exception))
+        for whole in ("10", "", "ten"):
+            self.page(URL, b"x" * 10, **{"Content-Length": whole})
+            self.assertEqual(pk.fetch_raw(URL), b"x" * 10, whole)
+        chunked = mock.MagicMock()
+        chunked.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"xx")
+        with mock.patch.object(pk.module("upstream"), "open_stream", return_value=chunked), \
+                self.assertRaisesRegex(ConnectionError, "cut short"):
+            pk.fetch_raw(URL)
 
 
 class Parsing(unittest.TestCase):

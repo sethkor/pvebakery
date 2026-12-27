@@ -741,7 +741,8 @@ PARENTS_RECORD = env("PARENTS", CLUSTER_LIB + "/parents.json")
 RUNNER_NODE = CFG["runner.node"]
 RUNNER_CHECK = tuple(CFG["runner.check"] or ())
 NOT_RUNNER = re.compile(CFG["runner.no_line"]) if CFG["runner.no_line"] else None
-SOURCES_FIXTURE = env("SOURCES", None)  # JSON {source: {...}} in place of the network
+# JSON {source: {...}} in place of the network, so with no signature checked: only with the test flag set as well
+SOURCES_FIXTURE = env("SOURCES", None) if env("TESTING", "") == "1" else None
 PVESH = env("PVESH", "pvesh")
 # Time limits: a VM parent is about 340 MB. The cache step as a whole gets CACHE_BUDGET seconds (each download at
 # most DOWNLOAD_TIMEOUT, and never past the budget), so a slow mirror fails this step, not the whole run that

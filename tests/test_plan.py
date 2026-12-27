@@ -343,10 +343,10 @@ class Sources(unittest.TestCase):
         bodies = {feed.urls[0]: packages(main), feed.urls[1]: packages(universe)}
         opened = []
 
-        def urlopen(req, timeout):
-            opened.append(req.full_url)
-            return io.BytesIO(bodies[req.full_url])
-        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch("urllib.request.urlopen", urlopen):
+        def fetch_raw(url):
+            opened.append(url)
+            return bodies[url]
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch_raw", fetch_raw):
             index = pk.security_index("ubuntu-security")
             self.assertEqual(opened, list(feed.urls))
             self.assertEqual((index["bash"], index["openssl"], len(index)),
@@ -810,11 +810,11 @@ class Sources(unittest.TestCase):
             bodies[url.rsplit("/repodata/", 1)[0] + "/" + href] = blob
         opened = []
 
-        def urlopen(req, timeout):
-            opened.append(req.full_url)
-            return io.BytesIO(bodies[req.full_url])
+        def fetch_raw(url):
+            opened.append(url)
+            return bodies[url]
         err = io.StringIO()
-        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch("urllib.request.urlopen", urlopen), \
+        with mock.patch.object(pk, "SOURCES_FIXTURE", None), mock.patch.object(pk, "fetch_raw", fetch_raw), \
                 mock.patch.object(sys, "stderr", err):
             index = pk.security_index("almalinux-security")
             self.assertEqual(len(opened), 4)
