@@ -401,14 +401,14 @@ class Guest(instance.Instance):
         volume the guest's config doesn't name. Before a caller's first change, and by destroy() itself."""
         left = self.unreferenced()
         if left:
-            tool, move = (("qm disk", f"qm disk move {self.vmid} unusedN --target-vmid <vmid> --target-disk unusedM")
-                          if self.kind == "qemu" else
-                          ("pct", f"pct move-volume {self.vmid} unusedN --target-vmid <vmid> --target-volume unusedM"))
+            # A copy, not a rescan and a move: a rescan puts it in this guest's config, where the next refresh's destroy
+            # takes it, and Proxmox moves no disk of a template VM.
+            keep = (f"`qm set <vmid> --scsiN <storage>:0,import-from={left[0]}` copies it to another VM"
+                    if self.kind == "qemu" else "copy what's in it elsewhere")
             raise instance.BuildFailed(
                 "refresh", "unreferenced volume", f"{self.word} {self.vmid} not destroyed: {', '.join(left)} on "
                 f"{self.node} is named for it but isn't in its config, and Proxmox would delete it with the guest. To "
-                f"keep it (root, on {self.node}): `{tool} rescan --vmid {self.vmid}` adds it to the config as unusedN, "
-                f"then `{move}` gives it to another guest (unusedM: one free there). If nothing needs it: "
+                f"keep it (root, on {self.node}): {keep}. Then, or if nothing needs it: "
                 f"{', '.join(f'`pvesm free {v}`' for v in left)}. The next refresh then goes on")
 
     def destroy(self):

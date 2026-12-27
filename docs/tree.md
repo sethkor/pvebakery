@@ -684,14 +684,14 @@ settled, `pvebakery refresh <name>` tries again.
 storage of its node that holds guests' disks, in its config or not. So before pvebakery destroys a slot, a warm pool's
 worker or an older template VM, it lists those volumes, and refuses while there is one that neither the guest's config
 nor a snapshot's names: a disk detached and forgotten, say, or one restored by hand. The ❌ names the volume and changes
-nothing. To keep it, as root on that node: `qm disk rescan --vmid <vmid>` adds it to the config as `unusedN`, and
-`qm disk move <vmid> unusedN --target-vmid <other> --target-disk unusedM` gives it to another guest, as an `unusedM`
-that's free there. If nothing needs it,
-`pvesm free <volume>`. This refusal isn't held: the next refresh looks again. Replicas on other nodes don't count. A
-storage that isn't active can't be looked at: that's only a log line, and the destroy goes on.
+nothing. To keep it, as root on that node: `qm set <other> --scsiN <storage>:0,import-from=<volume>` copies it to
+another VM. Then, or if nothing needs it, `pvesm free <volume>`. Don't use `qm disk rescan` for this: it adds the volume
+to the guest's own config as `unusedN`, and the next refresh then deletes a worker or an older template with it. This
+refusal isn't held: the next refresh looks again. Replicas on other nodes don't count. A storage that isn't active can't
+be looked at: that's only a log line, and the destroy goes on.
 
 A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
-same-identity VM, always destroy the half-made one by hand too, after moving or freeing the volume (the ❌ has the
+same-identity VM, always destroy the half-made one by hand too, after copying or freeing the volume (the ❌ has the
 command). A refresh refuses a VM that `guests.json` doesn't record while such a volume is there, but once the volume is
 gone, or in the config after a rescan, the next one takes the VM as the guest.
 

@@ -487,6 +487,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 # No slot ran before this one, nor does the stopped active one now (HA may have started it since)
                 if active is None or (not serving and twoslots.known_stopped(slots[active])):
                     raise first_creation_failed(e, f"VM {idle}", active, kept) from None
+                if kept and isinstance(e, instance.BuildFailed) and e.stage != "stopped":   # say so now: it may be held
+                    e.detail += f". The new slot is stopped and kept: {kept}"
                 raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
             try:
@@ -579,7 +581,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                             kept = g.discard()
                             if kept:   # the next run would take it as the guest, and swap it
                                 kept += (f" once you've also destroyed the half-made VM {vmid}, after the volume is "
-                                         f"moved or freed (`qm destroy {vmid} --purge 1`); else it becomes the guest")
+                                         f"copied or freed (`qm destroy {vmid} --purge 1`); else it becomes the guest")
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
                     raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None
@@ -600,7 +602,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 raise instance.BuildFailed(   # `create`: the ❌ doesn't say a guest from before still runs
                     "refresh", "create", f"guests.json doesn't record VM {vmid}, and {', '.join(left)} on "
                     f"{g.node} is named for it but isn't in its config: most likely a first creation that failed. "
-                    f"Nothing changed. Move or free the volume (docs/tree.md), and if the VM is half-made destroy it "
+                    f"Nothing changed. Copy or free the volume (docs/tree.md), and if the VM is half-made destroy it "
                     f"(`qm destroy {vmid} --purge 1`), so the next refresh makes it whole")
             if g.node != lt["node"]:
                 if image not in pve.cached_files(g.node, "import"):
@@ -774,10 +776,9 @@ def refresh_template(tree, name, now, log):
     new template in its VMID not in use, made from it as a guest is (never started, not at boot) and turned into a
     Proxmox template; guests.json's `nodes.<node>.active` names it, for the pool there to clone. The older one is
     destroyed once no linked clone uses it, tried again by every refresh; a new image while the older one is still in
-    use waits for it (❌, the current template stays). A failure removes the half-made one, or leaves it beside a
-    volume its config doesn't name (only_its_own); the current template is untouched either way.
-    Each node on its own: one that's offline is left until it's back, and one that fails doesn't stop the others (the
-    ❌ names it)."""
+    use waits for it (❌, the current template stays). A failure removes the half-made one; the current template is
+    untouched either way. Each node on its own: one that's offline is left until it's back, and one that fails
+    doesn't stop the others (the ❌ names it)."""
     lt = tree["launch-templates"][name]
     image = target_image(tree, lt)
     if not image:
@@ -860,7 +861,7 @@ def refresh_template_node(tree, name, row, image, now, log):
         with recovery.stop_deferred():   # a stop now waits until the cleanup is done
             try:   # only ours: the VMID may have been taken by something else since remove_template looked
                 if g.exists() and guest_node(idle) == node and g.ours():
-                    g.only_its_own()
+                    g.only_its_own()   # else it's left, for remove_template to name at the next refresh
                     pve.api_task(node, "delete", f"/nodes/{node}/qemu/{idle}", "--purge", "1",
                              "--destroy-unreferenced-disks", "1", "--skiplock", "1")
             except Exception as e:   # the next refresh removes it (remove_template) before it makes one there

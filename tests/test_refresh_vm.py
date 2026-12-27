@@ -388,7 +388,9 @@ class Refresh(bakery.RefreshBase):
                             "nothing changed")
         alert = self.posts[-1][1]
         self.assertIn("local-zfs:vm-9001-disk-7", alert)
-        self.assertIn("`qm disk rescan --vmid 9001`", alert, "how to keep it")
+        self.assertIn("`qm set <vmid> --scsiN <storage>:0,import-from=local-zfs:vm-9001-disk-7` copies it", alert,
+                      "how to keep it")
+        self.assertNotIn("rescan", alert, "it'd be in the config, and gone with a worker or a template")
         self.assertIn("`pvesm free local-zfs:vm-9001-disk-7`", alert, "and how not to")
         self.assertNotIn("hello", self.holds(), "the next refresh looks again")
         self.node(strays={})
@@ -405,6 +407,9 @@ class Refresh(bakery.RefreshBase):
                          "never left running beside the active one")
         self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9002-disk-7"])
         self.assertEqual(self.guests()["hello"]["active"], 9001)
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("(health check)", alert)
+        self.assertIn("The new slot is stopped and kept: VM 9002 not destroyed: local-zfs:vm-9002-disk-7", alert)
 
     def test_a_new_slot_that_fails_is_stopped_when_its_volumes_cant_be_listed(self):
         self.enable("hello")
