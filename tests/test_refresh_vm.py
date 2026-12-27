@@ -191,8 +191,9 @@ class Refresh(bakery.RefreshBase):
         g = self.hello_guest(9011, pk.CtGuest)
         with mock.patch.object(g, "ours", return_value=True), mock.patch.object(g, "ha"), \
                 mock.patch.object(g, "drop_replicas"), mock.patch.object(g, "stop"), \
-                mock.patch.object(pk, "api_task") as task:
+                mock.patch.object(g, "only_its_own") as own, mock.patch.object(pk, "api_task") as task:
             g.destroy()
+        own.assert_called_once_with()
         task.assert_called_once_with(OTHER, "delete", f"/nodes/{OTHER}/lxc/9011", "--purge", "1",
                                      "--destroy-unreferenced-disks", "1")
 
@@ -334,6 +335,130 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(self.vm(9003)["image"], IMG1, "and it isn't swapped")
         self.drift_run(NOW + datetime.timedelta(days=1))
         self.assertEqual(len(self.posts) - before, 2, "and again the next day while it stays")
+
+    def test_a_root_disk_smaller_than_the_templates_is_warned_and_only_warned(self):
+        # https://github.com/sethkor/pvebakery/issues/316: rootDiskGiB raised since the guest was made, unnoticed
+        self.enable("hello-same")
+        self.run_it()
+        lt = self.tree["launch-templates"]["hello-same"]
+        gib = int(pk.disk_gib(self.vm(9003)["cfg"]["scsi0"]))
+        lt["rootDiskGiB"] = gib + 4
+        posts, calls = len(self.posts), len(self.calls())
+        out = self.drift_run() + self.drift_run()
+        said = f"VM 9003's root disk is {gib} GiB, smaller than its launch template's rootDiskGiB ({gib + 4})"
+        self.assertEqual(out.count(said), 2, out)
+        self.assertEqual(len(self.posts) - posts, 1, "once a day")
+        self.assertTrue(self.posts[-1][0], "an alert")
+        self.assertIn(f":warning: guest hello-same: {said}", self.posts[-1][1])
+        self.assertIn("a refresh by name doesn't change it", self.posts[-1][1])
+        out = self.forced("hello-same")
+        self.assertIn("no template drift, nothing to apply", out, "never a reason to swap")
+        c = self.calls()[calls:]
+        self.assertNotRegex(c, r"/resize |status/shutdown|import-from")
+
+    def test_a_root_disk_as_big_as_the_templates_or_bigger_isnt_warned(self):
+        self.enable("hello-same")
+        self.run_it()
+        gib = int(pk.disk_gib(self.vm(9003)["cfg"]["scsi0"]))
+        posts = len(self.posts)
+        for want in (gib, gib - 1, None):
+            self.tree["launch-templates"]["hello-same"].update(rootDiskGiB=want)
+            if want is None:
+                del self.tree["launch-templates"]["hello-same"]["rootDiskGiB"]
+            self.assertNotIn("root disk is", self.drift_run(), want)
+        self.assertEqual(self.posts[posts:], [])
+
+    # ---- a volume named for a VM that its config doesn't have: Proxmox's destroy takes it too
+    def rollback_slot(self, **node):
+        """hello on 9002 from image 2, 9001 its stopped rollback slot; <node>: the node's state set then."""
+        self.enable("hello")
+        self.run_it()
+        self.run_it()
+        self.node(**node)
+
+    def test_a_volume_no_config_names_stops_a_slots_destroy(self):
+        # https://github.com/sethkor/pvebakery/issues/315: --destroy-unreferenced-disks took it without a word
+        self.rollback_slot(strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        before = len(self.calls())
+        self.run_it()
+        self.assertEqual((self.vm(9001) or {}).get("image"), IMG1, "the rollback slot stays")
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9001-disk-7"], "and so does the volume")
+        self.assertEqual((self.vm(9002)["status"], self.guests()["hello"]["active"]), ("running", 9002))
+        self.assertNotRegex(self.calls()[before:], r"(delete|set) /nodes/\S+/qemu/900|900[12]/status/(shutdown|start)",
+                            "nothing changed")
+        alert = self.posts[-1][1]
+        self.assertIn("local-zfs:vm-9001-disk-7", alert)
+        self.assertIn("`qm set <vmid> --scsiN <storage>:0,import-from=local-zfs:vm-9001-disk-7` copies it", alert,
+                      "how to keep it")
+        self.assertNotIn("rescan", alert, "it'd be in the config, and gone with a worker or a template")
+        self.assertIn("`pvesm free local-zfs:vm-9001-disk-7`", alert, "and how not to")
+        self.assertNotIn("hello", self.holds(), "the next refresh looks again")
+        self.node(strays={})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, NOW), 0)
+        self.assertEqual(self.vm(9001)["image"], "img-hello-1.0.0-3.qcow2")
+
+    def test_a_new_slot_that_fails_beside_a_volume_no_config_names_is_stopped_and_kept(self):
+        self.enable("hello")
+        self.run_it()
+        self.node(fail=["9002|systemctl is-active -q hello.service"], strays={OTHER: ["local-zfs:vm-9002-disk-7"]})
+        self.run_it()
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"),
+                         "never left running beside the active one")
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9002-disk-7"])
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("(health check)", alert)
+        self.assertIn("The new slot is stopped and kept: VM 9002 not destroyed: local-zfs:vm-9002-disk-7", alert)
+
+    def test_a_new_slot_that_fails_is_stopped_when_its_volumes_cant_be_listed(self):
+        self.enable("hello")
+        self.run_it()
+        self.node(fail=["9002|systemctl is-active -q hello.service"])
+
+        def refuse(g):
+            raise subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        self.patch("Guest", type("Guest", (pk.Guest,), {"unreferenced": refuse}))
+        out = self.run_it()[1]
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"), out)
+        self.assertIn("the volumes named for it couldn't be listed (CalledProcessError)", out)
+
+    def test_a_first_creation_that_fails_beside_one_says_the_vm_was_kept(self):
+        self.enable("hello-same")
+        self.node(fail=["9003|mountpoint -q /srv/data"],
+                  strays={n: ["local-zfs:vm-9003-disk-7"] for n in (LOCAL, OTHER)})
+        self.run_it()
+        self.assertEqual(self.vm(9003)["status"], "stopped")
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("Nothing ran before it: the half-made VM 9003 is stopped and kept: VM 9003 not destroyed: "
+                      "local-zfs:vm-9003-disk-7", alert)
+        self.assertIn("`qm destroy 9003 --purge 1`", alert)
+        self.assertNotIn("is removed", alert)
+        disk = self.vm(9003)["cfg"]["scsi0"]
+        self.node(fail=[])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, NOW), 1)
+        self.assertIn("guests.json doesn't record VM 9003, and local-zfs:vm-9003-disk-7", self.posts[-1][1])
+        self.assertNotIn("still runs", self.posts[-1][1])
+        self.assertEqual((self.vm(9003)["status"], self.vm(9003)["cfg"]["scsi0"]), ("stopped", disk),
+                         "never swapped as if it were the guest")
+
+    def test_a_volume_on_another_storage_stops_it_too(self):
+        self.rollback_slot(storages=[{"storage": "slow", "type": "zfspool", "pool": "tank/slow"}],
+                           strays={OTHER: ["slow:vm-9001-disk-0"]})   # the root disk's name, on another pool
+        self.run_it()
+        self.assertEqual((self.vm(9001) or {}).get("image"), IMG1)
+        self.assertIn("slow:vm-9001-disk-0", self.posts[-1][1])
+
+    def test_its_own_volumes_dont_stop_a_slots_destroy(self):
+        """The root disk seen again through a second storage ID on the same pool, and another node's volumes (a
+        replica left there), aren't strays."""
+        self.rollback_slot(storages=[{"storage": "same", "type": "zfspool", "pool": "rpool/data"},
+                                     {"storage": "off", "type": "nfs", "active": 0}],
+                           strays={OTHER: ["same:vm-9001-disk-0", "local-zfs:vm-9001-disk-0"],
+                                   LOCAL: ["local-zfs:vm-9001-disk-3"]})
+        self.run_it()
+        self.assertEqual(self.vm(9001)["image"], "img-hello-1.0.0-3.qcow2", self.posts[-1][1])
 
     def test_the_scheduled_run_never_sets_a_vms_size(self):
         self.enable("hello-same")

@@ -474,6 +474,11 @@ including a new value in the file or the manager: it compares each with the fing
 given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
 
+A `rootDiskGiB` raised above a running guest's root disk is only warned about, at most once a day: a refresh by name
+doesn't swap or resize a guest for it, and the next image's refresh makes the root disk at that size. A root disk bigger
+than the template's isn't drift. Options set by hand on a container's `rootfs` line (`mountoptions`, `acl`, `quota`) stay
+through its refreshes; its `size` is the largest of the recipe's, the template's and what it was.
+
 #### A same-identity VM's detached disks
 
 A same-identity VM's swap leaves the root disk it replaced on the VM, detached (`unusedN`), as the rollback. Once the
@@ -679,6 +684,21 @@ refresh fails naming it, before anything changed, and says what to do for its ca
 `dataVolume`; the other slot already holds the guest's volume; neither does), with the same rule: reassign with `qm
 disk move`, never `qm set` onto a VMID the volume isn't named for. The refusal holds the template, so once it's
 settled, `pvebakery refresh <name>` tries again.
+
+**A volume the config doesn't name.** Proxmox deletes every volume named for a VM (`vm-<vmid>-…`) with it, on every
+storage of its node that holds guests' disks, in its config or not. So before pvebakery destroys a slot, a warm pool's
+worker or an older template VM, it lists those volumes, and refuses while there is one that neither the guest's config
+nor a snapshot's names: a disk detached and forgotten, say, or one restored by hand. The ❌ names the volume and changes
+nothing. To keep it, as root on that node: `qm set <other> --scsiN <storage>:0,import-from=<volume>` copies it to
+another VM. Then, or if nothing needs it, `pvesm free <volume>`. Don't use `qm disk rescan` for this: it adds the volume
+to the guest's own config as `unusedN`, and the next refresh then deletes a worker or an older template with it. This
+refusal isn't held: the next refresh looks again. Replicas on other nodes don't count. A storage that isn't active can't
+be looked at: that's only a log line, and the destroy goes on.
+
+A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
+same-identity VM, always destroy the half-made one by hand too, after copying or freeing the volume (the ❌ has the
+command). A refresh refuses a VM that `guests.json` doesn't record while such a volume is there, but once the volume is
+gone, or in the config after a rescan, the next one takes the VM as the guest.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new

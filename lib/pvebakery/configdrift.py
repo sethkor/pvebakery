@@ -243,6 +243,20 @@ def forced_drift(lt, name, cur, lxc, log):
     return drift, secrets
 
 
+def small_disk_warning(lt, name, g, cfg, lxc, now, log):
+    """A log line every run and a ⚠️ a day while an up-to-date guest's root disk is smaller than its template's
+    rootDiskGiB (raised since the guest was made). Only that: it isn't template_drift, so no refresh by name swaps or
+    resizes a guest for it. A bigger one (the recipe's, or grown by hand) is as it should be. Never raises."""
+    want, have = lt.get("rootDiskGiB") or 0, instance.disk_gib(str(cfg.get("rootfs" if lxc else "scsi0")))
+    if not 0 < have < want:   # 0: no size on the line, so not known
+        return
+    text = f"{g.word} {g.vmid}'s root disk is {have:g} GiB, smaller than its launch template's rootDiskGiB ({want})"
+    log.line(f"{name}: up to date; {text}")
+    schedule.daily_warn(name, f"disk:{name}", now, f":warning: guest {name}: {text}. Its next image's refresh makes a "
+                        "root disk of that size; a refresh by name doesn't change it, unless it swaps the guest for "
+                        "another reason", log)
+
+
 def drift_warning(lt, name, g, lxc, image, now, log, scheduled=False):
     """The up-to-date path's check: a log line every run and a ⚠️ once a day per guest while a
     running guest's config differs from its launch template in a field only a new guest gets (a template change, or
@@ -255,11 +269,13 @@ def drift_warning(lt, name, g, lxc, image, now, log, scheduled=False):
     container whose sizes are the template's has an earlier resize's entry settled (resize.settle), and the ⚠️ of one
     that kept part of a failed resize says so (resize.limits_note)."""
     try:
-        drift = template_drift(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
+        cfg = pve.pvesh_json("get", g.api("/config"), "--current", "1")
+        drift = template_drift(lt, g, cfg, lxc)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
             AttributeError) as e:
         log.line(f"{name}: up to date; template drift not checked ({type(e).__name__})")
         return False
+    small_disk_warning(lt, name, g, cfg, lxc, now, log)
     fields = {f for f, _, _ in drift}
     if lxc and not fields & {"vmids", *resize.SIZE_FIELDS.values()}:   # vmids: nothing else was compared
         resize.settle(lt, name, g, now, log)

@@ -422,6 +422,40 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
                          pk.fingerprint(key, "hello-ct", "ct-token", "ct-rotated"))
         self.assertNotIn("ct-rotated", out + "".join(t for _, t in self.posts))
 
+    def test_a_file_directly_under_the_root_is_written(self):
+        # https://github.com/sethkor/pvebakery/issues/316: "resolves outside the container's tree", every time
+        self.tree["launch-templates"]["hello-ct"].setdefault("files", []).append({"path": "/motd", "content": "hi\n"})
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.ct() or {}).get("status"), "running", self.posts[-1][1])
+        with open(self.rootfs("motd"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "hi\n")
+        self.assertEqual(oct(os.stat(self.rootfs("motd")).st_mode & 0o777), "0o644")
+
+    def test_a_swap_keeps_the_root_filesystems_own_options(self):
+        # https://github.com/sethkor/pvebakery/issues/316: set by hand, dropped by each refresh
+        self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["rootfs"] = "local-zfs:subvol-9011-disk-0,mountoptions=noatime;discard,size=4G,acl=1"
+        self.node(st)
+        self.assertEqual(self.run_it()[0], 0)
+        kept = "local-zfs:subvol-9011-disk-2,size=4G,mountoptions=noatime;discard,acl=1"
+        self.assertEqual(self.ct()["cfg"]["rootfs"], kept, "the new one has them")
+        self.assertEqual(self.ct()["cfg"]["unused0"], "local-zfs:subvol-9011-disk-0", "a volume alone")
+        self.node(fail=["9011|ssh-keygen -yf"])   # build 3's health check fails: put back
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertIn("guest hello-ct not refreshed (health check)", self.posts[-1][1])
+        self.assertEqual(self.ct()["cfg"]["rootfs"], kept, "and the old one again")
+
+    def test_a_root_filesystem_smaller_than_the_templates_is_warned_and_only_warned(self):
+        self.assertEqual(self.run_it()[0], 0)
+        self.tree["launch-templates"]["hello-ct"]["rootDiskGiB"] = 8
+        posts, was = len(self.posts), self.ct()["cfg"]
+        out = self.refresh()[1] + self.refresh(force=True)[1]
+        self.assertIn("CT 9011's root disk is 4 GiB, smaller than its launch template's rootDiskGiB (8)", out)
+        self.assertEqual([a for a, _ in self.posts[posts:]], [True], self.posts[posts:])
+        self.assertEqual(self.ct()["cfg"], was, "not swapped, not resized, by name neither")
+
     def test_a_missing_secret_fails_a_container_launch_before_it_is_created(self):
         os.remove(self.ct_token())
         self.run_it()
