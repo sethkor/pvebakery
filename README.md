@@ -148,11 +148,11 @@ pvebakery does root-level work on every node, so it runs as root there. Each nee
 | **`pct exec`** into a container: its build steps, its baseline and its CVE scan. The Proxmox API has no way to run a command in a container | `run`, `refresh` |
 | **Writing into a container's mapped root filesystem** before its first start: the host key, its secrets and the launch template's `files`, as the container's mapped root. A host-root file operation | `refresh` |
 | **Local `pvesh`**: creating, configuring and destroying guests, guest agent calls, storage. On a node `pvesh` runs only as root | `storage`, `cache`, `run`, `distribute`, `refresh` |
-| **Root SSH to the other nodes**, the cluster's own, to run `qm`, `pct` and file copies there | `storage`, `cache`, `run` (a build node that isn't the runner), `distribute`, `refresh` |
+| **Root SSH to the other nodes**, the cluster's own, to run `qm`, `pct` and file copies there, and to ask whether a job there still runs (its boot ID and `/proc/<pid>/stat`, read only) | `storage`, `cache`, `run` (a build node that isn't the runner), `distribute`, `refresh`; only to ask about a job: `restore-image`, `purge`, `run --dry-run`, `summary` |
 | **ZFS**: creating its datasets and setting their quota and properties | `storage` |
 | **systemd**: writing its own units and timers, and starting them | `units`, the daily run |
 | **Writing the site config into `/etc/pve`**, where only root can write, once at setup | `init` |
-| **Secrets and state in `/etc/pve/priv`**, where Proxmox keeps the cluster's secrets, readable only by root by design: guests' secrets, holds, back-offs and run records | `run`, `refresh`, the daily run |
+| **Secrets and state in `/etc/pve/priv`**, where Proxmox keeps the cluster's secrets, readable only by root by design: guests' secrets, holds, back-offs and run records, and the lock for changing them (a directory in `/etc/pve/priv/lock`) | `run`, `refresh`, `distribute`, `restore-image`, `cache`, the daily run |
 
 **What was considered instead:**
 
@@ -173,7 +173,7 @@ what it doesn't defend against: the [threat model](docs/threat-model.md).
 |---|---|---|
 | `pvebakery init [--example NAME] [--as-shipped] [--ignore-legacy] [--no-storage] [--dry-run]` | the node to be the runner, as root, once after install | Write the site config from [examples/pvebakery.yaml](examples/pvebakery.yaml) with this node as `runner.node`; with `--example`, copy that example's tree to the config's `tree` path with its launch templates' `node: node1` set to this node (`hello` and `hello-ct` without their Ubuntu, AlmaLinux, Rocky Linux and Alpine recipes and pipelines, `hello` without the fixed-address `hello-same`; `--as-shipped` keeps every file); then `check`, `storage` and `cache` (`--no-storage`: `check` only). A stand-in node an example leaves (`github-actions-runner`'s `node2` row), or this node named twice in one launch template, is printed as a note, to fix by hand. It never writes over a site config, on a host without `/etc/pve`, into a cluster where pvebakery has state already (in the default `state.dir`, or with `--ignore-legacy` the older config's), beside the older `/etc/pvebakery/pvebakery.yaml` (unless `--ignore-legacy`) or into a tree path that isn't empty; the config goes into `/etc/pve`, so the cluster must be quorate. `--dry-run` says what it would write and run |
 | `pvebakery check` | anywhere | Validate every document of the tree and its cross-references |
-| `pvebakery run --dry-run [PIPELINE ...]` | a node | What each pipeline would build and why, and which jobs [wait for the run lock](docs/design.md#waiting-for-the-run-lock); builds nothing |
+| `pvebakery run --dry-run [PIPELINE ...]` | a node | What each pipeline would build and why, which jobs run and which [wait for a lock](docs/design.md#waiting-for-the-run-lock); builds nothing |
 | `pvebakery storage` | the runner, as root | The datasets and the Proxmox storage on every online node: run it once, first |
 | `pvebakery cache` | the runner, as root | Every recipe's newest parent on every online node |
 | `pvebakery run PIPELINE` | the runner, as root | Build and test one image now (the daily run starts this as a unit) |

@@ -217,9 +217,10 @@ CONFIG = {
     "refresh.replicate_schedule": ("*/15", ONE_LINE),
     "warn.source_down_days": (2, "days"),
     "warn.image_max_days": (35, "days"),
-    # The longest a build or a refresh runs once it holds the run lock (jobs.JOB_MAX): the build and refresh units'
-    # start limit is this plus the lock's wait (units.job_start_min), and another node treats a job's run record as
-    # stale only once that limit and the units' stop limit have passed (jobs.job_stale_after), so they move together.
+    # The longest a build or a refresh runs once it holds its lock (jobs.JOB_MAX): the build and refresh units'
+    # start limit is this plus the waits for its locks and a build's time to publish (jobs.job_limit), and another node
+    # that can't ask about a job takes it for over only once that limit and the units' stop limit have passed
+    # (jobs.job_stale_after), so they move together.
     "jobs.max_minutes": (240, "minutes"),
     # Which node runs the jobs (builds, refreshes, distribution, the cache, the timers'). Exactly one of: node: that
     # node's name; check: a command, exit 0 on that node, 1 on any other, anything else "can't tell". Neither set: no
@@ -722,8 +723,8 @@ IMAGE_PREFIX = CFG["naming.image_prefix"]   # an image file is <IMAGE_PREFIX>-<r
 # waiting.json, backoff.json, testsecret-refs.json, holds.json and idle.json in /etc/pve/priv (the cluster filesystem:
 # one copy for every node, a few KB, read-only without quorum), so whichever node is the runner has the same slots,
 # workers and builds. Manifests and baselines (too big and too many for the cluster filesystem's 1 MiB per file and
-# 128 MiB in all) stay in LIB on the runner and are copied to every node by `distribute`; run.lock stays in LIB (a
-# lock on this node).
+# 128 MiB in all) stay in LIB on the runner and are copied to every node by `distribute`; run.lock, build.lock,
+# library.lock and waiting.lock stay in LIB (locks on this node). Writes to the cluster's files go through cluster.py.
 CLUSTER_LIB = CFG["state.dir"]
 STATE = env("STATE", CLUSTER_LIB + "/state.json")
 # What `cache` put where, with the hash it checked.

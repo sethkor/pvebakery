@@ -10,6 +10,7 @@ and PyYAML only. The modules, lowest first:
     config        the site config (pvebakery.yaml) and the constants made from it
     times         the times the pipeline writes and reads (UTC with a Z)
     common        notifications, JSON state files, small helpers
+    cluster       the cluster's shared state files changed by one process at a time, and run.json, the running jobs
     pve           the cluster's commands: pvesh and its tasks, nodes, storage, root SSH to another node
     recycle       the recycle bin: pruned images held for lifecycle.recycleDays before they're deleted
     nodeinstall   install-nodes: this node's release onto the cluster's other nodes
@@ -23,8 +24,8 @@ and PyYAML only. The modules, lowest first:
     integrity     security fixes, the integrity baseline, the CVE scan, the reset measurement
     distribution  every published image on every node, and the lifecycle
     storage       the pipeline's own datasets and Proxmox storage on every node
-    jobs          the runner, the run lock, a job's record in the cluster
-    waiting       the line of jobs waiting for the run lock
+    jobs          the runner, the build and library locks, which job may run beside which
+    waiting       the line of jobs waiting for a lock
     units         the systemd units pvebakery runs as, written for the site (pvebakery units)
     secretsrc     a launch template's secrets, read before its guest changes
     sourcesetup   setting up a secret source: set-credential and check

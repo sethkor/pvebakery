@@ -2,7 +2,7 @@
 # stubpve's cluster: the cluster-wide view the setup commands (storage, parent cache) use: pvesh, pvesm and systemctl
 # over $STUBPVE/state.json, every call appended to $STUBPVE/calls. One script, answering by the name it was called as.
 #
-# State: nodes {name: online|offline}; storages (what `create /storage` made, `delete /storage/<id>`
+# State: nodes {name: online|offline|unknown (up, its pvestatd silent)}; storages (what `create /storage` made, `delete /storage/<id>`
 # removes); files {node: {import|vztmpl: [names]}};
 # the image storage's id is st["image_storage"] ("pvebakery"). Injected: busy {node: task id} (a download running),
 # task (a task's status), avail {node: bytes}, fail [nodes whose download fails], lose [nodes whose download vanishes],
@@ -29,6 +29,8 @@ elif os.path.basename(sys.argv[0]) == "pvesm":
     st["content"] = a[a.index("--content") + 1]
 elif a[:2] == ["get", "/nodes"]:
     out([{"node": n, "status": s} for n, s in st["nodes"].items()])
+elif a[:2] == ["get", "/cluster/status"]:   # membership: a node whose pvestatd is silent ("unknown") is up
+    out([{"type": "node", "name": n, "online": int(s != "offline")} for n, s in st["nodes"].items()])
 elif a[:2] == ["get", "/storage"]:
     out(st.get("storages", []))
 elif a[:2] == ["create", "/storage"]:

@@ -38,6 +38,8 @@ class Node(unittest.TestCase):
     def test_this_nodes_name_is_the_stubs_not_the_hosts(self):
         stub = stubpve.Stub.for_test(self, node="node7")
         self.assertEqual(json.loads(proc(stub, "pvesh", "get", "/nodes")[1]), [{"node": "node7", "status": "online"}])
+        self.assertEqual(json.loads(proc(stub, "pvesh", "get", "/cluster/status")[1]),
+                         [{"type": "node", "name": "node7", "online": 1}], "in no cluster: itself alone")
 
     def test_the_guest_agent_runs_a_script_and_fails_on_request(self):
         proc(self.stub, "qm", "create", "9001", "--name", "hello-build", "--tags", "t", "--scsi0", "x")

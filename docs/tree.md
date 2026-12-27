@@ -519,7 +519,8 @@ fingerprint key, that can't be read fails the refresh, since nothing then says w
   reported. The same goes for a run killed outright (a node reboot) before its health check. After any other failure
   the drift is reported until a refresh succeeds.
 - It isn't asked its `idleCheck`, since nothing is interrupted. A stopped container is left alone, one HA has moved is
-  changed on the node it's on, and the run lock keeps it apart from other jobs, as for any refresh.
+  changed on the node it's on, and the library lock keeps it apart from other jobs that change guests, as for any
+  refresh.
 - A swap onto the same image happens only for another difference or a changed secret, as before: `--force` skips the
   `idleCheck` and nothing else.
 

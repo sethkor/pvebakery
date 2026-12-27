@@ -4,6 +4,7 @@ every online node (cache()).
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
+import copy
 import http.client
 import json
 import os
@@ -11,15 +12,15 @@ import subprocess
 import sys
 import time
 
-from pvebakery import common, config, parentdefs, pve, recycle, times, upstream
+from pvebakery import cluster, common, config, parentdefs, pve, recycle, times, upstream
 
 
 # ---- the parent image cache ------------------------------------------------------------------------------
 
-def cache_parent(parent, src, node, timeout, freed=None):
+def cache_parent(parent, src, node, timeout, freed=None, pinned=()):
     """Make sure <node> holds this build of <parent>; returns 'cached' or 'downloaded'. Raises on failure. <freed>:
     None, empty the recycle bin for room first if it's needed; else a build's space check did, and this is its
-    estimate of the free GiB (ZFS may not show the room yet), used as make_room's would be."""
+    estimate of the free GiB (ZFS may not show the room yet), used as make_room's would be. <pinned>: make_room's."""
     content = "import" if config.PARENTS[parent] == "vm" else "vztmpl"
     if src["file"] in pve.cached_files(node, content):
         return "cached"
@@ -27,7 +28,7 @@ def cache_parent(parent, src, node, timeout, freed=None):
         raise RuntimeError(f"a download of {src['file']} is still running there (an earlier apply's?); the next "
                            "apply checks again")
     if freed is None:
-        freed = recycle.make_room(node, config.MIN_FREE_GIB, print)   # this node's bin, oldest first
+        freed = recycle.make_room(node, config.MIN_FREE_GIB, print, pinned)   # this node's bin, oldest first
     free = max(freed, pve.free_gib(node))
     if free < config.MIN_FREE_GIB:
         raise RuntimeError(f"only {free:.1f} GiB free in {config.STORAGE} (needs {config.MIN_FREE_GIB}); not downloading")
@@ -107,6 +108,7 @@ def cache(tree, record_path, now):
     A source that can't be reached keeps what's cached and counts as a failure only if no node has any build."""
     parents = sorted(parentdefs.named_parents(tree))
     record = read_record(record_path)
+    before = copy.deepcopy(record)
     try:
         nodes, offline = pve.online_nodes()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
@@ -142,7 +144,8 @@ def cache(tree, record_path, now):
                 fails += 1
                 continue
             try:
-                how = cache_parent(parent, src, n, min(config.DOWNLOAD_TIMEOUT, left))
+                how = cache_parent(parent, src, n, min(config.DOWNLOAD_TIMEOUT, left),
+                                   pinned=recycle.pins(tree))
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
                     TypeError, AttributeError) as e:   # unexpected JSON from pvesh fails this node only
                 detail = (getattr(e, "stderr", None) or getattr(e, "output", None) or str(e))
@@ -158,10 +161,5 @@ def cache(tree, record_path, now):
         # One line per parent for the caller's summary (it can grep `<log_prefix>:`).
         print(f"{config.LOG_PREFIX}: {parent} {v} on {', '.join(done) or 'no node'}"
               + (f" (downloaded on {', '.join(downloaded)})" if downloaded else ""))
-    os.makedirs(os.path.dirname(record_path) or ".", exist_ok=True)
-    tmp = record_path + ".new"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(record, f, indent=1, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, record_path)
+    cluster.update_json(os.path.abspath(record_path), before, record)   # another `cache` may have written meanwhile
     return fails

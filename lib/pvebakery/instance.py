@@ -131,6 +131,16 @@ class BuildFailed(Exception):
         self.stage, self.step, self.detail = stage, step, detail
         self.recorded = False   # record_failure() sets it: the same inputs aren't built again (plan() says 'failed')
         self.published = None   # build() sets it on a stop after a good build: the published image's manifest
+        self.record = True      # False: not a failure of the build's inputs, so build() doesn't record it
+
+
+class Superseded(BuildFailed):
+    """Another run has built this pipeline, or was free to, while this one ran (its node was cut off, say): it publishes
+    and records nothing."""
+
+    def __init__(self, stage, step, detail):
+        super().__init__(stage, step, detail)
+        self.record = False
 
 
 class OutputCut(Exception):
