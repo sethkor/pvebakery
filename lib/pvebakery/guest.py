@@ -423,16 +423,25 @@ class Guest(instance.Instance):
 
     def discard(self):
         """The clean-up of a guest whose creation failed: destroy(), or, while a volume its config doesn't name stops
-        that, retire(), so it never runs on beside the active one. Returns why it was kept, None once destroyed."""
-        try:
+        that or its volumes can't be listed, retire(), so it never runs on beside the active one. Returns why it was
+        kept, None once destroyed."""
+        why = None
+        if self.ours():   # else destroy() refuses it, untouched
+            try:
+                self.only_its_own()
+            except instance.BuildFailed as e:
+                if e.step != "unreferenced volume":
+                    raise
+                why = e.detail
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as e:
+                why = (f"{self.word} {self.vmid} not destroyed: the volumes named for it couldn't be listed "
+                       f"({type(e).__name__}). The next refresh tries again")
+        if not why:
             self.destroy()
-        except instance.BuildFailed as e:
-            if e.step != "unreferenced volume":
-                raise
-            self.log.line(f"{self.name}: stopped and kept: {e.detail}")
-            self.retire()
-            return e.detail
-        return None
+            return None
+        self.log.line(f"{self.name}: stopped and kept: {why}")
+        self.retire()
+        return why
 
     def secret_values(self):
         """The template's secrets, {name in GUEST_SECRETS: value}: as launch.refresh read them up front, or read now

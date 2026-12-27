@@ -406,6 +406,18 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9002-disk-7"])
         self.assertEqual(self.guests()["hello"]["active"], 9001)
 
+    def test_a_new_slot_that_fails_is_stopped_when_its_volumes_cant_be_listed(self):
+        self.enable("hello")
+        self.run_it()
+        self.node(fail=["9002|systemctl is-active -q hello.service"])
+
+        def refuse(g):
+            raise subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        self.patch("Guest", type("Guest", (pk.Guest,), {"unreferenced": refuse}))
+        out = self.run_it()[1]
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"), out)
+        self.assertIn("the volumes named for it couldn't be listed (CalledProcessError)", out)
+
     def test_a_first_creation_that_fails_beside_one_says_the_vm_was_kept(self):
         self.enable("hello-same")
         self.node(fail=["9003|mountpoint -q /srv/data"],
