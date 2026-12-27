@@ -88,8 +88,9 @@ class Build(Helpers, bakery.BuildBase):
         self.assertIn("test: launch template hello-same's baked health check passed", out)
         c = self.calls()
         self.assertIn(f"import-from=pvebakery:import/{VM_PARENT['file']}", c)
-        self.assertIn("import-from=" + os.path.join(self.d, "staging", "img-hello-1.0.0-1.qcow2"), c,
-                      "the test instance boots the exported file, before it's published")
+        run_dir = re.escape(os.path.join(self.d, "staging", "run_" + LOCAL)) + "_[0-9a-f-]{36}_[0-9]+_[0-9]+_[0-9]+"
+        self.assertRegex(c, f"import-from={run_dir}/img-hello-1.0.0-1.qcow2,",
+                         "the test instance boots the exported file, before it's published")
         self.assertIn("--tags pvebakery-build", c)
         self.assertEqual(c.count("qm disk resize"), 1, "only the build instance grows (3G parent -> 4G)")
         self.assertIn("scsi0 4G", c)
@@ -645,8 +646,7 @@ class Build(Helpers, bakery.BuildBase):
 
     def test_a_stop_while_a_good_build_is_cleaned_up_keeps_the_image_and_goes_no_further(self):
         self.on_other()
-        staged = os.path.join(os.path.dirname(pk.IMPORT_DIR), "staging", "img-hello-1.0.0-1.qcow2")
-        with self.stop_at(f"rm -f {staged} {staged}.part"), \
+        with self.stop_at(f"rm -rf {self.d}/staging/run_"), \
                 mock.patch.object(pk, "distribute") as distribute, mock.patch.object(pk, "refresh_all") as refresh:
             self.tree["launch-templates"]["hello"]["enabled"] = True   # a guest the build would have refreshed
             rc, out = self.run_it()
@@ -1181,8 +1181,7 @@ class Build(Helpers, bakery.BuildBase):
         c = self.calls()
         self.assertIn(f"root@{OTHER} qemu-img convert", c, "exported there")
         self.assertNotIn(f"root@{OTHER} cat {staging}", c, "not fetched")
-        staged = f"{staging}/img-hello-1.0.0-1.qcow2"
-        self.assertIn(f"rm -f {staged} {staged}.part", c, "deleted there")
+        self.assertIn(f"rm -rf {staging}/run_", c, "deleted there")
         self.assertEqual(os.listdir(pk.IMPORT_DIR), [VM_PARENT["file"]])
 
     def test_a_recipe_that_publishes_again_is_due_and_its_guests_wait(self):

@@ -64,6 +64,9 @@ warn:
   image_max_days: 35                # an image older than this (its pipeline enabled) is a warning
 
 jobs:
+  max_builds: 1                     # how many images may build at the same time (1-8), each of another recipe. More
+                                    # than 1: only once every node has this release, with a VMID each in vmidRange and
+                                    # the disk space and memory for their instances; install.sh again, as below
   max_minutes: 240                  # the longest a build or refresh is meant to run (60-1440); its unit's start limit is
                                     # this plus the 30-minute lock wait and, for a build, 90 minutes more (30 to wait
                                     # for the image library, 60 to publish), counted from the unit's start, so a job

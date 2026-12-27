@@ -18,8 +18,9 @@
 #      ($PVEBAKERY_CONFIG, else /etc/pve/pvebakery/pvebakery.yaml, else the per-node /etc/pvebakery/pvebakery.yaml
 #      older releases used), as they do on every node that isn't the runner, so install.sh needn't run again once
 #      it's written, unless the units carry something from it: a config kept elsewhere ($PVEBAKERY_CONFIG, which
-#      must then be there on every node), naming.unit_prefix or jobs.max_minutes. The config the search finds isn't
-#      named in the units: they find it as pvebakery does, so it can move to /etc/pve without installing again.
+#      must then be there on every node), naming.unit_prefix, jobs.max_minutes or jobs.max_builds. The config the
+#      search finds isn't named in the units: they find it as pvebakery does, so it can move to /etc/pve
+#      without installing again.
 #      Timers pvebakery wrote under another naming.unit_prefix are disabled when this run read a site config,
 #      so two daily runs never start. While /etc/pve isn't mounted (pve-cluster down), pvebakery stops with an error
 #      rather than search on (docs/config.md, "Where it lives"): the timers' runs fail, and so does this script, at
@@ -425,9 +426,9 @@ if [[ -n $systemctl ]]; then
     echo "install.sh: ${timers[*]} enabled"
   else
     echo "install.sh: ${timers[*]} enabled; they do nothing until $conf is there. Keeping the site config" \
-      "outside /etc/pve, or changing naming.unit_prefix or jobs.max_minutes from its default? Once it's written," \
-      "run $lib/current/install.sh --this-node again on every node (with PVEBAKERY_CONFIG set to it if it's" \
-      "elsewhere), so the units carry them"
+      "outside /etc/pve, or changing naming.unit_prefix, jobs.max_minutes or jobs.max_builds from its default?" \
+      "Once it's written, run $lib/current/install.sh --this-node again on every node (with PVEBAKERY_CONFIG" \
+      "set to it if it's elsewhere), so the units carry them"
   fi
 fi
 

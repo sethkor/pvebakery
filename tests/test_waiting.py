@@ -211,7 +211,7 @@ class Line(Base):
 
         def give_up(key):
             real(key)
-            self.patch("queue_ahead", lambda k: signal.raise_signal(signal.SIGTERM))   # try_lock's first step
+            self.patch("queue_ahead", lambda *a: signal.raise_signal(signal.SIGTERM))   # try_lock's first step
         self.patch("queue_give_up", give_up)
         signal.signal(signal.SIGTERM, pk.stopped)
         self.assertIsNotNone(self.take())
@@ -291,6 +291,30 @@ class Line(Base):
         self.patch("start_waiting", look)
         self.finish(self.held(), "build hello")
         self.assertEqual((len(looks), self.started(), self.read()), (2, [], {}))
+
+    def test_the_same_job_goes_from_the_line_before_its_mark_does(self):
+        """Else a build that ends in between would start this one's unit, still active."""
+        self.line(build_hello=self.entry(1.0))
+        real, seen = pk.clear_job, []
+        self.patch("clear_job", lambda: seen.append(self.read()) or real())
+        self.finish(self.held(), "build hello")
+        self.assertEqual((seen, self.started()), ([{}], []))
+
+    def test_proc_says_dead_only_when_it_answers(self):
+        real, me = open, pk.queue_proc(os.getpid())
+        self.assertEqual(pk.proc_here(me), "live")
+        for path, e, want in (("stat", PermissionError(13, "no"), "unknown"),
+                              ("stat", OSError(24, "too many"), "unknown"),
+                              ("boot_id", FileNotFoundError(2, "no /proc"), "unknown"),
+                              ("stat", FileNotFoundError(2, "none"), "dead"),
+                              ("stat", ProcessLookupError(3, "ended"), "dead")):
+            def fails(f, *a, path=path, e=e, **kw):
+                if str(f).endswith(path):
+                    raise e
+                return real(f, *a, **kw)
+            with self.subTest(path=path, e=e), \
+                    mock.patch.object(pk.module("waiting"), "open", fails, create=True):
+                self.assertEqual(pk.proc_here(me), want)
 
     def test_a_line_that_isnt_json_keeps_no_job_from_running(self):
         bad = [{"since": "z"}, {"since": 1e99}, {"since": 1, "windows": ["x"]}, {"since": 1, "windows": 5},
@@ -506,7 +530,7 @@ class Overlap(Base):
     """Real processes on the real locks, each giving up long before the one before it is done."""
 
     def job(self, name):
-        """Fork a process that is job <name>'s unit: it takes the lock, works for 0.6 s and notes its name."""
+        """Fork a process that is job <name>'s unit: it takes the lock, works for 1.5 s and notes its name."""
         pid = os.fork()
         if pid:
             self.pids.append(pid)
@@ -517,7 +541,11 @@ class Overlap(Base):
                 if pk.take_lock(lock, name, name) is None:
                     with open(self.ran, "a", encoding="utf-8") as f:
                         f.write(name + "\n")
-                    time.sleep(0.6)
+                    with open(self.ran + ".spans", "a", encoding="utf-8") as f:
+                        f.write("+")
+                        f.flush()
+                        time.sleep(1.5)
+                        f.write("-")
                     pk.finish_job(lock, name)
         finally:
             os._exit(0)
@@ -529,31 +557,42 @@ class Overlap(Base):
         for u in units:
             self.job("refresh" if u == REFRESH else "build " + u.partition("@")[2].removesuffix(".service"))
 
-    def test_two_builds_run_in_order_and_a_refresh_beside_the_first(self):
+    def run_all(self, names):
+        """Each of <names>'s jobs, 0.1 s apart, until every one has run; the order they ran in."""
         self.patch("LOCK_WAIT", 0.2)
         self.patch("LOCK_POLL", 0.02)
         self.patch("MUTEX_POLL", 0.01)
         self.ran, self.pids, self.seen = os.path.join(self.d, "ran"), [], 0
-        names = ["build one", "build two", "refresh"]
         for n in names:
             self.job(n)
             time.sleep(0.1)
         end = time.monotonic() + 30
         ran = []
-        while len(ran) < 3 and time.monotonic() < end:
+        while len(ran) < len(names) and time.monotonic() < end:
             self.systemd()
             time.sleep(0.05)
             if os.path.exists(self.ran):
                 with open(self.ran, encoding="utf-8") as f:
                     ran = f.read().split("\n")[:-1]
-        time.sleep(1)   # the last one finishes; anything started twice would show
+        time.sleep(2)   # the last one finishes; anything started twice would show
         self.systemd()
         for pid in self.pids:
             os.waitpid(pid, 0)
-        with open(self.ran, encoding="utf-8") as f:
-            self.assertEqual(f.read().split("\n")[:-1], ["build one", "refresh", "build two"])
-        self.assertGreaterEqual(self.seen, 1, "the second build gave up and was started again")
         self.assertEqual(self.read(), {})
+        with open(self.ran, encoding="utf-8") as f:
+            return f.read().split("\n")[:-1]
+
+    def test_two_builds_run_in_order_and_a_refresh_beside_the_first(self):
+        self.assertEqual(self.run_all(["build one", "build two", "refresh"]), ["build one", "refresh", "build two"])
+        self.assertGreaterEqual(self.seen, 1, "the second build gave up and was started again")
+
+    def test_two_builds_at_once_and_the_third_after_one_of_them(self):
+        self.patch("MAX_BUILDS", 2)
+        self.assertEqual(self.run_all(["build one", "build two", "build three"]),
+                         ["build one", "build two", "build three"])
+        self.assertGreaterEqual(self.seen, 1, "the third gave up and was started again")
+        with open(self.ran + ".spans", encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("++-"), "two at once, never three")
 
 
 if __name__ == "__main__":

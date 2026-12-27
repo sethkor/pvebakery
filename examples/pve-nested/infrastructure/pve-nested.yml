@@ -6,7 +6,8 @@ description: Build and test instances on the runner node, 2 cores and 4 GiB, unt
 node: runner
 cores: 2
 memoryMiB: 4096
-# Builds run one at a time, so infrastructures can share a range. No launch template may use a VMID in it.
+# Infrastructures can share a range: a build takes a free VMID, which no other build uses. No launch template may use
+# a VMID in it.
 vmidRange: [9900, 9999]
 network:
   bridge: vmbr0

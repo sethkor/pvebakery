@@ -119,10 +119,12 @@ def update_json(path, before, after):
 # ---- run.json ----------------------------------------------------------------------------------------------------
 # {"node", "pid", "what", "started", "jobs": [entry, …]}. `jobs` has every job running on any node; an entry: node,
 # proc (waiting.queue_proc: boot id, pid, start time), pid, what ("build hello", "refresh"), started, recipe (a build's,
-# else null), library (true while the job holds the library), phase ("publish" once a build waits to), parent (the
-# parent file a build uses, never pruned). The keys beside `jobs` are for v0.14.0 and older, which know one job: any
-# running one, `started` the last write, and no `node` when jobs run on two (they take that as a job they can't read,
-# and wait). A file with no `jobs` is one of theirs: a single entry with no proc.
+# else null), library (true while the job holds the library), phase ("publish" once a build waits to), waits (since
+# when it does), parent (the parent file a build uses, never pruned), owned (true: it marks what it makes, owner.py;
+# v0.15.0's have neither this nor the next ones), slot (a build's, jobs.JobLock), and what a build keeps for itself
+# (room.py): on (its build node), space, memory, vmids, checked. The keys beside `jobs` are for v0.14.0 and older, which
+# know one job: any running one, `started` the last write, and no `node` when jobs run on two (they take that as a job
+# they can't read, and wait). A file with no `jobs` is one of theirs: a single entry with no proc.
 
 def run_path():
     return os.path.join(config.CLUSTER_LIB, "run.json")
