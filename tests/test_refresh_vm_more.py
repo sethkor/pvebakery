@@ -936,6 +936,32 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(self.guests()["hello-pool"]["image"], "img-hello-files-1.0.0-1.qcow2")
         self.assertEqual(self.listed(), list(self.WORKERS))
 
+    def test_a_worker_out_of_date_by_image_only_waits_for_the_manifests(self):
+        self.pool()
+        self.build()
+        self.recorded_build("hello-files", 2)
+        rows = self.guests()
+        rows["hello-pool"]["workers"]["9042"]["want"]["image"] = "img-hello-files-0.9.0-1.qcow2"
+        pk.write_json(pk.GUESTS, rows)
+        n = len(self.calls().splitlines())
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.made_since(n), [], "its image change waits")
+        self.assertEqual(self.listed(), list(self.WORKERS), "and it goes on working")
+
+    def test_a_pool_whose_images_manifest_is_missing_fails_before_any_worker_goes(self):
+        self.pool()
+        self.build()
+        os.remove(os.path.join(pk.LIB, "images", "hello-files", "1.0.0-1.json"))
+        self.new_key()
+        n = len(self.calls().splitlines())
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 1, out)
+        self.assertIn("guest hello-pool not refreshed (image check): img-hello-files-1.0.0-1.qcow2: no manifest",
+                      self.posts[-1][1])
+        self.assertNotIn("pvesh delete", "\n".join(self.calls().splitlines()[n:]))
+        self.assertEqual([self.vm(v)["status"] for v in self.WORKERS], ["running"] * 3)
+
     def test_a_worker_the_dispatcher_still_holds_is_left_alone(self):
         self.pool()
         self.build()

@@ -611,7 +611,7 @@ class ScheduledRotation(SecretsBase):
         self.assert_nothing_leaks(out)
 
     def test_a_rotation_waits_for_the_manifest_of_the_image_its_guest_runs(self):
-        """No manifest, no sha512 to check the image against: the swap waits, said once, and isn't recorded as failed."""
+        """No manifest, no sha512 to check the image against: the swap waits, said once, not recorded as failed."""
         put_back = self.without_manifest()
         posts = len(self.posts)
         out = self.scheduled()

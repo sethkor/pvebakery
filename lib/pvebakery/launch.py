@@ -168,17 +168,43 @@ def check_image(node, image):
 def target_image(tree, lt):
     """The image file a guest should run: the template's pin, else its recipe's newest build. None until
     there is one, or while the newest wasn't published (made while lifecycle.keep was 0, which pruned the older ones):
-    the next build is due. None too while this node's manifests are behind for the recipe
-    (distribution.manifests_behind: another runner built it since, so the newest build here isn't the newest, and a
-    guest on the newer one would be refreshed down): the guest is left as it is, and refresh_all says so. A pin names
-    its image itself, so it's followed all the same."""
+    the next build is due. While this node's manifests are behind for the recipe (distribution.manifests_behind:
+    another runner built it since, so the newest build here isn't the newest, and a guest on the newer one would be
+    refreshed down) it's the image the guest already runs (recorded_image), so only an image change waits
+    (behind_line) and the rest of a refresh goes on: None if it has none yet, or while state.json can't be read. A pin
+    names its image itself, so it's followed all the same."""
     if lt.get("pin"):
         return lt["pin"]
     manifests = distribution.newest_manifests(tree)
-    if distribution.is_behind(distribution.manifests_behind(manifests), lt["recipe"]):
-        return None
+    behind = distribution.manifests_behind(manifests)
+    if distribution.is_behind(behind, lt["recipe"]):
+        return recorded_image(lt) if behind else None
     ms = manifests.get(lt["recipe"]) or []
     return ms[0]["file"] if ms and distribution.is_published(ms[0]) else None
+
+
+def recorded_image(lt, node=None):
+    """The image guests.json records for <lt>'s guest (a warm pool's workers; with <node>, a template's current VM
+    there), or None: no row, an unreadable file, or an image of another recipe (the template was moved to this one
+    since, so what it now asks for may not fit that image)."""
+    try:
+        row = common.load_json(guest.guests_path()).get(lt["name"]) or {}
+        image = ((row.get("nodes") or {}).get(node) or {} if node else row).get("image")
+    except (OSError, ValueError, AttributeError):
+        return None
+    k = distribution.image_key(image) if isinstance(image, str) else None
+    return image if k and k[0] == lt["recipe"] else None
+
+
+def behind_line(lt):
+    """Why <lt>'s guests get no new image now, as the end of `refresh <name>: `, or None: this node's manifests are
+    behind for its recipe, or state.json can't be read (then nothing of the guest is refreshed). None for a pinned
+    template, whose image is known."""
+    behind = {} if lt.get("pin") else distribution.manifests_behind()
+    if not distribution.is_behind(behind, lt["recipe"]):
+        return None
+    return ("not refreshed to a newer image: " if behind else "not refreshed: ") + distribution.behind_text(
+        behind, lt["recipe"] if behind else None)
 
 
 def recipe_disk(tree, image_file, lt=None):
@@ -243,12 +269,18 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     for by name (<force>), which always swaps it onto a fresh root disk, even on the image it runs, and starts it. A
     scheduled run or a build leaves it alone, stopped or running, new image or not: a running one is in use, and the
     next refresh by name takes the new image anyway. The up-to-date pass is skipped with it, so nothing here starts
-    it."""
+    it.
+
+    While this node's manifests are behind for its recipe, the image the guest runs is its target (target_image): the
+    up-to-date pass runs, and so does a swap onto that same image (a secret rotation, drift applied by name, an
+    onDemand guest's fresh disk) if this node has that image's manifest, whose sha512 it's checked against. Without
+    it a rotation waits (rotation_waits), and a refresh by name fails with nothing changed."""
     lt = tree["launch-templates"][name]
-    if lt["refresh"] == "warm-pool":
-        return pool.refresh_pool(tree, name, now, log)
-    if lt["refresh"] == "template":
-        return refresh_template(tree, name, now, log)
+    waits = behind_line(lt)
+    if lt["refresh"] in ("warm-pool", "template"):
+        if waits:
+            log.line(f"refresh {name}: {waits}")
+        return (pool.refresh_pool if lt["refresh"] == "warm-pool" else refresh_template)(tree, name, now, log)
     state = common.load_json(guest.guests_path())
     cur = state.get(name) or {}
     if cur.get("swap"):   # a same-identity swap that was cut off (SIGKILL, node reboot): put back first
@@ -260,6 +292,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         log.line(f"{name}: on demand: left alone by the scheduled run and builds (not made, swapped or started); "
                  f"`{config.hint('refresh', name=name)}` gives it a fresh guest")
         return None
+    if waits:
+        log.line(f"refresh {name}: {waits}")
     image = target_image(tree, lt)
     if not image:
         return None
@@ -334,6 +368,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             # Last, so a failure in it never skips the work above; never in a build's refreshes (no <rotate>).
             if rotate and alive and lt["refresh"] in HOLD_KINDS:
                 secrets = secretprints.rotation_check(name, lt, cur, state, now, log) or []
+                if secrets and waits and not distribution.published_sha512(image):
+                    rotation_waits(name, image, secrets, now, log)
+                    secrets = []
                 rotating = bool(secrets)
         elif active and gone_from_cluster(active):
             # Not an offline node (that comes back): destroyed by hand or lost. Nothing makes it again on this image,
@@ -354,10 +391,14 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 resized = resize.resize_scheduled(lt, name, cur, now, log)
             return resized
         forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
+    if waits and not distribution.published_sha512(image):   # by name: a swap onto the image it runs
+        raise instance.BuildFailed("refresh", "image", f"{image}, the image it runs, has no manifest on {pve.here()}, so "
+                                   "it can't be checked for the swap that would apply this; nothing changed: "
+                                   f"{waits}")
     content = "vztmpl" if lxc else "import"
     if lt["node"] not in pve.online_nodes()[0]:   # an HA failover's own case: its cache can't be read, nothing made there
         raise instance.BuildFailed("refresh", "node", f"{lt['node']}, the template's node, is offline or not in the cluster; "
-                          "the guest that runs now keeps running, and the next refresh tries again")
+                          "nothing changed, and the next refresh tries again")
     if image not in pve.cached_files(lt["node"], content):
         raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:{content} on {lt['node']} yet")
     # Up front for two slots: a refused file costs no rollback slot, and the new slot is made on the template's node
@@ -723,6 +764,18 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     return summary
 
 
+def rotation_waits(name, image, secrets, now, log):
+    """A due rotation of a guest whose image has no manifest on this node, whose manifests are behind: not tried (the
+    image check would refuse it, and that would count as these values' failed rotation). A log line and a ⚠️ a day;
+    the check asks again a day on."""
+    (getattr(log, "rotations", None) or {}).pop(name, None)
+    text = (f"{secretprints.secret_drift_text(secrets)}, not applied yet: {image}, the image it runs, has no manifest "
+            f"on {pve.here()}, so it can't be checked for the swap")
+    log.line(f"{name}: {text}; the next check (within a day) tries again")
+    schedule.daily_warn(name, f"rotation-waits:{name}", now, f":warning: guest {name}: {text}. The next daily check "
+                        "after the manifests are copied here applies it", log)
+
+
 def remove_template(g, log):
     """Destroy template VM <g> if it's there: None once it's gone, else why not, while Proxmox refuses because a linked
     clone still uses its disk (`base volume … is still in use by linked cloned`; nothing is changed then); any other
@@ -757,20 +810,26 @@ def refresh_template(tree, name, now, log):
     destroyed once no linked clone uses it, tried again by every refresh; a new image while the older one is still in
     use waits for it (❌, the current template stays). A failure removes the half-made one; the current template is
     untouched either way. Each node on its own: one that's offline is left until it's back, and one that fails
-    doesn't stop the others (the ❌ names it)."""
+    doesn't stop the others (the ❌ names it). While this node's manifests are behind for the recipe, each node's
+    target is the image its current template was made from (recorded_image); one with none waits."""
     lt = tree["launch-templates"][name]
     image = target_image(tree, lt)
-    if not image:
+    behind = {} if image else distribution.manifests_behind()
+    images = {row["node"]: image or (recorded_image(lt, row["node"]) if behind and lt["recipe"] in behind else None)
+              for row in lt["templates"]}
+    if not any(images.values()):
         return None
     _, down = pve.online_nodes()
     done, fails = [], []
     for row in lt["templates"]:
         node = row["node"]
+        if not images[node]:
+            continue
         if node in down:
             log.line(f"{name}: {node} is offline; its templates are left until it's back")
             continue
         try:
-            part = refresh_template_node(tree, name, row, image, now, log)
+            part = refresh_template_node(tree, name, row, images[node], now, log)
         except instance.BuildFailed as e:
             if e.stage == "stopped":   # systemd stopping the run: no further nodes, and no message with these
                 for x in fails + done:
@@ -881,14 +940,11 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, ro
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
     behind = distribution.manifests_behind()
-    if behind != {}:   # target_image names no image for these: said here, once per run, and a ⚠️ once a day
+    if behind != {}:   # no new image for these: a ⚠️ once a day here, a line from each one's refresh() (behind_line)
         left = [n for n, lt in sorted(tree["launch-templates"].items())
                 if (n in only if only else lt["enabled"]) and not lt.get("pin")
                 and (force or not lt.get("onDemand"))   # refresh() leaves an onDemand guest alone anyway, and says so
                 and distribution.is_behind(behind, lt["recipe"])]
-        for n in left:
-            log.line(f"refresh {n}: not refreshed: "
-                     f"{distribution.behind_text(behind, tree['launch-templates'][n]['recipe'] if behind else None)}")
         distribution.behind_warning(behind, log.line, now, left)
     try:
         return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate, skip_idle)
@@ -1080,6 +1136,39 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=Fal
     return fails
 
 
+def what_ran(tree, name, lt):
+    """The last sentence, with its leading space, of a ❌ or ⚠️ for a refresh that left <name>'s guest as it was: that
+    it still runs, that it's stopped (every guest of the template there is: a slot HA or an operator stopped before the
+    refresh was refused), or "" with no guest of the template's there. Not known counts as running."""
+    still = " The guest that ran before still runs."
+    try:
+        row = common.load_json(guest.guests_path()).get(name) or {}
+        if lt["refresh"] not in HOLD_KINDS:   # a pool's workers or template VMs: by its record only
+            return still if row else ""
+        lxc = containers.is_lxc(tree, lt)
+        on = {int(g.get("vmid", 0)): g for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm")}
+        ours = []
+        for v in lt["vmids"]:
+            if v not in on:
+                continue
+            g = (guest.CtGuest if lxc else guest.Guest)(lt, v, None)
+            g.node = on[v].get("node") or g.node
+            if on[v].get("status") == "unknown":   # its node is offline: neither its tags nor its state can be read
+                return still
+            if not g.ours():
+                continue
+            if g.status() != "stopped":
+                return still
+            ours.append(v)
+        if not ours:
+            return ""
+        active = row.get("active") if row.get("active") in ours else ours[0]
+        return f" The guest that ran before, {'CT' if lxc else 'VM'} {active}, is stopped."
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError,
+            AttributeError):
+        return still
+
+
 def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=False):
     """One launch template's refresh, its Slack and metrics. Returns 1 for a failure, else 0. A forced swap onto the
     image the guest already runs is never held: nothing tries it again by itself, and a hold
@@ -1097,12 +1186,8 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
         rotation = (getattr(log, "rotations", None) or {}).pop(name, None) is not None
         log.line(f"refresh {name}: not refreshed: {e.detail}")
         if not e.temporary:   # a source that's down is one ⚠️ for all its guests, at the run's end (report_sources)
-            try:
-                ran = bool(common.load_json(guest.guests_path()).get(name))
-            except (OSError, ValueError, AttributeError):
-                ran = False   # only the message: it then doesn't claim a guest still runs
-            schedule.daily_warn(name, f"secret:{name}", now, f":warning: guest {name} not refreshed: {e.detail}." + (
-                " The guest that ran before still runs." if ran else "") + (
+            schedule.daily_warn(name, f"secret:{name}", now, f":warning: guest {name} not refreshed: {e.detail}."
+                                + what_ran(tree, name, lt) + (
                 " A secret rotation: tried again at the next day's check." if rotation else " Retried each run."),
                 log)
         return 1
@@ -1125,7 +1210,7 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
               "" if e.step in ("retire", "state", "launch", "create", "restore", "resume", "image check",
                                "address")
               else ". The current template stays."
-              if lt["refresh"] == "template" else ". The guest that ran before still runs.") + (
+              if lt["refresh"] == "template" else "." + what_ran(tree, name, lt)) + (
               f" Held: not tried again on {target_image(tree, lt)} until it or the launch template changes "
               f"(`{config.hint('refresh', name=name)}` tries it now)." if hold else "") + (
               f" Not tried again with these values: changed values, a new image or "

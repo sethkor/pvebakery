@@ -245,8 +245,9 @@ def manifests_behind(manifests=None):
     recipe with a good build this node has no manifest of. state.json is the cluster's, the same on every node; a
     manifest is this node's own copy, pushed by whichever node was the runner then (sync_manifests). So a node that
     was away while another built, and is the runner now, doesn't know that build: its newest is an older one. For
-    such a recipe distribute() prunes no image and launch.target_image() names none, so no guest is refreshed down,
-    until the manifests are here (copied from a node that has them) or this node has built the recipe itself.
+    such a recipe distribute() prunes no image and launch.target_image() names the one a guest already runs, so none
+    is refreshed down, until the manifests are here (copied from a node that has them) or this node has built the
+    recipe itself.
     None when state.json can't be read: every recipe then counts as behind. Fails closed: a wrong "behind" only
     delays a prune or a refresh, and says so (behind_warning). <manifests>: newest_manifests(), if the caller has
     it. A record without a build number (from before it was kept) says nothing: the lifecycle then still places an
@@ -296,16 +297,18 @@ def behind_warning(behind, log, now=None, guests=()):
     if behind is None:
         why, until, whose = "", "Until it can", "any recipe"
         fix = "Once it reads again the next run goes on by itself"
+        kept = "no guest of it is refreshed unless its launch template pins an image"
     else:
         why = (": another node built since, while this one was away or couldn't be reached, or the manifests were "
                "removed here")
         until, whose = "Until they are here", "such a recipe"
+        kept = ("no guest of it gets a newer image unless its launch template pins one (its settings and secrets are "
+                "still kept up, but a swap needs the manifest of the image it runs)")
         fix = (f"Copy the manifests from a node that has them (on {here}: `rsync -a --ignore-existing "
                f"root@NODE:{lib}/ {lib}/`), or build the recipe again here")
     schedule.daily_warn("lifecycle", "lifecycle:behind" + (":guests" if guests else ""), now or times.utc_now(),
                         f":warning: lifecycle on {here}: {behind_text(behind)}{why}. {until} no image of {whose} "
-                        f"is pruned on any node, no baseline is removed, and no guest of it is refreshed unless its "
-                        f"launch template pins an image"
+                        f"is pruned on any node, no baseline is removed, and {kept}"
                         + (f"; guests not refreshed while it's behind: {', '.join(guests)}" if guests else "")
                         + f". {fix}",
                         types.SimpleNamespace(line=log))
@@ -321,6 +324,13 @@ class Unreadable(RuntimeError):
     held as a refused image is."""
 
 
+def published_sha512(name):
+    """The sha512 this node's manifest of image <name> records, or None: no manifest of it here, or none recorded."""
+    m = next((m for ms in newest_manifests(None).values() for m in ms if m.get("file") == name), {})
+    sha = str(m.get("sha512", ""))
+    return sha if re.fullmatch(r"[0-9a-f]{128}", sha) else None
+
+
 def verify_image(node, name):
     """Raise RuntimeError unless image <name> in <node>'s storage is the file its manifest records (sha512), or
     Unreadable if it can't be hashed now. A guest is only ever made or refreshed from a published image: a file of that
@@ -328,10 +338,10 @@ def verify_image(node, name):
     not imported. The check and the import both go by file name, and a run hashes each image once per node, so a file
     replaced on that node between the check and a later import in the same run, by anyone who can write the storage,
     isn't hashed again."""
-    m = next((m for ms in newest_manifests(None).values() for m in ms if m.get("file") == name), None)
-    if not m or not re.fullmatch(r"[0-9a-f]{128}", str(m.get("sha512", ""))):
+    want = published_sha512(name)
+    if not want:
         raise RuntimeError(f"{name}: no manifest of a published image records its sha512; not using it")
-    key = (node, name, m["sha512"])
+    key = (node, name, want)
     if key in _VERIFIED:
         return
     path = os.path.join(image_dir(name), name)
@@ -339,12 +349,12 @@ def verify_image(node, name):
         got = common.sha512(path) if node == pve.here() else pve.run_on(node, ["sha512sum", path], 1800).split()[0]
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, IndexError) as e:
         raise Unreadable(f"{name} on {node}: can't read it to check ({type(e).__name__})") from None
-    if got != m["sha512"]:
+    if got != want:
         fix = (f"Delete that file on {node}: the next distribute copies the published one there again"
                if node != pve.here() else
                "This is the runner's own copy, the one every node's is copied from: rebuild the image, or copy a good "
                "one back from another node and check its sha512 against the manifest")
-        raise RuntimeError(f"{name} on {node}: sha512 {got[:12]}… isn't its manifest's {m['sha512'][:12]}…; "
+        raise RuntimeError(f"{name} on {node}: sha512 {got[:12]}… isn't its manifest's {want[:12]}…; "
                            f"not using it. {fix}")
     _VERIFIED.add(key)
 

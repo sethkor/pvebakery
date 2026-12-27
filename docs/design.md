@@ -518,21 +518,28 @@ recipe (`distribution.manifests_behind`), until its manifests are there:
 - **No image of the recipe is pruned on any node**, no baseline is removed on any node (the newer image's is one this
   node doesn't know to keep), and the recipe's record in `state.records` isn't written. Images this node does know are
   still copied to nodes that lack them, and its manifests still go to every node.
-- **No guest of the recipe is refreshed**, unless its launch template pins an image: the guests that run the newer
-  build stay on it rather than being swapped down to an older one. The refresh's log names each guest left alone
-  (`refresh <name>: not refreshed: this node's manifests are behind for <recipe> (…)`), and it isn't a failure. A swap
-  that was cut off is still put back. Everything else a refresh does for a guest that's up to date waits too: its HA
-  and replication settings, a container's resize, a secret rotation, and a warm pool following its dispatcher's new
-  slot or key.
-- **A ⚠️ alert says so at most once a day** (one from a distribute, and one from a refresh that left guests alone,
-  which names them), naming each recipe, the build `state.json` records and the newest this node has a manifest of.
+- **No guest of the recipe gets a newer image**, unless its launch template pins one: the image a guest already runs
+  (`guests.json`'s) is its target meanwhile, so the guests on the newer build stay on it rather than being swapped down
+  to an older one. The refresh's log names each guest whose image change waits (`refresh <name>: not refreshed to a
+  newer image: this node's manifests are behind for <recipe> (…)`), and it isn't a failure. A guest that was never
+  made waits, and so does one whose template has since moved to this recipe from another.
+- **The rest of a refresh goes on:** HA and replication settings, the files, a container's resize, the drift warning, an
+  older template VM's removal, and a swap that was cut off is put back. A swap onto the image the guest runs does too (a
+  secret rotation, drift applied by name, an `onDemand` guest's fresh disk, a warm pool's worker made again for its
+  dispatcher's new slot or key), if this node has that image's manifest, whose sha512 the image is checked against.
+  Without that manifest nothing is swapped: a rotation waits, with a ⚠️ at most once a day naming the image, and is
+  tried at the first daily check after the manifest is there; a refresh by name, a pool or a lost template VM that
+  needs it fails with a ❌, the guests left as they were. A pool's worker out of date by image only is left.
+- **A ⚠️ alert says so at most once a day** (one from a distribute, and one from a refresh whose guests' image change
+  waits, which names them), naming each recipe, the build `state.json` records and the newest this node has a manifest
+  of.
 
 It ends by itself when this node builds the recipe again (its new build is then the newest everywhere), though the
 builds in between stay without a manifest there, so that node can't use one as a pin. To end it at once, copy the
 manifests from a node that has them: the alert gives the command (`rsync -a --ignore-existing` of
 `<storage.base>/lib/images/` from that node; manifests never change once written, so nothing is overwritten). When
-`state.json` can't be read at all, every recipe counts as behind until it can: this fails closed, and only delays a
-prune or a refresh.
+`state.json` can't be read at all, every recipe counts as behind until it can, and no unpinned guest is refreshed at
+all, not even its settings: this fails closed, and only delays a prune or a refresh.
 
 Every record in `state.json` counts, one of a pipeline since removed from the tree too (its images are still on the
 nodes, and still pruned). So a recipe that was only built while this node was away, and whose pipeline is gone, stays

@@ -397,9 +397,10 @@ recipe.
 A `two-slots` refresh takes the running slot as the old one. If neither runs (HA gave up on it, or someone stopped
 it), the old one is the slot pvebakery last made active, if it still exists: it's kept for rollback, never the one
 replaced, and once the new slot is active it's taken out of HA, not started at boot and no longer replicated. Until
-then it's left stopped. A new slot that fails before that is removed, and the next refresh tries again (not held). With
-a `dataVolume`, the old slot is always the one holding it, and a handover that fails once the volume is moving puts it
-back and starts the old slot, stopped before or not ([below](#a-two-slots-data-volume)).
+then it's left stopped. A new slot that fails before that is removed (with a `dataVolume`, one whose old slot's
+replicas can't be dropped is stopped and kept instead: step 2 [below](#a-two-slots-data-volume)), and the next refresh
+tries again (not held). With a `dataVolume`, the old slot is always the one holding it, and a handover that fails once
+the volume is moving puts it back and starts the old slot, stopped before or not.
 
 What a launch or refresh does, in order: the guest is made from the image (a container made by `pct create` then gets
 the image's own cron and shadow files back, before its first start; a same-identity refresh's new root filesystem gets
