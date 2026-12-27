@@ -53,6 +53,7 @@ jobs:
           while IFS= read -r -d '' f; do
             [[ -f $f && ! -L $f ]] || continue
             if [[ $f != *.sh ]]; then
+              first=
               IFS= read -r first 2>/dev/null < "$f" || true
               [[ $first =~ $shebang ]] || continue
             fi
