@@ -159,6 +159,11 @@ class NotOurs(RuntimeError):
     """The guest with an instance's VMID isn't the one that was to be destroyed: left alone."""
 
 
+class OtherName(NotOurs):
+    """It has our tag, but not the name our instances have: a copy of one, or made before naming.instance_prefix was
+    changed. No clean-up will ever take it."""
+
+
 class OutputCut(Exception):
     """exec_large's output didn't arrive whole, or can't be taken: over its limit, a read short, cut, not base64 or
     past READ_DEADLINE, a sha256 that doesn't match, or not UTF-8. Never half of it."""
@@ -1429,7 +1434,7 @@ def disk_gib(spec):
 
 
 def check_ours(what, cfg, made_by):
-    """Raises NotOurs unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG, named as our
+    """Raises NotOurs (OtherName for its name) unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG, named as our
     instances are (a clone made by hand has their tags and note, but another name) and its note names <made_by>, the
     owner token it had when it was made or judged a leftover (None: no owner). Another build, or anyone, may have made a
     new guest with that VMID since."""
@@ -1437,7 +1442,8 @@ def check_ours(what, cfg, made_by):
         raise NotOurs(f"{what} isn't tagged {TAG}; not destroying it")
     name = str(cfg.get("name") or cfg.get("hostname") or "")   # a VM's, a container's
     if not name.startswith(config.INSTANCE_PREFIX + "-"):
-        raise NotOurs(f"{what} is named {name or 'nothing'}, not {config.INSTANCE_PREFIX}-…; not destroying it")
+        raise OtherName(f"{what} is named {name or 'nothing'}, not {config.INSTANCE_PREFIX}-…; not destroying "
+                        "it")
     got = owner.owner_in_note(cfg.get("description"))
     if got != made_by:
         raise NotOurs(f"{what} has another owner ({got or 'none'}, not {made_by or 'none'}); not destroying it")

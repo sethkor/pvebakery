@@ -312,7 +312,7 @@ seals have no mask and `check` refuses the flag there.
 | `name` | yes | As the file name |
 | `description` | no | Free text |
 | `node` | yes | `runner` (the node the site config's `runner` chooses) or a node name. A pipeline whose `node` is neither `runner` nor the node running the build fails at setup |
-| `preferredNode` | no | Only with `node: runner`. A node name: builds go there when it is online and has room, else to the runner |
+| `preferredNode` | no | Only with `node: runner`. A node name: builds go there when it is online and has room, else to the runner. With [`jobs.max_builds`](config.md#jobs) above 1 that includes room beside another build: a second one goes to the runner rather than wait, and the runner's memory isn't checked unless another build keeps some there |
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256: the build and test instances', VMs and containers alike. 2048 or more for a pipeline on an Ubuntu parent (`check` refuses less for a VM, and every command stops until it's changed; it warns for a container): its test instance's CVE scan (`oscap`) peaked at 980 MiB and was killed out of memory in a 1024 MiB VM (measured 2026-12-11; a 1024 MiB container passed, close to its limit). A scan killed so is recorded as failed, its error naming memory |
 | `vmidRange` | yes | `[first, last]`, each 100 to 999999999, `first < last`. Build and test instances take the first free VMID in it. No launch template may use a VMID in any infrastructure's range |

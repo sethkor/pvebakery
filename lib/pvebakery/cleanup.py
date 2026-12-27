@@ -76,7 +76,8 @@ def shown(name):
 def sweep_instances(node, infra, left, log):
     """The leftover instances on <node> in <infra>'s range destroyed. Each one's VMID is this build's (room.claim_vmid)
     before its owner is read for the last time and it goes: another build that found it too, or one that just made its
-    own instance with that VMID, never has it destroyed under it."""
+    own instance with that VMID, never has it destroyed under it. Then the VMID is anyone's again."""
+    claimed = False
     for kind, what, destroy in (("qemu", "VM", instance.destroy_vm), ("lxc", "CT", instance.destroy_ct)):
         for vmid in instance.half_made(node, infra, kind):
             left.spared = True
@@ -96,15 +97,22 @@ def sweep_instances(node, infra, left, log):
                         left.warn(f"{node}:{vmid}", f"build instance {what} {vmid} on {node} (owner: {made_by}) isn't "
                                   f"cleaned up: {why}", log)
                     continue
+                claimed = True
                 log.line(f"leftover instance {what} {vmid} on {node}: destroying")
                 destroy(node, vmid, log, made_by)
             except instance.NotOurs as e:   # it changed hands since, or is a copy of one
                 left.spared = True
                 log.line(f"instance {what} {vmid} on {node} left alone: {e}")
+                if isinstance(e, instance.OtherName):
+                    left.warn(f"{node}:{vmid}", f"{e}, so it's never cleaned up, on {node}. If it's a build instance "
+                              "from before naming.instance_prefix was changed, destroy it by hand; if it's a copy you "
+                              f"want, take its tag {instance.TAG} off", log)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 if vmid in instance.our_instances(node, infra, kind):
                     raise
                 log.line(f"leftover instance {what} {vmid} on {node}: gone meanwhile")
+    if claimed:
+        room.release_room("vmids")
 
 
 def sweep_staging(node, staging, left, log):

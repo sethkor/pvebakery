@@ -347,6 +347,44 @@ class CleanUp(Base):
         self.assertEqual(list(self.node()["vms"]), ["9900"])
         self.assertNotRegex(self.calls(), r"qm (stop|destroy) 9900\b")
 
+    def test_a_leftover_goes_before_the_room_it_holds_is_looked_at(self):
+        """A killed build's VM has the memory, beside a running build: waiting for that one would be in vain."""
+        self.node(vms={"9900": self.vm(self.dead())})
+        self.add(memory={LOCAL: 1})
+        self.patch("ROOM_WAIT", -1)
+        self.patch("free_mib", lambda node: 1 if "9900" in self.node()["vms"] else 10**6)
+        real, held = pk.take_room, []
+
+        def take_room(*a):
+            held.append(self.mine().get("vmids"))
+            return real(*a)
+        self.patch("take_room", take_room)
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(held, [None], "the leftover's VMID isn't kept while it may wait")
+
+    def test_a_clean_up_that_fails_is_a_failed_build_as_before(self):
+        self.patch("take_room", lambda *a: self.fail("it goes no further"))
+        e = subprocess.CalledProcessError(2, ["pvesh", "get", "/cluster/resources"], stderr="boom")
+        with mock.patch.object(pk, "sweep_instances", mock.Mock(side_effect=e)):
+            rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.state()["hello"]["failed"]["stage"], "setup pvesh get /cluster/resources")
+        self.assertIn("Retries when an input changes", self.posts[-1][1])
+
+    def test_a_leftover_with_another_name_is_said_once_a_day(self):
+        """naming.instance_prefix was changed since, or it's a copy made by hand."""
+        self.node(vms={"9900": {**self.vm(self.dead()), "name": "old-x-1-build"}})
+        for want in (1, 0):
+            self.posts.clear()
+            rc, out = self.run_it()
+            self.assertEqual(rc, 0, out)
+            said = [t for alert, t in self.posts if alert and "never cleaned up" in t]
+            self.assertEqual(len(said), want, self.posts)
+        self.assertIn("VM 9900 is named old-x-1-build, not bake-", out)
+        self.assertEqual(list(self.node()["vms"]), ["9900"])
+        self.assertNotRegex(self.calls(), r"qm (stop|destroy) 9900\b")
+
     def test_a_leftover_whose_vmid_another_build_has_is_left_to_it(self):
         self.node(vms={"9900": self.vm(self.dead())})
         self.add(vmids=[9900])
@@ -539,6 +577,69 @@ class Room(Base):
         self.assertEqual(waits, [pk.ROOM_POLL], "no busy loop")
         self.assertIn("unknown MiB of memory available", self.said[0])
 
+    def unreadable(self, times):
+        """pve.free_gib and cached_files fail the first <times>, each time another way."""
+        errors = [subprocess.CalledProcessError(255, ["pvesh"]), subprocess.TimeoutExpired(["pvesh"], 120),
+                  ValueError("not JSON")]
+        def failing(real):
+            left = [errors[i % 3] for i in range(times)]
+
+            def read(*a):
+                if left:
+                    raise left.pop()
+                return real(*a)
+            return read
+        for name in ("free_gib", "cached_files"):
+            self.patch(name, failing(getattr(pk, name)))
+
+    def test_free_space_that_cant_be_read_doesnt_end_a_wait(self):
+        self.add(space={LOCAL: 1})
+        self.unreadable(3)
+        real_sleep, waits = time.sleep, []
+
+        def sleep(s):
+            if s != pk.ROOM_POLL:
+                return real_sleep(s)
+            waits.append(s)
+            self.drop()   # nor does it once that build has ended
+        with mock.patch.object(pk.time, "sleep", sleep):
+            self.room(20)
+        self.assertEqual(len(waits), 3)
+        self.assertIn("can't be read", self.said[0])
+        pk.release_room()
+        self.add(space={LOCAL: 1})
+        self.unreadable(9)
+        self.patch("ROOM_WAIT", -1)
+        with self.assertRaisesRegex(pk.NoRoom, "the free space in .* can't be read"):
+            self.room(20)
+
+    def test_storage_that_cant_be_read_fails_a_build_with_nothing_to_wait_for(self):
+        pk.clear_job()
+        for name in ("free_gib", "cached_files"):
+            with self.subTest(name=name), mock.patch.object(pk, name, mock.Mock(side_effect=ValueError("not JSON"))):
+                rc, out = self.run_it()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("failed at setup (storage)", self.posts[-1][1])
+                self.assertIn("Retries at the next run", self.posts[-1][1])
+                self.assertEqual(self.state().get("hello", {}), {})
+
+    def test_run_json_is_read_again_for_a_while_but_a_copy_doesnt_wait_for_it(self):
+        self.add(space={LOCAL: 6})
+        real, fails, waits = pk.run_entries, [], []
+
+        def run_entries(again=False):
+            if fails:
+                raise fails.pop()
+            return real(again)
+        self.patch("run_entries", run_entries)
+        with mock.patch.object(pk.time, "sleep", waits.append), redirect_stdout(io.StringIO()):
+            fails[:] = [OSError(5, "I/O error"), ValueError("unreadable")]
+            self.assertEqual(len(pk.others()[0]), 1)
+            self.assertEqual(waits, [pk.LOCK_POLL] * 2)
+            fails[:] = [OSError(5, "I/O error")]
+            self.assertEqual(pk.reserved_gib(LOCAL), 0)
+            self.assertEqual(len(waits), 2)
+
     def test_the_recycle_bin_stays_when_emptying_it_isnt_enough(self):
         self.add(space={LOCAL: 15})
         self.patch("ROOM_WAIT", -1)
@@ -669,6 +770,23 @@ class Room(Base):
             self.drop()
             pk.wait_parent(file, before, LOCAL, "import", self.log)
         self.assertEqual(len(waits), 1, "or until that build ended")
+
+    def test_a_list_that_cant_be_read_doesnt_end_the_wait_for_a_parent(self):
+        self.room(100)
+        self.add(on=LOCAL, parent="x.qcow2")
+        before = pk.name_parent("x.qcow2")
+        self.drop()   # it has ended: only a list that was read says whether the file is there
+        self.unreadable(3)
+        waits = []
+        with mock.patch.object(pk.time, "sleep", waits.append):
+            pk.wait_parent("x.qcow2", before, LOCAL, "import", self.log)
+        self.assertEqual(waits, [pk.LOCK_POLL] * 3)
+        self.patch("DOWNLOAD_TIMEOUT", 0.05)
+        self.patch("LOCK_POLL", 0.01)
+        with mock.patch.object(pk, "cached_files", mock.Mock(side_effect=ValueError("not JSON"))), \
+                self.assertRaisesRegex(pk.NoRoom, "couldn't be read") as cm:
+            pk.wait_parent("x.qcow2", before, LOCAL, "import", self.log)
+        self.assertEqual(cm.exception.beside, before)
 
     def test_a_wrong_parent_stays_while_another_build_uses_it(self):
         self.room(100)

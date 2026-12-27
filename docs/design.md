@@ -196,7 +196,8 @@ sequenceDiagram
 
 A build runs on one node, the build node (the infrastructure's `preferredNode` when it's online and has room, else
 the runner), in a VMID range of its own, and every build and test instance carries the build tag. That tag is the
-only thing pvebakery ever destroys without a launch template naming it.
+only thing pvebakery ever destroys without a launch template naming it. With `jobs.max_builds` above 1, a second build
+may go to the runner instead of waiting for the `preferredNode`: that node has no room for it beside the first.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
 agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
@@ -806,11 +807,12 @@ its own `vmidRange`, on the build node and the runner, and the directories in st
 | There is none (an older pvebakery's) | Destroyed, unless a job of an older pvebakery may be running |
 
 The owner, the tag and the name (`naming.instance_prefix`) are read again right before each destroy, also when a build
-cleans up after itself, so a guest that took the VMID meanwhile is left alone, and so is a clone of an instance. While
-Proxmox creates a guest it has no tags, name or notes yet, just `lock: create` and a `meta` line of Proxmox's own: one
-cut off just then is left alone too, and named in the log of each build that uses the range. Don't edit the notes of a
-build instance you keep for a look (`terminateOnFailure: false`): the next build destroys it as
-before, once the build that made it has ended.
+cleans up after itself, so a guest that took the VMID meanwhile is left alone. So is one with the tag but another name,
+a clone of an instance or one from before the prefix was changed, with an alert once a day. While Proxmox creates a
+guest it has no tags, name or notes yet, just `lock: create` and a `meta` line of Proxmox's own: one cut off just then
+is left alone too, and named in the log of each build that uses the range. Don't edit the notes of a build instance you
+keep for a look (`terminateOnFailure: false`): the next build destroys it as before, once the build that made it has
+ended.
 
 **What a build keeps for itself.** Its `run.json` entry has, each checked and written in one step under the mutex below:
 
@@ -820,7 +822,7 @@ before, once the build that made it has ended.
   runner when that's another node. `distribute`, `restore-image` and other builds leave it free, on top of the 10 GiB
   margin. The storage that holds the instances' disks (`storage.disk`) isn't checked, as before.
 - **Memory**, the infrastructure's `memoryMiB`, on the build node. It's compared with what the node has available only
-  when another build runs there. ZFS's cache counts as used, so the figure is on the low side.
+  when another build keeps some there, so not for a build that goes to a runner where none does. ZFS's cache counts as used, so the figure is on the low side.
 
 A build that finds too little room beside another one waits up to 30 minutes for it, holding none of these meanwhile.
 Then it stops with a routine notification, isn't recorded as a failed build, and goes back in line in its old place: its

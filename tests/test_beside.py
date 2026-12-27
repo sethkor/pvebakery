@@ -121,6 +121,7 @@ class Beside(Helpers, bakery.BuildBase):
 
     def test_a_parent_that_cant_be_named_now_isnt_a_failed_build(self):
         """The mutex held too long, no quorum, a run.json that can't be read: they pass, so the next run builds."""
+        self.patch("RIDE_OUT", -1)
         for e in (OSError(110, "the cluster's state lock stayed held"), ValueError("run.json unreadable")):
             with self.subTest(e=e), mock.patch.object(pk, "name_parent", mock.Mock(side_effect=e)):
                 rc, out = self.run_it()
@@ -129,6 +130,18 @@ class Beside(Helpers, bakery.BuildBase):
                 self.assertIn("Retries at the next run", self.posts[-1][1])
                 self.assertNotIn("hello", self.state())
         self.assertEqual(self.run_it()[0], 0)
+
+    def test_a_run_json_that_cant_be_written_for_a_moment_doesnt_end_the_build(self):
+        real, fails = pk.name_parent, [OSError(30, "Read-only file system"), ValueError("run.json unreadable")]
+
+        def name_parent(file):
+            if fails:
+                raise fails.pop()
+            return real(file)
+        self.patch("LOCK_POLL", 0)
+        self.patch("name_parent", name_parent)
+        rc, out = self.run_it()
+        self.assertEqual((rc, fails), (0, []), out)
 
     def test_an_image_gone_from_the_bin_meanwhile_doesnt_stop_the_others(self):
         now = time.time()
