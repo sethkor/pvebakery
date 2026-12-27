@@ -10,10 +10,11 @@
                                                  (--no-storage: check only); --dry-run: says what it would write and
                                                  run. A stand-in node it leaves (an example's node2), or this node
                                                  named twice, is a note, to fix by hand
-    pvebakery check [--root DIR]                 validate every file of the tree and their references
-    pvebakery sources [--root DIR]               resolve every dependency source now (network), as JSON
-    pvebakery run --dry-run [PIPELINE ...]       what each pipeline would build and why; builds nothing
-          [--root DIR] [--state FILE] [--sources-file FILE] [--now YYYY-MM-DDTHH:MM[Z]]
+    pvebakery [--root DIR] check                 validate every file of the tree and their references
+    pvebakery [--root DIR] sources               resolve every dependency source now (network), as JSON
+    pvebakery [--root DIR] run --dry-run [PIPELINE ...]
+                                                 what each pipeline would build and why; builds nothing
+          [--state FILE] [--sources-file FILE] [--now YYYY-MM-DDTHH:MM[Z]]
     pvebakery storage                            root on the runner node: the pipeline's dataset and storage on every
                                                  online node
     pvebakery cache [--parents FILE]             root on the runner node: every recipe's parent image, newest build, on
@@ -73,8 +74,8 @@
                                                  default)
     pvebakery --version                          the release (the VERSION file beside lib/)
 
-The tree is --root, else the site config's `tree`. Only the runner node (runner.node or runner.check in the site
-config) builds, caches, distributes and refreshes. Needs python3-yaml.
+The tree is --root (always before the command), else the site config's `tree`. Only the runner node (runner.node or
+runner.check in the site config) builds, caches, distributes and refreshes. Needs python3-yaml.
 """
 import argparse
 import json
@@ -235,6 +236,15 @@ def main(argv=None):
     if a.cmd in ("daily", "summary") and config.CONFIG_FILE is None:   # the timers, before the site config is written
         print(f"{config.LOG_PREFIX}: no site config ({config.CONFIG_DEFAULT}, {config.CONFIG_OLD} or "
               f"$PVEBAKERY_CONFIG): not running {a.cmd}", file=sys.stderr)
+        # State in the default directory (a moved state.dir is only in the config): it was set up, so the config is
+        # lost, not still to come. The unit fails: the only sign, as where to post is in the config too.
+        left = [p for p in (os.path.join(config.CLUSTER_LIB, n) for n in ("state.json", "guests.json"))
+                if os.path.exists(p)]
+        if left:
+            print(f"{config.LOG_PREFIX}: but {left[0]} is there, so pvebakery was set up: nothing is built or "
+                  "refreshed until the site config is back (`pvebakery purge --state` if it was removed for good)",
+                  file=sys.stderr)
+            return 1
         return 0
     config.TREE = os.path.abspath(a.root)   # launch hooks too come from this tree
 

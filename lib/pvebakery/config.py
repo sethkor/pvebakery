@@ -281,6 +281,13 @@ class _ConfigLoader(yaml.SafeLoader):
             raise yaml.composer.ComposerError(None, None, "aliases aren't allowed", self.peek_event().start_mark)
         return super().compose_node(parent, index)
 
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, KeyError, AttributeError, TypeError) as e:   # !!int x, or a date with a month 13
+            raise yaml.constructor.ConstructorError(None, None, f"a value it can't read ({type(e).__name__}: {e})",
+                                                    node.start_mark) from None
+
 
 def _cfg_err(path, node, what):
     return ConfigError(f"{path}:{node.start_mark.line + 1}: {what}")
@@ -297,8 +304,10 @@ def _cfg_check(path, key, node, value):
         return value
     kind = check if isinstance(check, str) else check[0]
     if kind == "path":
-        if not isinstance(value, str) or not ABS_PATH.fullmatch(value) or len(value) < 2:
-            raise _cfg_err(path, node, f"{key}: an absolute path, not {value!r}")
+        # Normalised first: // would become the empty string below, which a command takes as the current directory
+        if (not isinstance(value, str) or not ABS_PATH.fullmatch(value)
+                or not os.path.normpath(value).strip("/")):
+            raise _cfg_err(path, node, f"{key}: an absolute path other than /, not {value!r}")
         return value.rstrip("/")
     if kind == "guest_dir":
         if not isinstance(value, str) or not GUEST_DIR.fullmatch(value) or not value.startswith(check[1:] or ("/",)):
@@ -362,20 +371,23 @@ def _cfg_check(path, key, node, value):
     if kind == "no_line":
         try:
             rx = re.compile(value) if isinstance(value, str) else None
-        except re.error:
+        except (re.error, OverflowError, RecursionError):   # a repeat count too large, groups nested too deeply
             rx = None
         if rx is None or rx.groups != 2:
             raise _cfg_err(path, node, f"{key}: a regular expression with two groups (this node, the holder) or null")
         return value
     if kind == "hint":
         try:
+            # Plain fields only: a conversion or a format ({name!x}, {name:d}) could fail when hint() fills it in
             ok = (isinstance(value, str) and ONE_LINE.fullmatch(value)
-                  and {f for _, f, _, _ in string.Formatter().parse(value) if f is not None} <= set(check[1:]))
+                  and all(f is None or f in check[1:] and not spec and conv is None
+                          for _, f, spec, conv in string.Formatter().parse(value)))
         except ValueError:   # an unmatched { or }
             ok = False
         if not ok:
             raise _cfg_err(path, node, f"{key}: one line of text whose fields are only "
-                                       f"{', '.join('{' + f + '}' for f in check[1:]) or 'none'}")
+                                       f"{', '.join('{' + f + '}' for f in check[1:]) or 'none'}, as written here "
+                                       f"(no ! or : in one)")
         return value
     raise AssertionError(key)
 
@@ -499,6 +511,8 @@ def _cfg_secret_sources(path, loader, node):
                     raise _cfg_err(path, vn, f"{w}.timeout: a whole number of seconds (1-{SECRET_TIMEOUT_MAX}), "
                                              f"not {value!r}")
             elif k == "env":
+                if isinstance(vn, yaml.MappingNode):   # a variable twice: PyYAML keeps the last one silently
+                    _cfg_pairs(path, vn, f"{w}.env")
                 value = {} if value is None else value
                 if not isinstance(value, dict):
                     raise _cfg_err(path, vn, f"{w}.env: a mapping of variable: value")
@@ -587,6 +601,8 @@ def load_config(path):
             loader.dispose()
     except UnicodeDecodeError:
         raise ConfigError(f"{path}: not UTF-8 text") from None
+    except RecursionError:   # PyYAML composes recursively: a few hundred nested [ or { (fuzz_site_config)
+        raise ConfigError(f"{path}:{loader.line + 1}: not YAML: nested too deeply") from None
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         raise ConfigError(f"{path}:{mark.line + 1 if mark else '?'}: not YAML: "

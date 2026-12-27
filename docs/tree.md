@@ -316,7 +316,7 @@ seals have no mask and `check` refuses the flag there.
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256: the build and test instances', VMs and containers alike. 2048 or more for a pipeline on an Ubuntu parent (`check` refuses less for a VM, and every command stops until it's changed; it warns for a container): its test instance's CVE scan (`oscap`) peaked at 980 MiB and was killed out of memory in a 1024 MiB VM (measured 2026-12-11; a 1024 MiB container passed, close to its limit). A scan killed so is recorded as failed, its error naming memory |
 | `vmidRange` | yes | `[first, last]`, each 100 to 999999999, `first < last`. Build and test instances take the first free VMID in it. No launch template may use a VMID in any infrastructure's range |
-| `network.bridge` | yes | The bridge the instances' one NIC is on |
+| `network.bridge` | yes | The bridge the instances' one NIC is on: a bridge's or an SDN vnet's name, of the characters Proxmox VE takes (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` (untagged) or 1 to 4094. Instances get their address by DHCP |
 | `terminateOnFailure` | yes | `true` or `false`. `false` keeps a failed build's instances for a look. A test instance that was given `testSecrets` is always destroyed |
 
@@ -420,7 +420,7 @@ two-slots template may have.
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `swapMiB` | no | Containers only. An integer ≥ 0. `0` keeps the container's tmpfs secrets and memory off the node's swap. Left out: Proxmox's default (512) and no drift check |
 | `rootDiskGiB` | no | A positive integer. The root disk is this or the recipe's `rootDiskGiB`, whichever is larger |
-| `network.bridge` | yes | The NIC's bridge |
+| `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` (untagged) or 1 to 4094 |
 | `network.address` | yes | `dhcp` or `a.b.c.d/nn` (each octet 0-255, `nn` up to 32). `two-slots` needs `dhcp`: both slots run side by side during a swap |
 | `network.gateway` | no | `a.b.c.d`. Only with a static `address` (DHCP gives one) |
@@ -431,7 +431,7 @@ two-slots template may have.
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `secretsSuppliedElsewhere` | no | A list of names the recipe version's `expectsSecrets` lists and `secrets` doesn't supply, because something else puts them in `<guest.config_dir>/secrets/`: a `launchHook`, or the image's own code (from its data volume, say: a data volume can't be mounted under `/etc` itself). Each once. `check` refuses a name the recipe version doesn't expect, or one `secrets` supplies too. See [Expected secrets](#expected-secrets) below |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
-| `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
+| `files[].path` | yes | An absolute path, not `<guest.config_dir>/secrets` or under it (that is what `secrets` is for). Each path once |
 | `files[].content` | one of | The file's text |
 | `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>` |
 | `healthCheck.baked` | one of | A shell command: what the image alone makes true. The build's test stage runs it too, for every launch template of the recipe, enabled or not, and a failure fails the build |
@@ -439,7 +439,7 @@ two-slots template may have.
 | `healthCheck.logPassing` | no | `true` or `false` (default). `true`: a passing try's last line on stderr is logged ("health check passed, and said: …", up to 200 characters), so a check can pass and still say what an operator should read; the check must then print no secret on stderr. Off, nothing a passing check prints is logged |
 | `launchCommand` | no | A shell command run as root in the guest after its secrets, files and data volume (for example, to start services that need them). 120 s; a failure fails the launch |
 | `pin` | no | An image file of this recipe, `<naming.image_prefix>-<recipe>-<x.y.z>-<n>.qcow2` (VM) or `.tar.zst` (container). The guest runs it instead of the newest image, and it is never pruned |
-| `guestName` | no | 2 to 42 lower-case letters, digits and `-`, starting with a letter and not ending with `-`. The guest is named `<guestName>-<vmid>` (default `<name>-<vmid>`); cloud-init makes that a VM's hostname |
+| `guestName` | no | 2 to 42 lower-case letters, digits and `-`, starting with a letter and not ending with `-`. The guest is named `<guestName>-<vmid>` (default `<name>-<vmid>`); cloud-init makes that a VM's hostname, so it's 63 characters at most (not checked for a container with its own `hostname`, nor for template VMs, which never start): a template with a long `name` needs a `guestName` |
 | `hostname` | no | Same-identity containers only. Same format as `guestName`, unique across templates. The container's hostname at a fresh launch instead of `<guestName>-<vmid>`. A refresh keeps the existing one |
 | `hostKey` | no | Containers only. A file name in `secrets.dir` (not ending `.pub`) for the container's ed25519 SSH host key. Made there, with its `.pub`, at the first launch; written into every new root filesystem as the only host key sshd offers |
 | `launchHook` | no | Same-identity containers only. The name of `launch-hooks/<name>.sh` (`[a-z][a-z0-9-]{0,40}`), which must exist. See [Launch hooks](#launch-hooks) |
@@ -750,7 +750,7 @@ small one to start from. The contract:
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `rootDiskGiB` | no | As for two-slots |
-| `network.bridge` | yes | The NIC's bridge |
+| `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` or 1 to 4094 |
 | `network.address` | yes | `dhcp` |
 | `authorizedKey.from` | yes | An absolute path in the dispatcher: its public key |
@@ -790,7 +790,7 @@ linked clones (a CI runner manager, say) is the site's software. A template VM i
 | `cores` | yes | An integer ≥ 1 (the clones' starting size) |
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `rootDiskGiB` | no | As for two-slots |
-| `network.bridge` | yes | The NIC's bridge |
+| `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` or 1 to 4094 |
 | `network.address` | yes | `dhcp` |
 | `pin` | no | An image file of this recipe ending `.qcow2` |

@@ -14,7 +14,7 @@
 #      units`, named for the site config's naming.unit_prefix) into /etc/systemd/system; if they can't be written,
 #      it stops there with nothing switched. Then it points /usr/local/lib/pvebakery/current at the release and
 #      /usr/local/sbin/pvebakery at current/bin/pvebakery (a rename each, so a command never sees half of one).
-#   3. Reloads systemd and enables the daily and weekly-summary timers. Until there's a site config they exit quietly
+#   3. Reloads systemd and enables the daily and weekly-summary timers. Until there's a first site config they exit quietly
 #      ($PVEBAKERY_CONFIG, else /etc/pve/pvebakery/pvebakery.yaml, else the per-node /etc/pvebakery/pvebakery.yaml
 #      older releases used), as they do on every node that isn't the runner, so install.sh needn't run again once
 #      it's written, unless the units carry something from it: a config kept elsewhere ($PVEBAKERY_CONFIG, which

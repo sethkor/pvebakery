@@ -13,11 +13,18 @@ lives](#where-it-lives)). pvebakery reads `--config FILE` or `--config=FILE` (on
 `/etc/pve/pvebakery/pvebakery.yaml`, then `/etc/pvebakery/pvebakery.yaml` (the per-node copy 0.2.0 and earlier
 read, so an existing install keeps working); with none, every setting is its default. A file named by `--config` or
 `$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
-document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
-file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
+document, no aliases, no key twice (in a secret source's `env` too), at most 64 KiB, and **an unknown key or a bad
+value fails closed**, naming the file (and the line, for a single key's value), so a typo never silently falls back to
+a default. A path is absolute and never `/` itself, however it's written (`//`, `/x/..`). Its hooks run as
 root: keep it where only root can write. On a new install, `pvebakery init` writes it from
 [examples/pvebakery.yaml](../examples/pvebakery.yaml) with the node it runs on as `runner.node`, and never over a
 config that's there (README.md, [Commands](../README.md#commands)).
+
+With no site config, the timers' runs (`daily` and `summary`) do nothing and exit 0, as before `pvebakery init`. If the
+default `state.dir` holds a `state.json` or `guests.json`, though, pvebakery was set up and the config is lost (or this
+node has no copy of a per-node one): they do nothing and exit 1, so the unit shows as failed and the journal says why.
+Nothing is posted, since where to post is in the config, and state in a `state.dir` of your own isn't seen, since that's
+in the config too.
 
 ## Where it lives
 
@@ -438,7 +445,8 @@ Optional commands (argv lists, absolute path first) pvebakery runs at fixed poin
 ## `hints`
 
 The commands messages tell an operator to run, so they match how your site runs pvebakery. `{name}` is a launch
-template, `{vmid}` a guest's VMID. Each is one line whose only fields are those shown.
+template, `{vmid}` a guest's VMID. Each is one line whose only fields are those shown, written exactly so: a
+conversion or a format (`{name!r}`, `{name:>10}`) is refused. A literal brace is written twice.
 
 | Key | Default |
 |---|---|
