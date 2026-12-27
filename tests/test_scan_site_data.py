@@ -110,6 +110,25 @@ class ScanSiteData(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (1, f"to-{name}: in its path: private-ipv4: {name}\n"
                                                        f"to-{name}:1: private-ipv4: {target}\n"))
 
+    def test_a_symlink_to_the_denylist_is_scanned(self):
+        """The denylist itself is skipped, however its path is spelled (it would match itself); a symlink to it isn't:
+        its name and target are published."""
+        name, target = dotted(10, 7, 7, 7), dotted(10, 8, 8, 8)
+        with tempfile.TemporaryDirectory() as d:
+            tree = os.path.join(d, "tree")
+            os.mkdir(tree)
+            with open(os.path.join(tree, f"{target}.deny"), "w") as f:
+                f.write("gw-" + "lab\n")
+            os.symlink(f"{target}.deny", os.path.join(tree, f"to-{name}"))
+            os.symlink("tree", os.path.join(d, "alias"))
+            for spelled in (os.path.join(tree, f"{target}.deny"), os.path.join(tree, "..", "tree", f"{target}.deny"),
+                            os.path.join(d, "alias", f"{target}.deny"), os.path.join(tree, f"to-{name}")):
+                with self.subTest(denylist=os.path.relpath(spelled, d)):
+                    r = subprocess.run(["bash", SCAN, "--denylist", spelled, tree], check=False, capture_output=True,
+                                       text=True)
+                    self.assertEqual((r.returncode, r.stdout), (1, f"to-{name}: in its path: private-ipv4: {name}\n"
+                                                                   f"to-{name}:1: private-ipv4: {target}\n"))
+
     def test_an_address_beside_a_word_character(self):
         ip = dotted(10, 7, 7, 7)
         for line in (f"host_{ip}", f"{ip}_eth0", f"srv{ip}", f"{ip}via"):
