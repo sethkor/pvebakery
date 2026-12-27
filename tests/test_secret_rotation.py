@@ -594,9 +594,10 @@ class ScheduledRotation(SecretsBase):
         self.secret("hello")
         self.run_it()
         path = os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json")
-        os.rename(path, path + ".away")
+        away = os.path.join(self.d, "1.0.0-1.json.away")   # not beside it: any file there is read as a manifest
+        os.rename(path, away)
         self.secret("hello", NEW)
-        return lambda: os.rename(path + ".away", path)
+        return lambda: os.rename(away, path)
 
     def test_a_rotation_goes_ahead_while_a_newer_builds_manifest_is_missing(self):
         self.enable("hello")
