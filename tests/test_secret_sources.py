@@ -306,6 +306,9 @@ class Runner(unittest.TestCase):
         self.assertEqual(got, {"a": VALUE})
         self.assertLess(time.monotonic() - t, 15, "not the whole timeout")
         self.setUp()
+        self.source(f'sleep 40 &\nprintf "{VALUE}"', timeout=1)   # less than the 2 s of silence left
+        self.assertEqual(self.read({"source": "op", "ref": "r", "as": "a"}), {"a": VALUE})
+        self.setUp()
         self.source("sleep 40 &\nexit 3", timeout=10)
         self.fails({"source": "op", "ref": "r", "as": "a"}, why="exit 3")
 

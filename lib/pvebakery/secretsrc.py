@@ -246,6 +246,7 @@ def _command_value(source, spec, ref, guest_name, log):
             now = time.monotonic()
             if quiet is None and _ended(p):
                 quiet = now   # what it wrote itself is in the pipes by now
+                end = max(end, now + LEFT_QUIET)   # it answered in time: a silent child doesn't make that a timeout
             if quiet is not None and (not sel.get_map() or now - quiet >= LEFT_QUIET):
                 break
             if now >= end:   # still running, or a child of it still writing: no whole value yet
