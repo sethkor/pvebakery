@@ -84,7 +84,8 @@ class Check(bakery.TreeCase):
         env = {k: v for k, v in os.environ.items() if k != "PVEBAKERY_CONFIG"}
         for window, warned in (("12:00-13:00", True), ("02:00-05:00", False)):
             with self.subTest(window):
-                self.edit("launch-templates/hello-same.yml", lambda d: d.update(refreshWindow=window, enabled=True))
+                self.edit("launch-templates/hello-same.yml",
+                          lambda d, w=window: d.update(refreshWindow=w, enabled=True))
                 p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", bakery.SITE_CONFIG, "--root",
                                     self.root, "check"], capture_output=True, text=True, env=env, timeout=120)
                 self.assertEqual(0, p.returncode, p.stderr)

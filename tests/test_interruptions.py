@@ -138,7 +138,7 @@ class Interruptions(Helpers, bakery.BuildBase):
         with mock.patch.object(pk.subprocess, "run", run):
             try:
                 self.daily(NOW + datetime.timedelta(hours=1))
-            except Exception as e:
+            except (subprocess.CalledProcessError, RuntimeError) as e:
                 failed = str(e)
         self.assertEqual(self.node().get("started"),
                          [f"{pk.UNIT_PREFIX}@hello-ct.service", f"{pk.UNIT_PREFIX}-refresh.service"])
