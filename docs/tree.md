@@ -685,7 +685,8 @@ storage of its node that holds guests' disks, in its config or not. So before pv
 worker or an older template VM, it lists those volumes, and refuses while there is one that neither the guest's config
 nor a snapshot's names: a disk detached and forgotten, say, or one restored by hand. The ❌ names the volume and changes
 nothing. To keep it, as root on that node: `qm disk rescan --vmid <vmid>` adds it to the config as `unusedN`, and
-`qm disk move <vmid> unusedN --target-vmid <other>` gives it to another guest. If nothing needs it,
+`qm disk move <vmid> unusedN --target-vmid <other> --target-disk unusedM` gives it to another guest, as an `unusedM`
+that's free there. If nothing needs it,
 `pvesm free <volume>`. This refusal isn't held: the next refresh looks again. Replicas on other nodes don't count. A
 storage that isn't active can't be looked at: that's only a log line, and the destroy goes on.
 

@@ -775,8 +775,9 @@ def refresh_template(tree, name, now, log):
     Proxmox template; guests.json's `nodes.<node>.active` names it, for the pool there to clone. The older one is
     destroyed once no linked clone uses it, tried again by every refresh; a new image while the older one is still in
     use waits for it (❌, the current template stays). A failure removes the half-made one, or leaves it beside a
-    volume its config doesn't name (only_its_own); the current template is untouched either way. Each node on its own: one that's offline is left until it's back, and one that fails
-    doesn't stop the others (the ❌ names it)."""
+    volume its config doesn't name (only_its_own); the current template is untouched either way.
+    Each node on its own: one that's offline is left until it's back, and one that fails doesn't stop the others (the
+    ❌ names it)."""
     lt = tree["launch-templates"][name]
     image = target_image(tree, lt)
     if not image:
