@@ -455,9 +455,12 @@ written before `unknown` existed has only `error`, read as `failed`.
 **A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances are
 destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is always
 destroyed. A systemd stop during that cleanup ends the run once it's done; one just after a good build leaves the image
-recorded and published on the runner, and the next `distribute` copies it. A failure that fixes itself (no free space, a
-parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed off for 6
-hours.
+recorded and published on the runner, and the next `distribute` copies it. A build stopped while it builds or tests, by
+its unit's time limit or an operator's `systemctl stop`, is recorded like any other failure. One stopped because the
+runner is shutting down alerts but isn't recorded, so the next daily run builds it if it's still due
+(`systemctl is-system-running` tells the two apart; no answer counts as a shutdown). A failure that fixes itself (no
+free space, a parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed
+off for 6 hours.
 
 **Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`, and
 `{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
@@ -1049,7 +1052,7 @@ from the plugin's documentation and pvebakery's code:
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
 | Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent (none `cache` recorded of one no recipe names); an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
-| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily, and a container's size put right |
+| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs (one cut short by its node shutting down is); a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily, and a container's size put right |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |
 | Provenance | The `manifest` post-processor lists the artifacts built | Each image's manifest: parent version and checksum, resolved source versions, components with their parameters and file checksums, package list, pvebakery's release (its `VERSION`) and the tree's git commit (from a `COMMIT` file at the tree's root, when there is one), CVE counts or unknown, baseline. A published image is never replaced |
 | Runs on | Any machine that reaches the Proxmox API, with a user's password or an API token | The nodes themselves, as root: Python 3 and PyYAML, systemd timers, state in the cluster filesystem. No controller, database or API token |
