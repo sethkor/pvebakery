@@ -587,7 +587,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         "once it's idle" if forced else "the next refresh run tries again"))
                     return None
             old_disk = g.disk()
-            had = sorted(recovery.unused_disks(g.config()))   # the older root disks: dropped after a swap that passes
+            # What's detached (unusedN) before the swap: of these, a swap that passes drops only the older root disks
+            # guests.json recorded. With every other volume the config holds, they go into the marker: a resume
+            # deletes none of them.
+            cfg = g.config()
+            had = sorted(recovery.unused_disks(cfg))
             # The template's cores, memory, network and name, set with the new disk (one call, so never one
             # without the other); what they were goes into the marker for a put-back.
             new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(forced) and not fresh, bool(secrets))
@@ -599,7 +603,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             # TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts old_disk back before
             # anything else (resume_swap). No marker, no stop.
             state[name] = dict(cur, swap={"disk": old_disk, "image": image, "at": times.stamp(now),
-                                       "unused": had, **({"config": before} if fields else {})})
+                                       "unused": had, "disks": sorted(set(twoslots.data_disks(cfg))),
+                                       **({"config": before} if fields else {})})
             try:
                 common.write_json(guest.guests_path(), state)
             except OSError as e:   # /etc/pve/priv read-only (no quorum)
@@ -629,7 +634,10 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                     raise
             downtime = round(time.monotonic() - down)
             # It passed its check: recorded first (the marker cleared), so nothing after this can make the next run
-            # put old_disk back or swap again. The old root disks before old_disk are recorded too, until deleted.
+            # put old_disk back or swap again. The old root disks before old_disk are recorded too, until deleted:
+            # only the ones guests.json already named, the last swap's rollback (previous.disk) and a drop still
+            # pending. Any other detached volume (one detached by hand, a data volume, one guests.json lost track of)
+            # is never deleted: it stays, and the ✅ names it.
             # Read before the stop: nothing between the check and this write calls Proxmox, so no failure here
             # can leave the marker on a swap that passed (the next run would undo it).
             prev = cur.get("previous") or {}
@@ -637,7 +645,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             # swap (Proxmox wouldn't delete it yet) keeps its image and export, so its journal isn't exported twice.
             pending = cur.get("drop") if isinstance(cur.get("drop"), dict) else {}
             drop = {vol: dict(pending.get(vol) or {"image": prev.get("image") if prev.get("disk") == vol else None,
-                                                   "exported": False}) for vol in had}
+                                                   "exported": False})
+                    for vol in had if vol in pending or vol == prev.get("disk")}
+            left = [vol for vol in had if vol not in drop]
             state[name] = {"active": vmid, "image": image, "at": times.stamp(now),
                            "previous": {"vmid": vmid, "image": cur.get("image"), "disk": old_disk},
                            **secretprints.secret_record(lt, g.values, log)}
@@ -666,12 +676,18 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         KeyError, OSError) as e:
                     log.line(f"{name}: {what} not done: {type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 1)}")
                     late.append(f"{what} not done ({type(e).__name__})")
+            if left:
+                log.line(f"{name}: {', '.join(left)} left detached on VM {vmid}: no refresh recorded "
+                         f"{'it' if len(left) == 1 else 'them'} as an old root disk, so pvebakery never deletes "
+                         f"{'it' if len(left) == 1 else 'them'}")
             summary = (f"{name} refreshed: VM {vmid} runs {image} "
                        + (f"on a fresh root disk (on demand), {downtime} s down" if fresh
                           else f"(was {cur.get('image')}), {downtime} s down")
                        + (f"; {configdrift.drift_text(drifted)} applied" if fields else "")
                        + (f"; {configdrift.UNREAD_FIELDS}" if forced and drifted is None else "")
-                       + (f"; {'; '.join(late)}: the next run tries again" if late else ""))
+                       + (f"; {'; '.join(late)}: the next run tries again" if late else "")
+                       + (f"; {', '.join(left)} left detached (not an old root disk a refresh recorded: attach or "
+                          "delete by hand)" if left else ""))
     if secrets:   # its own text, never in drift_text's three-field entries
         summary += f"; {secretprints.secret_drift_text(secrets)}: " + (
             "rotated (secretRotation auto)" if rotating else "applied")
