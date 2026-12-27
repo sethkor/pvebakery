@@ -132,15 +132,15 @@ class SignedSums(unittest.TestCase):
         return p, {p.index: b'<a href="release-20261017/">x</a><a href="release-20261213/">x</a>',
                    f"{d}SHA256SUMS": signed_fixture(self.UBUNTU[1]), **({f"{d}SHA256SUMS.gpg": sig} if sig else {})}
 
-    def resolve(self, pages, parent=None):
-        """resolve <parent> (Ubuntu 24.04's cloud image by default) on <pages> (url: bytes; a missing one a 404).
+    def resolve(self, pages, parent=None, code=404):
+        """resolve <parent> (Ubuntu 24.04's cloud image by default) on <pages> (url: bytes; a missing one a <code>).
         fetch (text) is only for the index: the checksum file and its signature must come through fetch_raw, the bytes
         verified being the bytes parsed."""
         import urllib.error
 
         def raw(u):
             if u not in pages:
-                raise urllib.error.HTTPError(u, 404, "Not Found", {}, None)
+                raise urllib.error.HTTPError(u, code, "No", {}, None)
             return pages[u]
 
         def text(u):
@@ -191,6 +191,19 @@ class SignedSums(unittest.TestCase):
         _, pages = self.ubuntu_pages(signed_fixture(self.ALMA[1] + ".sig"))
         with self.assertRaisesRegex(pk.Unverified, "doesn't verify"):
             self.resolve(pages)
+
+    def test_a_signature_refused_beside_its_checksum_file_is_no_outage(self):
+        """Any client error but the ones that mean "later" (408, 425, 429): the checksum file was served, so an error
+        for its signature alone would hold the parent back with no warning for days. A server error is an outage."""
+        import urllib.error
+        _, pages = self.ubuntu_pages(None)
+        for code in (400, 401, 403, 410):
+            with self.subTest(code=code), \
+                    self.assertRaisesRegex(pk.Unverified, rf"no SHA256SUMS.gpg beside SHA256SUMS \(HTTP {code}\)"):
+                self.resolve(pages, code=code)
+        for code in (408, 425, 429, 500, 503):
+            with self.subTest(code=code), self.assertRaises(urllib.error.HTTPError):
+                self.resolve(pages, code=code)
 
 
 class Sources(unittest.TestCase):
