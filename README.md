@@ -268,10 +268,10 @@ launch template changed; here it finds `hello` up to date.
 pvebakery refresh hello
 ```
 
-From here, [examples/](examples/) has five more trees: `hello-ct` (a container), a GitHub Actions runner image,
-labgate's API gateway in a container, Claude Code's Remote Control server, refreshed only when idle, and a throwaway
-nested Proxmox VE test node. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
-and its README says what it shows.
+From here, [examples/](examples/) has more trees, among them `hello-ct` (a container), a GitHub Actions runner image,
+AdGuard Home and Pi-hole, Home Assistant, Immich, Claude Code's Remote Control server, refreshed only when idle, and a
+throwaway nested Proxmox VE test node: [examples/README.md](examples/README.md) lists them all with what each shows.
+Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml).
 The timers are on already: from here the daily run builds `hello` when it's due.
 
 **6. Tear it down.** When you're done, this removes what the walkthrough made: the guest's two VMs and their disks,
