@@ -1,0 +1,177 @@
+"""A runner whose manifests are behind: the cluster's state.json is the same on every node, but an image's manifest is
+this node's own copy, pushed by whichever node was the runner when it was built. A node that was away for a build and
+then becomes the runner knows nothing of that build: it must neither prune its image from the other nodes (the
+lifecycle), nor refresh the guests that run it down to the newest build it does know.
+
+This node, node1, is the runner; node2 holds the guests (RefreshBase). keep-two's lifecycle.keep is 2."""
+import io
+import json
+import os
+from contextlib import redirect_stdout
+from unittest import mock
+
+import bakery
+from bakery import NOW, OTHER, pk
+
+IMG1, IMG2, IMG3 = (f"img-hello-1.0.0-{n}.qcow2" for n in (1, 2, 3))
+BEHIND = "manifests are behind"
+
+
+class StaleRunner(bakery.RefreshBase):
+    def built(self, times):
+        for _ in range(times):
+            self.assertEqual(self.run_it()[0], 0)
+
+    def manifest(self, n):
+        return os.path.join(pk.LIB, "images", "hello", f"1.0.0-{n}.json")
+
+    def elsewhere(self, n, record=True):
+        """hello's build <n> as another runner made it while this node was away: its image on node2 and, with
+        <record>, its number in state.json. No manifest here."""
+        name = f"img-hello-1.0.0-{n}.qcow2"
+        with open(os.path.join(self.remote(OTHER), name), "wb") as f:
+            f.write(b"another runner's")
+        if record:
+            st = self.state()
+            st["hello"].update(build=n, image=name.removesuffix(".qcow2"))
+            pk.write_json(pk.STATE, st)
+        return name
+
+    def distribute(self):
+        out = []
+        with mock.patch.object(pk, "running_images", lambda: set()):   # no guest runs any of them
+            self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
+        return out
+
+    def on_other(self):
+        return sorted(f for f in os.listdir(self.remote(OTHER)) if f.startswith("img-hello-"))
+
+    def refresh_now(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            fails = pk.refresh_all(self.tree, NOW)
+        return fails, out.getvalue()
+
+    def alerts(self, text=BEHIND):
+        return [t for alert, t in self.posts if alert and text in t]
+
+    # ---- the lifecycle
+
+    def test_a_newer_image_with_no_manifest_here_isnt_taken_for_the_oldest(self):
+        """state.json doesn't say (a record from before it kept the build number, say): the file's own build number
+        does, since a recipe's only ever grows. Build 3 is the newest, not the first to go."""
+        self.built(2)
+        self.elsewhere(3, record=False)
+        self.distribute()
+        self.assertEqual(self.on_other(), [IMG1, IMG2, IMG3], "1 and 2 are the runner's newest two; 3 is newer still")
+        self.assertEqual(pk.manifests_behind(), {})
+
+    def test_an_image_with_no_manifest_here_is_placed_by_its_build_number(self):
+        """One between two builds this node knows goes after the older of them, not before every known build."""
+        self.built(3)   # node2 holds builds 2 and 3
+        os.remove(self.manifest(2))   # this node never got build 2's
+        self.elsewhere(1, record=False)   # and node2 still holds build 1, which this node has a manifest for
+        self.distribute()
+        self.assertEqual(self.on_other(), [IMG2, IMG3], "the newest two by build number; build 1 goes")
+
+    def test_a_recipe_built_elsewhere_since_is_not_pruned_and_alerts_once_a_day(self):
+        self.built(2)
+        self.elsewhere(3)
+        baseline = os.path.join(self.d, "nodes", OTHER, "lib", "baselines", "img-hello-1.0.0-3.files.gz")
+        os.makedirs(os.path.dirname(baseline), exist_ok=True)
+        with open(baseline, "wb") as f:
+            f.write(b"its baseline")
+        record = os.path.join(pk.CLUSTER_RECORDS, "hello.json")
+        os.remove(record)   # the builds' own, naming build 2 as current
+        del self.posts[:]
+        out = self.distribute()
+        out += self.distribute()
+        self.assertEqual(self.on_other(), [IMG1, IMG2, IMG3], "nothing of hello's pruned")
+        self.assertTrue(os.path.exists(baseline), "nor the baseline of an image this node doesn't know")
+        self.assertFalse(os.path.exists(record), "and no record naming build 2 as hello's current image")
+        self.assertTrue(any("hello" in line and "not pruned" in line and BEHIND in line for line in out), out)
+        self.assertEqual(len(self.alerts()), 1, self.posts)
+        self.assertIn("hello (state.json records build 3, the newest manifest here is build 2)", self.alerts()[0])
+        self.assertEqual(pk.manifests_behind(), {"hello": (3, 2)})
+        # Its manifest arrives (copied from a node that has it): nothing is behind, and the record is written again
+        with open(self.manifest(2), encoding="utf-8") as f:
+            m = json.load(f)
+        m.update(build=3, image="img-hello-1.0.0-3", file=IMG3)
+        pk.write_json(self.manifest(3), m)
+        self.assertEqual(pk.manifests_behind(), {})
+        self.distribute()
+        self.assertTrue(os.path.exists(record))
+
+    def test_a_pinned_image_with_no_manifest_here_is_kept(self):
+        self.built(3)   # node2 holds builds 2 and 3
+        os.remove(self.manifest(1))   # this node has no manifest for build 1
+        self.elsewhere(1, record=False)   # which node2 still holds
+        self.tree["launch-templates"]["hello-same"]["pin"] = IMG1
+        self.distribute()
+        self.assertEqual(self.on_other(), [IMG1, IMG2, IMG3], "pinned: kept, however old and whatever this node knows")
+        del self.tree["launch-templates"]["hello-same"]["pin"]
+        self.distribute()
+        self.assertEqual(self.on_other(), [IMG2, IMG3], "unpinned: beyond keep, so it goes")
+
+    def test_a_state_that_cant_be_read_prunes_no_recipe_image(self):
+        """Fails closed: with state.json unreadable nobody can say this node's manifests are complete."""
+        self.built(3)
+        self.elsewhere(1, record=False)   # beyond keep on node2
+        with open(pk.STATE, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        del self.posts[:]
+        self.distribute()
+        self.assertEqual(self.on_other(), [IMG1, IMG2, IMG3])
+        self.assertEqual(len(self.alerts("state.json can't be read")), 1, self.posts)
+        self.assertIsNone(pk.target_image(self.tree, self.tree["launch-templates"]["hello"]))
+        self.assertIsNone(pk.manifests_behind())
+
+    # ---- the guests
+
+    def on_build_2(self):
+        """hello's guest on build 2 (VM 9002; 9001, on build 1, stopped), and this node without build 2's manifest."""
+        self.enable("hello")
+        self.built(2)
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG2))
+        os.remove(self.manifest(2))
+        del self.posts[:]
+
+    def test_guests_on_a_newer_build_are_not_refreshed_down(self):
+        self.on_build_2()
+        fails, out = self.refresh_now()
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG2), out)
+        self.assertEqual(self.vm(9001)["status"], "stopped", out)
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+        self.assertEqual(fails, 0, out)
+        self.assertIn("refresh hello: not refreshed", out)
+        self.assertEqual(len(self.alerts()), 1, self.posts)
+        self.assertIn("hello (state.json records build 2, the newest manifest here is build 1)", self.alerts()[0])
+        self.assertIn("guests not refreshed while it's behind: hello", self.alerts()[0])
+        self.assertEqual(pk.manifests_behind(), {"hello": (2, 1)})
+        self.refresh_now()
+        self.assertEqual(len(self.alerts()), 1, "once a day")
+
+    def test_an_on_demand_guest_is_named_only_when_its_refresh_was_asked_for(self):
+        """The scheduled run leaves an onDemand guest alone whatever the manifests say, so being behind isn't why."""
+        self.tree["launch-templates"]["hello-same"].update(onDemand=True, ha=False, replicate=False)
+        self.enable("hello-same")
+        self.on_build_2()
+        line = "refresh hello-same: not refreshed"
+        _, out = self.refresh_now()
+        self.assertIn("refresh hello: not refreshed", out)
+        self.assertNotIn(line, out)
+        self.assertNotIn("hello-same", self.alerts()[0])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            pk.refresh_all(self.tree, NOW, ("hello-same",), force=True)
+        self.assertIn(line, out.getvalue())
+        self.assertIsNone(self.vm(9003), "and not made from an older build")
+
+    def test_a_pin_is_still_followed_while_the_manifests_are_behind(self):
+        """A pin names its image itself, so nothing is guessed from this node's manifests."""
+        self.on_build_2()
+        self.tree["launch-templates"]["hello"]["pin"] = IMG1
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual((self.vm(9001)["status"], self.vm(9001)["image"]), ("running", IMG1), out)
+        self.assertEqual(self.guests()["hello"]["active"], 9001)

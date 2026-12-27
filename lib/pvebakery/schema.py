@@ -52,9 +52,17 @@ class _Found:
         except config.Invalid as e:
             self.add(str(e))
             self.failed.add(where)
+        except OSError as e:   # a directory it can't list (read() and component_files name a file themselves)
+            self.add(str(unreadable(where, e)))
+            self.failed.add(where)
         except (TypeError, KeyError, AttributeError, ValueError) as e:   # a wrong shape the checks didn't name
             self.add(f"{where}: malformed file: {type(e).__name__}: {e}")
             self.failed.add(where)
+
+
+def unreadable(where, e):
+    """The Invalid for a file or directory of the tree that OSError <e> kept from being read."""
+    return config.Invalid(f"{where}: can't be read: {e.strerror or e}")
 
 
 class _Skip(Exception):
@@ -238,9 +246,10 @@ def load_dir(root, kind, versioned, found):
             with found.document(f"{kind}/{entry}"):
                 want(os.path.isdir(path) and config.NAME.fullmatch(entry), f"{kind}/{entry}",
                      "expected a directory <name>/")
+                versions = sorted(os.listdir(path))
             if f"{kind}/{entry}" in found.failed:
                 continue
-            for f in sorted(os.listdir(path)):
+            for f in versions:
                 where = f"{kind}/{entry}/{f}"
                 if kind == "components" and config.SEMVER.fullmatch(f) and (os.path.isdir(os.path.join(path, f))
                                                                      or os.path.islink(os.path.join(path, f))):
@@ -294,6 +303,8 @@ def read(path, where):
                 doc = loader.get_single_data()
             finally:
                 loader.dispose()
+    except OSError as e:   # a dangling symlink, a directory, no permission
+        raise unreadable(where, e) from None
     except yaml.YAMLError as e:
         raise config.Invalid(f"{where}: not YAML: {e}") from None
     except UnicodeDecodeError:
@@ -309,7 +320,7 @@ def read(path, where):
 def check_component(doc, where):
     keys(doc, where, ("name", "schemaVersion", "phases"), ("description", "parameters"))
     early_component(doc, where)
-    want(doc["schemaVersion"] in (1.0, "1.0"), where, "schemaVersion must be 1.0")
+    want(doc["schemaVersion"] in (1.0, "1.0") and doc["schemaVersion"] is not True, where, "schemaVersion must be 1.0")
     params = {}
     for i, p in enumerate(doc.get("parameters") or []):
         pw = f"{where}: parameters[{i}]"
@@ -772,6 +783,7 @@ def _check_all(root, found):
                 want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
                 want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
                 vmids[v] = name
+            check_name_length(doc, w, doc["vmids"])
             want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w,
                  "node: the guest's home node")
             want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
@@ -950,6 +962,15 @@ def check_agent_permissive(doc, w, recipes):
          "(only a template launch template, refresh: template, may use it)")
 
 
+def check_vm_recipe(doc, w, recipes, why):
+    """<doc>'s recipe is a VM's in every version. A version whose kind is missing or unknown has failed already
+    (skip_if_failed): not named again here."""
+    versions = recipes.get(doc["recipe"], {})
+    skip_if_failed(*(f"recipes/{doc['recipe']}/{v}.yml" for v, r in versions.items()
+                     if r.get("kind") not in ("vm", "lxc")))
+    want(all(r.get("kind") == "vm" for r in versions.values()), w, f"recipe: a vm recipe ({why})")
+
+
 def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     """A warm pool: one row per worker, each made from the image, set up, shut
     down cleanly, snapshotted `clean` and started; its dispatcher (a two-slots template) holds the pool's key and
@@ -963,8 +984,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
-    want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
-         "recipe: a vm recipe (workers are VMs, reset by snapshot rollback)")
+    check_vm_recipe(doc, w, recipes, "workers are VMs, reset by snapshot rollback")
     check_agent_permissive(doc, w, recipes)
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
@@ -985,6 +1005,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
              "worker address: its reserved a.b.c.d, one each")
         macs.add(r["mac"])
         addrs.add(r["address"])
+    check_name_length(doc, w, [r["vmid"] for r in rows])
     ak = doc["authorizedKey"]
     keys(ak, f"{w}: authorizedKey", *AUTHORIZED_KEY_KEYS)
     want(GUEST_PATH.fullmatch(str(ak["from"])) and GUEST_PATH.fullmatch(str(ak["to"])), w,
@@ -1037,8 +1058,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
-    want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
-         "recipe: a vm recipe (a template VM is made from a VM image)")
+    check_vm_recipe(doc, w, recipes, "a template VM is made from a VM image")
     rows = doc["templates"]
     want(isinstance(rows, list) and rows, w, "templates: one row per node, {node, vmids}")
     nodes = set()
@@ -1067,13 +1087,19 @@ def check_template(doc, w, built, vmids, ranges, recipes):
 def component_files(root, params, found):
     """{(component, version): base64 of a .tar.gz of components/<name>/<x.y.z>/} for each version that has files.
     The archive is made the same way every time (sorted, owner root, time 0), so equal files give equal bytes.
-    A component directory load_dir rejected as a whole (in <found>.failed) is skipped: it said why already."""
+    A component directory load_dir rejected as a whole, or an entry of one it couldn't read as a document (each in
+    <found>.failed), is skipped: it said why already."""
+    def refuse(e):   # os.walk skips a directory it can't list: the image would be built without its files
+        raise unreadable(os.path.relpath(e.filename or base, root), e)
+
     out = {}
     base = os.path.join(root, "components")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
         if not os.path.isdir(os.path.join(base, name)) or f"components/{name}" in found.failed:
             continue   # load_dir named it ("expected a directory <name>/"), and check_all carries on past it
         for v in sorted(os.listdir(os.path.join(base, name))):
+            if f"components/{name}/{v}" in found.failed:   # a dangling <x.y.z>.yml, or a directory of that name
+                continue
             d = os.path.join(base, name, v)
             w = f"components/{name}/{v}/"
             want(not os.path.islink(d), w, "plain files only")   # os.walk would follow it, as root on the runner
@@ -1082,21 +1108,24 @@ def component_files(root, params, found):
             want((name, v) in params, w, f"files for a version with no {v}.yml")
             raw = io.BytesIO()
             with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
-                for dirpath, dirs, files in os.walk(d):
+                for dirpath, dirs, files in os.walk(d, onerror=refuse):
                     dirs.sort()
                     for sub in dirs:   # os.walk lists a link to a directory here and doesn't follow it
                         want(not os.path.islink(os.path.join(dirpath, sub)), w + sub, "plain files only")
                     for f in sorted(files):
                         full = os.path.join(dirpath, f)
                         want(os.path.isfile(full) and not os.path.islink(full), w + f, "plain files only")
-                        info = tar.gettarinfo(full, os.path.relpath(full, d))
-                        want(info.isreg(), w + f, "plain files only")   # not a hard link to a file packed before
-                        info.uid = info.gid = 0
-                        info.uname = info.gname = "root"
-                        info.mtime = 0
-                        info.mode = 0o755 if info.mode & 0o100 else 0o644
-                        with open(full, "rb") as fh:
-                            tar.addfile(info, fh)
+                        try:
+                            info = tar.gettarinfo(full, os.path.relpath(full, d))
+                            want(info.isreg(), w + f, "plain files only")   # not a hard link to a file packed before
+                            info.uid = info.gid = 0
+                            info.uname = info.gname = "root"
+                            info.mtime = 0
+                            info.mode = 0o755 if info.mode & 0o100 else 0o644
+                            with open(full, "rb") as fh:
+                                tar.addfile(info, fh)
+                        except OSError as e:
+                            raise unreadable(w + os.path.relpath(full, d), e) from None
             b64 = base64.b64encode(raw.getvalue()).decode()
             want(len(b64) <= config.COMPONENT_FILES_MAX, w,
                  f"{len(b64)} bytes as base64, over {config.COMPONENT_FILES_MAX}: too many guest-agent calls to upload")
@@ -1291,8 +1320,8 @@ def check_files(files, w):
     paths = set()
     for f in files:
         keys(f, f"{w}: file", *FILE_KEYS)
-        want(GUEST_PATH.fullmatch(str(f["path"])) and not str(f["path"]).startswith(guest.GUEST_SECRETS + "/"), w,
-             f"files: an absolute path (not under {guest.GUEST_SECRETS}: that's what secrets are for)")
+        want(GUEST_PATH.fullmatch(str(f["path"])) and not f"{f['path']}/".startswith(guest.GUEST_SECRETS + "/"), w,
+             f"files: an absolute path (not {guest.GUEST_SECRETS} or under it: that's what secrets are for)")
         below = str(f["path"])[len(config.GUEST_CONFIG_DIR):]
         code = [x for x in below.split("/") if config.CODE_DIR.fullmatch(x)] \
             if str(f["path"]).startswith(config.GUEST_CONFIG_DIR + "/") else []
@@ -1317,6 +1346,15 @@ def check_guest_name(doc, w):
     gn = doc.get("guestName")
     want(gn is None or (isinstance(gn, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", gn)), w,
          "guestName: 2-42 lower-case letters, digits and hyphens, starting with a letter (a hostname)")
+
+
+def check_name_length(doc, w, vmids):
+    """A guest is named <guestName, else the template's name>-<vmid>, which is its hostname: 63 characters at most.
+    Not a container launched under its own `hostname`, nor (by the caller) template VMs, which never start: Proxmox
+    itself takes a longer name."""
+    name = f"{doc.get('guestName') or doc['name']}-{max(vmids)}"
+    want(doc.get("hostname") is not None or len(name) <= 63, w,
+         f"its guest's name ({name}) would pass 63 characters: shorten the template's name, or set guestName")
 
 
 RUNNER_ARG = re.compile(r"[A-Za-z0-9_/][A-Za-z0-9_=/.:-]*")   # no space, quote or $
@@ -1364,7 +1402,13 @@ def check_volume(v, w):
              f"{', '.join(SYSTEM_TREES)}, nor on {', '.join(SYSTEM_DIRS)} (/srv/<name> or /var/lib/<name> is usual)")
 
 
+# What Proxmox VE takes as a bridge (PVE::JSONSchema's pve-bridge-id, pve-container's net bridge), an SDN vnet's ID
+# included. Anything else would fail at a guest's creation, and a comma would add options to its net0.
+BRIDGE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
 def check_network(n, w, required, optional=()):
     keys(n, f"{w}: network", required, optional)
-    want(isinstance(n["bridge"], str) and n["bridge"], w, "network bridge required")
+    want(isinstance(n["bridge"], str) and BRIDGE.fullmatch(n["bridge"]), w,
+         "network bridge: a bridge's or an SDN vnet's name (letters, digits, _ . -)")
     want(n["vlan"] is None or is_int(n["vlan"], 1, 4094), w, "network vlan: null (untagged) or 1-4094")

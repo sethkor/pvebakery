@@ -6,6 +6,7 @@ import base64
 import copy
 import dataclasses
 import datetime
+import errno
 import gzip
 import hashlib
 import io
@@ -1140,6 +1141,37 @@ class BuildMore(Helpers, bakery.BuildBase):
             self.assertIn(f"not running {cmd} here", err.getvalue())
         with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
             self.assertEqual(pk.main(["--root", bad, "check"]), 1, "anything but the timers still fails there")
+
+    def test_a_unit_job_whose_tree_cant_be_read_says_so_in_slack(self):
+        """A dangling symlink in the tree, or a directory of it that can't be listed: the same alert as any other bad
+        tree, naming what can't be read, not a traceback that only the journal has."""
+        bad = os.path.join(self.d, "unreadable-tree")
+        for d in bakery.TREE_DIRS:
+            shutil.copytree(os.path.join(bakery.TREE, d), os.path.join(bad, d))
+        jobs = (["daily"], ["summary"], ["refresh"], ["run", "hello"])
+
+        def alerts(argv, why):
+            self.posts.clear()
+            with redirect_stdout(io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()):
+                self.assertEqual(pk.main(["--root", bad, *argv]), 1)
+            self.assertEqual(len(self.posts), 1, argv)
+            alert, text = self.posts[0]
+            self.assertTrue(alert)
+            self.assertIn(f"the tree doesn't pass its checks ({why}", text)
+
+        def refused(path):   # the tree's first directory: check_all has no document to name
+            if path == os.path.join(bad, "components"):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+            return listdir(path)
+        listdir = os.listdir
+        for argv in jobs:
+            with self.subTest(argv=argv), mock.patch.object(os, "listdir", refused):
+                alerts(argv, "components: can't be read: Permission denied)")
+        os.remove(os.path.join(bad, "distribution", "every-node.yml"))
+        os.symlink("/nonexistent/x.yml", os.path.join(bad, "distribution", "every-node.yml"))
+        for argv in jobs:
+            with self.subTest(argv=argv):
+                alerts(argv, "distribution/every-node.yml: can't be read: No such file or directory")
 
     def test_run_honours_state(self):
         other = os.path.join(self.d, "other-state.json")

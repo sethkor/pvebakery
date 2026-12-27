@@ -131,10 +131,11 @@ class Mutex(bakery.BuildBase):
         pk.update_json(self.file, {"sources": {}}, {"sources": {"s": "x"}, "alerted": {"mine": "2026-10-16"}})
         self.assertEqual(pk.load_json(self.file),
                          {"alerted": {"other": "2026-10-16", "mine": "2026-10-16"}, "sources": {"s": "x"}})
-        with open(self.file, "w", encoding="utf-8") as f:
-            f.write("{trunc")
-        pk.update_json(self.file, {}, {"a": 1})
-        self.assertEqual(pk.load_json(self.file), {"a": 1})
+        for broken in ("{trunc", "[]"):
+            with open(self.file, "w", encoding="utf-8") as f:
+                f.write(broken)
+            pk.update_json(self.file, {}, {"a": 1})
+            self.assertEqual(pk.load_json(self.file), {"a": 1})
 
     # ---- run.json
 
