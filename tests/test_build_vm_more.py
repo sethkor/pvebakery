@@ -1166,7 +1166,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         listdir = os.listdir
         for argv in jobs:
             with self.subTest(argv=argv), mock.patch.object(os, "listdir", refused):
-                alerts(argv, "the tree can't be read: [Errno 13] Permission denied: ")
+                alerts(argv, "components: can't be read: Permission denied)")
         os.remove(os.path.join(bad, "distribution", "every-node.yml"))
         os.symlink("/nonexistent/x.yml", os.path.join(bad, "distribution", "every-node.yml"))
         for argv in jobs:

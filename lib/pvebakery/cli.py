@@ -247,9 +247,10 @@ def main(argv=None):
     # OSError: a top directory of the tree that can't be listed; TypeError and the rest: wrong shapes the checks didn't
     # name
     except (config.Invalid, OSError, TypeError, KeyError, AttributeError, ValueError) as e:
+        if isinstance(e, OSError):   # as the checks name one: its path in the tree, and why
+            e = schema.unreadable(os.path.relpath(e.filename, a.root) if e.filename else "the tree", e)
         lines = (e.lines if isinstance(e, schema.Problems) else
-                 [str(e) if isinstance(e, config.Invalid) else f"the tree can't be read: {e}" if isinstance(e, OSError)
-                  else f"malformed file: {type(e).__name__}: {e}"])
+                 [str(e) if isinstance(e, config.Invalid) else f"malformed file: {type(e).__name__}: {e}"])
         why = lines[0][:250] + (f" (and {len(lines) - 1} more)" if len(lines) > 1 else "")   # Slack's: [:300]
         timer = a.cmd in jobs.TIMER_RUNS
         off_runner = timer and jobs.not_runner(a.cmd)
