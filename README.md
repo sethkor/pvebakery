@@ -268,10 +268,10 @@ launch template changed; here it finds `hello` up to date.
 pvebakery refresh hello
 ```
 
-From here, [examples/](examples/) has five more trees: `hello-ct` (a container), a GitHub Actions runner image,
-labgate's API gateway in a container, Claude Code's Remote Control server, refreshed only when idle, and a throwaway
-nested Proxmox VE test node. Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml),
-and its README says what it shows.
+From here, [examples/](examples/) has more trees, among them `hello-ct` (a container), a GitHub Actions runner image,
+AdGuard Home and Pi-hole, Home Assistant, Immich, Claude Code's Remote Control server, refreshed only when idle, and a
+throwaway nested Proxmox VE test node: [examples/README.md](examples/README.md) lists them all with what each shows.
+Each passes `pvebakery check` with [examples/pvebakery.yaml](examples/pvebakery.yaml).
 The timers are on already: from here the daily run builds `hello` when it's due.
 
 **6. Tear it down.** When you're done, this removes what the walkthrough made: the guest's two VMs and their disks,
@@ -290,8 +290,10 @@ rm /etc/pve/pvebakery/pvebakery.yaml
 rm -r /etc/pvebakery/tree
 ```
 
-With no site config, the timers do nothing again. To remove pvebakery itself, its timers and every release on each
-node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall` ([Uninstalling](docs/install.md#uninstalling)).
+With neither a site config nor any state, the timers do nothing again. (With the config gone but the state still there,
+without the `purge` above, their runs fail: pvebakery takes the config for lost.) To remove pvebakery itself, its
+timers and every release on each node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall`
+([Uninstalling](docs/install.md#uninstalling)).
 
 ## Install
 

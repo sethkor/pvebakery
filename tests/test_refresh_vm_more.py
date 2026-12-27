@@ -712,9 +712,10 @@ class RefreshMore(bakery.RefreshBase):
                 self.assertEqual(f.read(), KEY + " old\n")
             self.assertFalse(self.node().get("systemd_run"))
 
-    def second_slot(self, rule=False, **node):
+    def second_slot(self, rule=False, stopped=False, restarted=False, **node):
         """dispatcher with slot 9051 active on KEY2, then build 2 (slot 9052, its own key KEY) run with <node>;
-        rule: its slots in an HA rule (in_rule)."""
+        rule: its slots in an HA rule (in_rule); stopped: 9051 found stopped by build 2; restarted: and started
+        again (by HA, say) while the new slot was made."""
         sec = self.dispatcher(rule)
         self.patch("HANDOVER_WAIT", 0)
         self.patch("HANDOVER_POLL", 0)
@@ -722,6 +723,10 @@ class RefreshMore(bakery.RefreshBase):
         self.build()                       # 9051 active
         self.node(reads=dict(self.node()["reads"], **{"/etc/hello/pool-key.pub": KEY + " pool-key@x\n"}),
                   systemd_run=[], **node)
+        if stopped:
+            st = self.node()
+            st["vms"]["9051"]["status"] = "stopped"
+            self.node(st)
         self.order = []
         apply_now, base, reapply = pk.apply_now, pk.Guest, pk.reapply
 
@@ -742,12 +747,20 @@ class RefreshMore(bakery.RefreshBase):
             self.order.append(f"wait {g.vmid}")
             return base.handover(g)
 
+        def read_back(g):
+            if restarted:
+                st = self.node()
+                st["vms"]["9051"]["status"] = "running"
+                self.node(st)
+            return base.read_back(g)
+
         def reapply_(log, names=None):
             self.order.append("reapply")
             return reapply(log, names)
         self.patch("reapply", reapply_)
         self.patch("apply_now", applied)
-        self.patch("Guest", type("G", (base,), {"exec": exec_, "retire": retire, "handover": wait}))
+        self.patch("Guest", type("G", (base,), {"exec": exec_, "retire": retire, "handover": wait,
+                                                  "read_back": read_back}))
         rc, out = self.build()
         return sec, rc, out
 
@@ -782,6 +795,22 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIn("VM 9051 was never stopped and stays the active slot", msg)
         self.assertIn("Held", msg)
         self.assertEqual(self.holds()["hello-dispatcher"]["step"], "handover")
+
+    def test_a_stopped_active_slot_has_nothing_to_hand_over(self):
+        # No slot serves, so a handoverCheck that fails must not give the guest back to one that's stopped
+        sec, rc, out = self.second_slot(stopped=True, fail=["9052|test -s /etc/hello/pool-key.pub"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["retire 9051", "reapply"], "no handover; the key applied at the run's end")
+        self.assertEqual((self.vm(9052)["status"], self.vm(9051)["status"]), ("running", "stopped"))
+        self.assertEqual(self.guests()["hello-dispatcher"]["active"], 9052)
+        with open(os.path.join(sec, "hello-pool-active.pub"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), KEY + " hello-disp-9052\n")
+
+    def test_a_stopped_active_slot_ha_started_again_is_handed_over_from(self):
+        _sec, rc, out = self.second_slot(stopped=True, restarted=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["apply", "wait 9052", "check 9052", "retire 9051"], "as one that ran throughout")
+        self.assertEqual((self.vm(9052)["status"], self.vm(9051)["status"]), ("running", "stopped"))
 
     def test_a_failed_handover_leaves_the_old_slot_alone_in_its_ha_rule(self):
         self.second_slot(rule=True, fail=["9052|test -s /etc/hello/pool-key.pub"])

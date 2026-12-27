@@ -47,7 +47,18 @@ jobs:
           persist-credentials: false
       - name: bash -n and shellcheck every shell script
         run: |
-          mapfile -t scripts < <(git ls-files '*.sh')
+          # *.sh, and any other file whose first line runs sh, bash or dash (the example trees' installed commands)
+          shebang=$'^#!.*[/ ](ba|da)?sh( |\r|$)'
+          scripts=()
+          while IFS= read -r -d '' f; do
+            [[ -f $f && ! -L $f ]] || continue
+            if [[ $f != *.sh ]]; then
+              first=
+              IFS= read -r first 2>/dev/null < "$f" || true
+              [[ $first =~ $shebang ]] || continue
+            fi
+            scripts+=("$f")
+          done < <(git ls-files -z)
           printf '%s\n' "${scripts[@]}"
           for s in "${scripts[@]}"; do bash -n "$s"; done
           shellcheck --version

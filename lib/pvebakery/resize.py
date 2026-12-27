@@ -338,9 +338,10 @@ def settle(lt, name, g, now, log):
     write_size_entry(name, None, log)
 
 
-def size_waits(lt, name, vmid, image, now, log, busy=False):
+def size_waits(lt, name, vmid, image, now, log, busy=False, rotation=False):
     """A scheduled or build's refresh whose swap onto the new <image> is held, or waits for an idle guest (<busy>): a
-    container's changed size waits with it, as the swap applies it, and that's a ⚠️ a day. With its size as the
+    container's changed size waits with it, as the swap applies it, and that's a ⚠️ a day. So is one whose secret
+    rotation's swap, onto the same image, just failed (<rotation>, launch.rotation_left_size). With its size as the
     template's, an earlier resize's entry is settled, as in the up-to-date pass, which doesn't run meanwhile. Never
     raises but for a stop."""
     try:
@@ -363,12 +364,13 @@ def size_waits(lt, name, vmid, image, now, log, busy=False):
         if not any(f == "vmids" for f, _, _ in found):   # else nothing else was compared
             settle(lt, name, g, now, log)
         return
-    text = (f"CT {vmid}'s size differs from its launch template ({configdrift.drift_text(drift)}) and waits for its "
-            f"swap onto {image}, which " + ("waits until the guest is idle" if busy else "is held"))
+    text = f"CT {vmid}'s size differs from its launch template ({configdrift.drift_text(drift)}) and " + (
+        "wasn't set: the swap of its secret rotation, which sets it too, failed" if rotation else
+        f"waits for its swap onto {image}, which " + ("waits until the guest is idle" if busy else "is held"))
     log.line(f"{name}: {text}")
     hint = config.hint("refresh_force" if busy else "refresh", name=name)
-    schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. `{hint}` swaps it now"
-                        f"{limits_note(name, g)}", log)
+    schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. `{hint}` "
+                        f"{'tries that swap again' if rotation else 'swaps it'} now{limits_note(name, g)}", log)
 
 
 def resize_scheduled(lt, name, cur, now, log):

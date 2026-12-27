@@ -128,6 +128,11 @@ class Log:
         with open(os.path.join(self.dir, "run.log"), "a", encoding="utf-8") as f:
             f.write(f"{at} {text}\n")
 
+    def journal_line(self, text):
+        """<text> in the journal only (the terminal, for a run by hand), not run.log, which more users may read: a
+        secret source's stderr."""
+        print(text, flush=True)
+
     def step_file(self, name):
         """The file step <name>'s whole output goes to: stdout, then `--- stderr ---` and stderr, each attempt's."""
         return os.path.join(self.dir, re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".log")
@@ -348,8 +353,8 @@ def build(tree, name, state, now, commit="", publishing=None):
                                        f"{type(e).__name__}") from None
 
     def settled(e, stage):
-        """The BuildFailed to raise for <e>, which ended this build at <stage>: recorded, unless it says not to be or
-        the build node went away."""
+        """The BuildFailed to raise for <e>, which ended this build at <stage>: recorded, unless it says not to be, the
+        build node went away, or a stop came from this node shutting down."""
         if not isinstance(e, instance.BuildFailed):
             # A qm/pvesh/qemu-img command that failed, a file not written or unexpected JSON
             detail = getattr(e, "stderr", None) or getattr(e, "output", None) or str(e)
@@ -357,7 +362,10 @@ def build(tree, name, state, now, commit="", publishing=None):
             e = instance.BuildFailed(stage, cmd, common.tail(str(detail)))
         if not e.record:
             return e
-        if e.stage != "stopped" and node_lost(node, runner):
+        if e.stage == "stopped":   # sent on this node, whichever one builds
+            if waiting.queue_shutdown():
+                return shutdown_failure(runner, e, log)
+        elif node_lost(node, runner):
             return lost_failure(node, e, log)
         record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
         return e
@@ -798,6 +806,15 @@ def lost_failure(node, e, log):
                                 "destroyed by the next build there")
 
 
+def shutdown_failure(runner, e, log):
+    """A stop because the runner is shutting down (waiting.queue_shutdown: or it can't tell), not the unit's time limit
+    or an operator's: nothing is wrong with the inputs, so it isn't recorded, and the next run builds again if it's
+    still due. Wrong only when it couldn't tell: then a build past its time limit runs once more."""
+    why = f"{runner} is shutting down, or systemd there can't be asked: not recorded as a failure of the build's inputs"
+    log.line(f"stopped: {why}")
+    return instance.BuildFailed(e.stage, e.step, f"{e.detail}\n{why}")
+
+
 def parent_digest(node, runner, path, algo):
     """The parent file <path>'s <algo> digest (parentdefs.CHECKSUMS), hashed where it is: here on the runner, else on
     build node <node> with <algo>sum. Raises ValueError on output that isn't one such digest."""
@@ -900,13 +917,15 @@ def secrets_present(p):
 
 
 def stopped(signum, frame):
-    """systemd stopping the run (the unit's TimeoutStartSec, which is the run's overall limit, or `systemctl stop`):
-    raise into whatever runs now, so build()'s cleanup, record_failure() and the ❌ happen as for any failure. A
-    second signal during that cleanup is ignored; the unit's TimeoutStopSec gives it the time. During a put-back
-    or a build's or failed refresh's cleanup it's called once that is done (recovery.stop_deferred)."""
+    """systemd stopping the run (the unit's TimeoutStartSec, which is the run's overall limit, `systemctl stop`, or the
+    node shutting down): raise into whatever runs now, so build()'s cleanup, record_failure() (not for a shutdown:
+    shutdown_failure) and the ❌ happen as for any failure. A second signal during that cleanup is ignored; the unit's
+    TimeoutStopSec gives it the time. During a put-back or a build's or failed refresh's cleanup it's called once that
+    is done (recovery.stop_deferred)."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise instance.BuildFailed("stopped", f"signal {signum}",
-                      "systemd stopped the run (its time limit, or systemctl stop); instances destroyed")
+                      "systemd stopped the run (its time limit, systemctl stop, or the node shutting down); instances "
+                      "destroyed")
 
 
 def run_pipeline(tree, name, now, commit="", state_path=None, reload=None):
@@ -1015,7 +1034,9 @@ def build_locked(tree, name, p, now, commit, state_path, lock, reload=None, agai
             state.setdefault(name, {})["backoff"] = {"at": times.stamp(now),
                                                      "stage": f"{e.stage} {e.step}"}
             retry = f"Retries from {times.stamp(now + config.BACKOFF, '%H:%M')} ({config.BACKOFF_H} h back-off)"
-        else:   # a source unreachable, the build node lost, a stop: nothing to wait out
+        elif e.stage == "stopped":   # a build run by hand may not be due
+            retry = "Retries at the next run if it's due"
+        else:   # a source unreachable, the build node lost: nothing to wait out
             retry = "Retries at the next run"
         try:
             if not record_state(state_path, name, state.get(name) or {}, now, before):

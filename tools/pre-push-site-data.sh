@@ -1,8 +1,8 @@
 #!/bin/sh
 # pre-push hook for maintainers: a site-data scan before anything leaves the machine.
 #
-# A branch: scans the checkout's tree, and the messages and diffs of the commits this push adds (those no ref of the
-# remote has), against a denylist kept OUTSIDE the repo; a branch that isn't this checkout's HEAD is refused.
+# A branch: scans its name, the checkout's tree, and the messages and diffs of the commits this push adds (those no ref
+# of the remote has), against a denylist kept OUTSIDE the repo; a branch that isn't this checkout's HEAD is refused.
 # A tag (a signed release tag, CONTRIBUTING.md's Releasing): its commit must already be on the remote's default
 # branch (its remote-tracking HEAD, else its main or master; origin's only when the push goes to origin, by name or
 # URL), so the commit was scanned when it was pushed; a tag of a tag is refused, and so is any tag from a coding
@@ -116,13 +116,15 @@ while read -r _lref lsha rref _rsha; do
   esac
   [ "$lsha" = "$head" ] || { echo "pre-push: $rref isn't this checkout's HEAD; push from its worktree" >&2; rc=1; continue; }
   # As scan_site_data.py's --history: --text (above), --cc for a merge's own changes, and the user's git config
-  # (color, an external diff, textconv) can't change what's scanned. NULs stripped: the scan would skip a log.txt
-  # holding one as binary.
+  # (color, an external diff, textconv) can't change what's scanned. NULs stripped, so UTF-16 text reads as text (and
+  # an older main's scanner doesn't skip a log.txt holding one as binary). The branch's name goes with it: it's
+  # published too.
   if ! gitlog -p --cc --no-color --no-ext-diff --no-textconv \
       --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "$lsha" --not --remotes="$1" >"$tmp/raw"; then
     rc=1; continue
   fi
-  tr -d '\000' <"$tmp/raw" >"$tmp/commits/log.txt" || { rc=1; continue; }
+  { printf 'branch %s\n' "${rref#refs/heads/}" && tr -d '\000' <"$tmp/raw"; } >"$tmp/commits/log.txt" ||
+    { rc=1; continue; }
   scan --denylist "$deny" --allow "$tmp/allow" "$top" >&2 || rc=1
   scan --denylist "$deny" --allow "$tmp/allow" "$tmp/commits" >&2 || rc=1
 done

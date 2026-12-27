@@ -1,9 +1,9 @@
-# Fuzzing: the Atheris harnesses in tests/fuzz/ (the tree check and a `file` secret source's file), each for a bounded
-# time from its seed corpus in the repo. Weekly and by hand (Run workflow), never on pull requests or pushes, so PR
-# checks stay fast; not a required check. A finding fails the job: the log has the traceback and the input, as Base64
-# (the last step prints it), and nothing is uploaded. A finding that may be security-relevant goes through private
-# vulnerability reporting (SECURITY.md); a run's log in a public repository is public, so a maintainer may delete that
-# run's logs once it's reported. CONTRIBUTING.md has the rest.
+# Fuzzing: the Atheris harnesses in tests/fuzz/ (the tree check, the site config and a `file` secret source's file),
+# each for a bounded time from its seed corpus in the repo. Weekly and by hand (Run workflow), never on pull requests
+# or pushes, so PR checks stay fast; not a required check. A finding fails the job: the log has the traceback and the
+# input, as Base64 (the last step prints it), and nothing is uploaded. A finding that may be security-relevant goes
+# through private vulnerability reporting (SECURITY.md); a run's log in a public repository is public, so a maintainer
+# may delete that run's logs once it's reported. CONTRIBUTING.md has the rest.
 # No secrets, a read-only token. GitHub's runners only: atheris has wheels for Linux x86_64, CPython 3.12 to 3.14
 # (tests/fuzz/requirements.txt, pinned by version and hash), and a public repository has no self-hosted runner.
 # Actions are pinned by full commit SHA (Dependabot keeps them current).
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        harness: [tree_check, file_source]
+        harness: [tree_check, site_config, file_source]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
