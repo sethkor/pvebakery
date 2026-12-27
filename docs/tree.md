@@ -541,7 +541,8 @@ template to keep it.
 - **Swaps come first.** With a new image due, or a secret that `secretRotation: auto` rotates in that run, the swap
   applies the size, with no resize before it. A changed secret that only gets a ⚠️ (`notify`) doesn't hold the size up:
   the container keeps the secrets it has. Nor does a rotation that waits for an idle guest. A new image's swap that is
-  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so.
+  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so. A rotation whose swap fails
+  leaves the size unset too: a ⚠️ says so, and a scheduled run with no rotation to try sets it.
 - **A resize that failed after the sizes were set isn't tried again**, whether a refresh by name or the scheduled run
   made it, until the launch template, its hook script or the image changes, or `pvebakery refresh <name>` applies it.
   A template that goes back to the old sizes ends it too, so the new ones can be tried again later. The guest's other

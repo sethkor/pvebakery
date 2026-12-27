@@ -391,9 +391,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 resized = resize.resize_scheduled(lt, name, cur, now, log)
             return resized
         forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
+        if sizes_due:   # that swap applies them: if it fails, refresh_one says they still differ
+            log.sizes_left = {*(getattr(log, "sizes_left", None) or ()), name}
     if waits and not distribution.published_sha512(image):   # by name: a swap onto the image it runs
-        raise instance.BuildFailed("refresh", "image", f"{image}, the image it runs, has no manifest on {pve.here()}, so "
-                                   "it can't be checked for the swap that would apply this; nothing changed: "
+        raise instance.BuildFailed("refresh", "image", f"{image}, the image it runs, has no manifest on {pve.here()}, "
+                                   "so it can't be checked for the swap that would apply this; nothing changed: "
                                    f"{waits}")
     content = "vztmpl" if lxc else "import"
     if lt["node"] not in pve.online_nodes()[0]:   # an HA failover's own case: its cache can't be read, nothing made there
@@ -1169,6 +1171,20 @@ def what_ran(tree, name, lt):
         return still
 
 
+def rotation_left_size(name, lt, now, log):
+    """A scheduled rotation's failure, once posted: a container's changed size that its swap would have applied (refresh
+    put <name> in log.sizes_left, and drift_warning said nothing) gets a ⚠️ a day of its own if it still differs
+    (resize.size_waits). Never raises but for a stop."""
+    if name not in (getattr(log, "sizes_left", None) or ()):
+        return
+    try:
+        active = (common.load_json(guest.guests_path()).get(name) or {}).get("active")
+    except (OSError, ValueError, AttributeError) as e:
+        log.line(f"{name}: its size not compared with its launch template's ({type(e).__name__})")
+        return
+    resize.size_waits(lt, name, active, None, now, log, rotation=True)
+
+
 def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=False):
     """One launch template's refresh, its Slack and metrics. Returns 1 for a failure, else 0. A forced swap onto the
     image the guest already runs is never held: nothing tries it again by itself, and a hold
@@ -1190,6 +1206,8 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
                                 + what_ran(tree, name, lt) + (
                 " A secret rotation: tried again at the next day's check." if rotation else " Retried each run."),
                 log)
+        if rotation:
+            rotation_left_size(name, lt, now, log)
         return 1
     except instance.BuildFailed as e:
         if e.stage == "stopped":   # systemd stopping the run: no further guests
@@ -1218,13 +1236,17 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
               f" The scheduled run doesn't try these sizes again until the launch template or the image changes "
               f"(`{config.hint('refresh', name=name)}` tries them now)." if e.size_held else ""),
               alert=True)
+        if rotation:
+            rotation_left_size(name, lt, now, log)
         return 1
     except Exception as e:   # anything else (a TypeError from an API shape) is this guest's ❌, never the run's
-        (getattr(log, "rotations", None) or {}).pop(name, None)
+        rotation = (getattr(log, "rotations", None) or {}).pop(name, None) is not None
         detail = str(getattr(e, "stderr", None) or e)
         if common.before_tail(detail, 3):   # the ❌ has the last three lines
             log.line(f"refresh {name}: {type(e).__name__}, its earlier output: {common.before_tail(detail, 3)}")
         common.slack(f":x: guest {name} not refreshed: {type(e).__name__}: {common.tail(detail, 3)}", alert=True)
+        if rotation:
+            rotation_left_size(name, lt, now, log)
         return 1
     (getattr(log, "rotations", None) or {}).pop(name, None)
     if summary:   # it did something (a None may be a busy runner's, not a pass): a hold it had ends
