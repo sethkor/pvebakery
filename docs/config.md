@@ -489,8 +489,8 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **The release after v0.15.0**: nothing to change in the site config or the tree, unless a container's size was changed
-  by hand and should stay (the first item).
+- **v0.16.0**: nothing to change in the site config or the tree, unless a container's size was changed by hand and should
+  stay (the first item).
   - **The scheduled run now sets a container's cores, memory and swap to its launch template's**, while it runs and
     inside its `refreshWindow`, when nothing else differs. It used to only report the difference. **A size changed by
     hand (`pct set --memory` in an emergency, say) is put back to the template's at the next window, and so is one that
@@ -533,6 +533,9 @@ entry below says what to change; read it before you deploy that release.
     isn't, treat the guest as compromised. If all are, that isn't proof it wasn't: `rc` could have put things back
     since. The new script stops the launch when `/data` isn't root's, or `/data/rc` or `/data/log` is a symlink, and the
     refresh then goes back to the old slot, which still runs the old script.
+  - **That script also sets `/data` itself to mode 0755 at every launch,** which narrows any ACL there too. On a volume
+    pvebakery made it's 0755 already. If you gave another user or service write access to `/data` itself, it loses that
+    at the next launch: give it a directory of its own in `/data` instead.
   - **A VM's data volume whose `.pvebakery-created` isn't a plain file now fails the launch or refresh.** Root followed a
     link there before. Containers already refused one.
   - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image. Two builds still
