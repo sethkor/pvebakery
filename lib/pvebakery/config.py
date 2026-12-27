@@ -297,6 +297,12 @@ def _cfg_err(path, node, what):
     return ConfigError(f"{path}:{node.start_mark.line + 1}: {what}")
 
 
+def _cfg_path(value):
+    """Is <value> an absolute path other than /? Normalised first: rstrip("/") would make // the empty string, which a
+    command takes as the current directory."""
+    return isinstance(value, str) and bool(ABS_PATH.fullmatch(value)) and bool(os.path.normpath(value).strip("/"))
+
+
 def _cfg_check(path, key, node, value):
     """<value> (from <node>) for <key>, checked; raises ConfigError."""
     check = CONFIG[key][1]
@@ -308,9 +314,7 @@ def _cfg_check(path, key, node, value):
         return value
     kind = check if isinstance(check, str) else check[0]
     if kind == "path":
-        # Normalised first: // would become the empty string below, which a command takes as the current directory
-        if (not isinstance(value, str) or not ABS_PATH.fullmatch(value)
-                or not os.path.normpath(value).strip("/")):
+        if not _cfg_path(value):
             raise _cfg_err(path, node, f"{key}: an absolute path other than /, not {value!r}")
         return value.rstrip("/")
     if kind == "guest_dir":
@@ -525,8 +529,8 @@ def _cfg_secret_sources(path, loader, node):
                     if why:
                         raise _cfg_err(path, vn, f"{w}.env.{var}: {why}")
             elif k == "path":
-                if not isinstance(value, str) or not ABS_PATH.fullmatch(value) or len(value) < 2:
-                    raise _cfg_err(path, vn, f"{w}.path: an absolute path, not {value!r}")
+                if not _cfg_path(value):
+                    raise _cfg_err(path, vn, f"{w}.path: an absolute path other than /, not {value!r}")
             src[k] = value
         out[name] = src
     return out

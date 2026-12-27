@@ -289,6 +289,8 @@ class Config(ConfigBase):
         for bad in ("//", "///", "/.", "/./", "/x/..", "/..//"):
             with self.subTest(bad=bad):
                 self.fails(f"state:\n  records: '{bad}'\n", "state.records: an absolute path", 2)
+                self.fails(f"secrets:\n  sources:\n    t:\n      type: file\n      path: '{bad}'\n",
+                           "path: an absolute path other than /", 5)
         for good, want in (("/srv/x/", "/srv/x"), ("/srv//x", "/srv//x"), ("/x", "/x")):   # as before
             with self.subTest(good=good):
                 self.assertEqual(want, pk.load_config(self.write(f"state: {{records: {good}}}\n"))["state.records"])
