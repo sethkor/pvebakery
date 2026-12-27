@@ -417,6 +417,13 @@ class Refresh(bakery.RefreshBase):
                       "local-zfs:vm-9003-disk-7", alert)
         self.assertIn("`qm destroy 9003 --purge 1`", alert)
         self.assertNotIn("is removed", alert)
+        disk = self.vm(9003)["cfg"]["scsi0"]
+        self.node(fail=[])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, NOW), 1)
+        self.assertIn("guests.json doesn't record VM 9003, and local-zfs:vm-9003-disk-7", self.posts[-1][1])
+        self.assertEqual((self.vm(9003)["status"], self.vm(9003)["cfg"]["scsi0"]), ("stopped", disk),
+                         "never swapped as if it were the guest")
 
     def test_a_volume_on_another_storage_stops_it_too(self):
         self.rollback_slot(storages=[{"storage": "slow", "type": "zfspool", "pool": "tank/slow"}],

@@ -209,8 +209,8 @@ def first_creation_failed(e, what, stopped=None, kept=None):
     before = (f"VM {stopped}, the active slot, was already stopped and is left as it was" if stopped else
               "Nothing ran before it")
     if kept:
-        return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is stopped and kept: "
-                                    f"{kept}")
+        return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is stopped and "
+                                    f"kept: {kept}")
     return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is removed, and "
                        "the next refresh makes it again")
 
@@ -578,8 +578,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         if g.exists():
                             kept = g.discard()
                             if kept:   # the next run would take it as the guest, and swap it
-                                kept += (f", but destroy the half-made VM {vmid} first (`qm destroy {vmid} --purge 1`), "
-                                         "or it's taken as the guest")
+                                kept += (f", but destroy the half-made VM {vmid} first (`qm destroy {vmid} "
+                                         "--purge 1`), or it's taken as the guest")
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
                     raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None
@@ -595,6 +595,13 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                                   "tries again")
             if not g.ours():
                 raise instance.BuildFailed("refresh", "tags", f"VM {vmid} isn't tagged {g.tags()}; not touching it")
+            left = g.unreferenced() if not cur else []
+            if left:   # most likely a first creation that failed and Guest.discard kept: never swapped as the guest
+                raise instance.BuildFailed(
+                    "refresh", "unreferenced volume", f"guests.json doesn't record VM {vmid}, and {', '.join(left)} on "
+                    f"{g.node} is named for it but isn't in its config: most likely a first creation that failed. "
+                    f"Nothing changed. Move or free the volume (docs/tree.md), and if the VM is half-made destroy it "
+                    f"(`qm destroy {vmid} --purge 1`), so the next refresh makes it whole")
             if g.node != lt["node"]:
                 if image not in pve.cached_files(g.node, "import"):
                     raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on {g.node}, where "
