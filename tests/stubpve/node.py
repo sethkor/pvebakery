@@ -863,6 +863,9 @@ elif me == "pvesh":
             r = os.path.join(d, "nodes", n, "import")
             files = sorted(f for f in os.listdir(r) if not f.endswith(".part")) if os.path.isdir(r) else []
         out([{"volid": f"{IMG}:import/" + f} for f in files if not f.endswith(".part")])
+    elif a[0] == "get" and len(gp) == 8 and gp[5] == "snapshot" and gp[7] == "config":   # "snapcfg": {name: config}
+        assert gp[6] in vms[gp[4]].get("snapshots", []), "the config of a snapshot that was never taken"
+        out(vms[gp[4]].get("snapcfg", {}).get(gp[6], {}))
     elif a[0] == "get" and path.endswith("/config"):
         v = path.split("/")[4]
         x = vms.get(v) or next(({"tags": o.get("tags", ""), "name": o.get("name", ""),

@@ -474,6 +474,11 @@ including a new value in the file or the manager: it compares each with the fing
 given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
 
+A `rootDiskGiB` raised above a running guest's root disk is only warned about, at most once a day: a refresh by name
+doesn't swap or resize a guest for it, and the next image's refresh makes the root disk at that size. A root disk bigger
+than the template's isn't drift. Options set by hand on a container's `rootfs` line (`mountoptions`, `acl`, `quota`) stay
+through its refreshes; its `size` is the recipe's or the template's, whichever is larger.
+
 #### A same-identity VM's detached disks
 
 A same-identity VM's swap leaves the root disk it replaced on the VM, detached (`unusedN`), as the rollback. Once the
@@ -674,6 +679,14 @@ refresh fails naming it, before anything changed, and says what to do for its ca
 `dataVolume`; the other slot already holds the guest's volume; neither does), with the same rule: reassign with `qm
 disk move`, never `qm set` onto a VMID the volume isn't named for. The refusal holds the template, so once it's
 settled, `pvebakery refresh <name>` tries again.
+
+**A volume the config doesn't name.** Proxmox deletes every volume named for a VM (`vm-<vmid>-…`) with it, on every
+storage of its node that holds guests' disks, in its config or not. So before pvebakery destroys a slot, a warm pool's
+worker or an older template VM, it lists those volumes, and refuses while there is one that neither the guest's config
+nor a snapshot's names: a disk detached and forgotten, say, or one restored by hand. The ❌ names the volume and changes
+nothing. To keep it, as root on that node: `qm disk rescan --vmid <vmid>` adds it to the config as `unusedN`, and
+`qm disk move <vmid> unusedN --target-vmid <other>` gives it to another guest. If nothing needs it,
+`pvesm free <volume>`. This refusal isn't held: the next refresh looks again. Replicas on other nodes don't count.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new

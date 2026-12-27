@@ -1699,6 +1699,25 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIn(9041, self.listed(), "refused before it's taken out of the pool")
         self.assertTrue(any(a and "local-zfs:vm-9041-disk-4" in t for a, t in self.posts), self.posts)
 
+    def test_a_volume_only_a_workers_snapshot_names_is_its_own(self):
+        self.pool()
+        self.build()
+        st = self.node()
+        st["vms"]["9041"]["snapcfg"] = {"clean": {"vmstate": "local-zfs:vm-9041-state-clean"}}
+        st["strays"] = {LOCAL: ["local-zfs:vm-9041-state-clean"]}
+        self.node(st)
+        self.build()
+        self.assertEqual(self.vm(9041)["image"], "img-hello-files-1.0.0-2.qcow2", self.posts[-1][1])
+
+    def test_a_half_made_template_with_a_volume_no_config_names_stays_for_a_look(self):
+        self.templates()
+        self.run_it()
+        self.node(template_fail=True, strays={OTHER: ["local-zfs:vm-9024-disk-4"]})
+        self.run_it()
+        self.assertIsNotNone(self.vm(9024))
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9024-disk-4"])
+        self.assertEqual(self.on()["active"], 9023, "the current one stays")
+
     def test_a_new_image_waits_while_the_older_template_is_still_cloned(self):
         self.templates()
         self.run_it()

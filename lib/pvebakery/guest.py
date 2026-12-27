@@ -70,6 +70,18 @@ def guests_path():
     return GUESTS or os.path.join(config.CLUSTER_LIB, "guests.json")
 
 
+# What says where a storage keeps its volumes: two storage IDs with the same ones show the same volumes
+STORAGE_PLACE = ("type", "pool", "path", "vgname", "thinpool", "server", "export", "share", "subdir", "monhost",
+                 "namespace", "portal", "target", "datastore", "volume")
+CREATED = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\n?")
+
+
+def created_text(out):
+    """When a data volume was made, from its marker's text <out>. The guest can write anything there, so only a time
+    as mount_data writes it goes into the log."""
+    return f"(created {out.strip()})" if CREATED.fullmatch(out or "") else "(created: its marker doesn't say)"
+
+
 class Guest(instance.Instance):
     """A guest made from a launch template, on its own node, driven through the cluster API."""
 
@@ -354,9 +366,54 @@ class Guest(instance.Instance):
             left = mine()
         self.log.line(f"{self.name}: replicas removed")
 
+    def unreferenced(self):
+        """The volumes named for this guest that a destroy would take although its config names none of them: Proxmox's
+        --destroy-unreferenced-disks frees each one with its VMID on every storage of its node that holds guests'
+        disks (images; a container's rootdir). Its own, which aren't listed: what its config names, now or pending, or
+        a snapshot's does (root disk, cloud-init drive, data volume, an unusedN, an EFI or TPM disk, a saved state),
+        also seen through a second storage ID on the same pool or directory. Replicas on other nodes aren't touched by
+        a destroy here (drop_replicas has them deleted). A storage that isn't active is a log line."""
+        cfgs = [self.config(), pve.pvesh_json("get", self.api("/config"), "--current", "1")]
+        cfgs += [pve.pvesh_json("get", self.api(f"/snapshot/{s['name']}/config"))
+                 for s in pve.pvesh_json("get", self.api("/snapshot")) if s.get("name") not in (None, "current")]
+        named = {re.sub(r"^(file|volume)=", "", str(v).split(",", 1)[0]) for c in cfgs for v in c.values()}
+        content, left = "images" if self.kind == "qemu" else "rootdir", []
+        for s in pve.pvesh_json("get", f"/nodes/{self.node}/storage", "--content", content, "--enabled", "1"):
+            if not s.get("active", 1):
+                self.log.line(f"{self.name}: storage {s['storage']} isn't active on {self.node}: not looked at for "
+                              f"volumes named for {self.word} {self.vmid}")
+                continue
+            left += [str(c["volid"]) for c in pve.pvesh_json(
+                "get", f"/nodes/{self.node}/storage/{s['storage']}/content", "--content", content, "--vmid",
+                str(self.vmid)) if str(c["volid"]) not in named]
+        names = {v.split(":", 1)[1]: v.split(":", 1)[0] for v in named if ":" in v}
+        if any(v.split(":", 1)[1] in names for v in left):   # the same name on another storage: the same volume?
+            where = {s["storage"]: {k: s.get(k) for k in STORAGE_PLACE} for s in pve.pvesh_json("get", "/storage")}
+
+            def same(v):
+                sid, name = v.split(":", 1)
+                return name in names and sid in where and where[sid] == where.get(names[name])
+            left = [v for v in left if not same(v)]
+        return sorted(left)
+
+    def only_its_own(self):
+        """Refuses (step `unreferenced volume`, never held: each refresh looks again) when a destroy would take a
+        volume the guest's config doesn't name. Before a caller's first change, and by destroy() itself."""
+        left = self.unreferenced()
+        if left:
+            tool, move = (("qm disk", f"qm disk move {self.vmid} unusedN --target-vmid <vmid>") if self.kind == "qemu"
+                          else ("pct", f"pct move-volume {self.vmid} unusedN --target-vmid <vmid>"))
+            raise instance.BuildFailed(
+                "refresh", "unreferenced volume", f"{self.word} {self.vmid} not destroyed: {', '.join(left)} on "
+                f"{self.node} is named for it but isn't in its config, and Proxmox would delete it with the guest. To "
+                f"keep it (root, on {self.node}): `{tool} rescan --vmid {self.vmid}` adds it to the config as unusedN, "
+                f"then `{move}` gives it to another guest. If nothing needs it: "
+                f"{', '.join(f'`pvesm free {v}`' for v in left)}. The next refresh then goes on")
+
     def destroy(self):
         if not self.ours():
             raise RuntimeError(f"{self.word} {self.vmid} isn't tagged {self.tags()}; not destroying it")
+        self.only_its_own()
         self.ha(False)
         self.drop_replicas()   # before the destroy: Proxmox refuses one with jobs, and --purge skips their clean-up
         self.stop()
@@ -476,7 +533,7 @@ class Guest(instance.Instance):
         code, out, err = self.exec(script, 120, "data volume")
         if code != 0:
             raise instance.BuildFailed("refresh", "data volume", common.tail(err or out))
-        self.log.line(f"{self.name}: data volume mounted at {mp} (created {out.strip()})")
+        self.log.line(f"{self.name}: data volume mounted at {mp} {created_text(out)}")
 
     def healthy(self, command=None):
         """<command> (default: the template's whole health check) passes within HEALTH_TRIES tries. With the template's
@@ -686,6 +743,7 @@ EXTRACT_WAIT = 900
 ROOTFS = r"""set -eu
 root=$1 dir=$2 op=$3
 shift 3
+[ "$dir" != / ] || dir=   # a file directly under /: "$real$dir" is then the tree itself
 real=$(cd "$root" && pwd -P)
 p=$real
 for c in $(printf '%s' "$dir" | tr / ' '); do
@@ -924,7 +982,7 @@ class CtGuest(Guest):
         if code != 0:
             raise instance.BuildFailed("refresh", "data volume", f"{self.name}: {mp}: "
                               + ("timed out" if code is None else common.tail(err or out)))
-        self.log.line(f"{self.name}: data volume at {mp} (created {out.strip()})")
+        self.log.line(f"{self.name}: data volume at {mp} {created_text(out)}")
 
     def launch_hook(self):
         """The template's `launchHook` (launch-hooks/<name>.sh): run as root on the container's node with its VMID,
@@ -1017,13 +1075,16 @@ class CtGuest(Guest):
 
     def swap(self, rootfs, gib, unused, note, config=None):
         """Stopped: <rootfs> the root filesystem, the one it replaces as unused0 (setting unused0 replaces whatever
-        that line named), the description <note> (a refresh's carries no rollback line until the check passed), and
+        that line named), with the rootfs line's own options as they are (mountoptions, acl, quota: set by hand, the
+        template has none), the description <note> (a refresh's carries no rollback line until the check passed), and
         <config>, the template drift's lines (drift_config; mp1's mount path among them), in the
         same call. Everything else in the config stays. Unlike qm for a VM's scsi0, pct doesn't add the replaced rootfs as an
         unusedN by itself (seen on test and live refreshes), so unused0 is the
         only line naming it; a duplicate would show as an unrecorded unusedN, which stops the next refresh before it
         changes anything."""
-        pve.api_task(self.node, "set", self.api("/config"), "--rootfs", f"{rootfs},size={gib}G", "--unused0", unused,
+        own = [x for x in str(self.config()["rootfs"]).split(",")[1:] if x.partition("=")[0] != "size"]
+        pve.api_task(self.node, "set", self.api("/config"), "--rootfs", ",".join([rootfs, f"size={gib}G", *own]),
+                 "--unused0", unused,
                  "--description", note, *configdrift.config_args(config or {}))
 
     def swap_back(self, old, new, gib, image, log, config=None):

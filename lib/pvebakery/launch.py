@@ -434,6 +434,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if held:   # never destroy a volume a slot holds besides its root disk, attached or left unusedN
             raise instance.BuildFailed("refresh", "data volume", f"VM {idle} holds {', '.join(held)} besides its root "
                                        f"disk; not destroying it, nothing changed: {held_advice(lt, idle, src)}")
+        if idle in present:
+            slots[idle].only_its_own()
         for v in running:
             if v != active:
                 slots[v].retire()
@@ -736,6 +738,7 @@ def remove_template(g, log):
         raise instance.BuildFailed("refresh", "tags", f"VM {g.vmid} isn't tagged {g.tags()}; not touching it")
     if str(g.config().get("template", "0")) != "1" and g.status() != "stopped":
         raise instance.BuildFailed("refresh", "template", f"VM {g.vmid} isn't a template and is {g.status()}; not touching it")
+    g.only_its_own()
     try:
         pve.api_task(g.node, "delete", f"/nodes/{g.node}/qemu/{g.vmid}", "--purge", "1",
                  "--destroy-unreferenced-disks", "1")
@@ -840,6 +843,7 @@ def refresh_template_node(tree, name, row, image, now, log):
         with recovery.stop_deferred():   # a stop now waits until the cleanup is done
             try:   # only ours: the VMID may have been taken by something else since remove_template looked
                 if g.exists() and guest_node(idle) == node and g.ours():
+                    g.only_its_own()
                     pve.api_task(node, "delete", f"/nodes/{node}/qemu/{idle}", "--purge", "1",
                              "--destroy-unreferenced-disks", "1", "--skiplock", "1")
             except Exception as e:   # the next refresh removes it (remove_template) before it makes one there
