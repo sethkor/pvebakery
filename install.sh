@@ -14,12 +14,13 @@
 #      units`, named for the site config's naming.unit_prefix) into /etc/systemd/system; if they can't be written,
 #      it stops there with nothing switched. Then it points /usr/local/lib/pvebakery/current at the release and
 #      /usr/local/sbin/pvebakery at current/bin/pvebakery (a rename each, so a command never sees half of one).
-#   3. Reloads systemd and enables the daily and weekly-summary timers. Until there's a site config they exit quietly
-#      ($PVEBAKERY_CONFIG, else /etc/pve/pvebakery/pvebakery.yaml, else the per-node /etc/pvebakery/pvebakery.yaml
-#      older releases used), as they do on every node that isn't the runner, so install.sh needn't run again once
-#      it's written, unless the units carry something from it: a config kept elsewhere ($PVEBAKERY_CONFIG, which
-#      must then be there on every node), naming.unit_prefix, jobs.max_minutes or jobs.max_builds. The config the
-#      search finds isn't named in the units: they find it as pvebakery does, so it can move to /etc/pve
+#   3. Reloads systemd and enables the daily and weekly-summary timers. Until there's a first site config they exit
+#      quietly, but fail if there's pvebakery state and no config: it's lost (docs/config.md). The config is
+#      $PVEBAKERY_CONFIG, else /etc/pve/pvebakery/pvebakery.yaml, else the per-node /etc/pvebakery/pvebakery.yaml
+#      older releases used. With one, they exit quietly on every node that isn't the runner. So install.sh needn't run
+#      again once it's written, unless the units carry something from it: a config kept elsewhere ($PVEBAKERY_CONFIG,
+#      which must then be there on every node), naming.unit_prefix, timezone, jobs.max_minutes or jobs.max_builds. The
+#      config the search finds isn't named in the units: they find it as pvebakery does, so it can move to /etc/pve
 #      without installing again.
 #      Timers pvebakery wrote under another naming.unit_prefix are disabled when this run read a site config,
 #      so two daily runs never start. While /etc/pve isn't mounted (pve-cluster down), pvebakery stops with an error
@@ -63,10 +64,13 @@
 # any older one current pointed at, the units ran or a pvebakery process root runs was started from; while one runs
 # through current or /usr/local/sbin/pvebakery, none is removed.
 #
+# One at a time on a node: it holds a lock (/run/pvebakery-install.lock) while it changes this node, waits up to 4
+# minutes for another's, and lets go before it offers the other nodes anything.
+#
 # DESTDIR=DIR installs under DIR instead of / and skips the package check, systemd and the other nodes (the tests use
 # it; there $PVEBAKERY_SYSTEMCTL, when it's set, stands in for systemctl, $PVEBAKERY_PROC, when it's set, for /proc,
-# and --with-op writes under DIR with the downloads, apt-get and dpkg its PATH gives, and $PVEBAKERY_OP_KEY_FPR in
-# place of the pinned fingerprint).
+# $PVEBAKERY_LOCK_WAIT, when it's set, for the 240 seconds the lock is waited for, and --with-op writes under DIR with
+# the downloads, apt-get and dpkg its PATH gives, and $PVEBAKERY_OP_KEY_FPR in place of the pinned fingerprint).
 set -euo pipefail
 
 # Physical: run as current/install.sh, it's still this release's after a rollback points current at another one
@@ -94,6 +98,23 @@ done
 # systemd: skipped under DESTDIR unless the tests give a stand-in
 systemctl=systemctl
 [[ -z $root ]] || systemctl=${PVEBAKERY_SYSTEMCTL:-}
+sd() { "$systemctl" "$@" 9>&-; }   # without the lock below, as apt-get: nothing they leave running may keep it
+
+# One install.sh at a time changes this node: the lock is file descriptor 9 of this shell, let go when it ends however
+# it ends. In /run, root's alone. Not held while the other nodes are offered anything: that waits for answers, and two
+# nodes' install.sh would wait for each other. --rollback holds it while its child, the older release's install.sh,
+# runs, so that one doesn't take it: PVEBAKERY_INSTALL_LOCKED names the parent that has it.
+lock() {
+  local f=$root/run/pvebakery-install.lock wait=240   # below install-nodes' own limits for a node (5 minutes or more)
+  [[ ${PVEBAKERY_INSTALL_LOCKED:-} != "$PPID" ]] || return 0
+  [[ -z $root ]] || { mkdir -p "$root/run"; wait=${PVEBAKERY_LOCK_WAIT:-$wait}; }
+  { exec 9>>"$f"; } || die "$f can't be opened: nothing changed on this node"
+  flock -n 9 && return 0
+  echo "install.sh: another install.sh runs on this node: waiting for it"
+  flock -w "$wait" 9 || die "another install.sh still runs on this node after $wait s: run this again once it's done;" \
+    "nothing changed on this node"
+}
+unlock() { exec 9>&-; }
 
 version=$(cat "$here/VERSION" 2>/dev/null) || die "no VERSION beside install.sh: run it from the unpacked release"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION says '$version', not X.Y.Z"
@@ -104,15 +125,23 @@ if [[ -z $root ]]; then
   [[ -x /usr/bin/pvesh ]] || die "no /usr/bin/pvesh: this isn't a Proxmox VE node"
   # /usr/bin/python3, as the units run it, and -I: no yaml.py from the directory this was run in, as root
   /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || die "/usr/bin/python3 is older than 3.11"
-  if [[ -z $uninstall ]] && ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null; then
+fi
+if [[ -z $uninstall ]]; then   # --uninstall takes it once the other nodes are done
+  lock
+  # Run from an installed release (current/install.sh), it may have been removed while this waited
+  [[ -f $here/VERSION && -f $here/bin/pvebakery && -d $here/lib/pvebakery ]] ||
+    die "$here is gone, removed by the install.sh this waited for: nothing changed on this node"
+fi
+if [[ -z $root && -z $uninstall ]]; then
+  if ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null; then
     echo "install.sh: installing python3-yaml"
-    apt-get install -y -q python3-yaml
+    apt-get install -y -q python3-yaml 9>&-
   fi
   # sqv checks the Ubuntu, AlmaLinux and Rocky Linux parents' signed checksum files; Proxmox VE 9 has it (apt and pveam
   # use it)
-  if [[ -z $uninstall && ! -x /usr/bin/sqv ]]; then
+  if [[ ! -x /usr/bin/sqv ]]; then
     echo "install.sh: installing sqv"
-    apt-get install -y -q sqv
+    apt-get install -y -q sqv 9>&-
   fi
 fi
 
@@ -123,7 +152,8 @@ units=$root/etc/systemd/system
 # that named an older release (A, while B and then C are installed) runs from it. One started through current or
 # /usr/local/sbin/pvebakery doesn't say which release it runs from: then none is pruned this time. Only root's
 # processes count, and only the program they run: argv[0], or for a python interpreter its script argument (an
-# editor open on the entry, or a guest's process that isn't root on the host, doesn't stop the prune).
+# editor open on the entry, or a guest's process that isn't root on the host, doesn't stop the prune). A relative
+# path (cd …/current && bin/pvebakery run x) is read from the process's working directory: pvebakery never changes it.
 # Sets running (their releases), unsure (pids whose release isn't known) and pids (every one: --uninstall).
 scan_procs() {
   local proc=/proc c pid uid k v argv prog i g cmdlines=()
@@ -155,6 +185,10 @@ scan_procs() {
         esac
       done
     fi
+    if [[ $prog != /* && ${prog##*/} == pvebakery ]]; then
+      prog=$(readlink "$proc/$pid/cwd" 2>/dev/null)/$prog || continue   # gone since the glob
+      prog=$(realpath -ms -- "$prog")   # by name only: the working directory has no links in it, and .. goes
+    fi
     case $prog in
       */usr/local/lib/pvebakery/*/bin/pvebakery) v=${prog##*/usr/local/lib/pvebakery/} v=${v%%/*} pids+=" $pid"
         if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running+=" $v"; else unsure+=" $pid"; fi ;;
@@ -178,6 +212,7 @@ if [[ -n $uninstall ]]; then
     /usr/bin/python3 -I "$here/bin/pvebakery" install-nodes --uninstall "${nodes[@]}" || others_failed=y
     echo
   fi
+  lock
   # The units pvebakery wrote, whatever naming.unit_prefix named them (its header, as `units` checks it): the timers
   # disabled first, so no run starts while the files go
   unit_files=()
@@ -186,7 +221,7 @@ if [[ -n $uninstall ]]; then
   done
   if [[ -n $systemctl ]]; then
     for u in "${unit_files[@]}"; do
-      [[ $u != *.timer ]] || "$systemctl" disable --now "${u##*/}" ||
+      [[ $u != *.timer ]] || sd disable --now "${u##*/}" ||
         die "${u##*/} couldn't be disabled (above): nothing removed (any timer before it is disabled); run it" \
           "again once it can be"
     done
@@ -198,7 +233,7 @@ if [[ -n $uninstall ]]; then
   if (( ${#unit_files[@]} )); then
     rm -f "${unit_files[@]}"
     removed+=("${unit_files[@]##*/}")
-    [[ -z $systemctl ]] || "$systemctl" daemon-reload
+    [[ -z $systemctl ]] || sd daemon-reload
   fi
   link=$root/usr/local/sbin/pvebakery
   if [[ -L $link && $(readlink "$link") == ../lib/pvebakery/current/bin/pvebakery ]]; then
@@ -291,9 +326,10 @@ if [[ -n $rollback ]]; then
   else
     echo "install.sh: rolling back from pvebakery $cur to $to, with $to's own install.sh"
   fi
-  bash "$lib/$to/install.sh" --this-node ||
+  PVEBAKERY_INSTALL_LOCKED=$$ bash "$lib/$to/install.sh" --this-node ||
     die "the rollback to $to failed (above); pvebakery $cur is still in $lib. Once it's fixed, finish it with" \
       "$here/install.sh --rollback $to (current/install.sh may be $to's already)"
+  unlock
   # This release's code, from its own directory ($here, resolved before current moved): an older one's install-nodes
   # has no --rollback
   if [[ ${nodes[*]} == none ]]; then
@@ -392,10 +428,10 @@ for t in "$units"/*-daily.timer "$units"/*-summary.timer; do
   grep -q '^# Written by .pvebakery units.' < <(head -c 64 "$t") || continue
   prefix=${name%-daily.timer}; prefix=${prefix%-summary.timer}
   [[ " ${prefixes[*]} " == *" $prefix "* ]] || prefixes+=("$prefix")
-  if [[ -n $systemctl ]] && "$systemctl" is-enabled --quiet "$name" 2>/dev/null; then
+  if [[ -n $systemctl ]] && sd is-enabled --quiet "$name" 2>/dev/null; then
     if [[ -z $have_conf ]]; then
       left[$prefix]+=" $name"
-    elif "$systemctl" disable --now "$name"; then   # never fatal: the new units are written and must be enabled
+    elif sd disable --now "$name"; then   # never fatal: the new units are written and must be enabled
       off[$prefix]+=" $name"
     else
       failed[$prefix]+=" $name"
@@ -420,13 +456,14 @@ for prefix in "${prefixes[@]}"; do
 done
 echo "install.sh: systemd units in $units: $(grep -o '[^/]*$' <<<"$written" | paste -sd' ')"
 if [[ -n $systemctl ]]; then
-  "$systemctl" daemon-reload
-  "$systemctl" enable --now "${timers[@]}"
+  sd daemon-reload
+  sd enable --now "${timers[@]}"
   if [[ -n $have_conf ]]; then
     echo "install.sh: ${timers[*]} enabled"
   else
     echo "install.sh: ${timers[*]} enabled; they do nothing until $conf is there. Keeping the site config" \
-      "outside /etc/pve, or changing naming.unit_prefix, jobs.max_minutes or jobs.max_builds from its default?" \
+      "outside /etc/pve, or changing naming.unit_prefix, timezone, jobs.max_minutes or jobs.max_builds from its" \
+      "default?" \
       "Once it's written, run $lib/current/install.sh --this-node again on every node (with PVEBAKERY_CONFIG" \
       "set to it if it's elsewhere), so the units carry them"
   fi
@@ -517,7 +554,7 @@ install_op_in() {
   return 1
 }
 op_failed=
-if [[ -n $with_op ]] && ! install_op; then
+if [[ -n $with_op ]] && ! install_op 9>&-; then
   op_failed=y
   echo "install.sh: --with-op: op not installed (above); pvebakery $version is installed all the same" >&2
 fi
@@ -544,6 +581,7 @@ Next, once per cluster unless it says otherwise (README.md, "Install"; docs/inst
   - on the runner, unless init ran it: pvebakery storage (the datasets and the Proxmox storage, on every node)
 EOF
 
+unlock
 # The cluster's other nodes, from the release just installed (it carries its install.sh for them)
 if [[ -z $root && ${nodes[*]} != none ]]; then
   echo

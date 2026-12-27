@@ -1,0 +1,20 @@
+tree: /srv/tree
+storage: {dataset: tank/bake, base: null, quota: 50G, pve_id: bake, disk: tank-zfs}
+naming:
+  image_prefix: os
+  tags: {build: bake-build}
+guest: {config_dir: /etc/app}
+timezone: UTC
+runner:
+  check: [/usr/local/sbin/leader]
+  no_line: '(\S+) no, (\S+) is'
+jobs: {max_minutes: 240, max_builds: 2}
+notify:
+  backend: command
+  command: [/usr/local/bin/notify, --to, ops]
+hooks:
+  archive: [/usr/local/sbin/keep, "{path}"]
+  restore: [/usr/local/sbin/get, "{dest}", "{baseline}"]
+hints:
+  refresh: "bake refresh {name}"
+  ha_stop: "ha-manager set vm:{vmid} --state stopped"

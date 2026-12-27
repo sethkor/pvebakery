@@ -320,7 +320,7 @@ def read(path, where):
 def check_component(doc, where):
     keys(doc, where, ("name", "schemaVersion", "phases"), ("description", "parameters"))
     early_component(doc, where)
-    want(doc["schemaVersion"] in (1.0, "1.0"), where, "schemaVersion must be 1.0")
+    want(doc["schemaVersion"] in (1.0, "1.0") and doc["schemaVersion"] is not True, where, "schemaVersion must be 1.0")
     params = {}
     for i, p in enumerate(doc.get("parameters") or []):
         pw = f"{where}: parameters[{i}]"
@@ -783,6 +783,7 @@ def _check_all(root, found):
                 want(v not in vmids, w, f"VMID {v} is also {vmids.get(v)}'s")
                 want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
                 vmids[v] = name
+            check_name_length(doc, w, doc["vmids"])
             want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w,
                  "node: the guest's home node")
             want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
@@ -961,6 +962,15 @@ def check_agent_permissive(doc, w, recipes):
          "(only a template launch template, refresh: template, may use it)")
 
 
+def check_vm_recipe(doc, w, recipes, why):
+    """<doc>'s recipe is a VM's in every version. A version whose kind is missing or unknown has failed already
+    (skip_if_failed): not named again here."""
+    versions = recipes.get(doc["recipe"], {})
+    skip_if_failed(*(f"recipes/{doc['recipe']}/{v}.yml" for v, r in versions.items()
+                     if r.get("kind") not in ("vm", "lxc")))
+    want(all(r.get("kind") == "vm" for r in versions.values()), w, f"recipe: a vm recipe ({why})")
+
+
 def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     """A warm pool: one row per worker, each made from the image, set up, shut
     down cleanly, snapshotted `clean` and started; its dispatcher (a two-slots template) holds the pool's key and
@@ -974,8 +984,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
-    want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
-         "recipe: a vm recipe (workers are VMs, reset by snapshot rollback)")
+    check_vm_recipe(doc, w, recipes, "workers are VMs, reset by snapshot rollback")
     check_agent_permissive(doc, w, recipes)
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
@@ -996,6 +1005,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
              "worker address: its reserved a.b.c.d, one each")
         macs.add(r["mac"])
         addrs.add(r["address"])
+    check_name_length(doc, w, [r["vmid"] for r in rows])
     ak = doc["authorizedKey"]
     keys(ak, f"{w}: authorizedKey", *AUTHORIZED_KEY_KEYS)
     want(GUEST_PATH.fullmatch(str(ak["from"])) and GUEST_PATH.fullmatch(str(ak["to"])), w,
@@ -1048,8 +1058,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     check_guest_name(doc, w)
     skip_if_unbuilt(doc["recipe"], built)
     want(doc["recipe"] in built, w, f"no pipeline builds recipe {doc['recipe']}")
-    want(all(r["kind"] == "vm" for r in recipes.get(doc["recipe"], {}).values()), w,
-         "recipe: a vm recipe (a template VM is made from a VM image)")
+    check_vm_recipe(doc, w, recipes, "a template VM is made from a VM image")
     rows = doc["templates"]
     want(isinstance(rows, list) and rows, w, "templates: one row per node, {node, vmids}")
     nodes = set()
@@ -1311,8 +1320,8 @@ def check_files(files, w):
     paths = set()
     for f in files:
         keys(f, f"{w}: file", *FILE_KEYS)
-        want(GUEST_PATH.fullmatch(str(f["path"])) and not str(f["path"]).startswith(guest.GUEST_SECRETS + "/"), w,
-             f"files: an absolute path (not under {guest.GUEST_SECRETS}: that's what secrets are for)")
+        want(GUEST_PATH.fullmatch(str(f["path"])) and not f"{f['path']}/".startswith(guest.GUEST_SECRETS + "/"), w,
+             f"files: an absolute path (not {guest.GUEST_SECRETS} or under it: that's what secrets are for)")
         below = str(f["path"])[len(config.GUEST_CONFIG_DIR):]
         code = [x for x in below.split("/") if config.CODE_DIR.fullmatch(x)] \
             if str(f["path"]).startswith(config.GUEST_CONFIG_DIR + "/") else []
@@ -1337,6 +1346,15 @@ def check_guest_name(doc, w):
     gn = doc.get("guestName")
     want(gn is None or (isinstance(gn, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,40}[a-z0-9]", gn)), w,
          "guestName: 2-42 lower-case letters, digits and hyphens, starting with a letter (a hostname)")
+
+
+def check_name_length(doc, w, vmids):
+    """A guest is named <guestName, else the template's name>-<vmid>, which is its hostname: 63 characters at most.
+    Not a container launched under its own `hostname`, nor (by the caller) template VMs, which never start: Proxmox
+    itself takes a longer name."""
+    name = f"{doc.get('guestName') or doc['name']}-{max(vmids)}"
+    want(doc.get("hostname") is not None or len(name) <= 63, w,
+         f"its guest's name ({name}) would pass 63 characters: shorten the template's name, or set guestName")
 
 
 RUNNER_ARG = re.compile(r"[A-Za-z0-9_/][A-Za-z0-9_=/.:-]*")   # no space, quote or $
@@ -1384,7 +1402,13 @@ def check_volume(v, w):
              f"{', '.join(SYSTEM_TREES)}, nor on {', '.join(SYSTEM_DIRS)} (/srv/<name> or /var/lib/<name> is usual)")
 
 
+# What Proxmox VE takes as a bridge (PVE::JSONSchema's pve-bridge-id, pve-container's net bridge), an SDN vnet's ID
+# included. Anything else would fail at a guest's creation, and a comma would add options to its net0.
+BRIDGE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
 def check_network(n, w, required, optional=()):
     keys(n, f"{w}: network", required, optional)
-    want(isinstance(n["bridge"], str) and n["bridge"], w, "network bridge required")
+    want(isinstance(n["bridge"], str) and BRIDGE.fullmatch(n["bridge"]), w,
+         "network bridge: a bridge's or an SDN vnet's name (letters, digits, _ . -)")
     want(n["vlan"] is None or is_int(n["vlan"], 1, 4094), w, "network vlan: null (untagged) or 1-4094")

@@ -1,0 +1,2 @@
+warn:
+  image_max_days: !!int x

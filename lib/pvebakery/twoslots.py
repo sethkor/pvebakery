@@ -19,6 +19,9 @@ def clock_hms():
     return times.stamp(times.utc_now(), "%H:%M:%S")
 
 
+HANDOVER_SEQ = itertools.count(1)
+
+
 def apply_now(names, log):
     """A two-slots swap's key read back: the after-readback hook run now, and waited for, so whatever reads the key
     renders the new slot's before the old slot stops. In a unit of its own, as reapply()'s, retried every 30 s while
@@ -30,7 +33,8 @@ def apply_now(names, log):
     t0 = time.monotonic()
     try:
         pve.run([schedule.SYSTEMD_RUN, "--wait", "--collect", "--quiet", "--expand-environment=no",
-                 f"--unit={config.UNIT_PREFIX}-handover-{os.getpid()}",
+                 # A name per call: a unit whose wait timed out may still run when this run's next swap starts one
+                 f"--unit={config.UNIT_PREFIX}-handover-{os.getpid()}-{next(HANDOVER_SEQ)}",
              "/bin/sh", "-c", f"for i in $(seq {guest.APPLY_WAIT // 30}); do {shlex.join(guest.AFTER_READBACK)}; "
              'rc=$?; [ "$rc" -ne 75 ] && exit "$rc"; sleep 30; done; exit 75'], timeout=guest.APPLY_WAIT + guest.APPLY_RUN)
         rc = 0
@@ -364,9 +368,11 @@ def put_data_back(old, new, log, h=None, note=None):
 
 def handover_data(lt, new, old, name, image, state, cur, now, log, row=None, serving=True):
     """The data volume from slot <old> (running, or already stopped: not <serving>) to the new slot <new> (running,
-    baked check passed, not yet active): <old>'s replicas dropped before it's stopped, so a replication target that's
-    offline fails it before anything stops (then <old> is replicated again and as it was, <new> is stopped, held if
-    <serving>, a stop kept waiting meanwhile); then <old> retired (out of HA, not started at boot, shut down), <new>
+    baked check passed, not yet active): both asked for their node again (HA may have moved one in the minutes the new
+    slot took; on two nodes nothing of <old>'s changes, step `node`, and the next run makes the new slot beside the
+    volume); <old>'s replicas dropped before it's stopped, so a replication target that's offline fails it before
+    anything stops (then <old> is replicated again and as it was, <new> is stopped, held if <serving>, a stop kept
+    waiting meanwhile); then <old> retired (out of HA, not started at boot, shut down), <new>
     stopped, the volume moved, <new> started with it and checked in full (start_with_data). Returns the seconds the
     guest was down.
     A marker in guests.json first (with <row>, the guests.json row the caller records once this returns, for a resume
@@ -377,7 +383,7 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None, ser
     makes the next run try it again), or the stop it was, so the run still ends."""
     as_before = f"runs {cur.get('image')} as before" if serving else "is stopped, as before this refresh"
 
-    def give_up(e, why):
+    def give_up(e, why, step="handover"):
         """Before anything stopped: <new> retired (stopped, kept for a look), <old> as it was."""
         try:
             new.retire()
@@ -388,10 +394,18 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None, ser
         # With <old> already stopped, step `create`: no "still runs", and no hold, as any new slot that fails then. Each
         # run in the window makes a slot again until it works: a hold would leave the guest down after, say, an offline
         # replication target is back, until the next image.
-        return instance.BuildFailed("refresh", ("handover" if serving else "create") if why else "state", why or (
+        return instance.BuildFailed("refresh", (step if serving else "create") if why else "state", why or (
             f"VM {old.vmid} not stopped: guests.json not writable ({type(e).__name__}), so a handover cut off "
             f"couldn't be found; it {as_before}"))
 
+    old.follow()
+    new.follow()
+    if old.node != new.node:   # step `node`: not held, since the next run makes the new slot where the volume is
+        with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+            raise give_up(None, f"VM {old.vmid} is on {old.node} now and the new slot, VM {new.vmid}, on {new.node}: "
+                                f"HA moved one while VM {new.vmid} was made, and a data volume moves only within a "
+                                f"node. Nothing stopped, VM {old.vmid} {as_before}, VM {new.vmid} stopped; the next "
+                                f"refresh makes the new slot beside VM {old.vmid}", "node")
     # Its replication jobs gone before the volume leaves it (they name its old volume id), first, before it's
     # stopped (if it runs): one that can't be removed (a target offline) then costs no downtime.
     try:

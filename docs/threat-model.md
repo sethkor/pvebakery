@@ -89,6 +89,11 @@ Can serve different bytes. **Mitigation:**
   from `repo.almalinux.org`, Rocky Linux's `CHECKSUM` from `dl.rockylinux.org`, Alpine's per-image `<image>.sha512`
   from `dl-cdn.alpinelinux.org`. Proxmox checks the download against it (`parents.cache_parent`: `download-url
   --checksum`, with the parent's algorithm).
+- pvebakery's own fetches never follow a redirect from HTTPS to anything else (`upstream.HttpsStays`), so what rests
+  on HTTPS below isn't handed on over plain HTTP. A node's image download is Proxmox's (`download-url`), which may
+  follow one; its bytes are checked against the digest. Nor do they take an unlimited answer: at most 256 MiB of one
+  response and 256 MiB of a decompressed security index (`upstream.FETCH_MAX`, `integrity.PACKAGES_MAX`), many times
+  today's sizes, so a mirror can't exhaust the runner's memory with an endless or highly compressed file.
 - Ubuntu's, AlmaLinux's and Rocky Linux's checksum files are signed, and used only once the signature checks out
   (`upstream.verify_signed`): Ubuntu's `SHA256SUMS.gpg` by Canonical's cloud image key, AlmaLinux's `CHECKSUM.asc` by
   the AlmaLinux 10 key, Rocky Linux's `CHECKSUM.asc` by the Rocky Linux 10 release key, each a detached signature. `sqv`
@@ -121,7 +126,9 @@ Can serve different bytes. **Mitigation:**
   failing closed: the cache keeps what it has and a build fails at setup; the next run fetches the pair again. It
   warns as one too, a false alarm the next run clears. So does a run that finds the checksum file but no signature
   beside it (HTTP 404), as an upstream that uploads the checksum file before its signature serves for a moment: it
-  warns "unverified" the same day, and a signature still missing on the next run is no longer that window.
+  warns "unverified" the same day, and a signature still missing on the next run is no longer that window. Any other
+  4xx for the signature counts the same, but 408, 425 and 429, which ask to come back later. Those and a 5xx are an
+  outage, so a mirror that answers with one can hold a parent at its cached build until `warn.source_down_days` warns.
 - A container parent's version and sha512 come from the node's own template index, whose signature `pveam update`
   checked (`upstream.resolve_parent`, `parse_pve_template`), and `pveam` checks the download against that index.
 - Every build hashes the cached parent again before using it, with its upstream's algorithm, whoever put it there; a
