@@ -88,7 +88,8 @@ On each node it installs, `install.sh`:
    that job runs.
 
 Only one `install.sh` at a time changes a node, a rollback or an uninstall included. A second one started there waits
-up to 4 minutes for the first, then gives up with nothing changed on that node.
+up to 4 minutes for the first, then gives up with nothing changed on that node. An `install.sh` of 0.16.0 or earlier
+doesn't look for the lock, unless this one's `--rollback` runs it: don't start one beside another.
 
 It never writes your site config, your tree or anything in pvebakery's image storage.
 

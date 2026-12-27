@@ -257,7 +257,7 @@ def _command_value(source, spec, ref, guest_name, log):
                 continue
             ready = sel.select(min(end - now, 0.2))
             if ready and quiet is not None:
-                quiet = now
+                quiet = time.monotonic()
             for k, _ in ready:
                 chunk = os.read(k.fd, 65536)
                 if not chunk:
