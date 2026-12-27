@@ -1,10 +1,11 @@
 """`pvebakery purge` on a stub cluster (node1 this node and node2 online, node3 offline; node2 is this machine over
 the cluster stub's local-ssh, so both see the one stand-in dataset): --storage removes the Proxmox storage, then the
 dataset on each online node, only one carrying `storage`'s marker where the config mounts it, and names the offline
-node with what to run there; it's refused while a guest's config names the storage, anywhere in it, or while an image
-job runs. --state removes /etc/pve/priv/pvebakery (here a temporary stand-in), credentials too, once, and never a
-path holding Proxmox's files, the site config or the tree. Storage goes first, each part asks first ([y/N]) unless
---yes, and with no terminal and no --yes nothing is removed."""
+node with what to run there; it's refused while a guest's config names the storage, anywhere in it (asked again after
+the question), while another storage is inside the dataset, or while an image job runs. --state removes
+/etc/pve/priv/pvebakery (here a temporary stand-in), credentials too, once, and never a path holding Proxmox's files,
+the site config or the tree; in a directory set elsewhere, only what pvebakery writes. Storage goes first, each part
+asks first ([y/N]) unless --yes, and with no terminal and no --yes nothing is removed."""
 import fcntl
 import io
 import json
@@ -60,7 +61,7 @@ class Purge(unittest.TestCase):
 
         def ask(prompt):
             self.prompts.append(prompt)
-            return answer
+            return answer() if callable(answer) else answer
         with redirect_stdout(out), mock.patch.object(sys, "stderr", err), \
                 mock.patch.object(sys, "stdin", mock.Mock(isatty=lambda: tty)), mock.patch("builtins.input", ask):
             rc = pk.main(["purge", *argv])
@@ -204,6 +205,34 @@ class Purge(unittest.TestCase):
         self.assertNotIn("zfs destroy", self.stub.calls())
         self.assertTrue(os.path.isdir(os.path.join(self.base, "store")))
 
+    def test_storage_refused_while_another_storage_is_inside_the_dataset(self):
+        """A storage under another ID at the same path (storage.pve_id changed since, say): its guests' configs name
+        that ID, so looking for storage.pve_id alone finds none of them."""
+        st = self.stub.read()
+        st["storages"].append({"storage": "oldname", "type": "dir", "path": os.path.join(self.base, "store") + "/"})
+        self.stub.write(st)
+        self.guest("node2", "qemu-server", 9001, "ide2: oldname:iso/x.iso,media=cdrom\n")
+        rc, out = self.main("--storage", "--state", "--yes")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"--storage refused: other storage(s) are inside {self.base}: oldname ({self.base}/store/)", out)
+        self.untouched(out)
+        # Beside it, not inside: no reason to refuse
+        st["storages"][-1]["path"] = self.base + "-other/store"
+        self.stub.write(st)
+        rc, out = self.main("--storage", "--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.entries(), ["oldname"])
+
+    def test_storage_refused_when_a_guest_names_it_while_the_question_waits(self):
+        def launch_one():
+            self.guest("node1", "qemu-server", 9001, "cicustom: user=pvebakery:snippets/pvebakery-user.yml\n")
+            return "y"
+        rc, out = self.main("--storage", "--state", tty=True, answer=launch_one)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(self.prompts), 1, out)
+        self.assertIn("--storage refused: guest(s) 9001 name pvebakery: in their config", out)
+        self.untouched(out)
+
     def test_asks_each_part_first_and_never_without_a_terminal(self):
         self.image("import", "img-hello-1.0.0-1.qcow2")
         rc, out = self.main("--storage", "--state")
@@ -256,6 +285,46 @@ class Purge(unittest.TestCase):
             rc, out = self.main("--state", "--yes")
             self.assertEqual(rc, 1, out)
             self.assertTrue(os.path.isfile(conf))
+
+    def put(self, *path, text="x\n"):
+        path = os.path.join(*path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_state_keeps_other_files_in_a_records_directory_set_elsewhere(self):
+        """state.records set to a directory that isn't pvebakery's alone: only the files pvebakery writes go, and what
+        stays is named."""
+        shared = os.path.join(self.d, "shared")
+        bakery.patch(self, "CLUSTER_RECORDS", shared)
+        ours = [self.put(shared, "hello.json", text='{"current": {"image": "img-hello-1.0.0-1"}, "previous": null}\n'),
+                self.put(shared, "sources", ".fingerprint-key")]
+        theirs = [self.put(shared, "notes.txt"), self.put(shared, "other.json", text='{"current": 1}\n'),
+                  self.put(shared, "broken.json", text="{"), self.put(shared, "backups", "hello.json")]
+        rc, out = self.main("--state", tty=True, answer="y")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([f for f in theirs if not os.path.isfile(f)], [], out)
+        self.assertEqual([f for f in ours if os.path.exists(f)], [], out)
+        self.assertFalse(os.path.exists(os.path.join(shared, "sources")), "emptied, so it goes too")
+        self.assertIn(f"{shared} left: it still holds backups, broken.json, notes.txt, other.json", out)
+        self.assertFalse(os.path.exists(os.path.join(self.priv, "lib")), "in pvebakery's own directory: whole, as ever")
+        self.assertFalse(os.path.exists(os.path.join(self.priv, "sources")))
+
+    def test_state_keeps_other_files_in_state_and_secrets_directories_set_elsewhere(self):
+        """The same for state.dir and secrets.dir; the secrets were put there by hand, so all of them stay, named."""
+        lib, secrets = os.path.join(self.d, "etc", "state"), os.path.join(self.d, "etc", "secrets")
+        bakery.patch(self, "CLUSTER_LIB", lib)
+        bakery.patch(self, "SECRETS_DIR", secrets)
+        ours = [self.put(lib, "state.json", text="{}\n"), self.put(lib, "guests.json.new", text="{}\n")]
+        theirs = [self.put(lib, "inventory.json", text="{}\n"), self.put(secrets, "app-password")]
+        rc, out = self.main("--state", "--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([f for f in theirs if not os.path.isfile(f)], [], out)
+        self.assertEqual([f for f in ours if os.path.exists(f)], [], out)
+        self.assertIn(f"{lib} left: it still holds inventory.json", out)
+        self.assertIn(f"{secrets} left: it still holds app-password", out)
+        self.assertFalse(os.path.exists(self.priv))
 
     def test_needs_a_part_and_root(self):
         rc, out = self.main()
