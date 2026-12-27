@@ -510,11 +510,14 @@ class Instance:
                 raise OutputCut(f"{size} bytes that don't match their sha256")
         finally:
             # The instance's own tmpfs: a removal that fails leaves it for the shutdown. Not BuildFailed: this fixed
-            # script can't be refused, so one here is systemd stopping the run, which must go on up.
+            # script can't be refused, so one here is systemd stopping the run, which must go on up. Anything else (an
+            # agent answer that isn't its JSON included) never replaces the output, or the error, above.
             try:
                 self.exec(f"rm -f '{out_file}'\n", READ_TIMEOUT, step)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                pass
+            except BuildFailed:
+                raise
+            except Exception as e:
+                self.log.line(f"{self.name}: {out_file} not removed ({type(e).__name__}); it goes at the shutdown")
         try:
             return code, data.decode("utf-8"), err
         except UnicodeDecodeError:

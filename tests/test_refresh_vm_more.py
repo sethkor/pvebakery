@@ -1709,6 +1709,46 @@ class RefreshMore(bakery.RefreshBase):
         self.run_it()
         self.assertNotIn(f"delete /nodes/{OTHER}/qemu/9023", self.calls())
 
+    def two_templates_no_row(self):
+        """9023 from image 3 (the newer) and 9024 from image 2, which a linked clone uses; then the guests.json row is
+        lost and the clone gone. Returns how long the call log is."""
+        self.templates()
+        self.run_it()
+        self.node(linked=["9023"])
+        self.run_it()   # 9024 from image 2, 9023 still cloned
+        self.node(linked=[])
+        self.refresh_again()   # 9023 goes
+        self.node(linked=["9024"])
+        self.run_it()   # 9023 from image 3, 9024 still cloned
+        self.assertEqual((self.vm(9023)["image"], self.vm(9024)["image"]), (IMG3, IMG2))
+        st = self.guests()
+        del st["runner-ephemeral"]
+        pk.write_json(pk.guests_path(), st)
+        self.node(linked=[])
+        return len(self.calls())
+
+    def test_a_lost_row_finds_the_template_of_the_target_image_again(self):
+        # https://github.com/sethkor/pvebakery/issues/316: it destroyed the first VMID's, the one the pool clones
+        before = self.two_templates_no_row()
+        self.assertEqual(self.refresh_again(), 0)
+        c = self.calls()[before:]
+        self.assertNotIn(f"delete /nodes/{OTHER}/qemu/9023", c, "the current one never touched")
+        self.assertNotIn("/template", c, "nothing made again")
+        self.assertEqual((self.on()["active"], self.on()["image"]), (9023, IMG3), "recorded again")
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertIsNone(self.vm(9024), "the older one goes, as any older one")
+
+    def test_a_lost_row_and_a_new_image_keep_the_newer_template_until_its_made(self):
+        self.two_templates_no_row()
+        self.node(template_fail=True)
+        self.run_it()   # image 4's template fails
+        self.assertEqual((self.vm(9023) or {}).get("image"), IMG3, "the newer one stays for the pool")
+        self.assertIsNone(self.vm(9024), "the older one's VMID is the one used")
+        self.node(template_fail=False)
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertEqual(self.vm(9024)["image"], "img-hello-1.0.0-4.qcow2")
+        self.assertEqual(self.on()["active"], 9024)
+
     def test_a_pin_makes_a_template_from_the_pinned_image(self):
         self.templates()
         self.run_it()

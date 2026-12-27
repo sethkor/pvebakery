@@ -1698,6 +1698,14 @@ class BuildMore(Helpers, bakery.BuildBase):
         BuildFailed there is systemd stopping the run, which is passed on, not swallowed."""
         g, calls = self.large_guest(b"abc", [0.0], on_remove=subprocess.CalledProcessError(1, ["qm"]))
         self.assertEqual(g.exec_large("true", 60, "build"), (0, "abc", ""), "a failed removal is let go")
+        for e in (json.JSONDecodeError("Expecting value", "", 0), KeyError("pid"), OSError(5, "Input/output error")):
+            with self.subTest(type(e).__name__):   # an answer that isn't the agent's JSON: the output arrived whole
+                g, calls = self.large_guest(b"abc", [0.0], on_remove=e)
+                try:
+                    got = g.exec_large("true", 60, "build")
+                except (ValueError, KeyError, OSError) as raised:
+                    got = raised
+                self.assertEqual(got, (0, "abc", ""), "the removal's failure doesn't replace the output")
         g, calls = self.large_guest(b"abc", [0.0], on_remove=pk.BuildFailed("stopped", "build", "SIGTERM"))
         with self.assertRaises(pk.BuildFailed) as cm:
             g.exec_large("true", 60, "build")
