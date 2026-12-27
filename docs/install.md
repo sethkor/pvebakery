@@ -87,6 +87,9 @@ On each node it installs, `install.sh`:
    through `current` or `/usr/local/sbin/pvebakery` runs, it removes no release, since it can't tell which release
    that job runs.
 
+Only one `install.sh` at a time changes a node, a rollback or an uninstall included. A second one started there waits
+up to 4 minutes for the first, then gives up with nothing changed on that node.
+
 It never writes your site config, your tree or anything in pvebakery's image storage.
 
 Until there's a site config, the timers exit quietly, so nothing builds yet. They do the same on every node that

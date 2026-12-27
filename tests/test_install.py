@@ -4,10 +4,12 @@ secret-source wrappers (never over a file pvebakery didn't write), --with-op on 
 another prefix's timers on a stub systemctl. The default config paths are pointed under the test's directory, so a
 run never reads the machine's own /etc/pve."""
 import base64
+import fcntl
 import importlib.util
 import io
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -516,6 +518,58 @@ class Install(unittest.TestCase):
         self.assertEqual((first.returncode, second.returncode), (0, 0), outs)
         self.assertEqual([x.split()[0] for x in lines()], ["first"] * 2 + ["second"] * 2, lines())
         self.assertEqual(os.readlink(self.lib("current")), "1.1.0")
+
+    def lock_file(self):
+        return os.path.join(self.root, "run", "pvebakery-install.lock")
+
+    def test_an_install_gives_up_on_a_lock_held_too_long(self):
+        self.stub_systemctl()
+        self.assertEqual(self.install("1.0.0").returncode, 0)
+        self.env["PVEBAKERY_LOCK_WAIT"] = "1"
+        with open(self.lock_file(), "a", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            for run in (lambda: self.install("1.1.0"), lambda: self.install("1.0.0", "--rollback"),
+                        lambda: self.uninstall("1.0.0")):
+                p = run()
+                self.assertEqual(p.returncode, 1, p.stdout)
+                self.assertIn("another install.sh runs on this node: waiting for it", p.stdout)
+                self.assertIn("still runs on this node after 1 s", p.stderr)
+        self.assertEqual(self.releases(), ["1.0.0"])
+        self.assertTrue(self.unit_runs("1.0.0"))
+        self.assertEqual(self.install("1.1.0").returncode, 0, "let go: it runs")
+
+    def test_what_systemctl_leaves_running_doesnt_keep_the_lock(self):
+        stub, pids = os.path.join(self.d, "systemctl-leaves"), os.path.join(self.d, "left")
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f"#!/usr/bin/env bash\nsleep 60 > /dev/null 2>&1 &\necho $! >> {pids}\n")
+        os.chmod(stub, 0o755)
+        self.env.update(PVEBAKERY_SYSTEMCTL=stub, PVEBAKERY_LOCK_WAIT="1")
+        try:
+            for run in (lambda: self.install("1.0.0"), lambda: self.install("1.1.0"),
+                        lambda: self.install("1.1.0", "--rollback"), lambda: self.uninstall("1.0.0")):
+                p = run()
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertNotIn("waiting for it", p.stdout)
+        finally:
+            with open(pids, encoding="utf-8") as f:
+                for pid in f.read().split():
+                    os.kill(int(pid), signal.SIGKILL)
+
+    def test_an_install_from_a_release_removed_while_it_waited_changes_nothing(self):
+        self.assertEqual(self.install("1.0.0").returncode, 0)
+        with open(self.lock_file(), "a", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            p = subprocess.Popen(["bash", self.lib("1.0.0", "install.sh")], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, env=self.env)
+            try:
+                self.assertIn("waiting for it", p.stdout.readline())
+                shutil.rmtree(self.lib())
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+                err = p.communicate(timeout=120)[1]
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("is gone, removed by the install.sh this waited for", err)
+        self.assertFalse(os.path.exists(self.lib()))
 
     def test_a_job_whose_release_isnt_known_stops_the_prune(self):
         """A job run through /usr/local/sbin/pvebakery (or current) may run from any release: none is removed."""

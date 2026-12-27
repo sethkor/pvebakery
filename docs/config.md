@@ -147,7 +147,7 @@ secrets:
 
 | | |
 |---|---|
-| Runs | As root on the node running pvebakery (the runner), with its fields filled in. No shell. In a new session: when it ends, its **whole process group** is killed, so a wrapper's child never outlives it |
+| Runs | As root on the node running pvebakery (the runner), with its fields filled in. No shell. In a new session: when it ends, its **whole process group** is killed, so a wrapper's child never outlives it. A child that still has the output open is waited for only while it writes: after 2 s of silence what came is the value, so a wrapper waits for its own children |
 | Environment | `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root`, `LANG=C.UTF-8`, plus the source's `env`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
 | Success | Exit 0 with the value on stdout, taken **verbatim**: nothing is trimmed, so leave out a trailing newline the guest's software doesn't want. Non-empty, strictly UTF-8 and at most 60 KiB |
 | Current value | The value as the provider holds it now, never a local copy or an agent's cache: otherwise a rotation is missed silently |

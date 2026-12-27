@@ -44,6 +44,7 @@ EX_TEMPFAIL = 75               # a command's "try again": the manager unreachabl
 SOURCE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
               "LANG": "C.UTF-8"}
 STDERR_KEEP = 16 * 1024        # bytes of a command's stderr kept (its last lines go to the journal)
+LEFT_QUIET = 2   # seconds without output, once a command has ended, before a child still holding its output is ignored
 
 
 class SecretUnavailable(instance.BuildFailed):
@@ -222,8 +223,10 @@ def _checked_value(raw):
 def _command_value(source, spec, ref, guest_name, log):
     """A command source's value for <ref>: its argv with {ref} and {guest} filled in one pass ({ref} is always a
     whole argument, so a ref holding the text {guest} stays as it is), run with no shell in a new session, a fixed
-    environment plus the source's env, stdin /dev/null, in /. Whatever happens its whole process group is killed at
-    the end, so a wrapper's child never outlives it. stderr's last 3 lines go to the journal, never anywhere else."""
+    environment plus the source's env, stdin /dev/null, in /. The command's own exit is the answer: a child it left
+    with its output open is waited for only while it still writes (LEFT_QUIET). Whatever happens its whole process
+    group is killed at the end, so a wrapper's child never outlives it. stderr's last 3 lines go to the journal, never
+    anywhere else."""
     argv = [ref if a == "{ref}" else a.replace("{guest}", guest_name) for a in spec["argv"]]
     sel = selectors.DefaultSelector()   # before the command: nothing can fail between its start and the try below
     try:
@@ -235,15 +238,26 @@ def _command_value(source, spec, ref, guest_name, log):
     out, err = bytearray(), bytearray()
     timeout = _source_timeout(spec)
     end, why = time.monotonic() + timeout, None
+    quiet = None   # since when the command has ended and nothing more has come
     try:
         sel.register(p.stdout, selectors.EVENT_READ, out)
         sel.register(p.stderr, selectors.EVENT_READ, err)
-        while sel.get_map() and why is None:
-            left = end - time.monotonic()
-            if left <= 0:
+        while why is None:
+            now = time.monotonic()
+            if quiet is None and _ended(p):
+                quiet = now   # what it wrote itself is in the pipes by now
+            if quiet is not None and (not sel.get_map() or now - quiet >= LEFT_QUIET):
+                break
+            if now >= end:   # still running, or a child of it still writing: no whole value yet
                 why = "timeout"
                 break
-            for k, _ in sel.select(min(left, 1)):
+            if not sel.get_map():   # it closed its output, and runs on
+                time.sleep(min(end - now, 0.05))
+                continue
+            ready = sel.select(min(end - now, 0.2))
+            if ready and quiet is not None:
+                quiet = now
+            for k, _ in ready:
                 chunk = os.read(k.fd, 65536)
                 if not chunk:
                     sel.unregister(k.fileobj)
@@ -254,11 +268,6 @@ def _command_value(source, spec, ref, guest_name, log):
                 if len(out) > SECRET_VALUE_MAX:
                     why = "too much"
                     break
-        if why is None:
-            try:
-                p.wait(timeout=max(0.1, end - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                why = "timeout"
     finally:
         _kill_group(p)   # whatever happened: nothing it started outlives it
         sel.close()
@@ -283,8 +292,17 @@ def _source_timeout(spec):
     return spec.get("timeout") or config.SECRET_TIMEOUT
 
 
+def _ended(p):
+    """Whether <p> has ended, leaving it for _kill_group to reap."""
+    try:
+        return os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:   # reaped already: nothing here does that
+        return True
+
+
 def _kill_group(p):
-    """SIGKILL <p>'s process group (its own session's), then reap <p>."""
+    """SIGKILL <p>'s process group (its own session's), then reap <p>: in that order, since once it's reaped its pid,
+    which is the group's id, may be another process's."""
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
