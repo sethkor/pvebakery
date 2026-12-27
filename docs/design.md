@@ -731,12 +731,14 @@ How a refresh fails:
 
 - **Held.** A two-slots or same-identity refresh that fails its health check, data volume, launch command, launch
   hook, handover or image check is held: not retried until a newer target image arrives, the launch template or its
-  hook script changes, or you run `pvebakery refresh <name>`.
+  hook script changes, or you run `pvebakery refresh <name>`. A first launch whose new guest
+  fails isn't held (a refused image file is), nor is a two-slots refresh whose new slot fails before any handover
+  while no slot was running: the next run tries again.
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
-  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running, and
-  one cut off while handing its data volume over has a marker too: the next run keeps the volume on the new slot if
-  it has it and passes its whole health check there, or else puts it back on the old slot, first
-  ([tree.md](tree.md#a-two-slots-data-volume)).
+  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running (with
+  neither slot running, from the active slot in `guests.json`), and one cut off while handing its data volume over has a
+  marker too: the next run keeps the volume on the new slot if it has it and passes its whole health check there, or
+  else puts it back on the old slot, first ([tree.md](tree.md#a-two-slots-data-volume)).
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret. That's a
   swap onto the same image, except for a container that differs only in cores, memory or swap: those are set while it
