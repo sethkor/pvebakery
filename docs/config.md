@@ -373,7 +373,10 @@ change what names them with them: a component's parameter or a launch template's
 ## `timezone`
 
 Default null: the node's own zone. An IANA zone name the launch templates' `refreshWindow` (and the day the daily
-warnings are counted in) is read in. Timestamps in state and manifests are always UTC.
+warnings are counted in) is read in, and the zone the daily and weekly timers run in (02:15 and 03:00 every day, 09:00
+on Mondays), so a window and the runs that look at it go by the same clock. The timers carry it in their units: after
+changing it, run `install.sh` again on every node ([install.md](install.md#the-site-config)). Timestamps in state
+and manifests are always UTC.
 
 ## `refresh`
 
@@ -1037,5 +1040,5 @@ These are fixed in the code today; each is a candidate for a setting:
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)), besides what other running builds
   keep there. It waits up to 30 minutes for room beside another build. Images are amd64 only.
 - The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them:
-  [install.md](install.md#what-installsh-installs)), except the build and refresh units' start limit, which follows
-  [`jobs.max_minutes` and `jobs.max_builds`](#jobs).
+  [install.md](install.md#what-installsh-installs)), except the timers' zone, [`timezone`](#timezone), and the build
+  and refresh units' start limit, which follows [`jobs.max_minutes` and `jobs.max_builds`](#jobs).

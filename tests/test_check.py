@@ -91,6 +91,17 @@ class Check(bakery.TreeCase):
                 self.assertEqual(warned, "warning: launch-templates/hello-same.yml: refreshWindow 12:00-13:00: no "
                                          "scheduled run starts in it" in p.stderr, p.stderr)
 
+    def test_which_windows_the_scheduled_runs_miss(self):
+        """02:15 and 03:00, each up to 5 minutes late, and the refresh a few minutes after."""
+        def warned(window, enabled=True):
+            lt = {"enabled": enabled, **({"refreshWindow": window} if window else {})}
+            return bool(pk.window_warnings({"launch-templates": {"x": lt}}))
+        for window in ("03:00-04:00", "02:00-03:00", "02:20-02:40", "22:30-02:16", "23:00-22:00", None):
+            self.assertFalse(warned(window), window)
+        for window in ("22:30-01:30", "02:26-03:00", "03:11-04:00", "01:00-02:15", "12:00-13:00"):
+            self.assertTrue(warned(window), window)
+        self.assertFalse(warned("12:00-13:00", enabled=False), "no scheduled run refreshes a disabled one anyway")
+
     def test_component_refuses_actions_outside_the_subset(self):
         self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(action="S3Download"))
         self.fails("action 'S3Download' not supported")

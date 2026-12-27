@@ -7,6 +7,7 @@ call, which is where tests patch it.
 import copy
 import datetime
 import os
+import subprocess
 import sys
 
 from pvebakery import (cluster, common, config, distribution, dryrun, guest, integrity, jobs, nodeinstall, parentdefs,
@@ -14,16 +15,20 @@ from pvebakery import (cluster, common, config, distribution, dryrun, guest, int
 
 
 # ---- schedules, alerts and the weekly summary ----------------------------------------------------------------
-# Image Builder's "run only when dependency updates are available", on a timer: every day (02:15 and 03:00, the node's
-# local time, as systemd's OnCalendar) the runner resolves the dependency sources, starts the pipelines that are due
-# and refreshes guests (a guest with a refreshWindow only in it, so the 03:00 run's refresh). It warns when a source has
-# been unreachable for 2 days, a parent's signed checksum file doesn't verify (at once) or an image is older than 35, at
-# most once a day each, and posts a summary to routine notifications every Monday.
+# Image Builder's "run only when dependency updates are available", on a timer: every day (DAILY_RUNS, in
+# pvebakery.yaml's `timezone`, else the node's local time, as systemd's OnCalendar) the runner resolves the dependency
+# sources, starts the pipelines that are due and refreshes guests (a guest with a refreshWindow only in it, so the 03:00
+# run's refresh). It warns when a source has been unreachable for 2 days, a parent's signed checksum file doesn't verify
+# (at once) or an image is older than 35, at most once a day each, and posts a summary to routine notifications every
+# Monday.
 
 SYSTEMCTL = config.env("SYSTEMCTL", "systemctl")
 SYSTEMD_RUN = config.env("SYSTEMD_RUN", "systemd-run")
 SOURCE_DOWN_DAYS = config.CFG["warn.source_down_days"]
 IMAGE_MAX_DAYS = config.CFG["warn.image_max_days"]
+DAILY_RUNS = ("02:15", "03:00")   # the daily timer's (units.render): the second a second chance for the first
+DAILY_DELAY = 5   # minutes at most after each: the timer's RandomizedDelaySec, so nodes don't ask upstream at once
+DAILY_REACH = 2 * DAILY_DELAY   # minutes after each by which its refresh has started, a slow source check included
 
 
 def down_long_enough(last, now):
@@ -42,9 +47,29 @@ def daily_path():
 def in_window(window, now):
     """refreshWindow "HH:MM-HH:MM" in pvebakery.yaml's `timezone`, else the node's local time, not UTC like every
     other time here: a quiet hour is a time of day where the people are. One that wraps past midnight works too."""
+    # <now> (UTC, or naive: already local) in TZ (default: the node's local time)
+    return window_has(window, now.astimezone(config.TZ).time())
+
+
+def window_has(window, t):
+    """Whether <t>, a time of day in the window's own zone, is in refreshWindow <window>."""
     a, b = (datetime.datetime.strptime(x, "%H:%M").time() for x in window.split("-"))
-    t = now.astimezone(config.TZ).time()   # <now> (UTC, or naive: already local) in TZ (default: the node's local time)
     return a <= t < b if a < b else (t >= a or t < b)
+
+
+def window_warnings(tree):
+    """`check`'s warnings for the loaded tree: each enabled launch template whose refreshWindow no scheduled run starts
+    in (DAILY_RUNS, up to DAILY_REACH minutes late), so every one skips the guest. Never a failure: a run still going
+    when the window opens refreshes it (launch.refresh_all), and a site may have a timer of its own."""
+    starts = [(datetime.datetime.strptime(r, "%H:%M") + datetime.timedelta(minutes=m)).time()
+              for r in DAILY_RUNS for m in range(DAILY_REACH + 1)]
+    zone = config.CFG["timezone"] or "the node's local time"
+    return [f"launch-templates/{name}.yml: refreshWindow {lt['refreshWindow']}: no scheduled run starts in it (they're "
+            f"at {' and '.join(DAILY_RUNS)}, {zone}): the guest is refreshed only by name, or by a run still going "
+            "when it opens"
+            for name, lt in sorted(tree["launch-templates"].items())
+            if lt["enabled"] and lt.get("refreshWindow")
+            and not any(window_has(lt["refreshWindow"], t) for t in starts)]
 
 
 def daily_warn(name, key, now, text, log):
@@ -78,7 +103,8 @@ def warn_once(rec, key, now, text):
 def daily(tree, now, state_path=None):
     """The daily run: sources, due builds (started in the background), stale-image, unreachable- and
     unverified-source warnings, then the guests' refresh (in the background; distribution is the caller's and each
-    build's).
+    build's). A unit that doesn't start holds none of the others up: raises RuntimeError naming it, once they're all
+    asked for.
     Returns the names of the pipelines it started."""
     # Release skew first (up to 30 s a hung node): every other node's pvebakery release, for the summary; recorded,
     # never a failure or an alert.
@@ -86,7 +112,12 @@ def daily(tree, now, state_path=None):
         skew = releases.check(now)
     except Exception as e:   # check doesn't raise; if it did, skew mustn't stop the builds
         skew = {"at": times.stamp(now), "release": nodeinstall.release(), "error": type(e).__name__}
-    rec = common.load_json(daily_path())
+    try:
+        rec = common.load_json(daily_path())
+    except ValueError as e:   # warnings' dedupe and dates only: a warning may post again, and no build waits for it
+        print(f"{config.LOG_PREFIX}: {daily_path()} unreadable ({type(e).__name__}): taken as empty, written afresh",
+              file=sys.stderr)
+        rec = {}
     before = copy.deepcopy(rec)
     rec["releases"] = skew
     state = pipeline.load_state(state_path or config.STATE)
@@ -140,20 +171,32 @@ def daily(tree, now, state_path=None):
         print(f"{config.LOG_PREFIX}: {line[2:]}", file=sys.stderr)
     # Only what this run changed: a build or a refresh that ran beside it writes its own warnings there too.
     cluster.update_json(daily_path(), before, rec)
-    started = []
+    started, not_started = [], []
+
+    def start(unit):
+        try:
+            pve.run([SYSTEMCTL, "start", "--no-block", unit])
+            return True
+        except (OSError, subprocess.SubprocessError) as e:   # systemd shutting down refuses it, say
+            why = common.tail(getattr(e, "stderr", None) or str(e), 1)
+            print(f"{config.LOG_PREFIX}: {unit} not started: {why}", file=sys.stderr)
+            not_started.append(f"{unit} ({why})")
+            return False
     security = integrity.pending_security(tree, indexes, state)
     decisions = dryrun.plan(tree, state, sources, now, sorted(enabled), security)
     again = start_line({name: decision for name, decision, _ in decisions})
     for name, decision, reasons in decisions:
         if decision == "build":
-            if f"build {name}" not in again:
-                pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}@{name}.service"])
+            if f"build {name}" not in again and not start(f"{config.UNIT_PREFIX}@{name}.service"):
+                continue
             started.append(name)
             print(f"{config.LOG_PREFIX}: {name} started: {'; '.join(reasons)}")
     # Always: a build refreshes only its own recipe's guests, so the others (a guest due in its window) need this
     # run too. It runs beside the builds just started.
     if "refresh" not in again:
-        pve.run([SYSTEMCTL, "start", "--no-block", f"{config.UNIT_PREFIX}-refresh.service"])
+        start(f"{config.UNIT_PREFIX}-refresh.service")
+    if not_started:
+        raise RuntimeError(f"not started: {', '.join(not_started)}; whatever else was due is")
     return started
 
 

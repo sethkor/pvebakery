@@ -212,7 +212,8 @@ CONFIG = {
     # where a test instance gets its testSecrets (under /run: a tmpfs, gone with it).
     "guest.config_dir": ("/etc/pvebakery", ("guest_dir", "/etc/")),
     "guest.test_secrets_dir": ("/run/pvebakery/secrets", ("guest_dir", "/run/")),
-    # The zone refreshWindow (and the once-a-day warnings' day) is read in: an IANA name; null: the node's own.
+    # The zone refreshWindow (and the once-a-day warnings' day) is read in and the timers run in: an IANA name;
+    # null: the node's own.
     "timezone": (None, ("zone", None)),
     "refresh.replicate_schedule": ("*/15", ONE_LINE),
     "warn.source_down_days": (2, "days"),

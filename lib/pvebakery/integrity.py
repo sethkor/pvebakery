@@ -351,6 +351,8 @@ def try_security_index(name):
     """security_index(<name>), or None and the error (printed for the caller's log) when it can't be had."""
     try:
         return security_index(name), None
+    except instance.BuildFailed:   # systemd stopping the run (pipeline.stopped), not the index
+        raise
     except Exception as e:   # unreachable or unreadable: say so, build nothing for it
         print(f"{config.LOG_PREFIX}: {name} unreadable ({type(e).__name__}: {e})", file=sys.stderr)
         return None, e
