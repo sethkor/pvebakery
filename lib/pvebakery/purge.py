@@ -4,18 +4,25 @@ longer wanted (`install.sh --uninstall` removes the software itself). As root, o
 --storage: the Proxmox storage STORAGE (`pvesh delete /storage/<id>`), then on each online node the dataset DATASET
 with everything in it (`zfs destroy -r`): the images and cached parents in store, lib's manifests and baselines, log's
 build logs. Refused while any guest's config, on any node, names `<STORAGE>:` anywhere (a disk, a cicustom snippet,
-a snapshot's or a pending change's), or while an image job runs (another node's run.json, or this node's run.lock).
+a snapshot's or a pending change's; asked again after the question), or while an image job runs (another node's
+run.json, or this node's run.lock).
 A node's dataset is destroyed only when it carries `pvebakery storage`'s marker (lib/.initialized), is mounted
 where the site config says and holds no dataset but store, lib and log; anything else there is named and left.
-Refused when a zfspool storage's pool (storage.disk's, say) is the dataset or inside it. An offline or unreachable
-node is named, with what to run once it's back.
+Refused when a zfspool storage's pool (storage.disk's, say) is the dataset or inside it, or another storage's path is
+inside BASE (one under an older storage.pve_id, say: the guests using it name that ID). An offline or unreachable node
+is named, with what to run once it's back.
 
 --state: the cluster's pvebakery state in /etc/pve/priv (state.dir, state.records, secrets.dir and the secret
-sources' credentials), once for the cluster; refused while an image job runs.
+sources' credentials), once for the cluster; refused while an image job runs. What's in pvebakery's own directory,
+/etc/pve/priv/pvebakery (the default for all of them), goes whole. In a directory the site config names elsewhere, which
+may hold others' files, only the files pvebakery writes by name go: the state files, the records and the secret
+fingerprint key, never a secret (put there by hand, or a host key beside them). What stays is named, and the directory
+goes only when that empties it.
 
 Storage first, then state (not after a storage part that was refused, declined or failed). Each part asks first
 ([y/N]), naming what goes; --yes doesn't ask; with no terminal and no --yes it refuses. Never touched: guests and
 their disks (storage.disk), the site config, the tree and the software."""
+import contextlib
 import fcntl
 import os
 import re
@@ -24,7 +31,7 @@ import shutil
 import subprocess
 import sys
 
-from pvebakery import config, distribution, guest, jobs, nodeinstall, pve, sourcesetup, storage
+from pvebakery import common, config, distribution, guest, jobs, nodeinstall, pve, sourcesetup, storage
 
 GUEST_CONF_DIRS = ("qemu-server", "lxc")   # under /etc/pve/nodes/<node>/: each guest's <vmid>.conf
 NODE_TIMEOUT = 300   # seconds for a node's check or its destroy
@@ -109,6 +116,18 @@ def storage_users():
     return sorted(found)
 
 
+def guests_using_it():
+    """Why --storage is refused: guests that name the storage, or their configs can't be read. None when none does."""
+    try:
+        users = storage_users()
+    except OSError as e:
+        return f"the guests' configs in {pve.PVE_NODES} can't be read ({e})"
+    if not users:
+        return None
+    return (f"guest(s) {', '.join(map(str, users))} name {config.STORAGE}: in their config (a disk, a cicustom "
+            "snippet, a snapshot's): remove that, or the guests, first")
+
+
 def on_node(node, script):
     """<script> run by bash as root on <node> (here, or over the cluster's root SSH): (exit, stdout, stderr)."""
     script %= {"dataset": shlex.quote(config.DATASET), "base": shlex.quote(config.BASE), "ready": storage.READY}
@@ -129,14 +148,9 @@ def again(node):
 def purge_storage(yes):
     """--storage. 0 when it's done (an offline or unreachable node named, with what to run there), 1 when it was
     refused, a node's dataset was left or anything failed, DECLINED when the answer was no."""
-    try:
-        users = storage_users()
-    except OSError as e:
-        say(f"--storage refused: the guests' configs in {pve.PVE_NODES} can't be read ({e})")
-        return 1
-    if users:
-        say(f"--storage refused: guest(s) {', '.join(map(str, users))} name {config.STORAGE}: in their config (a "
-            f"disk, a cicustom snippet, a snapshot's): remove that, or the guests, first")
+    why = guests_using_it()
+    if why:
+        say(f"--storage refused: {why}")
         return 1
     try:
         online, offline = pve.online_nodes()
@@ -150,6 +164,13 @@ def purge_storage(yes):
     if disks:
         say(f"--storage refused: {config.DATASET} holds the pool of storage(s) {', '.join(map(str, disks))}: guest "
             "disks, never pvebakery's; nothing removed")
+        return 1
+    within = [f"{s.get('storage')} ({s['path']})" for s in storages if s.get("storage") != config.STORAGE
+              and s.get("path") and inside(os.path.normpath(s["path"]), config.BASE)]
+    if within:
+        say(f"--storage refused: other storage(s) are inside {config.BASE}: {', '.join(within)}: what they hold would "
+            "go with it; once no guest uses them, remove them first (pvesh delete /storage/<ID>, which deletes no "
+            "file); nothing removed")
         return 1
     if entry and (entry.get("type"), entry.get("path")) != ("dir", config.STORE):
         say(f"--storage refused: the {config.STORAGE} storage isn't the dir storage at {config.STORE} (type "
@@ -184,7 +205,7 @@ def purge_storage(yes):
         if not yes and not nodeinstall.confirm(f"Remove {' and '.join(what)}?"):
             say("--storage: nothing removed")
             return DECLINED
-        why = job_running()   # again: one may have started while the question waited
+        why = job_running() or guests_using_it()   # again: either may have changed while the question waited
         if why:
             say(f"--storage refused: {why}; nothing removed")
             return 1
@@ -211,10 +232,39 @@ def purge_storage(yes):
     return 0
 
 
-STATE_PARTS = (("the image library's state", lambda: config.CLUSTER_LIB),
-               ("the records", lambda: distribution.CLUSTER_RECORDS),
-               ("the secrets guests were given", lambda: guest.SECRETS_DIR),
-               ("the secret sources' credentials", lambda: sourcesetup.SOURCES_DIR))
+# The files in state.dir (config.CLUSTER_LIB's comment); each may also have a cut-off write's <name>.new beside it.
+STATE_FILES = ("state.json", "parents.json", "guests.json", "daily.json", "run.json", "waiting.json", "backoff.json",
+               "testsecret-refs.json", "holds.json", "idle.json")
+
+
+def state_files(d):
+    """The state files in <d>, by name: in state.dir pvebakery writes over whatever has one."""
+    return [f for name in STATE_FILES for f in (name, name + ".new") if os.path.isfile(os.path.join(d, f))]
+
+
+def is_record(path):
+    """Whether <path> is a recipe's record as `distribute` writes it: {"current": {…}, "previous": {…} or null}. A
+    file that can't be read or parsed isn't: it stays."""
+    try:
+        rec = common.load_json(path)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return set(rec) == {"current", "previous"} and isinstance(rec["current"], dict)
+
+
+def record_files(d):
+    """The recipes' records in <d>, and the secret fingerprint key pvebakery keeps under it."""
+    key = os.path.join("sources", ".fingerprint-key")
+    return [f for f in sorted(os.listdir(d)) if f.endswith((".json", ".json.new"))
+            and os.path.isfile(os.path.join(d, f)) and is_record(os.path.join(d, f))
+            ] + ([key] if os.path.isfile(os.path.join(d, key)) else [])
+
+
+# What each is, where it is, and which files in it are pvebakery's when it isn't in own_dir()
+STATE_PARTS = (("the image library's state", lambda: config.CLUSTER_LIB, state_files),
+               ("the records", lambda: distribution.CLUSTER_RECORDS, record_files),
+               ("the secrets guests were given", lambda: guest.SECRETS_DIR, lambda d: []),
+               ("the secret sources' credentials", lambda: sourcesetup.SOURCES_DIR, lambda d: []))
 # Never removed, nor anything holding them: Proxmox's own private files and the guests' configs. Nothing else in
 # /etc/pve either, unless it's below /etc/pve/priv/.
 KEEP_OUT = ("/etc/pve/priv", "/etc/pve/nodes", "/etc/pve/local")
@@ -225,12 +275,25 @@ def inside(path, top):
     return path == top or path.startswith(top.rstrip("/") + "/")
 
 
+def own_dir():
+    """pvebakery's own directory, /etc/pve/priv/pvebakery: the one its sources/ is in, which no site config sets. By its
+    name everything in it is pvebakery's. Only sources/ itself if a test's $PVEBAKERY_SOURCES_DIR is in no such one."""
+    sources = os.path.normpath(os.path.abspath(sourcesetup.SOURCES_DIR))
+    top = os.path.dirname(sources)
+    return top if os.path.basename(top) == "pvebakery" else sources
+
+
+def some(names, most=10):
+    names = sorted(names)
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
 def purge_state(yes):
-    """--state. 0 when it's done or there's nothing to remove, 1 when it was refused or failed, DECLINED when the
-    answer was no."""
-    parts = [(what, os.path.normpath(os.path.abspath(get()))) for what, get in STATE_PARTS]
+    """--state. 0 when it's done or there's nothing to remove (files that aren't pvebakery's left and named), 1 when it
+    was refused or failed, DECLINED when the answer was no."""
+    parts = [(what, os.path.normpath(os.path.abspath(get())), files) for what, get, files in STATE_PARTS]
     site = tuple(os.path.normpath(os.path.abspath(p)) for p in (config.CONFIG_FILE, config.TREE) if p)
-    bad = [p for _, p in parts
+    bad = [p for _, p, _ in parts
            if any(inside(k, p) for k in KEEP_OUT + site) or any(inside(p, k) for k in site)
            or inside(p, PVE_DIR) and not (inside(p, PRIV_DIR) and p != PRIV_DIR)]
     if bad:
@@ -238,15 +301,32 @@ def purge_state(yes):
             "own files in /etc/pve, the site config or the tree): check state.dir, state.records and secrets.dir in "
             "the site config")
         return 1
-    tops = sorted({p for _, p in parts if not any(inside(p, q) and p != q for _, q in parts)})
-    tops = [t for t in tops if os.path.lexists(t)]
-    if not tops:
+    parts = [part for part in parts if os.path.lexists(part[1])]
+    own = own_dir()
+    whole = {p for _, p, _ in parts if inside(p, own)}
+    tops = sorted(p for p in whole if not any(inside(p, q) and p != q for q in whole))
+    shared = {}   # a directory elsewhere: {its path: the files in it to remove}, a deeper one first
+    try:
+        for _, p, files in sorted(parts, key=lambda part: part[1], reverse=True):
+            if p not in whole:
+                shared.setdefault(p, []).extend(files(p) if os.path.isdir(p) else [])
+    except OSError as e:
+        say(f"--state refused: {e.filename} can't be read ({e}); nothing removed")
+        return 1
+    if not tops and not any(shared.values()):
         print("pvebakery purge --state: nothing to remove")
+        for d in shared:
+            left_in(d)
         return 0
     print("pvebakery purge --state, for the whole cluster:")
     for t in tops:
-        print(f"  {t}: " + ", ".join(what for what, p in parts if inside(p, t)))
-    question = f"Remove {', '.join(tops)}, the secret sources' credentials in it included?"
+        print(f"  {t}: " + ", ".join(what for what, p, _ in parts if inside(p, t)))
+    for d, files in shared.items():
+        print(f"  {d} ({', '.join(what for what, p, _ in parts if p == d)}): only what pvebakery wrote by name: "
+              + (some(files) if files else "nothing"))
+    what = tops + [f"pvebakery's files in {d}" for d, files in shared.items() if files]
+    question = f"Remove {', '.join(what)}" + (", the secret sources' credentials in it included?"
+                                              if os.path.lexists(sourcesetup.SOURCES_DIR) else "?")
     if not yes and not nodeinstall.confirm(question):
         say("--state: nothing removed")
         return DECLINED
@@ -256,16 +336,41 @@ def purge_state(yes):
         return 1
     failed = False
     for t in tops:
-        try:
-            if os.path.isdir(t) and not os.path.islink(t):
-                shutil.rmtree(t)
-            else:
-                os.remove(t)
-            print(f"{t} removed")
-        except OSError as e:   # /etc/pve is read-only without quorum
-            say(f"--state: removing {t} FAILED ({e})")
-            failed = True
+        failed |= not removed(t)
+    for d, files in shared.items():
+        for f in files:
+            failed |= not removed(os.path.join(d, f))
+        for empty in ([os.path.join(d, "sources")] if any(os.path.dirname(f) for f in files) else []) + [d]:
+            with contextlib.suppress(OSError):   # not empty (named next), or a link or a mount point: it stays
+                os.rmdir(empty)
+        left_in(d)
     return 1 if failed else 0
+
+
+def removed(path):
+    """<path> removed, a directory with all in it (a link: only the link). False, said, when it can't be."""
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+    except OSError as e:   # /etc/pve is read-only without quorum
+        say(f"--state: removing {path} FAILED ({e})")
+        return False
+    print(f"{path} removed")
+    return True
+
+
+def left_in(d):
+    """Says what <d>, a directory outside own_dir(), still holds; nothing when it's gone."""
+    if not os.path.lexists(d):
+        return
+    try:
+        names = os.listdir(d)
+    except OSError:
+        names = []
+    print(f"{d} left" + (f": it still holds {some(names)}" if names else "")
+          + " (not removed: maybe not only pvebakery's; delete what you no longer need)")
 
 
 def purge_cluster(do_storage=False, do_state=False, yes=False, interactive=None):
