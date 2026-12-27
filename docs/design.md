@@ -518,9 +518,11 @@ recipe (`distribution.manifests_behind`), until its manifests are there:
 - **No guest of the recipe is refreshed**, unless its launch template pins an image: the guests that run the newer
   build stay on it rather than being swapped down to an older one. The refresh's log names each guest left alone
   (`refresh <name>: not refreshed: this node's manifests are behind for <recipe> (…)`), and it isn't a failure. A swap
-  that was cut off is still put back.
-- **A ⚠️ alert says so at most once a day**, naming each recipe, the build `state.json` records and the newest this
-  node has a manifest of.
+  that was cut off is still put back. Everything else a refresh does for a guest that's up to date waits too: its HA
+  and replication settings, a container's resize, a secret rotation, and a warm pool following its dispatcher's new
+  slot or key.
+- **A ⚠️ alert says so at most once a day** (one from a distribute, and one from a refresh that left guests alone,
+  which names them), naming each recipe, the build `state.json` records and the newest this node has a manifest of.
 
 It ends by itself when this node builds the recipe again (its new build is then the newest everywhere), though the
 builds in between stay without a manifest there, so that node can't use one as a pin. To end it at once, copy the
@@ -528,6 +530,10 @@ manifests from a node that has them: the alert gives the command (`rsync -a --ig
 `<storage.base>/lib/images/` from that node; manifests never change once written, so nothing is overwritten). When
 `state.json` can't be read at all, every recipe counts as behind until it can: this fails closed, and only delays a
 prune or a refresh.
+
+Every record in `state.json` counts, one of a pipeline since removed from the tree too (its images are still on the
+nodes, and still pruned). So a recipe that was only built while this node was away, and whose pipeline is gone, stays
+behind there, with its daily alert, until its manifests are copied: there's no pipeline left to build it again.
 
 A pipeline record without a build number can't say any of this. The lifecycle then still doesn't take an image with no
 manifest on the runner for the oldest: it places it by the build number in its file name, which only ever grows per

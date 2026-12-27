@@ -289,8 +289,9 @@ def behind_text(behind, rn=None):
 
 def behind_warning(behind, log, now=None, guests=()):
     """This node's manifests are behind (manifests_behind() gave <behind>, not {}), so images are kept and guests
-    left alone: a ⚠️ at most once a day (schedule.daily_warn; one key for a refresh's and a distribute's), on top of
-    each run's log lines. <guests>: the launch templates a refresh left alone for it."""
+    left alone: a ⚠️ at most once a day (schedule.daily_warn), on top of each run's log lines. <guests>: the launch
+    templates a refresh left alone for it, which has a daily key of its own: a distribute that ran first that day
+    (it names no guest) doesn't keep the guests' names out of the alerts."""
     here, lib = pve.here(), os.path.join(config.LIB, "images")
     if behind is None:
         why, until, whose = "", "Until it can", "any recipe"
@@ -301,7 +302,7 @@ def behind_warning(behind, log, now=None, guests=()):
         until, whose = "Until they are here", "such a recipe"
         fix = (f"Copy the manifests from a node that has them (on {here}: `rsync -a --ignore-existing "
                f"root@NODE:{lib}/ {lib}/`), or build the recipe again here")
-    schedule.daily_warn("lifecycle", "lifecycle:behind", now or times.utc_now(),
+    schedule.daily_warn("lifecycle", "lifecycle:behind" + (":guests" if guests else ""), now or times.utc_now(),
                         f":warning: lifecycle on {here}: {behind_text(behind)}{why}. {until} no image of {whose} "
                         f"is pruned on any node, no baseline is removed, and no guest of it is refreshed unless its "
                         f"launch template pins an image"
