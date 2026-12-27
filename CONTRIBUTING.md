@@ -83,8 +83,9 @@ silently replace it. A branch must be the checkout's `HEAD`. A release tag (belo
 on the remote's default branch, and its name, tagger and message are scanned the same way. Its signature's base64 is
 left out of the scan only when `git verify-tag` verifies it (an SSH key in your local `main`'s
 `.github/allowed_signers`, so update your `main` first if your key was only just added, or a PGP key in your
-keyring); a PGP signature's armour headers are still scanned. It refuses a tag whose signature doesn't verify
-(showing `git verify-tag`'s own reason), a tag of a tag, and any tag pushed from a coding agent's session.
+keyring); a PGP signature's armour headers are still scanned. The hook refuses a tag whose
+signature doesn't verify (showing `git verify-tag`'s own reason), a tag of a tag, and any tag pushed from a coding
+agent's session. A PGP-signed tag that passes it is still no release: that takes an SSH signature (below).
 
 ## Releasing (maintainers)
 

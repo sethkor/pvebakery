@@ -96,6 +96,20 @@ class ScanSiteData(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertEqual(out, f"hosts/{ip}/notes.txt: in its path: private-ipv4: {ip}\n")
 
+    def test_a_symlinks_name_and_target_are_scanned(self):
+        """Both are published; what it points to isn't, unless it's in the tree itself."""
+        name, target = dotted(10, 7, 7, 7), dotted(10, 8, 8, 8)
+        with tempfile.TemporaryDirectory() as d:
+            tree = os.path.join(d, "tree")
+            os.mkdir(tree)
+            with open(os.path.join(d, "outside"), "w") as f:
+                f.write(f"{dotted(10, 9, 9, 9)}\n")
+            os.symlink(f"/srv/{target}", os.path.join(tree, f"to-{name}"))
+            os.symlink("../outside", os.path.join(tree, "z"))
+            r = subprocess.run(["bash", SCAN, tree], check=False, capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, f"to-{name}: in its path: private-ipv4: {name}\n"
+                                                       f"to-{name}:1: private-ipv4: {target}\n"))
+
     def test_an_address_beside_a_word_character(self):
         ip = dotted(10, 7, 7, 7)
         for line in (f"host_{ip}", f"{ip}_eth0", f"srv{ip}", f"{ip}via"):

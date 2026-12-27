@@ -170,18 +170,23 @@ def tree_files(root):
 
 
 def scan_tree(root, site, allow, skip):
-    """Every file's path and content, a binary's bytes and UTF-16 text included."""
+    """Every file's path and content, a binary's bytes and UTF-16 text included. A symlink's content is its target's
+    name, as git has it: what it points to isn't read."""
     hits = 0
     for path in sorted(tree_files(root)):
-        if os.path.realpath(path) in skip or not os.path.isfile(path) or os.path.islink(path):
+        link = os.path.islink(path)
+        if os.path.realpath(path) in skip or not (link or os.path.isfile(path)):
             continue
         rel = os.path.relpath(path, root)
         for cat, text, redact in scan_line(rel, site, allow):
             print(f"{show(rel, redact)}: in its path: {cat}: {show(text, redact)}")
             hits += 1
         try:
-            with open(path, "rb") as f:
-                data = f.read()
+            if link:
+                data = os.fsencode(os.readlink(path))
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
         except OSError as e:
             print(f"{path}: can't read: {e.strerror}", file=sys.stderr)
             hits += 1
