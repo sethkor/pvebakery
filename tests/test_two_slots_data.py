@@ -72,6 +72,21 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertIsNone(self.data(9002))
         self.assertEqual(self.node()["moves"], ["9001 scsi1 -> 9002 scsi1", "9002 scsi1 -> 9001 scsi1"])
 
+    def test_replicas_that_stay_on_a_stopped_slot_dont_say_it_runs(self):
+        self.run_it()
+        self.node(repl_lazy=True, repl_stuck=True)   # a replication target offline
+        self.patch("REPLICA_DROP_POLL", 0)
+        self.patch("REPLICA_DROP_WAIT", 0)
+        st = self.node()
+        st["vms"]["9001"]["status"] = "stopped"
+        self.node(st)
+        self.run_it()
+        self.assertIn("nothing stopped, VM 9001 is stopped, as before this refresh, VM 9002 stopped", self.alerts()[-1])
+        self.assertNotIn("still runs", self.alerts()[-1])
+        self.assertNotIn("hello", self.holds())
+        self.assertTrue(self.data(9001))
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("stopped", "stopped"))
+
     def test_a_stopped_slot_with_the_volume_is_never_said_to_run(self):
         self.run_it()
         self.node(fail=["9002|systemctl is-active -q hello.service"])   # image 2's baked check fails

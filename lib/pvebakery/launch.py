@@ -31,11 +31,13 @@ def public_key(text, what):
     return f"ssh-ed25519 {parts[1]}"
 
 
-def retire_failed(idle, image, active, e):
+def retire_failed(idle, image, active, e, serving=True):
     """What a failed retire leaves and how to finish it. retire() takes the old slot out of HA first, so after a
-    late failure (the shutdown, onboot, replication) the ha_stop hint no longer applies: then it's root."""
+    late failure (the shutdown, onboot, replication) the ha_stop hint no longer applies: then it's root. Not
+    <serving>: the old slot was already stopped."""
+    left = "still be running" if serving else "start again, though it was already stopped"
     return (f"VM {idle} runs {image} and is active; retiring VM {active} failed ({type(e).__name__}), so it may "
-            f"still be running. Stop it: `{config.hint('ha_stop', vmid=active)}` if it's still HA-managed, else as "
+            f"{left}. Stop it: `{config.hint('ha_stop', vmid=active)}` if it's still HA-managed, else as "
             f"root (break-glass), `qm shutdown {active}` on its node, and `qm set {active} --onboot 0`")
 
 
@@ -189,14 +191,17 @@ def recipe_disk(tree, image_file, lt=None):
     return max(gib, (lt or {}).get("rootDiskGiB") or 0)
 
 
-def first_creation_failed(e, what):
-    """The error to raise for a VM's first creation that failed: step `create`, so refresh_one's ❌ doesn't say "the
-    guest that ran before still runs" when none did. A systemd stop is passed on as it is."""
+def first_creation_failed(e, what, stopped=None):
+    """The error to raise for a VM's creation that failed with no guest running: a first one, or a new slot made while
+    the active slot, VM <stopped>, was already stopped. Step `create`, so refresh_one's ❌ doesn't say "the guest that
+    ran before still runs" when none did, and it isn't held. A systemd stop is passed on as it is."""
     if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
         return e
     detail = f"{e.step}: {e.detail}" if isinstance(e, instance.BuildFailed) else \
         f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 3)}"
-    return instance.BuildFailed("refresh", "create", f"{detail}. Nothing ran before it: the half-made {what} is removed, and "
+    before = (f"VM {stopped}, the active slot, was already stopped and is left as it was" if stopped else
+              "Nothing ran before it")
+    return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is removed, and "
                        "the next refresh makes it again")
 
 
@@ -396,12 +401,16 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             if sg.node != lt["node"]:
                 log.line(f"{sg.name}: on {sg.node}, not the template's {lt['node']} (HA moved it); handled there")
             present.append(v)
-        # The active slot is the one running (the state file only breaks a tie): never take a running slot as idle.
+        # The active slot is the one running (the state file breaks a tie): never take a running slot as idle. With none
+        # running, it's the recorded one: stopped by hand or by HA, it's the newest, and still has its onboot, HA and
+        # replication until it's retired below.
         # With a data volume, the slot holding it is the active one, running or not (a handover that failed half-way
         # and couldn't put it back): it's never taken as idle, so never destroyed.
         running = [v for v in present if slots[v].status() == "running"]
         src = twoslots.data_holder(slots, present) if lt.get("dataVolume") else None
-        active = src or (cur.get("active") if cur.get("active") in running else (running[0] if running else None))
+        recorded = cur.get("active") if cur.get("active") in (running or present) else None
+        active = src or recorded or (running[0] if running else None)
+        serving = active in running   # else nothing is cut off, handed a key back to or said to run
         idle = b if active == a else a
         # Every refusal below before the first change (a stray running slot's retire, the idle slot's destroy), so
         # each one leaves both slots as they were.
@@ -462,8 +471,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         g.destroy()
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
-                if active is None:   # no slot ran before this one
-                    raise first_creation_failed(e, f"VM {idle}") from None
+                if not serving:   # no slot ran before this one
+                    raise first_creation_failed(e, f"VM {idle}", active) from None
                 raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
             try:
@@ -475,16 +484,20 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             except Exception as e:
                 log.line(f"{name}: VM {idle} not stopped ({type(e).__name__}); the next refresh destroys it")
             return None
+        # HA may have started a stopped active slot since: asked again (unreadable counts as running), as it's then
+        # handed over from and retired like any running one.
+        serving = serving or (active is not None and not twoslots.known_stopped(slots[active]))
         # A key read back with a slot running: the after-readback hook runs now so its readers take the new key, and
         # the old slot stopped only once the new one has used it. A handover that
-        # fails puts the old key back and keeps the old slot active (BuildFailed, held).
-        handed = twoslots.handover(lt, g, name, image, active, log) if active and lt.get("readBack") else None
+        # fails puts the old key back and keeps the old slot active (BuildFailed, held). Not with the old slot already
+        # stopped: the new one is the only one that can serve, so the hook runs at the run's end, as a first slot's.
+        handed = twoslots.handover(lt, g, name, image, active, log) if serving and lt.get("readBack") else None
         # The row this refresh records, made before the handover so its marker can carry it: a run that finishes the
         # handover but can't record it (guests.json not writable, a SIGKILL) is then recorded by the next one.
         row = {"active": idle, "image": image, "at": times.stamp(now),
                "previous": {"vmid": active, "image": cur.get("image")} if active else None,
                **secretprints.secret_record(lt, values, log)}
-        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log, row)
+        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log, row, serving)
                  if src is not None else None)
         if moved is not None:
             try:   # in HA and replicated now it has the volume (replication sends it in full once)
@@ -503,20 +516,25 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                               + (f"; its data volume handover's marker stays, so the next run keeps VM {idle} if it "
                                  "still holds the volume and passes its health check, or else moves the volume back "
                                  f"to VM {src}" if moved is not None
-                                 else f"; VM {active} wasn't retired and still runs" if active else "")) from None
+                                 else f"; VM {active} wasn't retired and still runs" if serving
+                                 else f"; VM {active} was already stopped but wasn't retired, so it may start again "
+                                      "(HA, or at its node's boot)" if active else "")) from None
         if active:
             try:
                 slots[active].retire()   # kept, stopped, not started at boot: the rollback, where it ran
             except instance.BuildFailed as e:
                 if e.stage == "stopped":   # systemd stopping the run: not a retire failure, the run ends here
                     raise
-                raise instance.BuildFailed("refresh", "retire", retire_failed(idle, image, active, e)) from None
+                raise instance.BuildFailed("refresh", "retire",
+                                           retire_failed(idle, image, active, e, serving)) from None
             except Exception as e:
-                raise instance.BuildFailed("refresh", "retire", retire_failed(idle, image, active, e)) from None
+                raise instance.BuildFailed("refresh", "retire",
+                                           retire_failed(idle, image, active, e, serving)) from None
         summary = (f"{name} refreshed: VM {idle} runs {image}"
-                   + (f"; VM {active} ({cur.get('image')}) stopped for rollback" if active else "")
+                   + (f"; VM {active} ({cur.get('image')}) " + ("stopped for rollback" if serving else
+                      "was already stopped, kept for rollback") if active else "")
                    + (f"; data volume handed over from VM {src}, {moved} s down" if moved is not None
-                      else ", no downtime")
+                      else ", no downtime" if serving or not active else "")
                    + (f"; handover: VM {idle}'s check passed {handed}, VM {active} stopped {twoslots.clock_hms()}"
                       if handed else "")
                    + (f"; {configdrift.drift_text(drift)} applied" if drift else ""))

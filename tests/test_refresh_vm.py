@@ -1068,6 +1068,21 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(fails, 0, out)
         self.assert_stopped_active_retired(9001, 9002, IMG1, IMG2)
 
+    def test_a_failed_retire_of_a_stopped_active_slot_says_it_may_start_again(self):
+        self.active_stopped(1)
+        real = pk.Guest.retire
+
+        def retire(g):
+            if g.vmid == 9001:
+                raise OSError("no quorum")
+            return real(g)
+        self.patch("Guest", type("G", (pk.Guest,), {"retire": retire}))
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("retiring VM 9001 failed (OSError), so it may start again, though it was already stopped. Stop "
+                      "it: ", alert)
+        self.assertNotIn("still be running", alert)
+
     def test_a_state_file_not_written_beside_a_stopped_active_slot_doesnt_say_it_runs(self):
         self.active_stopped(1)
         real = pk.write_json

@@ -129,7 +129,7 @@ def reapply(log, names=None):
     entry, which install.sh's process scan doesn't see inside `sh -c`: an upgrade keeps the release it replaces, so
     only a second upgrade within the 30 minutes could prune it, and then the alert can't post. A two-slots swap
     doesn't wait for this: handover() applies before the old slot stops, and this runs for what that didn't apply: a
-    first slot's key (no slot ran before it, so nothing is cut off until it runs) or, at once, the old slot's key put
+    slot's key made with no slot running (so nothing is cut off until it runs) or, at once, the old slot's key put
     back after a failed handover. Until it runs the readers keep the key they have, and the hook's next run catches
     up."""
     what = ', '.join(sorted(set(log.read_back if names is None else names)))
@@ -362,18 +362,21 @@ def put_data_back(old, new, log, h=None, note=None):
     return f"the data volume back on VM {old.vmid}, which runs again; VM {new.vmid} stopped, kept for a look"
 
 
-def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
-    """The data volume from slot <old> (running or not) to the new slot <new> (running, baked check passed, not yet
-    active): <old>'s replicas dropped while it still runs, so a replication target that's offline fails it before
-    anything stops (then <old> is replicated again and still runs, <new> is stopped, held, a stop kept waiting
-    meanwhile); then <old> retired (out of HA, not started at boot, shut down), <new> stopped, the volume moved, <new>
-    started with it and checked in full (start_with_data). Returns the seconds the guest was down.
+def handover_data(lt, new, old, name, image, state, cur, now, log, row=None, serving=True):
+    """The data volume from slot <old> (running, or already stopped: not <serving>) to the new slot <new> (running,
+    baked check passed, not yet active): <old>'s replicas dropped before it's stopped, so a replication target that's
+    offline fails it before anything stops (then <old> is replicated again and as it was, <new> is stopped, held if
+    <serving>, a stop kept waiting meanwhile); then <old> retired (out of HA, not started at boot, shut down), <new>
+    stopped, the volume moved, <new> started with it and checked in full (start_with_data). Returns the seconds the
+    guest was down.
     A marker in guests.json first (with <row>, the guests.json row the caller records once this returns, for a resume
     that finds the handover done) (none, no stop: a refresh that can't record it changes nothing), so a run cut off
     here is put back by the next one (resume_handover). Anything failing after the marker puts the volume back
     (put_data_back), a stop kept waiting until it's done, and raises BuildFailed step `handover` (held); the marker is
     cleared only once that put-back worked. A put-back that fails too raises step `restore` (not held: the marker
     makes the next run try it again), or the stop it was, so the run still ends."""
+    as_before = f"runs {cur.get('image')} as before" if serving else "is stopped, as before this refresh"
+
     def give_up(e, why):
         """Before anything stopped: <new> retired (stopped, kept for a look), <old> as it was."""
         try:
@@ -382,9 +385,10 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
             log.line(f"{new.name}: not stopped ({type(e2).__name__}); stop it by hand")
         if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
             raise e
-        return instance.BuildFailed("refresh", "handover" if why else "state", why or (
+        # With <old> already stopped, step `create`: no "still runs" and no hold, as any new slot that fails then
+        return instance.BuildFailed("refresh", ("handover" if serving else "create") if why else "state", why or (
             f"VM {old.vmid} not stopped: guests.json not writable ({type(e).__name__}), so a handover cut off "
-            f"couldn't be found; it runs {cur.get('image')} as before"))
+            f"couldn't be found; it {as_before}"))
 
     # Its replication jobs gone before the volume leaves it (they name its old volume id), first, while it still
     # runs: one that can't be removed (a target offline) then costs no downtime.
@@ -399,7 +403,7 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None):
                     log.line(f"{old.name}: replication not set up again ({type(e2).__name__}); the next run tries")
             raise give_up(e, f"VM {old.vmid}'s replication jobs couldn't be removed "
                              f"({getattr(e, 'detail', None) or type(e).__name__}): nothing stopped, VM {old.vmid} "
-                             f"runs {cur.get('image')} as before, VM {new.vmid} stopped") from None
+                             f"{as_before}, VM {new.vmid} stopped") from None
     state[name] = dict(cur, handover={"from": old.vmid, "to": new.vmid, "image": image, "at": times.stamp(now),
                                       **({"row": row} if row else {})})
     try:
