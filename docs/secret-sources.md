@@ -80,6 +80,8 @@ needs a wrapper of its own: start from the closest one here.
 - **Passes the ref as one argument** after `--`, or joined to its option, so a ref can't become an option.
 - **Has no timeout of its own:** the source's `timeout` ends the wrapper and the CLI together (the whole process
   group).
+- **Waits for whatever it starts that writes the value:** once the wrapper has ended, a child still holding its output
+  is ignored after 2 s of silence, and killed.
 
 ## 1Password
 

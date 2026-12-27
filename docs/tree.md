@@ -316,7 +316,7 @@ seals have no mask and `check` refuses the flag there.
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256: the build and test instances', VMs and containers alike. 2048 or more for a pipeline on an Ubuntu parent (`check` refuses less for a VM, and every command stops until it's changed; it warns for a container): its test instance's CVE scan (`oscap`) peaked at 980 MiB and was killed out of memory in a 1024 MiB VM (measured 2026-12-11; a 1024 MiB container passed, close to its limit). A scan killed so is recorded as failed, its error naming memory |
 | `vmidRange` | yes | `[first, last]`, each 100 to 999999999, `first < last`. Build and test instances take the first free VMID in it. No launch template may use a VMID in any infrastructure's range |
-| `network.bridge` | yes | The bridge the instances' one NIC is on |
+| `network.bridge` | yes | The bridge the instances' one NIC is on: a bridge's or an SDN vnet's name, of the characters Proxmox VE takes (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` (untagged) or 1 to 4094. Instances get their address by DHCP |
 | `terminateOnFailure` | yes | `true` or `false`. `false` keeps a failed build's instances for a look. A test instance that was given `testSecrets` is always destroyed |
 
@@ -428,7 +428,7 @@ two-slots template may have.
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `swapMiB` | no | Containers only. An integer ≥ 0. `0` keeps the container's tmpfs secrets and memory off the node's swap. Left out: Proxmox's default (512) and no drift check |
 | `rootDiskGiB` | no | A positive integer. The root disk is this or the recipe's `rootDiskGiB`, whichever is larger |
-| `network.bridge` | yes | The NIC's bridge |
+| `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` (untagged) or 1 to 4094 |
 | `network.address` | yes | `dhcp` or `a.b.c.d/nn` (each octet 0-255, `nn` up to 32). `two-slots` needs `dhcp`: both slots run side by side during a swap |
 | `network.gateway` | no | `a.b.c.d`. Only with a static `address` (DHCP gives one) |
@@ -439,7 +439,7 @@ two-slots template may have.
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `secretsSuppliedElsewhere` | no | A list of names the recipe version's `expectsSecrets` lists and `secrets` doesn't supply, because something else puts them in `<guest.config_dir>/secrets/`: a `launchHook`, or the image's own code (from its data volume, say: a data volume can't be mounted under `/etc` itself). Each once. `check` refuses a name the recipe version doesn't expect, or one `secrets` supplies too. See [Expected secrets](#expected-secrets) below |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
-| `files[].path` | yes | An absolute path, not under `<guest.config_dir>/secrets` (that is what `secrets` is for). Each path once |
+| `files[].path` | yes | An absolute path, not `<guest.config_dir>/secrets` or under it (that is what `secrets` is for). Each path once |
 | `files[].content` | one of | The file's text |
 | `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>` |
 | `healthCheck.baked` | one of | A shell command: what the image alone makes true. The build's test stage runs it too, for every launch template of the recipe, enabled or not, and a failure fails the build |
@@ -447,7 +447,7 @@ two-slots template may have.
 | `healthCheck.logPassing` | no | `true` or `false` (default). `true`: a passing try's last line on stderr is logged ("health check passed, and said: …", up to 200 characters), so a check can pass and still say what an operator should read; the check must then print no secret on stderr. Off, nothing a passing check prints is logged |
 | `launchCommand` | no | A shell command run as root in the guest after its secrets, files and data volume (for example, to start services that need them). 120 s; a failure fails the launch |
 | `pin` | no | An image file of this recipe, `<naming.image_prefix>-<recipe>-<x.y.z>-<n>.qcow2` (VM) or `.tar.zst` (container). The guest runs it instead of the newest image, and it is never pruned |
-| `guestName` | no | 2 to 42 lower-case letters, digits and `-`, starting with a letter and not ending with `-`. The guest is named `<guestName>-<vmid>` (default `<name>-<vmid>`); cloud-init makes that a VM's hostname |
+| `guestName` | no | 2 to 42 lower-case letters, digits and `-`, starting with a letter and not ending with `-`. The guest is named `<guestName>-<vmid>` (default `<name>-<vmid>`); cloud-init makes that a VM's hostname, so it's 63 characters at most (not checked for a container with its own `hostname`, nor for template VMs, which never start): a template with a long `name` needs a `guestName` |
 | `hostname` | no | Same-identity containers only. Same format as `guestName`, unique across templates. The container's hostname at a fresh launch instead of `<guestName>-<vmid>`. A refresh keeps the existing one |
 | `hostKey` | no | Containers only. A file name in `secrets.dir` (not ending `.pub`) for the container's ed25519 SSH host key. Made there, with its `.pub`, at the first launch; written into every new root filesystem as the only host key sshd offers |
 | `launchHook` | no | Same-identity containers only. The name of `launch-hooks/<name>.sh` (`[a-z][a-z0-9-]{0,40}`), which must exist. See [Launch hooks](#launch-hooks) |
@@ -459,7 +459,7 @@ two-slots template may have.
 | `replaces` | no | Same-identity VMs only. `vm:<vmid>` or `ct:<vmid>`, another guest's: this guest isn't started while that one runs or HA asks for it started (they share a MAC, say) |
 | `githubRunner.app` | with `githubRunner` | Same-identity VMs only. A name: `/usr/local/lib/<app>/github-app.sh` on the node, a GitHub App helper the site writes and installs, answering `registration-token` and `status` |
 | `githubRunner.register` | with `githubRunner` | An argv list run as root in the guest with a registration token on its stdin, after the launch command; the first item an absolute path; no spaces, quotes or `$`. The launch then waits up to a minute for GitHub to see the runner online. A refresh never stops a runner that is on a job |
-| `refreshWindow` | no | `"HH:MM-HH:MM"`, start and end different, in the site config's `timezone` (else the node's local time). May wrap past midnight. Outside it the daily run leaves the guest alone; a refresh asked for by name ignores it. Not with `onDemand`, which only a refresh by name changes |
+| `refreshWindow` | no | `"HH:MM-HH:MM"`, start and end different, in the site config's `timezone` (else the node's local time). May wrap past midnight. Outside it the daily run leaves the guest alone; a refresh asked for by name ignores it. The daily runs are at 02:15 and 03:00 in the same zone, each starting up to 10 minutes late, so give it a window that has one of them: `check` warns about an enabled template whose window has neither, that delay included. Not with `onDemand`, which only a refresh by name changes |
 | `idleCheck.command` | with `idleCheck` | A shell command run as root in the running guest (each running slot of a two-slots guest) just before a refresh would stop or swap it: exit 0 means idle and the refresh goes ahead. Anything else, a timeout or an agent error included, means busy: the guest is left alone and the next window (or run, without `refreshWindow`) asks again. It runs under the guest's own `timeout` (coreutils, where the guest has it), which kills one still running after 100 s, so a hung check isn't left behind in the guest; pvebakery stops waiting at 120 s whatever happens. A first launch, or a guest that isn't running, isn't asked. `pvebakery refresh --force <name>` skips it; a refresh by name without `--force` still asks |
 | `idleCheck.maxSkips` | no | An integer from 1 to 365 (default 7): after this many windows with the guest busy since its refresh became due (runs under 12 hours apart count once; the count ends when it is refreshed or found up to date), a ⚠️ a day says the refresh is waiting. It is never forced |
 | `secretRotation` | no | `auto`, `notify` or `manual`: what the scheduled run does when one of the guest's secrets changed: a `secrets.dir` file as much as a source's value. `auto` swaps it onto the same image (inside `refreshWindow`), `notify` posts a ⚠️ once a day, `manual` never checks. Default: `auto` for `two-slots`, `notify` for `same-identity` and for `two-slots` with a `dataVolume` (its handover stops the guest for a minute or two) ([config.md](config.md#secret-rotation)). Not with `onDemand`: the scheduled run never checks such a guest's secrets, and its next refresh by name applies a changed one |
@@ -540,7 +540,8 @@ template to keep it.
 - **Swaps come first.** With a new image due, or a secret that `secretRotation: auto` rotates in that run, the swap
   applies the size, with no resize before it. A changed secret that only gets a ⚠️ (`notify`) doesn't hold the size up:
   the container keeps the secrets it has. Nor does a rotation that waits for an idle guest. A new image's swap that is
-  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so.
+  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so. A rotation whose swap fails
+  leaves the size unset too: a ⚠️ says so, and a scheduled run with no rotation to try sets it.
 - **A resize that failed after the sizes were set isn't tried again**, whether a refresh by name or the scheduled run
   made it, until the launch template, its hook script or the image changes, or `pvebakery refresh <name>` applies it.
   A template that goes back to the old sizes ends it too, so the new ones can be tried again later. The guest's other
@@ -782,7 +783,7 @@ small one to start from. The contract:
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `rootDiskGiB` | no | As for two-slots |
-| `network.bridge` | yes | The NIC's bridge |
+| `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` or 1 to 4094 |
 | `network.address` | yes | `dhcp` |
 | `authorizedKey.from` | yes | An absolute path in the dispatcher: its public key |
@@ -824,7 +825,7 @@ destroyed to make room.
 | `cores` | yes | An integer ≥ 1 (the clones' starting size) |
 | `memoryMiB` | yes | An integer ≥ 256 |
 | `rootDiskGiB` | no | As for two-slots |
-| `network.bridge` | yes | The NIC's bridge |
+| `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` or 1 to 4094 |
 | `network.address` | yes | `dhcp` |
 | `pin` | no | An image file of this recipe ending `.qcow2` |

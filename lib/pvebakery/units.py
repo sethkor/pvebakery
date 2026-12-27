@@ -8,14 +8,15 @@ with Environment=PVEBAKERY_CONFIG naming the site config the names came from. A 
 didn't write (no HEADER) is never overwritten. Two timers: the daily run, twice (02:15 and 03:00: the same command,
 either of which may start builds and the refresh; the second is a second chance when the first couldn't run, a source
 down or a job still holding the lock; each node runs it, and every node but the runner exits quietly), and the weekly
-summary (Monday 09:00). Timeouts: job_start_min() and jobs.STOP_LIMIT for builds and refreshes (below); the daily run 30
-minutes and the summary 5, each alerting if systemd stops it (cli). Builds and refreshes run at nice 10 with idle I/O,
-so the node's guests come first.
+summary (Monday 09:00), both in the site config's `timezone`, as refreshWindow is (null: the node's own). Timeouts:
+job_start_min() and jobs.STOP_LIMIT for builds and refreshes (below); the daily run 30 minutes and the summary 5, each
+alerting if systemd stops it (cli). Builds and refreshes run at nice 10 with idle I/O, so the node's guests come
+first.
 """
 import os
 import sys
 
-from pvebakery import config, jobs
+from pvebakery import config, jobs, schedule
 
 # Build and refresh units: a start limit of a job's own maximum (jobs.JOB_MAX, the site's jobs.max_minutes) plus the
 # wait for its lock, and for a build the wait for room beside another (with jobs.max_builds over 1), for the library and
@@ -65,9 +66,11 @@ def render(prefix=None, bin_path=None, config_file=False):
                 + (f"KillMode=mixed\nTimeoutStopSec={stop}\n" if stop else "")
                 + ("Nice=10\nIOSchedulingClass=idle\n" if heavy else ""))
 
+    zone = f" {config.CFG['timezone']}" if config.CFG["timezone"] else ""   # a zone systemd reads too (tzdata's)
+
     def timer(desc, *when, extra=""):
         return (f"{head}[Unit]\nDescription=pvebakery: {desc}\n\n[Timer]\n"
-                + "".join(f"OnCalendar={w}\n" for w in when) + extra
+                + "".join(f"OnCalendar={w}{zone}\n" for w in when) + extra
                 + "Persistent=true\n\n[Install]\nWantedBy=timers.target\n")
     build, refresh = (f"{job_start_min(b)}min" for b in (True, False))
     return {
@@ -77,8 +80,9 @@ def render(prefix=None, bin_path=None, config_file=False):
         f"{p}-daily.service": service("daily dependency check, builds and refreshes", "daily", "30min",
                                       after="After=network-online.target pve-cluster.service\n"
                                             "Wants=network-online.target\n"),
-        f"{p}-daily.timer": timer("daily dependency check, builds and refreshes", "*-*-* 02:15", "*-*-* 03:00",
-                                  extra="RandomizedDelaySec=5min\n"),
+        f"{p}-daily.timer": timer("daily dependency check, builds and refreshes",
+                                  *(f"*-*-* {t}" for t in schedule.DAILY_RUNS),
+                                  extra=f"RandomizedDelaySec={schedule.DAILY_DELAY}min\n"),
         f"{p}-summary.service": service("weekly summary", "summary", "5min",   # it reads the cluster's state too
                                         after="After=network-online.target pve-cluster.service\n"
                                               "Wants=network-online.target\n"),

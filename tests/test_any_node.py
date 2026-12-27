@@ -16,7 +16,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 import bakery
-from bakery import LOCAL, OTHER, pk
+from bakery import LOCAL, NOW, OTHER, pk
 
 ELSEWHERE = "node3"   # another node of the cluster, neither this one nor the runner
 
@@ -111,6 +111,49 @@ class AnyNode(bakery.BuildBase):
                           f"not running {cmd}",
                           err.getvalue())
         self.assertEqual(self.posts, [])
+        self.assertNotIn("qm", self.calls())
+
+    def test_the_usage_text_puts_root_before_the_command(self):
+        """--root is the main parser's: after the command, argparse refuses it."""
+        lines = [x.strip() for x in pk.module("cli").__doc__.splitlines() if "--root DIR" in x]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertTrue(line.startswith("pvebakery [--root DIR] "), line)
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            pk.main(["check", "--root", bakery.TREE])
+
+    def test_a_site_config_gone_after_a_setup_fails_the_timers(self):
+        """No site config, but the default state directory has pvebakery's state: the config was lost, not never
+        written, so the unit fails rather than every build and refresh stopping quietly."""
+        self.patch("CONFIG_FILE", None)
+        os.makedirs(self.clib, exist_ok=True)
+        for name in ("state.json", "guests.json"):
+            path = os.path.join(self.clib, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{}\n")
+            for cmd in ("daily", "summary"):
+                with self.subTest(name=name, cmd=cmd):
+                    rc, out = self.main(cmd)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"no site config ({pk.CONFIG_DEFAULT}, {pk.CONFIG_OLD} or $PVEBAKERY_CONFIG): "
+                                  f"not running {cmd}", out)
+                    self.assertIn(path, out)
+            os.remove(path)
+        self.assertEqual(self.posts, [])
+        self.assertNotIn("qm", self.calls())
+
+    def test_a_guests_file_that_isnt_an_object_is_not_no_guests(self):
+        """guests.json holding valid JSON of another shape was read as empty: a refresh then took every guest for one
+        never made. No file at all still is: a first run."""
+        path = pk.guests_path()
+        self.assertEqual(pk.load_json(path), {})
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        for text in ("[]", "null", '"x"', "1"):
+            with self.subTest(text=text):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                with self.assertRaisesRegex(ValueError, "guests.json: expected a JSON object"):
+                    pk.refresh(bakery.tree(), "hello", NOW, mock.Mock())
         self.assertNotIn("qm", self.calls())
 
     def test_runner_node_names_the_runner(self):

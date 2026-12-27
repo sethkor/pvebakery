@@ -32,6 +32,8 @@ class Log:
     def line(self, text):
         self.lines.append(text)
 
+    journal_line = line
+
 
 class SourcesConfig(ConfigBase):
     """secrets.sources: none by default; each checked by its type, its argv, env and paths."""
@@ -293,6 +295,56 @@ class Runner(unittest.TestCase):
             time.sleep(0.1)
         else:
             self.fail("the wrapper's child outlived the timeout")
+
+    def test_a_helper_left_holding_the_pipes_doesnt_make_an_answer_a_timeout(self):
+        """The command has ended: its own exit is the answer, whatever it left running with its output open."""
+        self.source(f'sleep 40 &\nprintf "{VALUE}"', timeout=30)
+        t = time.monotonic()
+        got = None
+        try:
+            got = self.read({"source": "op", "ref": "r", "as": "a"})
+        except pk.SecretUnavailable as e:
+            self.fail(f"after {time.monotonic() - t:.0f} s: {e.detail}")
+        self.assertEqual(got, {"a": VALUE})
+        self.assertLess(time.monotonic() - t, 15, "not the whole timeout")
+        self.setUp()
+        self.source(f'sleep 40 &\nprintf "{VALUE}"', timeout=1)   # less than the 2 s of silence left
+        self.assertEqual(self.read({"source": "op", "ref": "r", "as": "a"}), {"a": VALUE})
+        self.setUp()
+        self.source("sleep 40 &\nexit 3", timeout=10)
+        self.fails({"source": "op", "ref": "r", "as": "a"}, why="exit 3")
+
+    def test_what_a_child_still_writes_after_the_command_ended_is_kept(self):
+        """A filter the command didn't wait for: its output comes a little after the exit, in more than one piece."""
+        self.source("(for i in 1 2 3; do sleep 0.4; printf $i; done) &\nprintf 0", timeout=20)
+        self.assertEqual(self.read({"source": "op", "ref": "r", "as": "a"}), {"a": "0123"})
+
+    def test_a_command_that_closes_its_output_and_runs_on_times_out(self):
+        self.source(f'printf "{VALUE}"; exec >&- 2>&-; sleep 40', timeout=1)
+        t = time.monotonic()
+        self.fails({"source": "op", "ref": "r", "as": "a"}, temporary=True, why="no answer in 1 s")
+        self.assertLess(time.monotonic() - t, 15)
+
+    def test_a_child_still_writing_at_the_timeout_is_no_answer(self):
+        """What came until then may be part of a value: never taken for it."""
+        self.source("(while printf x; do sleep 0.2; done) &\nprintf 0", timeout=2)
+        self.fails({"source": "op", "ref": "r", "as": "a"}, temporary=True, why="no answer in 2 s")
+
+    def test_the_group_is_killed_before_its_leader_is_reaped(self):
+        """Once it's reaped its pid, the group's id, can be another process's."""
+        self.source(f'printf "{VALUE}"')
+        real, reaped = os.killpg, []
+
+        def killpg(pgid, sig):
+            try:
+                os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                reaped.append(False)
+            except ChildProcessError:
+                reaped.append(True)
+            return real(pgid, sig)
+        with mock.patch.object(os, "killpg", killpg):
+            self.assertEqual(self.read({"source": "op", "ref": "r", "as": "a"}), {"a": VALUE})
+        self.assertEqual(reaped, [False])
 
     def test_a_source_not_in_the_config_or_a_bad_ref_at_run_time(self):
         self.source("printf x")

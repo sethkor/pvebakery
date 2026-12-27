@@ -32,6 +32,8 @@ class Log:
     def line(self, text):
         self.lines.append(text)
 
+    journal_line = line
+
 
 class KeyAndDrift(unittest.TestCase):
     """The key file, the fingerprint and key id as specified, and secret_drift's cases."""

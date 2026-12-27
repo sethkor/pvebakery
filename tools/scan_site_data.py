@@ -24,9 +24,15 @@ SHARED_V4 = ipaddress.ip_network((0x64400000, 10))   # RFC 6598 carrier-grade NA
 ALLOWED_V4_TEXT = {"0.0.0.0", "255.255.255.255"}
 DOC_MAC = re.compile(r"^00[:-]00[:-]5e[:-]00[:-]53[:-][0-9a-f]{2}$", re.IGNORECASE)
 
-IPV4 = re.compile(r"(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w]|\.\d)")
-IPV6 = re.compile(r"(?<![\w:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![\w:])")
-MAC = re.compile(r"(?<![\w:-])([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![\w:-])")
+# An address counts beside a letter or an underscore too (host_<ip>, <ip>via), except after a v that starts a word (a
+# version). An IPv6 one only beside an underscore: letters beside a "::" are usually code (std::be). A MAC needs its
+# separators: twelve bare hex digits are as often a commit id, a digest's piece or a UUID's last group, so a site lists
+# its own in its denylist.
+IPV4 = re.compile(r"(?<![\d.])(?<!\b[vV])(\d{1,3}(?:\.\d{1,3}){3})(?!\d|\.\d)")
+IPV6 = re.compile(r"(?<![0-9A-Za-z:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![0-9A-Za-z:])")
+MAC = re.compile(r"(?<![0-9A-Fa-f:-])([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![0-9A-Fa-f:-])")
+
+LINE_END = re.compile(rb"\r\0?\n?|\n")   # CRLF, CR or LF, in UTF-16 too
 
 # (category, regex, redact): redact=True prints only the first characters, so a CI log never repeats a secret.
 PATTERNS = [
@@ -49,6 +55,7 @@ PATTERNS = [
 
 
 def ipv4_finding(text):
+    text = ".".join(str(int(p)) for p in text.split("."))   # zero-padded octets, which ipaddress refuses, are decimal
     try:
         ip = ipaddress.IPv4Address(text)
     except ValueError:
@@ -111,6 +118,15 @@ def scan_line(line, site, allow):
             yield cat, text, redact
 
 
+def scan_bytes(raw, site, allow):
+    """scan_line's findings, each once, for one line of a file as bytes. One that holds NULs is read both as it is (they
+    end the strings in a binary) and without them (UTF-16's every other byte, which would hide what's between)."""
+    found = {}
+    for data in (raw, raw.replace(b"\0", b"")) if b"\0" in raw else (raw,):
+        found |= dict.fromkeys(scan_line(data.decode("utf-8", "replace").rstrip("\r"), site, allow))
+    return list(found)
+
+
 def show(text, redact):
     return text[:6] + "…(redacted)" if redact else text
 
@@ -154,22 +170,29 @@ def tree_files(root):
 
 
 def scan_tree(root, site, allow, skip):
+    """Every file's path and content, a binary's bytes and UTF-16 text included. A symlink's content is its target's
+    name, as git has it: what it points to isn't read."""
     hits = 0
     for path in sorted(tree_files(root)):
-        if os.path.realpath(path) in skip or not os.path.isfile(path) or os.path.islink(path):
+        link = os.path.islink(path)
+        if os.path.realpath(path) in skip or not (link or os.path.isfile(path)):
             continue
+        rel = os.path.relpath(path, root)
+        for cat, text, redact in scan_line(rel, site, allow):
+            print(f"{show(rel, redact)}: in its path: {cat}: {show(text, redact)}")
+            hits += 1
         try:
-            with open(path, "rb") as f:
-                data = f.read()
+            if link:
+                data = os.fsencode(os.readlink(path))
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
         except OSError as e:
             print(f"{path}: can't read: {e.strerror}", file=sys.stderr)
             hits += 1
             continue
-        if b"\0" in data[:8192]:
-            continue   # binary
-        rel = os.path.relpath(path, root)
-        for n, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-            for cat, text, redact in scan_line(line, site, allow):
+        for n, line in enumerate(LINE_END.split(data), 1):
+            for cat, text, redact in scan_bytes(line, site, allow):
                 print(f"{rel}:{n}: {cat}: {show(text, redact)}")
                 hits += 1
     return hits
@@ -185,7 +208,8 @@ def die(msg):
 def scan_history(root, site, allow):
     """Every commit on every ref: author, committer, message and the whole patch (removed lines too). --cc shows a
     merge commit's own changes. --text: a .gitattributes `-diff` or `binary` can't hide a patch, and a binary file's
-    bytes are scanned too, line by line (a false finding at worst), never just "Binary files differ"."""
+    bytes are scanned too, line by line (a false finding at worst), never just "Binary files differ". UTF-16 text is
+    read as in the tree (scan_bytes)."""
     if not is_git(root):
         die(f"--history: {root} isn't a git work tree")
     # core.attributesFile=/dev/null and GIT_ATTR_NOSYSTEM: the user's global attributes (*.lock binary) and the
@@ -196,11 +220,11 @@ def scan_history(root, site, allow):
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, env=dict(os.environ, GIT_ATTR_NOSYSTEM="1"))
     hits, commit = 0, "?"
     for raw in proc.stdout:
-        line = raw.decode("utf-8", "replace").rstrip("\n")
-        if line.startswith("@@scan-commit "):
-            commit = line.split()[1][:12]
+        line = raw.rstrip(b"\n")
+        if line.startswith(b"@@scan-commit "):
+            commit = line.split()[1][:12].decode("ascii", "replace")
             continue
-        for cat, text, redact in scan_line(line, site, allow):
+        for cat, text, redact in scan_bytes(line, site, allow):
             print(f"history {commit}: {cat}: {show(text, redact)}")
             hits += 1
     if proc.wait() != 0:
@@ -214,7 +238,7 @@ def main():
         description="Scan a tree for site data: private and public IPv4/IPv6 addresses (documentation ranges "
                     "allowed), MACs, PEM and SSH key material, tokens, and the site's own patterns.")
     ap.add_argument("path", nargs="?", default=".", help="tree to scan (default: .); a git work tree scans its "
-                    "tracked and untracked, not-ignored files")
+                    "tracked and untracked, not-ignored files, their paths too")
     ap.add_argument("--history", action="store_true", help="also scan every commit on every ref (git log --all -p)")
     ap.add_argument("--denylist", action="append", default=[], metavar="FILE",
                     help="site patterns, one case-insensitive Python regex per line (# comments); keep this file "

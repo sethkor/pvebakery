@@ -13,11 +13,18 @@ lives](#where-it-lives)). pvebakery reads `--config FILE` or `--config=FILE` (on
 `/etc/pve/pvebakery/pvebakery.yaml`, then `/etc/pvebakery/pvebakery.yaml` (the per-node copy 0.2.0 and earlier
 read, so an existing install keeps working); with none, every setting is its default. A file named by `--config` or
 `$PVEBAKERY_CONFIG` must exist: a missing one is an error, not the defaults. It is loaded strictly: one YAML
-document, no aliases, no key twice, at most 64 KiB, and **an unknown key or a bad value fails closed**, naming the
-file (and the line, for a single key's value), so a typo never silently falls back to a default. Its hooks run as
+document, no aliases, no key twice (in a secret source's `env` too), at most 64 KiB, and **an unknown key or a bad
+value fails closed**, naming the file (and the line, for a single key's value), so a typo never silently falls back to
+a default. A path is absolute and never `/` itself, however it's written (`//`, `/x/..`). Its hooks run as
 root: keep it where only root can write. On a new install, `pvebakery init` writes it from
 [examples/pvebakery.yaml](../examples/pvebakery.yaml) with the node it runs on as `runner.node`, and never over a
 config that's there (README.md, [Commands](../README.md#commands)).
+
+With no site config, the timers' runs (`daily` and `summary`) do nothing and exit 0, as before `pvebakery init`. If the
+default `state.dir` holds a `state.json` or `guests.json`, though, pvebakery was set up and the config is lost (or this
+node has no copy of a per-node one): they do nothing and exit 1, so the unit shows as failed and the journal says why.
+Nothing is posted, since where to post is in the config, and state in a `state.dir` of your own isn't seen, since that's
+in the config too.
 
 ## Where it lives
 
@@ -60,7 +67,8 @@ filesystem, so it stays on each node (`tree`, below).
 
 `$PVEBAKERY_CONFIG` is the only environment variable for operators. The others pvebakery reads (`PVEBAKERY_ROOT`,
 `PVEBAKERY_BASE`, `PVEBAKERY_NODE`, `PVEBAKERY_MOUNTS` and more) are hooks for its test suite: they override the
-config without its checks, and some switch safety checks off. Never set them on a node.
+config without its checks, and some switch safety checks off. Never set them on a node. The one that would replace
+every upstream with a local file, `PVEBAKERY_SOURCES`, does nothing unless `PVEBAKERY_TESTING=1` is set too.
 
 Every setting has a default, but the defaults name no runner: set `runner.node` or `runner.check`
 ([`runner`](#runner)). A full example with each default is
@@ -147,13 +155,13 @@ secrets:
 
 | | |
 |---|---|
-| Runs | As root on the node running pvebakery (the runner), with its fields filled in. No shell. In a new session: when it ends, its **whole process group** is killed, so a wrapper's child never outlives it |
+| Runs | As root on the node running pvebakery (the runner), with its fields filled in. No shell. In a new session: when it ends, its **whole process group** is killed, so a wrapper's child never outlives it. A child that still has the output open is waited for only while it writes: after 2 s of silence what came is the value, so a wrapper waits for its own children |
 | Environment | `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, `HOME=/root`, `LANG=C.UTF-8`, plus the source's `env`; nothing inherited. stdin is `/dev/null`, the working directory `/` |
 | Success | Exit 0 with the value on stdout, taken **verbatim**: nothing is trimmed, so leave out a trailing newline the guest's software doesn't want. Non-empty, strictly UTF-8 and at most 60 KiB |
 | Current value | The value as the provider holds it now, never a local copy or an agent's cache: otherwise a rotation is missed silently |
 | Temporary failure | Exit 75 (`EX_TEMPFAIL`), or no answer within `timeout`: the manager is unreachable or rate-limited |
 | Permanent failure | Any other exit, empty output, more than 60 KiB, or output that isn't UTF-8: the ref is wrong, revoked or not readable |
-| stderr | Its last 3 lines go to the journal, prefixed `secret source <name>: `, never to a notification. The journal can be read by the `adm` and `systemd-journal` groups, so never print the value there |
+| stderr | Its last 3 lines go to the journal (or the terminal, for a build or refresh run by hand), prefixed `secret source <name>: `, never to a notification or a build's `run.log`. The journal can be read by the `adm` and `systemd-journal` groups, so never print the value there |
 | Its own credential | The command reads it itself, from a file under `/etc/pve/priv/pvebakery/sources/` |
 
 Each ref is read once per run (once per guest, for a source whose `argv` has `{guest}`). After a source's first
@@ -373,7 +381,13 @@ change what names them with them: a component's parameter or a launch template's
 ## `timezone`
 
 Default null: the node's own zone. An IANA zone name the launch templates' `refreshWindow` (and the day the daily
-warnings are counted in) is read in. Timestamps in state and manifests are always UTC.
+warnings are counted in) is read in, and the zone the daily and weekly timers run in (02:15 and 03:00 every day, 09:00
+on Mondays), so a window and the runs that look at it go by the same clock. The timers carry it in their units: after
+changing it, run `install.sh` again on every node ([install.md](install.md#the-site-config)). Timestamps in state
+and manifests are always UTC.
+
+In a zone with daylight saving, 02:15 may not come, or may come twice, on the day the clocks change. The 03:00 run covers
+the first, and in the second the later run finds nothing left to build.
 
 ## `refresh`
 
@@ -438,7 +452,8 @@ Optional commands (argv lists, absolute path first) pvebakery runs at fixed poin
 ## `hints`
 
 The commands messages tell an operator to run, so they match how your site runs pvebakery. `{name}` is a launch
-template, `{vmid}` a guest's VMID. Each is one line whose only fields are those shown.
+template, `{vmid}` a guest's VMID. Each is one line whose only fields are those shown, written exactly so: a
+conversion or a format (`{name!r}`, `{name:>10}`) is refused. A literal brace is written twice.
 
 | Key | Default |
 |---|---|
@@ -461,7 +476,7 @@ built in ([Not configurable](#not-configurable-yet)).
 | `type` | Keys | Fields | Resolves |
 |---|---|---|---|
 | `github-release` | `repo` (`owner/name`), `asset` (a file name; `{version}` is filled in), `notes_sha` (optional) | `version`, `sha256` | The repository's latest release (from `api.github.com`): its tag `v<x.y.z>` (or `<x.y.z>`) without the `v`, and the sha256 GitHub records for the asset. With `notes_sha: <marker>`, the release notes' own `<!-- BEGIN SHA <marker> -->` line, if there is one, must agree |
-| `apt` | `index` (an `https://` URL of a `Packages` index), `package` | `version` | The newest version of `package` in the index |
+| `apt` | `index` (an `https://` URL of a `Packages` index), `package` | `version` | The newest version of `package` in the index, in dpkg's order (`2.0~rc1` is older than `2.0`; an epoch counts first) |
 
 Each value is checked (a name, a URL, an asset with no field but `{version}`), and a resolved version must look like a
 Debian version, or a release's tag like `[v]<x.y.z>`: either goes into the build's steps. pvebakery resolves; the
@@ -1037,5 +1052,5 @@ These are fixed in the code today; each is a candidate for a setting:
   `rootDiskGiB` on the runner when that's another node ([tree.md](tree.md#recipes)), besides what other running builds
   keep there. It waits up to 30 minutes for room beside another build. Images are amd64 only.
 - The systemd units' schedules and timeouts are `pvebakery units`' (`install.sh` writes them:
-  [install.md](install.md#what-installsh-installs)), except the build and refresh units' start limit, which follows
-  [`jobs.max_minutes` and `jobs.max_builds`](#jobs).
+  [install.md](install.md#what-installsh-installs)), except the timers' zone, [`timezone`](#timezone), and the build
+  and refresh units' start limit, which follows [`jobs.max_minutes` and `jobs.max_builds`](#jobs).

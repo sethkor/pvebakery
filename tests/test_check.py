@@ -82,6 +82,29 @@ class Check(bakery.TreeCase):
         self.assertEqual(0, p.returncode, p.stderr)
         self.assertIn(f"warning: {warned[0]}\n", p.stderr, "`check` passes and says so")
 
+    def test_a_window_no_scheduled_run_starts_in_is_a_warning(self):
+        env = {k: v for k, v in os.environ.items() if k != "PVEBAKERY_CONFIG"}
+        for window, warned in (("12:00-13:00", True), ("02:00-05:00", False)):
+            with self.subTest(window):
+                self.edit("launch-templates/hello-same.yml",
+                          lambda d, w=window: d.update(refreshWindow=w, enabled=True))
+                p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", bakery.SITE_CONFIG, "--root",
+                                    self.root, "check"], capture_output=True, text=True, env=env, timeout=120)
+                self.assertEqual(0, p.returncode, p.stderr)
+                self.assertEqual(warned, "warning: launch-templates/hello-same.yml: refreshWindow 12:00-13:00: no "
+                                         "scheduled run starts in it" in p.stderr, p.stderr)
+
+    def test_which_windows_the_scheduled_runs_miss(self):
+        """02:15 and 03:00, each up to 5 minutes late, and the refresh a few minutes after."""
+        def warned(window, enabled=True):
+            lt = {"enabled": enabled, **({"refreshWindow": window} if window else {})}
+            return bool(pk.window_warnings({"launch-templates": {"x": lt}}))
+        for window in ("03:00-04:00", "02:00-03:00", "02:20-02:40", "22:30-02:16", "23:00-22:00", None):
+            self.assertFalse(warned(window), window)
+        for window in ("22:30-01:30", "02:26-03:00", "03:11-04:00", "01:00-02:15", "12:00-13:00"):
+            self.assertTrue(warned(window), window)
+        self.assertFalse(warned("12:00-13:00", enabled=False), "no scheduled run refreshes a disabled one anyway")
+
     def test_component_refuses_actions_outside_the_subset(self):
         self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(action="S3Download"))
         self.fails("action 'S3Download' not supported")
@@ -712,6 +735,67 @@ class Check(bakery.TreeCase):
                 with self.assertRaisesRegex(pk.Invalid, "guestName", msg=repr(bad)):
                     pk.check_all(self.root)
 
+    def rename(self, old, new, **more):
+        """Launch template <old> as <new>, its file too, with <more> set (None: the key removed)."""
+        rel = f"launch-templates/{new}.yml"
+        os.rename(os.path.join(self.root, "launch-templates", f"{old}.yml"), os.path.join(self.root, rel))
+
+        def change(d):
+            d.update(more, name=new)
+            for k in [k for k, v in more.items() if v is None]:
+                del d[k]
+        self.edit(rel, change)
+        return rel
+
+    def test_a_guests_name_with_its_vmid_fits_in_a_hostname(self):
+        """<name>-<vmid> is a guest's hostname: 63 characters at most, as for a pipeline's build instances."""
+        for old, more in (("hello-same", {}), ("hello-pool", {"guestName": None})):
+            with self.subTest(old=old):
+                self.setUp()
+                self.rename(old, "x" * 58, **more)   # and -<4 digits>: 63
+                pk.check_all(self.root)
+                self.setUp()
+                rel = self.rename(old, "x" * 59, **more)
+                self.fails(f"{rel}: its guest's name ({'x' * 59}-90")
+                self.edit(rel, lambda d: d.update(guestName="short"))
+                pk.check_all(self.root)
+        self.setUp()
+        self.rename("hello-ct", "x" * 63)   # launched as its hostname
+        self.rename("runner-ephemeral", "y" * 63, guestName=None)   # a template VM never starts
+        pk.check_all(self.root)
+
+    def test_a_bridge_is_a_name_proxmox_takes(self):
+        """What pve-bridge-id takes (PVE::JSONSchema), SDN vnets included; a comma would add net0 options."""
+        for rel in ("infrastructure/default.yml", "launch-templates/hello.yml", "launch-templates/hello-pool.yml",
+                    "launch-templates/runner-ephemeral.yml"):
+            for bad in ("vmbr0,firewall=1", "vmbr0 ", "vmbr0\n", "br/0", "", None, 0):
+                with self.subTest(rel=rel, bad=bad):
+                    self.setUp()
+                    self.edit(rel, lambda d, b=bad: d["network"].update(bridge=b))
+                    self.fails(f"{rel}: network bridge")
+            for good in ("vmbr0.10", "my_bridge", "br-lan", "vnet1", "1"):
+                with self.subTest(rel=rel, good=good):
+                    self.setUp()
+                    self.edit(rel, lambda d, g=good: d["network"].update(bridge=g))
+                    pk.check_all(self.root)
+
+    def test_files_may_not_name_the_secrets_directory(self):
+        self.edit("launch-templates/hello.yml",
+                  lambda d: d.update(files=[{"path": "/etc/pvebakery/secrets", "content": "x\n"}]))
+        self.fails("files: an absolute path (not /etc/pvebakery/secrets")
+
+    def test_schema_version_is_not_a_boolean(self):
+        for bad in (True, "1", 2):
+            with self.subTest(bad=bad):
+                self.setUp()
+                self.edit("components/hello/1.0.0.yml", lambda d, b=bad: d.update(schemaVersion=b))
+                self.fails("schemaVersion must be 1.0")
+        for good in (1.0, "1.0", 1):
+            with self.subTest(good=good):
+                self.setUp()
+                self.edit("components/hello/1.0.0.yml", lambda d, g=good: d.update(schemaVersion=g))
+                pk.check_all(self.root)
+
     def test_hostname_is_a_same_identity_containers_only(self):
         # A one-of-a-kind container launches as its own name (hello-ct), not <guestName>-<vmid>
         self.edit("launch-templates/hello-ct.yml", lambda d: d.update(hostname="hello-two"))
@@ -1111,6 +1195,19 @@ class EveryProblem(EveryProblemCase):
         with open(os.path.join(self.root, "components", "README.md"), "w", encoding="utf-8") as f:
             f.write("x\n")
         self.assertEqual(self.problems(), ["components/README.md: expected a directory <name>/"])
+
+    def test_a_recipe_version_with_no_kind_is_one_problem(self):
+        """A warm pool's or template VMs' recipe must be a VM's in every version: one that says no kind, or another,
+        is its own problem, not also a KeyError or "a vm recipe" on each launch template."""
+        for recipe in ("hello-files", "github-actions-runner"):
+            for change, msg in ((lambda d: d.pop("kind"), "missing kind"),
+                                (lambda d: d.update(kind="pod"), "kind must be vm or lxc")):
+                with self.subTest(recipe=recipe, msg=msg):
+                    self.setUp()
+                    d = os.path.join(self.root, "recipes", recipe)
+                    shutil.copy(os.path.join(d, "1.0.0.yml"), os.path.join(d, "9.0.0.yml"))
+                    self.edit(f"recipes/{recipe}/9.0.0.yml", lambda x, c=change: (x.update(version="9.0.0"), c(x)))
+                    self.assertEqual(self.problems(), [f"recipes/{recipe}/9.0.0.yml: {msg}"])
 
     def test_a_rejected_component_directory_with_files_is_one_problem(self):
         """components/<bad name>/ with a <x.y.z>/ files directory: named once, not again as files for a version with
