@@ -386,6 +386,9 @@ on Mondays), so a window and the runs that look at it go by the same clock. The 
 changing it, run `install.sh` again on every node ([install.md](install.md#the-site-config)). Timestamps in state
 and manifests are always UTC.
 
+In a zone with daylight saving, 02:15 may not come, or may come twice, on the day the clocks change. The 03:00 run covers
+the first, and in the second the later run finds nothing left to build.
+
 ## `refresh`
 
 | Key | Default | Meaning |
