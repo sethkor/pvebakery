@@ -489,13 +489,45 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **The release after v0.14.0**: nothing to change in the site config or the tree.
+- **The release after v0.15.0**: nothing to change in the site config or the tree.
   - **New: [`jobs.max_builds`](#jobs), builds of different recipes at the same time.** The default is 1, one at a time
     as before. Set it only once every node has this release: an older one doesn't know the key and refuses the config.
     Before going back, remove it if it's there, even at 1, and wait for the running builds to end. A config made from
     this release's `examples/pvebakery.yaml`, as `pvebakery init` does, has it.
-  - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image
-    ([design](design.md#which-jobs-run-side-by-side)). So a guest with a `refreshWindow` no longer misses it
+  - **Build instances say which build made them,** in a `pvebakery-owner:` line of their notes, and staging has a
+    directory per build. The clean-up of a cut-off build now goes by that. An instance or directory whose build still
+    runs stays. So does one whose node can't say whether it does, or whose owner line can't be read: a ⚠️ once a day
+    names it, and if no build uses it (its node is gone for good, say), destroy it by hand. One with no owner, left by
+    v0.15.0 or older, goes as before, unless a job of such a release may still run
+    ([design](design.md#which-jobs-run-side-by-side)).
+  - **A build instance named by an earlier `naming.instance_prefix` is never cleaned up,** nor is a copy of one, though
+    it has the build tag: a ⚠️ once a day names it. Destroy it by hand, or take the tag off a copy you want.
+  - **A guest that takes a build's VMID first is left alone,** and the build tries another, three VMIDs in all. It used
+    to fail.
+  - **`distribute` and `restore-image` leave the disk space a running build needs,** so one may now report too little
+    room while an image builds. The next `distribute` copies the image; run `restore-image` again yourself.
+  - **A build under way that can't read `run.json` or write its entry there** (no quorum, say) tries for up to 5
+    minutes, or for as long as it waits to publish, then stops without being recorded as failed or backed off.
+  - **Staging on another build node that can't be cleared or made** is backed off for 6 hours, not recorded as a failed
+    build.
+  - **Don't go back to v0.15.0 while a build runs:** it doesn't know the owners, so its clean-up would destroy another
+    build's instance.
+  - **`pvebakery purge` names every running job,** not only one.
+- **v0.15.0**: nothing to change in the site config or the tree, unless your tree has a copy of the `claude-remote`
+  example (below).
+  - **Security: the `claude-remote` example's launch script no longer changes, as root, a directory inside `rc`'s
+    home.** `rc` could put a symlink there, and root then changed the link's target, which could have given `rc` root
+    inside that guest ([GHSA-495f-8pv5-q8cp](https://github.com/sethkor/pvebakery/security/advisories/GHSA-495f-8pv5-q8cp)).
+    In a copy, take `claude-remote-launch.sh` from the example in a new version of your component and recipe.
+  - **Before you refresh that guest onto the new image, look at its data volume.** `/data` should be root's; `/data/rc`,
+    `/data/rc/work` and `/data/log` directories, not symlinks; and `/data/.pvebakery-created` a plain file. If any
+    isn't, treat the guest as compromised. If all are, that isn't proof it wasn't: `rc` could have put things back
+    since. The new script stops the launch when `/data` isn't root's, or `/data/rc` or `/data/log` is a symlink, and the
+    refresh then goes back to the old slot, which still runs the old script.
+  - **A VM's data volume whose `.pvebakery-created` isn't a plain file now fails the launch or refresh.** Root followed a
+    link there before. Containers already refused one.
+  - **Refreshes, `distribute` and `restore-image` run beside a build** until it publishes its image. Two builds still
+    don't ([design](design.md#which-jobs-run-side-by-side)). So a guest with a `refreshWindow` no longer misses it
     because of a build, and a guest of the recipe being built may be refreshed twice close together: for a changed
     launch template or secret while the image builds, and onto the new image after it. A refresh whose window is open no
     longer goes ahead of the builds in line, as they wait for different locks.
@@ -517,25 +549,6 @@ entry below says what to change; read it before you deploy that release.
     then writes it without a lock: upgrade every node before the next run. While jobs run on two nodes the record has
     no `node`, and v0.14.0 then says "unknown (run.json unreadable)" and starts nothing. If you go back to v0.14.0
     after a crash and it keeps saying that, with no job running on any node, delete `run.json` in `state.dir`.
-  - **Build instances say which build made them,** in a `pvebakery-owner:` line of their notes, and staging has a
-    directory per build. The clean-up of a cut-off build now goes by that. An instance or directory whose build still
-    runs stays. So does one whose node can't say whether it does, or whose owner line can't be read: a ⚠️ once a day
-    names it, and if no build uses it (its node is gone for good, say), destroy it by hand. One with no owner, left by
-    an earlier release, goes as before, unless a job of that release may still run
-    ([design](design.md#which-jobs-run-side-by-side)).
-  - **A build instance named by an earlier `naming.instance_prefix` is never cleaned up,** nor is a copy of one, though
-    it has the build tag: a ⚠️ once a day names it. Destroy it by hand, or take the tag off a copy you want.
-  - **A guest that takes a build's VMID first is left alone,** and the build tries another, three VMIDs in all. It used
-    to fail.
-  - **`distribute` and `restore-image` leave the disk space a running build needs,** so one may now report too little
-    room while an image builds. The next `distribute` copies the image; run `restore-image` again yourself.
-  - **A build under way that can't read `run.json` or write its entry there** (no quorum, say) tries for up to 5
-    minutes, or for as long as it waits to publish, then stops without being recorded as failed or backed off.
-  - **Staging on another build node that can't be cleared or made** is backed off for 6 hours, not recorded as a failed
-    build.
-  - **Don't switch a node to a commit from between v0.14.0 and this release while a build runs:** those don't know the
-    owners, so their clean-up would destroy another build's instance.
-  - **`pvebakery purge` names every running job,** not only one.
 - **v0.14.0**: nothing to change in the site config or the tree, unless your tree has a copy of the
   `claude-remote`, `home-assistant` or `github-actions-runner` example, or a script of yours reads `state.records`,
   `pvebakery summary`'s output or pvebakery's log lines (below).
