@@ -290,8 +290,10 @@ rm /etc/pve/pvebakery/pvebakery.yaml
 rm -r /etc/pvebakery/tree
 ```
 
-With no site config, the timers do nothing again. To remove pvebakery itself, its timers and every release on each
-node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall` ([Uninstalling](docs/install.md#uninstalling)).
+With neither a site config nor any state, the timers do nothing again. (With the config gone but the state still there,
+without the `purge` above, their runs fail: pvebakery takes the config for lost.) To remove pvebakery itself, its
+timers and every release on each node, run `/usr/local/lib/pvebakery/current/install.sh --uninstall`
+([Uninstalling](docs/install.md#uninstalling)).
 
 ## Install
 
