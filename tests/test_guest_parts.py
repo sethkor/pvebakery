@@ -131,6 +131,67 @@ class VmDataLabel(unittest.TestCase):
         self.assertIn("LABEL=pvebakery-data isn't mounted at", self.fails_with("pvebakery-data"))
 
 
+class VmDataMarker(unittest.TestCase):
+    """.pvebakery-created on a VM's data volume a service may own: a plain file or the launch fails, and root never
+    writes or reads through what was planted there. Runs mount_data's script, blkid, mount and mountpoint stubbed."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d)
+        self.bin, self.mp = os.path.join(self.d, "bin"), os.path.join(self.d, "mp")
+        self.marker = os.path.join(self.mp, ".pvebakery-created")
+        os.mkdir(self.bin)
+        os.mkdir(self.mp)
+        for name in ("blkid", "mount", "mountpoint"):
+            with open(os.path.join(self.bin, name), "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(os.path.join(self.bin, name), 0o755)
+
+    def mount(self):
+        """What mount_data logged."""
+        g = mock.Mock(lt={"dataVolume": {"mountPoint": self.mp}})
+        g.name = "t"
+
+        def ex(script, timeout, step):
+            env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
+            p = subprocess.run(["sh", "-c", script.replace("/etc/fstab", os.path.join(self.d, "fstab"))],
+                               capture_output=True, text=True, timeout=10, env=env)
+            return p.returncode, p.stdout, p.stderr
+        g.exec = ex
+        pk.Guest.mount_data(g)
+        return g.log.line.call_args[0][0]
+
+    def refused(self):
+        with self.assertRaises(pk.BuildFailed) as e:
+            self.mount()
+        self.assertIn("isn't a plain file", str(e.exception.detail))
+        return str(e.exception.detail)
+
+    def test_written_once_then_read(self):
+        first = self.mount()
+        self.assertRegex(first, r"\(created [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\)")
+        with open(self.marker, "w", encoding="utf-8") as f:
+            f.write("2026-01-02T03:04:05Z\n")
+        self.assertIn("(created 2026-01-02T03:04:05Z)", self.mount())
+
+    def test_a_dangling_link_isnt_written_through(self):
+        target = os.path.join(self.d, "target")
+        os.symlink(target, self.marker)
+        self.refused()
+        self.assertFalse(os.path.lexists(target))
+
+    def test_a_link_to_a_file_isnt_read(self):
+        target = os.path.join(self.d, "target")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("private\n")
+        os.symlink(target, self.marker)
+        self.assertNotIn("private", self.refused())
+
+    def test_a_fifo_fails_at_once(self):
+        os.mkfifo(self.marker)
+        self.refused()
+
+
 class SecretModes(unittest.TestCase):
     """A launch's first secret makes guest.config_dir 0755 and its secrets directory 0700, whatever the umask the
     guest's agent runs with (077 here), so a template's `files` under guest.config_dir (0644) can be read by a

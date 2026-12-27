@@ -8,7 +8,7 @@ up, or whose process or node dies, is still there. The job that releases the loc
 same, for entries nothing released the lock for (a node restarted, or another node became the runner).
 
 An entry: {since, node, proc (queue_proc: the process waiting, None once it gave up), windows, restart, starting,
-recipe (a build's, else null; not in one of v0.14.0's), room (true: a build that had a slot but found no room beside
+recipe (a build's, else null; not in one of v0.15.0's or older), room (true: a build that had a slot but found no room beside
 the others, queue_room)}. Its key is the job ("build hello", "refresh"). A job no unit can repeat (a refresh by name,
 another --root or --state) has its pid in the key and restart false: it holds a place only while it waits.
 
@@ -302,10 +302,10 @@ def queue_running():
 
 def queue_full(kind, recipe=None):
     """Whether running jobs keep one of <kind> from starting, rather than those before it in line: for a build, one of
-    its <recipe>, or as many as may run."""
+    its <recipe>, one of v0.15.0's (jobs.conflict), or as many as may run."""
     held = queue_holders(kind)
     return bool(held) if kind == "library" else (
-        len(held) >= jobs.MAX_BUILDS or any(e.get("recipe") in (None, recipe) for e in held))
+        len(held) >= jobs.MAX_BUILDS or any(e.get("recipe") in (None, recipe) or not e.get("owned") for e in held))
 
 
 def queue_start(only=None, done=None, kinds=None, room=True):

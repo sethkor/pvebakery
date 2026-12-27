@@ -71,6 +71,26 @@ class Base(Helpers, bakery.BuildBase):
         pk.change_run(lambda entries: entries.append(e))
         return e
 
+    def add_v0_15_0(self, recipe="second", node=LOCAL, proc=None):
+        """A job's entry as v0.15.0's mark_job writes it: a build of <recipe>, or a refresh."""
+        e = {"node": node, "pid": 7, "proc": proc or self.proc(), "what": f"build {recipe}" if recipe else "refresh",
+             "recipe": recipe, "library": recipe is None, "started": time.time()}
+        pk.change_run(lambda entries: entries.append(e))
+        return e
+
+    def v0_15_0_lock(self):
+        """The locks a build of v0.15.0's takes, as the open files, or None: run.lock shared, build.lock alone."""
+        files = contextlib.ExitStack()
+        self.addCleanup(files.close)
+        try:
+            for name, how in (("run", fcntl.LOCK_SH), ("build", fcntl.LOCK_EX)):
+                f = files.enter_context(open(os.path.join(pk.LIB, name + ".lock"), "w"))
+                fcntl.flock(f, how | fcntl.LOCK_NB)
+        except BlockingIOError:
+            files.close()
+            return None
+        return files
+
     def drop(self, recipe="second"):
         def gone(entries):
             entries[:] = [e for e in entries if e.get("recipe") != recipe]
@@ -181,9 +201,20 @@ class SideBySide(Base):
         self.assertEqual([lock.take() for lock in locks], [True, False, True, False])
         self.assertEqual((locks[0].slot, locks[2].slot), (1, 2))
         self.assertTrue(os.path.exists(os.path.join(pk.LIB, "build-2.lock")))
+        self.assertFalse(self.v0_15_0_lock(), "beside slots 1 and 2")
         locks[0].free()
         self.assertTrue(locks[3].take())
         self.assertEqual(locks[3].slot, 1, "the lowest that's free")
+        locks[3].free()
+        self.assertFalse(self.v0_15_0_lock(), "slot 1 is free, but a build in slot 2 runs")
+        locks[2].free()
+        old = self.v0_15_0_lock()
+        self.assertTrue(old)
+        self.assertFalse(locks[0].take(), "a build of v0.15.0's runs")
+        with pk.JobLock() as refresh:
+            self.assertTrue(refresh.take(), "a refresh runs beside it")
+        old.close()
+        self.assertTrue(locks[0].take())
 
     def test_an_entry_that_lingers_stands_in_nobodys_way_but_a_running_one_does(self):
         self.add("second", slot=1)   # it let go of slot 1, which this build has now
@@ -195,8 +226,37 @@ class SideBySide(Base):
         self.assertEqual(len(pk.run_entries()), 2)
         pk.clear_job()
         self.drop()
-        self.add("second", owned=False, slot=1)   # a version whose clean-up goes by the tag alone
-        self.assertEqual(pk.mark_job("build hello", "hello", 2), LOCAL)
+        self.add_v0_15_0("second")   # this build has build.lock, so that one has let go of it
+        self.assertIsNone(pk.mark_job("build hello", "hello", 2))
+        self.assertEqual([e["what"] for e in pk.run_entries()], ["build hello"])
+
+    def test_a_build_of_v0_15_0_on_another_node_runs_beside_none(self):
+        self.on_other()
+        self.add_v0_15_0("second", node=OTHER)
+        with mock.patch.object(pk, "ask_node", lambda e: "live"):
+            self.assertEqual(pk.mark_job("build hello", "hello", 1), OTHER)
+            self.assertIsNone(pk.mark_job("refresh"), "a refresh does")
+            pk.clear_job()
+            self.drop()
+            self.add_v0_15_0(None, node=OTHER)
+            self.assertIsNone(pk.mark_job("build hello", "hello", 1), "beside its refresh, until it publishes")
+            self.assertEqual(pk.mark_job("refresh"), OTHER)
+
+    def test_v0_15_0_reads_what_this_release_writes(self):
+        """Its conflict() refuses a build beside any entry with a recipe, and its lifecycle keeps every `parent`."""
+        self.assertIsNone(pk.mark_job("build hello", "hello", 2))
+        pk.name_parent("debian.qcow2")
+        got = pk.load_json(pk.run_path())["jobs"][0]
+        self.assertLessEqual({"node", "pid", "proc", "what", "recipe", "library", "started", "parent"}, set(got))
+        self.assertEqual((got["recipe"], got["library"], got["parent"]), ("hello", False, "debian.qcow2"))
+
+    def test_who_keeps_a_build_waiting_beside_v0_15_0(self):
+        self.assertFalse(pk.queue_full("build", "hello"))
+        self.add("second")
+        self.assertFalse(pk.queue_full("build", "hello"), "a slot is left")
+        self.drop()
+        self.add_v0_15_0("second")
+        self.assertTrue(pk.queue_full("build", "hello"))
 
     def test_every_running_build_is_named(self):
         self.assertIsNone(pk.mark_job("build hello", "hello", 1))
@@ -324,6 +384,13 @@ class CleanUp(Base):
         self.assertIsNone(pk.Leftovers(mine, NOW).kept(None))
         self.add(owned=False)   # beside this one, whatever its kind
         self.assertIn("an older pvebakery may still run", pk.Leftovers(mine, NOW).kept(None))
+        self.drop()
+        old = self.process()   # v0.15.0's: its process says whether it runs
+        self.add_v0_15_0(proc=self.proc(old))
+        self.assertIn("an older pvebakery may still run", pk.Leftovers(mine, NOW).kept(None))
+        old.kill()
+        old.wait()
+        self.assertIsNone(pk.Leftovers(mine, NOW).kept(None), "it was cut off")
         self.drop()
         with mock.patch.object(pk, "run_entries", mock.Mock(side_effect=ValueError("unreadable"))):
             self.assertIsNotNone(pk.Leftovers(mine, NOW).kept(None), "can't tell")

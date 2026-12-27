@@ -451,6 +451,9 @@ class Guest(instance.Instance):
         mp = self.lt["dataVolume"]["mountPoint"]
         label, marker = config.DATA_LABEL, f"{mp}/{config.CREATED_MARKER}"
         # The created marker is written once, so a refresh can show the volume (not a new one) came along.
+        # Written and read by root in a directory a service may own, so a link it left isn't followed (noclobber for a
+        # dangling one, too), nor a FIFO read, which would hang: anything but a plain file fails the launch. A service
+        # already running could still swap it between the test and the read (BusyBox's dd has no nofollow).
         # Format only a blank volume: blkid -p exits 2 for "nothing found"; any other failure (an ambiguous probe, an
         # I/O error) stops here rather than risk wiping a volume that holds data.
         script = (f"set -eu\ndev={DATA_DEV}\nrc=0\nblkid -p \"$dev\" >/dev/null || rc=$?\n"
@@ -465,9 +468,11 @@ class Guest(instance.Instance):
                   f"naming.data_label '{label}': set naming.data_label back, or relabel it (e2label $dev {label}) "
                   f"and change LABEL=$have to LABEL={label} in the running guest's /etc/fstab at the same "
                   f"time\" >&2; else echo \"data volume LABEL={label} isn't mounted at {mp}\" >&2; fi\nexit 1\nfi\n"
-                  f"[ -e '{marker}' ] || "
-                  f"date -u +%Y-%m-%dT%H:%M:%SZ > '{marker}'\n"
-                  f"cat '{marker}'\n")
+                  f"[ -e '{marker}' ] || [ -L '{marker}' ] || "
+                  f"(set -C; date -u +%Y-%m-%dT%H:%M:%SZ > '{marker}')\n"
+                  f"if [ -L '{marker}' ] || [ ! -f '{marker}' ]; then "
+                  f"echo \"{marker} isn't a plain file: look at the volume before using it\" >&2; exit 1; fi\n"
+                  f"head -c 64 '{marker}'\n")
         code, out, err = self.exec(script, 120, "data volume")
         if code != 0:
             raise instance.BuildFailed("refresh", "data volume", common.tail(err or out))

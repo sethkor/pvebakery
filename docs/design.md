@@ -787,10 +787,13 @@ flowchart LR
 ```
 
 These are pvebakery's own rules, not a Proxmox VE limit. Each lock is a file lock on the node (`library.lock`;
-`build.lock` for the first slot, `build-2.lock` and so on for the others, and `recipe-<name>.lock`; all freed with the
-process) and an entry in the cluster-wide `run.json`, so it holds whichever node a job starts on. Every job also holds
-`run.lock`, shared, for its whole run: v0.14.0 and earlier take it exclusively for any job, so their jobs and these
-never overlap on a node.
+`build-1.lock`, `build-2.lock` and so on for the slots, and `recipe-<name>.lock`; all freed with the process) and an
+entry in the cluster-wide `run.json`, so it holds whichever node a job starts on.
+
+**Beside an older release,** after an upgrade or a rollback, two more locks are held shared. Every job holds `run.lock`,
+which v0.14.0 and earlier take exclusively for any job, so their jobs and these never overlap on a node. Every build
+holds `build.lock`, which a build of v0.15.0 takes exclusively, so it never runs beside one of these: its clean-up takes
+every instance with the build tag, and everything in staging, for a leftover. On two nodes, `run.json` keeps them apart.
 
 **One build at a time by default**, because builds compete with each other, and with the guests, for the build node's
 CPU, memory and disk. With `jobs.max_builds` above 1, builds of different recipes run side by side. Two builds of one
@@ -807,7 +810,7 @@ its own `vmidRange`, on the build node and the runner, and the directories in st
 | It still runs | Left alone |
 | Its node is offline or can't say | Left alone, however old, with an alert once a day: check it by hand |
 | The line can't be read, or there are two | Left alone, with an alert once a day: check it by hand |
-| There is none (an older pvebakery's) | Destroyed, unless a job of an older pvebakery may be running |
+| There is none (made by v0.15.0 or older) | Destroyed, unless a job of such a release may be running |
 
 The owner, the tag and the name (`naming.instance_prefix`) are read again right before each destroy, also when a build
 cleans up after itself, so a guest that took the VMID meanwhile is left alone. So is one with the tag but another name,
