@@ -128,6 +128,11 @@ class Log:
         with open(os.path.join(self.dir, "run.log"), "a", encoding="utf-8") as f:
             f.write(f"{at} {text}\n")
 
+    def journal_line(self, text):
+        """<text> in the journal only (the terminal, for a run by hand), not run.log, which more users may read: a
+        secret source's stderr."""
+        print(text, flush=True)
+
     def step_file(self, name):
         """The file step <name>'s whole output goes to: stdout, then `--- stderr ---` and stderr, each attempt's."""
         return os.path.join(self.dir, re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".log")
