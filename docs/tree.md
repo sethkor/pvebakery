@@ -365,7 +365,8 @@ Removed keys `nodes` and `storage` are refused by name: delete them.
 
 With either, a pipeline whose recipe has a source that can't be resolved waits. A build that failed is not tried again
 with the same inputs (recipe, source versions, security fixes, which `testSecrets` files are readable and the refs of
-its source entries, the launch templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it.
+its source entries, the launch templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it. A build
+cut short because the runner shut down doesn't count as failed: the next daily run builds it if it's still due.
 
 **A `testSecrets` source entry that can't be read** stops the build before any instance is made, and is never a ❌, as
 for a launch template ([config.md](config.md#secretssources)). A temporary failure (exit 75, a timeout, the source
@@ -392,6 +393,13 @@ picks one of four strategies, and the strategy decides which keys the template t
 
 A container's recipe (`kind: lxc`) takes `same-identity` only; `two-slots`, `warm-pool` and `template` need a `vm`
 recipe.
+
+A `two-slots` refresh takes the running slot as the old one. If neither runs (HA gave up on it, or someone stopped
+it), the old one is the slot pvebakery last made active, if it still exists: it's kept for rollback, never the one
+replaced, and once the new slot is active it's taken out of HA, not started at boot and no longer replicated. Until
+then it's left stopped. A new slot that fails before that is removed, and the next refresh tries again (not held). With
+a `dataVolume`, the old slot is always the one holding it, and a handover that fails once the volume is moving puts it
+back and starts the old slot, stopped before or not ([below](#a-two-slots-data-volume)).
 
 What a launch or refresh does, in order: the guest is made from the image (a container made by `pct create` then gets
 the image's own cron and shadow files back, before its first start; a same-identity refresh's new root filesystem gets
@@ -444,7 +452,7 @@ two-slots template may have.
 | `hostKey` | no | Containers only. A file name in `secrets.dir` (not ending `.pub`) for the container's ed25519 SSH host key. Made there, with its `.pub`, at the first launch; written into every new root filesystem as the only host key sshd offers |
 | `launchHook` | no | Same-identity containers only. The name of `launch-hooks/<name>.sh` (`[a-z][a-z0-9-]{0,40}`), which must exist. See [Launch hooks](#launch-hooks) |
 | `readBack` | no | `two-slots` VMs only. A list of `{from, to}`: `from` an absolute path in the guest holding one ed25519 public key; `to` a file name in `secrets.dir` ending `-active.pub`. After the new slot is healthy its key is copied there; if it changed, the site config's `hooks.after_readback` command runs ([config.md](config.md#hooks)). Needs `handoverCheck` |
-| `handoverCheck.command` | with `readBack` | A shell command run in the new slot every 20 s, for up to 15 minutes, after the keys are read back. The old slot is stopped only once it passes; if it never does, the old keys are put back, the new slot is stopped and the refresh is held. Required with `readBack` and refused without it |
+| `handoverCheck.command` | with `readBack` | A shell command run in the new slot every 20 s, for up to 15 minutes, after the keys are read back. The old slot is stopped only once it passes; if it never does, the old keys are put back, the new slot is stopped and the refresh is held. Not run when no slot was running before. Required with `readBack` and refused without it |
 | `ha` | no | `true` or `false` (default). An HA resource for the guest, requested state `started`. Needs `replicate: true` |
 | `replicate` | no | `true` or `false` (default). A replication job to every other online node, on the site config's `refresh.replicate_schedule` |
 | `haRule` | no | `same-identity` or `two-slots`, with `ha: true`. The name of an HA rule (`[A-Za-z][A-Za-z0-9_-]{0,63}`) made by hand in Proxmox; pvebakery adds the guest's HA resource to it (for two-slots, the active slot) and takes it out on retire (a two-slots slot that is the rule's only member stays named until the next slot joins, so Proxmox doesn't delete the rule; until then Proxmox refuses other guests joining it). A missing rule fails, except in a data volume's put-back |
@@ -465,6 +473,25 @@ set those [while it runs](#a-containers-size). A refresh by name also applies a 
 including a new value in the file or the manager: it compares each with the fingerprint recorded when the guest was
 given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
+
+#### A same-identity VM's detached disks
+
+A same-identity VM's swap leaves the root disk it replaced on the VM, detached (`unusedN`), as the rollback. Once the
+new root passes its health check, the swap deletes the rollback before that one, after its journal is exported
+(`hooks.export_journal`).
+
+It deletes only detached disks the cluster state (`guests.json`) recorded: the last swap's rollback, and an older root
+disk Proxmox wouldn't delete yet. Any other detached volume is never deleted: the data volume or a disk detached by
+hand, a volume `qm rescan` added, or an old root disk the state lost track of. The refresh goes ahead, and its ✅ and the
+journal name each such volume as left detached, at every swap until you attach or delete it by hand (root).
+
+A swap that was cut off is the same. Its marker lists every volume the VM's config held before the swap, attached or
+detached, and the next run deletes only a detached volume that isn't in that list: the cut-off swap's new disk.
+
+- **Known limit:** a volume that first came into the VM's config between the cut-off and that next run, then left
+  detached, can't be told from the new disk, and is deleted with it.
+- A marker written by v0.16.0 or earlier has no such list. That next run then deletes no detached volume, and the
+  journal names the ones to check by hand.
 
 #### Expected secrets
 
@@ -513,7 +540,8 @@ template to keep it.
 - **Swaps come first.** With a new image due, or a secret that `secretRotation: auto` rotates in that run, the swap
   applies the size, with no resize before it. A changed secret that only gets a ⚠️ (`notify`) doesn't hold the size up:
   the container keeps the secrets it has. Nor does a rotation that waits for an idle guest. A new image's swap that is
-  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so.
+  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so. A rotation whose swap fails
+  leaves the size unset too: a ⚠️ says so, and a scheduled run with no rotation to try sets it.
 - **A resize that failed after the sizes were set isn't tried again**, whether a refresh by name or the scheduled run
   made it, until the launch template, its hook script or the image changes, or `pvebakery refresh <name>` applies it.
   A template that goes back to the old sizes ends it too, so the new ones can be tried again later. The guest's other
@@ -581,17 +609,18 @@ plain two-slots can't. A refresh:
 1. Makes the new slot on the node the volume is on (beside the old slot, so the image must be cached there too; that
    copy is checked before the idle slot's rollback copy is destroyed, so an image not there yet costs nothing) from
    its image alone, and starts it: secrets and files go in, then `healthCheck.baked` must pass. No launch command
-   yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check).
+   yet, and not in HA or replicated. A failure destroys it, the old slot untouched (held, as any failed health check,
+   unless the old slot was already stopped).
    With an `idleCheck`, the old slot is then asked again (minutes have passed since the refresh first asked): busy
    now, the new slot is stopped and kept for a look, the old one keeps running with the volume, and the next window
    tries again, as for a guest found busy at first; but the idle slot's rollback copy is already gone by then, and
    each busy window makes and boots a new slot again. What's left of the gap is the key's handover (with `readBack`,
    up to 15 minutes) and step 2 (up to 5 minutes): seconds when neither waits.
-2. Drops the old slot's replication jobs while it still runs and waits for them to be gone (they name its volume).
-   One that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot runs
-   as before, the new one is stopped (held), nothing was down; the old slot's replication to that target comes back
-   once the job's removal has finished: each run that reaches the template (enabled, inside its `refreshWindow`)
-   makes the missing job again, held or not.
+2. Drops the old slot's replication jobs before stopping it and waits for them to be gone (they name its volume). One
+   that can't be removed in 5 minutes (a replication target offline) stops the refresh here: the old slot is as before,
+   the new one is stopped (held, unless the old slot was already stopped), nothing went down; the old slot's replication
+   to that target comes back once the job's removal has finished: each run that reaches the template (enabled, inside
+   its `refreshWindow`) makes the missing job again, held or not.
 3. Writes a `handover` marker into the guest's row in `guests.json` (not writable: nothing stopped, the refresh fails).
 4. Retires the old slot (out of HA, not started at boot, shut down), then shuts the new slot down too. If the old slot
    is its `haRule`'s only member, the rule is kept, still naming it, until the new slot takes its place in step 6

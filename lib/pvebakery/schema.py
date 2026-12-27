@@ -52,9 +52,17 @@ class _Found:
         except config.Invalid as e:
             self.add(str(e))
             self.failed.add(where)
+        except OSError as e:   # a directory it can't list (read() and component_files name a file themselves)
+            self.add(str(unreadable(where, e)))
+            self.failed.add(where)
         except (TypeError, KeyError, AttributeError, ValueError) as e:   # a wrong shape the checks didn't name
             self.add(f"{where}: malformed file: {type(e).__name__}: {e}")
             self.failed.add(where)
+
+
+def unreadable(where, e):
+    """The Invalid for a file or directory of the tree that OSError <e> kept from being read."""
+    return config.Invalid(f"{where}: can't be read: {e.strerror or e}")
 
 
 class _Skip(Exception):
@@ -238,9 +246,10 @@ def load_dir(root, kind, versioned, found):
             with found.document(f"{kind}/{entry}"):
                 want(os.path.isdir(path) and config.NAME.fullmatch(entry), f"{kind}/{entry}",
                      "expected a directory <name>/")
+                versions = sorted(os.listdir(path))
             if f"{kind}/{entry}" in found.failed:
                 continue
-            for f in sorted(os.listdir(path)):
+            for f in versions:
                 where = f"{kind}/{entry}/{f}"
                 if kind == "components" and config.SEMVER.fullmatch(f) and (os.path.isdir(os.path.join(path, f))
                                                                      or os.path.islink(os.path.join(path, f))):
@@ -294,6 +303,8 @@ def read(path, where):
                 doc = loader.get_single_data()
             finally:
                 loader.dispose()
+    except OSError as e:   # a dangling symlink, a directory, no permission
+        raise unreadable(where, e) from None
     except yaml.YAMLError as e:
         raise config.Invalid(f"{where}: not YAML: {e}") from None
     except UnicodeDecodeError:
@@ -1076,13 +1087,19 @@ def check_template(doc, w, built, vmids, ranges, recipes):
 def component_files(root, params, found):
     """{(component, version): base64 of a .tar.gz of components/<name>/<x.y.z>/} for each version that has files.
     The archive is made the same way every time (sorted, owner root, time 0), so equal files give equal bytes.
-    A component directory load_dir rejected as a whole (in <found>.failed) is skipped: it said why already."""
+    A component directory load_dir rejected as a whole, or an entry of one it couldn't read as a document (each in
+    <found>.failed), is skipped: it said why already."""
+    def refuse(e):   # os.walk skips a directory it can't list: the image would be built without its files
+        raise unreadable(os.path.relpath(e.filename or base, root), e)
+
     out = {}
     base = os.path.join(root, "components")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
         if not os.path.isdir(os.path.join(base, name)) or f"components/{name}" in found.failed:
             continue   # load_dir named it ("expected a directory <name>/"), and check_all carries on past it
         for v in sorted(os.listdir(os.path.join(base, name))):
+            if f"components/{name}/{v}" in found.failed:   # a dangling <x.y.z>.yml, or a directory of that name
+                continue
             d = os.path.join(base, name, v)
             w = f"components/{name}/{v}/"
             want(not os.path.islink(d), w, "plain files only")   # os.walk would follow it, as root on the runner
@@ -1091,21 +1108,24 @@ def component_files(root, params, found):
             want((name, v) in params, w, f"files for a version with no {v}.yml")
             raw = io.BytesIO()
             with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
-                for dirpath, dirs, files in os.walk(d):
+                for dirpath, dirs, files in os.walk(d, onerror=refuse):
                     dirs.sort()
                     for sub in dirs:   # os.walk lists a link to a directory here and doesn't follow it
                         want(not os.path.islink(os.path.join(dirpath, sub)), w + sub, "plain files only")
                     for f in sorted(files):
                         full = os.path.join(dirpath, f)
                         want(os.path.isfile(full) and not os.path.islink(full), w + f, "plain files only")
-                        info = tar.gettarinfo(full, os.path.relpath(full, d))
-                        want(info.isreg(), w + f, "plain files only")   # not a hard link to a file packed before
-                        info.uid = info.gid = 0
-                        info.uname = info.gname = "root"
-                        info.mtime = 0
-                        info.mode = 0o755 if info.mode & 0o100 else 0o644
-                        with open(full, "rb") as fh:
-                            tar.addfile(info, fh)
+                        try:
+                            info = tar.gettarinfo(full, os.path.relpath(full, d))
+                            want(info.isreg(), w + f, "plain files only")   # not a hard link to a file packed before
+                            info.uid = info.gid = 0
+                            info.uname = info.gname = "root"
+                            info.mtime = 0
+                            info.mode = 0o755 if info.mode & 0o100 else 0o644
+                            with open(full, "rb") as fh:
+                                tar.addfile(info, fh)
+                        except OSError as e:
+                            raise unreadable(w + os.path.relpath(full, d), e) from None
             b64 = base64.b64encode(raw.getvalue()).decode()
             want(len(b64) <= config.COMPONENT_FILES_MAX, w,
                  f"{len(b64)} bytes as base64, over {config.COMPONENT_FILES_MAX}: too many guest-agent calls to upload")
