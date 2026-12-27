@@ -454,7 +454,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if made_on != g.node:
             log.line(f"{name}: the new slot is made on {made_on}, beside VM {src}'s data volume")
             g.node = made_on
-        try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) is removed
+        try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) goes (Guest.discard)
             g.create_from(image, disk)
             if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's
                 pve.api_task(g.node, "set", g.api("/config"), "--scsi1",
@@ -774,8 +774,8 @@ def refresh_template(tree, name, now, log):
     new template in its VMID not in use, made from it as a guest is (never started, not at boot) and turned into a
     Proxmox template; guests.json's `nodes.<node>.active` names it, for the pool there to clone. The older one is
     destroyed once no linked clone uses it, tried again by every refresh; a new image while the older one is still in
-    use waits for it (❌, the current template stays). A failure removes the half-made one; the current template is
-    untouched either way. Each node on its own: one that's offline is left until it's back, and one that fails
+    use waits for it (❌, the current template stays). A failure removes the half-made one, or leaves it beside a
+    volume its config doesn't name (only_its_own); the current template is untouched either way. Each node on its own: one that's offline is left until it's back, and one that fails
     doesn't stop the others (the ❌ names it)."""
     lt = tree["launch-templates"][name]
     image = target_image(tree, lt)
