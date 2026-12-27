@@ -291,6 +291,12 @@ class PrePushSiteData(unittest.TestCase):
         self.git("commit", "-q", "-m", "a binary")
         self.assertRefused([("refs/heads/main", self.head())], "site-pattern")
 
+    def test_a_denylisted_word_in_the_branchs_name_refuses(self):
+        """The name is published with the push, even one that adds no commit."""
+        self.assertRefused([(f"refs/heads/fix-{WORD}", self.main)], "site-pattern")
+        code, out = self.push(("refs/heads/fix-it", self.main))
+        self.assertEqual(code, 0, out)
+
     def test_a_deletion_passes(self):
         code, out = self.push(("refs/tags/v0.1.0", ZERO))
         self.assertEqual(code, 0, out)

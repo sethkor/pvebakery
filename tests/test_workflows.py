@@ -4,6 +4,8 @@ release.yml did that from a step name with a colon in it, unnoticed until a rele
 .gitattributes marks nothing export-ignore, which would hide the workflows from OpenSSF Scorecard."""
 import glob
 import os
+import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -65,6 +67,63 @@ class Workflows(unittest.TestCase):
         self.assertIn("${{ github.triggering_actor }}", text)
         self.assertIn(doc["jobs"]["checks"].get("uses"), ("$/.github/workflows/ci.yml", "./.github/workflows/ci.yml"))
         self.assertIn("checks", doc["jobs"]["build"].get("needs", []), "nothing is built before the checks pass")
+
+    def run_step(self, run, d, stub, says, **env):
+        """Runs a step's script as GitHub does (bash -e) in <d>, with a stand-in <stub> first on PATH."""
+        bindir = os.path.join(d, ".stub")
+        os.makedirs(bindir, exist_ok=True)
+        with open(os.path.join(bindir, stub), "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\n{says}\n")
+        os.chmod(os.path.join(bindir, stub), 0o755)
+        r = subprocess.run(["bash", "-e", "-c", run], cwd=d, capture_output=True, text=True, check=False,
+                           env=os.environ | {"PATH": bindir + os.pathsep + os.environ["PATH"]} | env)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_tag_moved_since_it_was_checked_isnt_released(self):
+        # The checks and the build take minutes, and "Re-run failed jobs" runs publish alone days later: publish asks
+        # GitHub whether the tag is still the very object the version job verified
+        path = os.path.join(os.path.dirname(HERE), ".github", "workflows", "release.yml")
+        with open(path, encoding="utf-8") as fh:
+            jobs = yaml.safe_load(fh)["jobs"]
+        runs = [s.get("run", "") for s in jobs["publish"]["steps"]]
+        create = next(i for i, r in enumerate(runs) if "gh release create" in r)
+        checks = [r for r in runs[:create] if "git/ref/tags/$TAG" in r]
+        self.assertEqual(len(checks), 1, "one publish step reads the tag again before the release is created")
+        self.assertIn("object", jobs["version"]["outputs"])
+        env = {"TAG": "v0.1.0", "GH_REPO": "o/r", "VERIFIED": "a" * 40}
+        for says, want in (("echo " + "a" * 40, 0), ("echo " + "b" * 40, 1), ("exit 1", 1), ("true", 1)):
+            with self.subTest(says=says), tempfile.TemporaryDirectory() as d:
+                code, out = self.run_step(checks[0], d, "gh", says, **env)
+                self.assertEqual(code, want, out)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_step(checks[0], d, "gh", "true", **env | {"VERIFIED": ""})[0], 1)
+
+    def test_shellcheck_reads_scripts_without_the_sh_suffix_too(self):
+        path = os.path.join(os.path.dirname(HERE), ".github", "workflows", "ci.yml")
+        with open(path, encoding="utf-8") as fh:
+            steps = yaml.safe_load(fh)["jobs"]["shellcheck"]["steps"]
+        run = next(s["run"] for s in steps if "shellcheck" in s.get("run", ""))
+        files = {"a.sh": "echo a\n", "lib/check": "#!/bin/sh\ntrue\n", "lib/run it": "#!/usr/bin/env bash\ntrue\n",
+                 "lib/py": "#!/usr/bin/env python3\n", "README": "see\n#!/bin/sh\n", "empty": "",
+                 "one": "#!/bin/bash -e"}
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            for c in (["init", "-q"], ["add", "--", *files]):
+                subprocess.run(["git", "-C", d, *c], check=True, capture_output=True)
+            code, out = self.run_step(run, d, "shellcheck", 'for a; do echo "checked: $a"; done')
+        self.assertEqual(code, 0, out)
+        got = sorted(line.removeprefix("checked: ") for line in out.splitlines() if line.startswith("checked: "))
+        self.assertEqual([g for g in got if g != "--version"], ["a.sh", "lib/check", "lib/run it", "one"])
+
+    def test_the_pull_request_template_gives_the_scan_that_passes(self):
+        # Without the allowlist the scan finds the release key's public half, so the command as written always failed
+        root = os.path.dirname(HERE)
+        for name in ("CONTRIBUTING.md", os.path.join(".github", "pull_request_template.md")):
+            with self.subTest(name), open(os.path.join(root, name), encoding="utf-8") as fh:
+                self.assertIn("`tools/scan-site-data.sh --history --allow tools/site-data-allow .`", fh.read())
 
     def test_the_site_data_scan_runs_mains_scanner_and_allowlist(self):
         # A pull request that weakens tools/scan_site_data.py or adds to tools/site-data-allow can't pass its own scan:
