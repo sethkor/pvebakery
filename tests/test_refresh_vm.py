@@ -1010,6 +1010,79 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(self.vm(9001)["status"], "stopped")
         self.assertEqual(self.vm(9002)["status"], "running", "the new image went into the idle slot, 9002")
 
+    # ---- the recorded active slot found stopped (HA in error, an operator's stop): no slot runs
+    def active_stopped(self, builds):
+        """hello built <builds> times, in an HA rule, then its active slot stopped behind pvebakery's back: HA, onboot
+        and replication still its own."""
+        self.enable("hello")
+        self.in_rule()
+        for _ in range(builds):
+            self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        st["vms"][str(self.guests()["hello"]["active"])]["status"] = "stopped"
+        self.node(st)
+
+    def assert_stopped_active_retired(self, old, new, old_image, new_image):
+        self.assertEqual((self.vm(new)["status"], self.vm(new)["image"]), ("running", new_image))
+        self.assertIsNotNone(self.vm(old), "never taken as idle")
+        self.assertEqual((self.vm(old)["status"], self.vm(old)["image"]), ("stopped", old_image), "the rollback")
+        self.assertEqual(self.vm(old)["cfg"].get("onboot"), "0", "not started at boot beside the new one")
+        st = self.node()
+        self.assertEqual(st["ha"], {f"vm:{new}": "started"}, "nor by HA")
+        self.assertFalse([j for j in st["repl"] if j["id"].startswith(f"{old}-")], "its replicas gone")
+        self.assertEqual(self.rule_members(), f"ct:9012,vm:9031,vm:{new}")
+        row = self.guests()["hello"]
+        self.assertEqual((row["active"], row["previous"]), (new, {"vmid": old, "image": old_image}))
+        post = self.posts[-1][1]
+        self.assertIn(f"hello refreshed: VM {new} runs {new_image}; VM {old} ({old_image}) was already stopped, kept "
+                      "for rollback", post)
+        self.assertNotIn("no downtime", post, "no slot ran")
+
+    def test_a_stopped_active_slot_b_is_retired_once_the_new_one_runs(self):
+        self.active_stopped(2)   # 9002 active on image 2, 9001 its rollback
+        self.assertEqual(self.run_it()[0], 0)
+        self.assert_stopped_active_retired(9002, 9001, IMG2, "img-hello-1.0.0-3.qcow2")
+
+    def test_a_stopped_active_slot_a_is_kept_and_the_older_slot_destroyed(self):
+        self.active_stopped(3)   # 9001 active on image 3, 9002 its rollback on image 2
+        self.assertEqual(self.run_it()[0], 0)
+        self.assert_stopped_active_retired(9001, 9002, "img-hello-1.0.0-3.qcow2", "img-hello-1.0.0-4.qcow2")
+
+    def test_a_new_slot_that_fails_beside_a_stopped_active_one_says_so_and_isnt_held(self):
+        self.active_stopped(1)
+        self.node(fail=["9002|systemctl is-active -q hello.service"])
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guest hello not refreshed (create): health check: ", alert)
+        self.assertIn("VM 9001, the active slot, was already stopped and is left as it was: the half-made VM 9002 is "
+                      "removed, and the next refresh makes it again", alert)
+        self.assertNotIn("still runs", alert, "no slot does")
+        self.assertNotIn("Nothing ran before it", alert)
+        self.assertNotIn("hello", self.holds(), "nothing runs, so the next refresh tries again")
+        self.assertIsNone(self.vm(9002))
+        self.assertEqual((self.vm(9001)["status"], self.vm(9001)["image"]), ("stopped", IMG1), "not started either")
+        self.assertEqual(self.node()["ha"], {"vm:9001": "started"})
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        self.node(fail=[])
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assert_stopped_active_retired(9001, 9002, IMG1, IMG2)
+
+    def test_a_state_file_not_written_beside_a_stopped_active_slot_doesnt_say_it_runs(self):
+        self.active_stopped(1)
+        real = pk.write_json
+
+        def write_json(path, data):
+            if path == pk.guests_path():
+                raise OSError(30, "Read-only file system")
+            return real(path, data)
+        self.patch("write_json", write_json)
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guest hello not refreshed (state): VM 9002 runs", alert)
+        self.assertIn("; VM 9001 was already stopped but wasn't retired, so it may start again", alert)
+        self.assertNotIn("still runs", alert)
+
     def test_same_identity_keeps_its_data_volume_and_one_previous_disk(self):
         self.enable("hello-same")
         self.assertEqual(self.run_it()[0], 0)

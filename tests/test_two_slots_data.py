@@ -3,9 +3,10 @@ the new one at each refresh, put back when the new slot fails with it or the mov
 check too, or systemd stops the run, as that put-back begins or as a handover is given up included), never started on
 either slot when it can't be found, an old slot that won't start (the alert says where its volume may be), a handover
 cut off and put back by the next run (the old slot's launch command run again exactly when the marker says it hasn't
-run), one that finished but wasn't recorded kept, the old slot asked again whether it's idle, a volume on both slots
-refused, a slot holding any other volume never destroyed, and the volume's slot moved by HA to another node (the new
-slot made beside it; the image missing there costs no rollback slot). Run: tests/run.sh tests/test_two_slots_data.py
+run), one that finished but wasn't recorded kept, the old slot asked again whether it's idle, an old slot already
+stopped never said to run, a volume on both slots refused, a slot holding any other volume never destroyed, and the
+volume's slot moved by HA to another node (the new slot made beside it; the image missing there costs no rollback
+slot). Run: tests/run.sh tests/test_two_slots_data.py
 
 hello's slots are VMs 9001/9002 on node2 (RefreshBase); this node is node1."""
 import io
@@ -70,6 +71,24 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertTrue(self.data(9001))
         self.assertIsNone(self.data(9002))
         self.assertEqual(self.node()["moves"], ["9001 scsi1 -> 9002 scsi1", "9002 scsi1 -> 9001 scsi1"])
+
+    def test_a_stopped_slot_with_the_volume_is_never_said_to_run(self):
+        self.run_it()
+        self.node(fail=["9002|systemctl is-active -q hello.service"])   # image 2's baked check fails
+        st = self.node()
+        st["vms"]["9001"]["status"] = "stopped"
+        self.node(st)
+        self.run_it()
+        self.assertIn("VM 9001, the active slot, was already stopped and is left as it was", self.alerts()[-1])
+        self.assertNotIn("still runs", self.alerts()[-1])
+        self.assertTrue(self.data(9001), "the volume where it was")
+        self.assertIsNone(self.vm(9002))
+        self.node(fail=[])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 0)
+        self.assertTrue(self.data(9002))
+        self.assertIn(f"VM 9001 ({IMG1}) was already stopped, kept for rollback; data volume handed over from VM 9001",
+                      self.posts[-1][1])
 
     def test_the_new_slot_is_checked_without_the_volume_first(self):
         self.run_it()
