@@ -63,7 +63,8 @@ Like a linter, it reports every problem it finds in one run, one line each namin
 every unknown key in a document (at its top level, in its mappings such as a pipeline's
 `schedule` or a `network`, and deeper in, such as a component's step or a list's entries), and each document's first
 other problem (which ends that document's check; a missing top-level key ends it before the keys deeper in are
-looked at; a document that refers to one that failed isn't checked further, rather than told it doesn't exist).
+looked at; a document that refers to one that failed isn't checked further, rather than told it doesn't exist). A
+file or directory that can't be read (a dangling symlink, say) is one of those problems too.
 Run it in your tree's CI; the commands that build or refresh run it first and stop on any error.
 
 ## Dependency sources
