@@ -346,6 +346,30 @@ def build(tree, name, state, now, commit="", publishing=None):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             raise instance.BuildFailed("setup", "snippet", f"cloud-init user data not written on {node}: "
                                        f"{type(e).__name__}") from None
+
+    def settled(e, stage):
+        """The BuildFailed to raise for <e>, which ended this build at <stage>: recorded, unless it says not to be or
+        the build node went away."""
+        if not isinstance(e, instance.BuildFailed):
+            # A qm/pvesh/qemu-img command that failed, a file not written or unexpected JSON
+            detail = getattr(e, "stderr", None) or getattr(e, "output", None) or str(e)
+            cmd = " ".join(map(str, e.cmd[:3])) if hasattr(e, "cmd") else type(e).__name__
+            e = instance.BuildFailed(stage, cmd, common.tail(str(detail)))
+        if not e.record:
+            return e
+        if e.stage != "stopped" and node_lost(node, runner):
+            return lost_failure(node, e, log)
+        record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
+        return e
+    # Leftovers of a run killed outright: a VM or container tagged ours in the range whose build is surely over. On the
+    # build node and on this one: a build may have run on either. Before the room is looked at, since they hold some of
+    # it: beside another build this one would wait for it in vain. A failure here is recorded, as the build's are.
+    try:
+        for n_ in dict.fromkeys((node, runner)):
+            cleanup.sweep_instances(n_, infra, left, log)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError, OSError,
+            instance.BuildFailed) as e:
+        raise settled(e, "setup") from None
     # The export (staging) and STORAGE's import share the dataset's quota: room for the image twice over, plus the
     # guard the cache keeps, before anything is written. Not recorded, but backed off (BACKOFF): the next run after
     # the back-off tries again, once there may be room.
@@ -359,13 +383,15 @@ def build(tree, name, state, now, commit="", publishing=None):
     vm = recipe["kind"] == "vm"
     store, ext, kind = (("import", ".qcow2", instance.Instance) if vm
                         else ("vztmpl", distribution.LXC_EXT, instance.Container))
-    try:   # said before the look below: from here on no refresh's or distribute's lifecycle deletes it
-        before = jobs.name_parent(parent["file"])
-    except (OSError, ValueError) as e:   # it passes (the mutex, quorum): not recorded, as nothing before the build is
-        raise instance.BuildFailed("setup", "run record", f"{cluster.run_path()} not written "
-                                   f"({type(e).__name__}: {e})") from None
+    # Said before the look below: from here on no refresh's or distribute's lifecycle deletes it
+    before = room.ride_out(lambda: jobs.name_parent(parent["file"]))
     room.wait_parent(parent["file"], before, node, store, log)
-    if parent["file"] not in pve.cached_files(node, store):
+    try:
+        cached = parent["file"] in pve.cached_files(node, store)
+    except room.NO_ANSWER as e:   # it passes: the next run looks again
+        raise instance.BuildFailed("setup", "storage", f"{config.STORAGE} on {node} can't be read "
+                                   f"({type(e).__name__})") from None
+    if not cached:
         try:
             # The room the check above made, by its estimate: free space may not show it yet
             parents.cache_parent(recipe["parent"], parent, node, config.DOWNLOAD_TIMEOUT, freed=freed_on.get(node, 0))
@@ -441,11 +467,7 @@ def build(tree, name, state, now, commit="", publishing=None):
     stage = "setup"
     try:
         # Everything from here is recorded when it fails, so the next run doesn't start the same inputs again.
-        # (Sources, the pipeline's fit, free space and the parent download above are handled before.)
-        # Leftovers of a run killed outright: a VM or container tagged ours in the range whose build is surely over.
-        # On the build node and on this one: a build may have run on either.
-        for n_ in dict.fromkeys((node, runner)):
-            cleanup.sweep_instances(n_, infra, left, log)
+        # (Sources, the pipeline's fit, leftovers, free space and the parent download above are handled before.)
         os.makedirs(staging)   # inside this `try`, whose clean-up removes it
         if node != runner:
             try:
@@ -652,25 +674,14 @@ def build(tree, name, state, now, commit="", publishing=None):
         # A qm/pvesh/qemu-img command that failed, a file not written or unexpected JSON: a failure of this stage
         # like any other (recorded, alerted once), never an error that starts the same build at every run. A
         # TypeError or AttributeError is a bug here, not in the inputs: it propagates (❌), so the fixed code builds.
-        detail = getattr(e, "stderr", None) or getattr(e, "output", None) or str(e)
-        cmd = " ".join(map(str, e.cmd[:3])) if hasattr(e, "cmd") else type(e).__name__
-        failure = instance.BuildFailed(stage, cmd, common.tail(str(detail)))
-        if node_lost(node, runner):
-            raise lost_failure(node, failure, log) from None
-        record_failure(state, name, p, versions, fixes, now, failure, log, baked=baked)
-        raise failure from None
+        raise settled(e, stage) from None
     except instance.BuildFailed as e:
         if published:   # a stop once the image was in <state>: not a failed build
             e.published = published
             raise
         if e.step == "vmid" and left.spared:   # full with what the clean-up left alone: nothing wrong with the recipe
             e.record = False
-        if not e.record:
-            raise
-        if e.stage != "stopped" and node_lost(node, runner):
-            raise lost_failure(node, e, log) from None
-        record_failure(state, name, p, versions, fixes, now, e, log, baked=baked)
-        raise
+        raise settled(e, stage) from None
     finally:
         failed = None if published else sys.exc_info()[1]   # what is ending the build
         try:

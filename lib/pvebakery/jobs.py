@@ -63,8 +63,8 @@ def is_runner():
 
 
 # ---- a job anywhere in the cluster --------------------------------------------------------------------------------
-# Three kinds of lock. A build holds a slot (one of MAX_BUILDS) and its recipe's lock for its whole run: that many
-# builds at a time, each of another recipe, so a recipe's build numbers and records are one build's. The library lock is
+# Two kinds of lock. A build's, for its whole run, is a slot (one of MAX_BUILDS) and its recipe: that many builds at a
+# time, each of another recipe, so a recipe's build numbers and records are one build's. The library lock is
 # for whatever changes the images, their records or a guest: a refresh, distribute and restore-image hold it for their
 # whole run, a build from when it publishes. So a refresh runs beside builds, but never beside another job that changes
 # the same things.
@@ -684,7 +684,7 @@ def finish_job(lock, done=None):
         if lock.beside is None:
             return True
         try:
-            return bool(lock.beside - {job_key(e) for e in room.others()[0]})
+            return bool(lock.beside - {job_key(e) for e in room.others(once=True)[0]})
         except instance.BuildFailed:   # can't tell: the daily run starts it
             return False
     try:

@@ -18,7 +18,9 @@ from pvebakery import cluster, config, distribution, instance, jobs, pve, recycl
 ROOM_WAIT = 1800   # seconds a build waits for room beside others; it holds nothing then, so no two wait for each other
 ROOM_POLL = 30
 UNSEEN = "memory not looked at"   # claim_room's <mib> when no other build kept any, its answer when one does now
-RIDE_OUT = 300   # seconds run.json may stay unwritable (no quorum) before that ends a build that's under way
+RIDE_OUT = 300   # seconds run.json may stay unreadable or unwritable (no quorum) before that ends a build under way
+# What a figure or list from Proxmox that can't be read raises
+NO_ANSWER = (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError)
 
 
 def ride_out(step):
@@ -46,11 +48,13 @@ def not_noted(e):
     return failure
 
 
-def others():
+def others(once=False):
     """(entries, over): run.json's other jobs that count, and the job_keys of those that don't: over, or their node
-    offline."""
+    offline. Read as ride_out does it, or <once>; then a BuildFailed that isn't recorded."""
+    def read():
+        return [e for e in cluster.run_entries(again=True) if jobs.job_key(e) != jobs.my_key()]
     try:
-        entries = [e for e in cluster.run_entries(again=True) if jobs.job_key(e) != jobs.my_key()]
+        entries = read() if once else ride_out(read)
     except (OSError, ValueError) as e:
         raise not_noted(e) from None
     dead, away = jobs.look(entries)
@@ -68,9 +72,10 @@ def kept_on(entries, what, node):
 
 
 def reserved_gib(node):
-    """The GiB running builds keep on <node>, but this process's: a copy leaves them. 0 when it can't be told."""
+    """The GiB running builds keep on <node>, but this process's: a copy leaves them. Fails open: 0 when run.json can't
+    be read, so the copy then checks for its own room and the margin alone, and may take what a build counts on."""
     try:
-        return kept_on(others()[0], "space", node)
+        return kept_on(others(once=True)[0], "space", node)
     except instance.BuildFailed:
         return 0
 
@@ -116,25 +121,35 @@ def take_room(node, space, memory, log, pinned=()):
     emptied to, 0 if it wasn't}, the seconds it waited). <pinned>: images that stay in the bin (recycle.make_room).
 
     Raises BuildFailed ("free space", backed off) when a node hasn't the room and no other build keeps any there. When
-    one does, waits for it to end, up to ROOM_WAIT, then raises NoRoom."""
+    one does, waits for it to end, up to ROOM_WAIT, then raises NoRoom. Free space that can't be read is no answer
+    that round, and it looks again; with no other build to wait for at the start, a BuildFailed that isn't backed off."""
     began, told, look = time.monotonic(), False, False
     while True:
         beside, over = others()
-        freed, free = {}, {}
+        freed, free, unread = {}, {}, None
         for n, gib in space.items():
             kept, need = kept_on(beside, "space", n), config.MIN_FREE_GIB + gib
-            # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees late).
-            # Beside a build that keeps room, only if that makes enough: else this one waits, and the bin stays.
-            if not kept or (n == pve.here() and pve.free_gib(n) + recycle.size_gib(pinned) >= need + kept):
-                freed[n] = recycle.make_room(n, need + kept, log.line, pinned)
-            free[n] = max(freed.get(n, 0), pve.free_gib(n))
+            try:
+                # This node: the recycle bin emptied, oldest first, before failing for room (its estimate: ZFS frees
+                # late). Beside a build that keeps room, only if that makes enough: else this one waits, and the bin
+                # stays.
+                if not kept or (n == pve.here() and pve.free_gib(n) + recycle.size_gib(pinned) >= need + kept):
+                    freed[n] = recycle.make_room(n, need + kept, log.line, pinned)
+                free[n] = max(freed.get(n, 0), pve.free_gib(n))
+            except NO_ANSWER as e:
+                unread = f"the free space in {config.STORAGE} on {n} can't be read ({type(e).__name__})"
+                break
             if free[n] < need and not kept:
                 raise instance.BuildFailed("setup", "free space", f"only {free[n]:.1f} GiB free in {config.STORAGE} on "
                                            f"{n}; needs {need} for this build")
-        mib = memory_free(node) if look or kept_on(beside, "memory", node) else UNSEEN
-
-        why = noted(lambda mine, now, free=free, over=over, mib=mib: claim_room(mine, [e for e in now if jobs.job_key(e)
-                    not in over], node, space, memory, free, mib))
+        if unread:
+            if not told and not any(e.get("space") for e in beside):
+                raise instance.BuildFailed("setup", "storage", unread)
+            why = unread
+        else:
+            mib = memory_free(node) if look or kept_on(beside, "memory", node) else UNSEEN
+            why = noted(lambda mine, now, free=free, over=over, mib=mib: claim_room(
+                mine, [e for e in now if jobs.job_key(e) not in over], node, space, memory, free, mib))
         if why is UNSEEN:   # two builds that began together: at once, not after ROOM_POLL, and only once
             look = True
             continue
@@ -157,7 +172,7 @@ def memory_free(node):
     """pve.free_mib(<node>), None when it can't be read: then this build waits, or runs alone, as without a figure."""
     try:
         return pve.free_mib(node)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+    except NO_ANSWER:
         return None
 
 
@@ -224,16 +239,25 @@ def claim_vmid(vmid, dead=None):
 def wait_parent(file, before, node, content, log):
     """Waits while a build of <before> (job_keys: those that named parent <file> on <node> before this one) downloads
     it, up to config.DOWNLOAD_TIMEOUT: that one ended, checked it, or the file is there (<content>, as
-    pve.cached_files)."""
-    end, told = time.monotonic() + config.DOWNLOAD_TIMEOUT, False
-    while before and time.monotonic() < end and file not in pve.cached_files(node, content):
-        if not any(jobs.job_key(e) in before and e.get("parent") == file and not e.get("checked")
-                   for e in others()[0]):
+    pve.cached_files). A list that can't be read is no answer that round; still none at the end, a NoRoom."""
+    end, told, unread = time.monotonic() + config.DOWNLOAD_TIMEOUT, False, None
+    while before and time.monotonic() < end:
+        try:
+            there, unread = file in pve.cached_files(node, content), None
+        except NO_ANSWER as e:
+            there, unread = False, e
+        if there:
+            return
+        if not unread and not any(jobs.job_key(e) in before and e.get("parent") == file and not e.get("checked")
+                                  for e in others()[0]):
             return
         if not told:
             log.line(f"parent: waiting for another build's download of {file} to {node}")
             told = True
         time.sleep(jobs.LOCK_POLL)
+    if unread:
+        raise instance.NoRoom("setup", "parent", f"{config.STORAGE} on {node} couldn't be read ({type(unread).__name__}) "
+                              f"to see whether another build's download of {file} is there", before)
 
 
 def parent_checked():
