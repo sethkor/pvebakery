@@ -127,10 +127,11 @@ class Idle(unittest.TestCase):
 
 
 class Launch(unittest.TestCase):
-    def launch(self, link=None):
-        """(exit code, stderr, the calls made and who made them, the data directory); <link>: a symlink left in it."""
+    def launch(self, link=None, owner=0):
+        """(exit code, stderr, the calls made and who made them, the data directory); <link>: a symlink left in
+        it; <owner>: whose it is."""
         log = 'echo "${AS:-root} ${0##*/} $*" >> "$D/log"\n'
-        fakes = {"install": log, "systemctl": log,
+        fakes = {"install": log, "systemctl": log, "chmod": log, "stat": f'[ "$1 $2" = "-c %u" ] || exit 9\necho {owner}\n',
                  "runuser": '[ "$1 $2 $3" = "-u rc --" ] || exit 9\nshift 3\nAS=rc exec "$@"\n'}
         with tempfile.TemporaryDirectory() as d:
             data = os.path.join(d, "data")
@@ -147,26 +148,35 @@ class Launch(unittest.TestCase):
                 os.chmod(os.path.join(d, name), 0o755)
             r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False,
                                env={**os.environ, "D": d, "PATH": f"{d}:{os.environ['PATH']}"})
-            with open(os.path.join(d, "log"), encoding="utf-8") as f:
-                return r.returncode, r.stderr, f.read().splitlines(), data
+            calls = []
+            if os.path.exists(os.path.join(d, "log")):
+                with open(os.path.join(d, "log"), encoding="utf-8") as f:
+                    calls = f.read().splitlines()
+            return r.returncode, r.stderr, calls, data
 
     def test_root_touches_nothing_below_rcs_home(self):
         """Root's `install -d` on a symlink rc left there would change its target; rc's own can't."""
         code, err, calls, data = self.launch()
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(calls, [
-            f"root install -d -m 0755 -o root -g root {data}",
+            f"root chmod 0755 {data}",
             f"root install -d -m 0750 -o rc -g rc {data}/rc {data}/log",
             f"rc install -d -m 0750 {data}/rc/work",
             "root systemctl daemon-reload", "root systemctl restart claude-remote.service"])
 
     def test_a_link_left_in_data_stops_the_launch(self):
-        """From when /data could be rc's: /data is root's again first, and the link isn't followed."""
+        """From when /data could be rc's: not followed, and nothing in it is changed."""
         for name in ("rc", "log"):
             with self.subTest(name=name):
                 code, err, calls, data = self.launch(link=name)
-                self.assertEqual((code, calls), (1, [f"root install -d -m 0755 -o root -g root {data}"]))
+                self.assertEqual((code, calls), (1, [f"root chmod 0755 {data}"]))
                 self.assertIn(f"{data}/{name} is a symlink", err)
+
+    def test_data_that_isnt_roots_stops_the_launch(self):
+        """The volume keeps an owner an earlier version gave it: said, not put right without a word."""
+        code, err, calls, data = self.launch(owner=650)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn(f"{data} isn't root's", err)
 
 
 if __name__ == "__main__":
