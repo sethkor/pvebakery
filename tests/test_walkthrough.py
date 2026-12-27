@@ -83,7 +83,14 @@ class Walkthrough(bakery.RefreshBase):
         self.etc = os.path.join(self.d, "etc-pvebakery")
         self.pve_etc = os.path.join(self.d, "etc-pve-pvebakery")
         self.site_config = os.path.join(self.pve_etc, "pvebakery.yaml")
-        self.priv = os.path.join(self.d, "etc-pve-priv-pvebakery")   # the secrets' and credentials' (purge --state)
+        # pvebakery's own directory in /etc/pve/priv with everything of it where the defaults put it: purge --state
+        # removes it whole, and only what it knows by name from a directory elsewhere
+        self.priv = os.path.join(self.d, "etc-pve-priv", "pvebakery")
+        self.clib = os.path.join(self.priv, "lib")
+        for k, v in (("CLUSTER_LIB", self.clib), ("STATE", os.path.join(self.clib, "state.json")),
+                     ("GUESTS", os.path.join(self.clib, "guests.json")), ("CLUSTER_RECORDS", self.priv),
+                     ("FINGERPRINT_KEY", os.path.join(self.priv, "sources", ".fingerprint-key"))):
+            self.patch(k, v)
         self.pve_nodes = os.path.join(self.d, "etc-pve-nodes")   # the guests' configs, which purge --storage reads:
         for kind in ("qemu-server", "lxc"):   # the stub node keeps its guests in its state, so this node's are empty
             os.makedirs(os.path.join(self.pve_nodes, NODE, kind))

@@ -321,8 +321,8 @@ def purge_state(yes):
     for t in tops:
         print(f"  {t}: " + ", ".join(what for what, p, _ in parts if inside(p, t)))
     for d, files in shared.items():
-        print(f"  {d} ({', '.join(what for what, p, _ in parts if p == d)}): "
-              + (f"only what pvebakery wrote: {some(files)}" if files else "nothing pvebakery wrote by name: left"))
+        print(f"  {d} ({', '.join(what for what, p, _ in parts if p == d)}): only what pvebakery wrote by name: "
+              + (some(files) if files else "nothing"))
     what = tops + [f"pvebakery's files in {d}" for d, files in shared.items() if files]
     question = f"Remove {', '.join(what)}" + (", the secret sources' credentials in it included?"
                                               if os.path.lexists(sourcesetup.SOURCES_DIR) else "?")
