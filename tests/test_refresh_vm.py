@@ -396,6 +396,28 @@ class Refresh(bakery.RefreshBase):
             self.assertEqual(pk.refresh_all(self.tree, NOW), 0)
         self.assertEqual(self.vm(9001)["image"], "img-hello-1.0.0-3.qcow2")
 
+    def test_a_new_slot_that_fails_beside_a_volume_no_config_names_is_stopped_and_kept(self):
+        self.enable("hello")
+        self.run_it()
+        self.node(fail=["9002|systemctl is-active -q hello.service"], strays={OTHER: ["local-zfs:vm-9002-disk-7"]})
+        self.run_it()
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"),
+                         "never left running beside the active one")
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9002-disk-7"])
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+
+    def test_a_first_creation_that_fails_beside_one_says_the_vm_was_kept(self):
+        self.enable("hello-same")
+        self.node(fail=["9003|mountpoint -q /srv/data"],
+                  strays={n: ["local-zfs:vm-9003-disk-7"] for n in (LOCAL, OTHER)})
+        self.run_it()
+        self.assertEqual(self.vm(9003)["status"], "stopped")
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("Nothing ran before it: the half-made VM 9003 is stopped and kept: VM 9003 not destroyed: "
+                      "local-zfs:vm-9003-disk-7", alert)
+        self.assertIn("`qm destroy 9003 --purge 1`", alert)
+        self.assertNotIn("is removed", alert)
+
     def test_a_volume_on_another_storage_stops_it_too(self):
         self.rollback_slot(storages=[{"storage": "slow", "type": "zfspool", "pool": "tank/slow"}],
                            strays={OTHER: ["slow:vm-9001-disk-0"]})   # the root disk's name, on another pool

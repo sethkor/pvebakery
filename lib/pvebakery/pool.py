@@ -148,7 +148,7 @@ def setup_worker(tree, lt, row, image, d, key_line, log):
         with recovery.stop_deferred():   # a stop now waits until the cleanup is done
             try:
                 if g.exists():
-                    g.destroy()
+                    g.discard()
             except Exception as e:
                 log.line(f"couldn't destroy VM {g.vmid}: {type(e).__name__}: {e}")
             raise

@@ -421,6 +421,19 @@ class Guest(instance.Instance):
                  *(["--skiplock", "1"] if self.kind == "qemu" else []))   # pct destroy has no --skiplock
         self.log.line(f"{self.word} {self.vmid} destroyed")
 
+    def discard(self):
+        """The clean-up of a guest whose creation failed: destroy(), or, while a volume its config doesn't name stops
+        that, retire(), so it never runs on beside the active one. Returns why it was kept, None once destroyed."""
+        try:
+            self.destroy()
+        except instance.BuildFailed as e:
+            if e.step != "unreferenced volume":
+                raise
+            self.log.line(f"{self.name}: stopped and kept: {e.detail}")
+            self.retire()
+            return e.detail
+        return None
+
     def secret_values(self):
         """The template's secrets, {name in GUEST_SECRETS: value}: as launch.refresh read them up front, or read now
         (secretsrc.read_secrets) by a caller that didn't."""

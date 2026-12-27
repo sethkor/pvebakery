@@ -197,16 +197,20 @@ def recipe_disk(tree, image_file, lt=None):
     return max(gib, (lt or {}).get("rootDiskGiB") or 0)
 
 
-def first_creation_failed(e, what, stopped=None):
+def first_creation_failed(e, what, stopped=None, kept=None):
     """The error to raise for a VM's creation that failed with no guest running: a first one, or a new slot made while
     the active slot, VM <stopped>, was already stopped. Step `create`, so refresh_one's ❌ doesn't say "the guest that
-    ran before still runs" when none did, and it isn't held. A systemd stop is passed on as it is."""
+    ran before still runs" when none did, and it isn't held. A systemd stop is passed on as it is. <kept>: why the
+    clean-up left it, stopped (Guest.discard)."""
     if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
         return e
     detail = f"{e.step}: {e.detail}" if isinstance(e, instance.BuildFailed) else \
         f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 3)}"
     before = (f"VM {stopped}, the active slot, was already stopped and is left as it was" if stopped else
               "Nothing ran before it")
+    if kept:
+        return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is stopped and kept: "
+                                    f"{kept}")
     return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is removed, and "
                        "the next refresh makes it again")
 
@@ -474,14 +478,15 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 log.read_back.extend(g.read_back())
         except Exception as e:
             with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                kept = None
                 try:
                     if g.exists():
-                        g.destroy()
+                        kept = g.discard()
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
                 # No slot ran before this one, nor does the stopped active one now (HA may have started it since)
                 if active is None or (not serving and twoslots.known_stopped(slots[active])):
-                    raise first_creation_failed(e, f"VM {idle}", active) from None
+                    raise first_creation_failed(e, f"VM {idle}", active, kept) from None
                 raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
             try:
@@ -568,12 +573,16 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 # A first creation that didn't finish is removed (there's nothing on it yet), so the next run
                 # creates it whole instead of taking the swap path without a data volume.
                 with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                    kept = None
                     try:
                         if g.exists():
-                            g.destroy()
+                            kept = g.discard()
+                            if kept:   # the next run would take it as the guest, and swap it
+                                kept += (f", but destroy the half-made VM {vmid} first (`qm destroy {vmid} --purge 1`), "
+                                         "or it's taken as the guest")
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
-                    raise first_creation_failed(e, f"VM {vmid}") from None
+                    raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None
             state[name] = {"active": vmid, "image": image, "at": times.stamp(now), "previous": None,
                            **secretprints.secret_record(lt, g.values, log)}
             summary = f"{name} created: VM {vmid} runs {image}"

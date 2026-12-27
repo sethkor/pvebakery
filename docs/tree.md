@@ -477,7 +477,7 @@ given it, and swaps onto the same image if any differs ([config.md](config.md#se
 A `rootDiskGiB` raised above a running guest's root disk is only warned about, at most once a day: a refresh by name
 doesn't swap or resize a guest for it, and the next image's refresh makes the root disk at that size. A root disk bigger
 than the template's isn't drift. Options set by hand on a container's `rootfs` line (`mountoptions`, `acl`, `quota`) stay
-through its refreshes; its `size` is the recipe's or the template's, whichever is larger.
+through its refreshes; its `size` is the largest of the recipe's, the template's and what it was.
 
 #### A same-identity VM's detached disks
 
@@ -687,6 +687,10 @@ nor a snapshot's names: a disk detached and forgotten, say, or one restored by h
 nothing. To keep it, as root on that node: `qm disk rescan --vmid <vmid>` adds it to the config as `unusedN`, and
 `qm disk move <vmid> unusedN --target-vmid <other>` gives it to another guest. If nothing needs it,
 `pvesm free <volume>`. This refusal isn't held: the next refresh looks again. Replicas on other nodes don't count.
+
+A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
+same-identity VM, destroy the half-made one by hand as well (the ❌ has the command): the next refresh would take it as
+the guest.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new
