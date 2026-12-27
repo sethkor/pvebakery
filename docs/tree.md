@@ -365,7 +365,8 @@ Removed keys `nodes` and `storage` are refused by name: delete them.
 
 With either, a pipeline whose recipe has a source that can't be resolved waits. A build that failed is not tried again
 with the same inputs (recipe, source versions, security fixes, which `testSecrets` files are readable and the refs of
-its source entries, the launch templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it.
+its source entries, the launch templates' `baked` checks); a new input, or `pvebakery run <name>`, retries it. A build
+cut short because the runner shut down doesn't count as failed: the next daily run builds it if it's still due.
 
 **A `testSecrets` source entry that can't be read** stops the build before any instance is made, and is never a ❌, as
 for a launch template ([config.md](config.md#secretssources)). A temporary failure (exit 75, a timeout, the source
