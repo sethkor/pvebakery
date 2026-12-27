@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -420,14 +421,17 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("1.0.0", os.listdir(lib), "the units ran it until 1.2.0's were written")
 
-    def processes(self, uids=None, **cmdlines):
+    def processes(self, uids=None, cwds=None, **cmdlines):
         """A stand-in /proc (PVEBAKERY_PROC): pid<N>=[argv] each as /proc/<N>/cmdline, and its status's Uid line from
-        uids (pid<N>: uid; root's by default; None: no status, as for a process gone since the glob)."""
+        uids (pid<N>: uid; root's by default; None: no status, as for a process gone since the glob). cwds: {pid<N>:
+        its working directory}, as the link /proc/<N>/cwd."""
         proc = os.path.join(self.d, "proc")
         for pid, argv in cmdlines.items():
             os.makedirs(os.path.join(proc, pid[3:]))
             with open(os.path.join(proc, pid[3:], "cmdline"), "wb") as f:
                 f.write(b"".join(a.encode() + b"\0" for a in argv))
+            if pid in (cwds or {}):
+                os.symlink(cwds[pid], os.path.join(proc, pid[3:], "cwd"))
             uid = (uids or {}).get(pid, 0)
             if uid is None:   # gone between /proc's glob and its status read
                 continue
@@ -453,6 +457,65 @@ class Install(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(sorted(x for x in os.listdir(lib) if x[0].isdigit()), ["1.2.0", "1.3.0"])
         self.assertIn("pvebakery 1.0.0 removed", p.stdout)
+
+    def test_a_job_started_by_a_relative_path_is_seen(self):
+        """Its command line names no directory: where it was started does (the entry never changes directory)."""
+        for v in ("1.0.0", "1.1.0", "1.2.0"):   # 1.0.0 is kept from here: the job below runs from it
+            if v == "1.2.0":
+                lib = "/usr/local/lib/pvebakery"
+                self.processes(cwds={"pid4242": lib + "/1.0.0", "pid4243": "/root", "pid4244": lib + "/1.1.0/docs"},
+                               pid4242=["/usr/bin/python3", "-I", "bin/pvebakery", "run", "x"],
+                               pid4243=["/usr/bin/python3", "-I", "bin/pvebakery", "run", "x"],   # a checkout's
+                               pid4244=["/usr/bin/python3", "-I", "../bin/pvebakery", "run", "y"])
+            p = self.install(v)
+            self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.releases(), ["1.0.0", "1.1.0", "1.2.0"])
+        p = self.uninstall("1.2.0")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("pvebakery runs on this node (pid 4242 4244)", p.stderr)
+        self.assertTrue(os.path.isdir(self.lib("1.0.0")), "nothing removed")
+
+    def test_two_installs_on_a_node_take_turns(self):
+        """The first, held in its systemctl daemon-reload, against one started meanwhile, which has all the time it
+        needs to run if nothing stops it."""
+        log, go = os.path.join(self.d, "order"), os.path.join(self.d, "go")
+        envs, hold = [], f"for _ in $(seq 600); do [[ -e {go} ]] && break; sleep 0.1; done"
+        for name, wait in (("first", hold), ("second", ":")):
+            stub = os.path.join(self.d, f"systemctl-{name}")
+            with open(stub, "w", encoding="utf-8") as f:
+                f.write(f'#!/usr/bin/env bash\necho "{name} $1" >> {log}\n'
+                        f"if [[ $1 == daemon-reload ]]; then {wait}; fi\n")
+            os.chmod(stub, 0o755)
+            envs.append({**self.env, "PVEBAKERY_SYSTEMCTL": stub})
+        runs = [["bash", os.path.join(release(self.d, v), "install.sh")] for v in ("1.0.0", "1.1.0")]
+
+        def lines():
+            try:
+                with open(log, encoding="utf-8") as f:
+                    return f.read().splitlines()
+            except FileNotFoundError:
+                return []
+
+        def until(done, tries):
+            for _ in range(tries):
+                if done():
+                    return
+                time.sleep(0.1)
+        first = subprocess.Popen(runs[0], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=envs[0])
+        second = None
+        try:
+            until(lambda: "first daemon-reload" in lines(), 600)
+            self.assertIn("first daemon-reload", lines(), "it got there")
+            second = subprocess.Popen(runs[1], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=envs[1])
+            until(lambda: second.poll() is not None, 80)
+            early = [x for x in lines() if x.startswith("second")]
+        finally:
+            open(go, "w").close()
+            outs = [p.communicate(timeout=120)[0] for p in (first, second) if p]
+        self.assertEqual(early, [], "nothing of the second's while the first ran")
+        self.assertEqual((first.returncode, second.returncode), (0, 0), outs)
+        self.assertEqual([x.split()[0] for x in lines()], ["first"] * 2 + ["second"] * 2, lines())
+        self.assertEqual(os.readlink(self.lib("current")), "1.1.0")
 
     def test_a_job_whose_release_isnt_known_stops_the_prune(self):
         """A job run through /usr/local/sbin/pvebakery (or current) may run from any release: none is removed."""

@@ -294,6 +294,37 @@ class Runner(unittest.TestCase):
         else:
             self.fail("the wrapper's child outlived the timeout")
 
+    def test_a_helper_left_holding_the_pipes_doesnt_make_an_answer_a_timeout(self):
+        """The command has ended: its own exit is the answer, whatever it left running with its output open."""
+        self.source(f'sleep 40 &\nprintf "{VALUE}"', timeout=30)
+        t = time.monotonic()
+        got = None
+        try:
+            got = self.read({"source": "op", "ref": "r", "as": "a"})
+        except pk.SecretUnavailable as e:
+            self.fail(f"after {time.monotonic() - t:.0f} s: {e.detail}")
+        self.assertEqual(got, {"a": VALUE})
+        self.assertLess(time.monotonic() - t, 15, "not the whole timeout")
+        self.setUp()
+        self.source("sleep 40 &\nexit 3", timeout=10)
+        self.fails({"source": "op", "ref": "r", "as": "a"}, why="exit 3")
+
+    def test_the_group_is_killed_before_its_leader_is_reaped(self):
+        """Once it's reaped its pid, the group's id, can be another process's."""
+        self.source(f'printf "{VALUE}"')
+        real, reaped = os.killpg, []
+
+        def killpg(pgid, sig):
+            try:
+                os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                reaped.append(False)
+            except ChildProcessError:
+                reaped.append(True)
+            return real(pgid, sig)
+        with mock.patch.object(os, "killpg", killpg):
+            self.assertEqual(self.read({"source": "op", "ref": "r", "as": "a"}), {"a": VALUE})
+        self.assertEqual(reaped, [False])
+
     def test_a_source_not_in_the_config_or_a_bad_ref_at_run_time(self):
         self.source("printf x")
         self.fails({"source": "vault", "ref": "r", "as": "a"}, why="not in pvebakery.yaml's secrets.sources")
