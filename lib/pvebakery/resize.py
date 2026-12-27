@@ -224,9 +224,10 @@ def sizes_back(g, old, was, log, refused):
             raise instance.BuildFailed("refresh", "restore", left)
     except (*SIZE_ERRORS, instance.BuildFailed) as e:
         log.line(f"{g.name}: putting {text} back failed too: {recovery.failure_text(e)}")
-        raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} " + (
-            "still has part of the new sizes" if left else "may still have the new sizes" if changed else "couldn't be checked after its new sizes were refused")
-                                   + f": putting {text} back failed ({recovery.failure_text(e)})") from None
+        state = ("still has part of the new sizes" if left else "may still have the new sizes" if changed
+                 else "couldn't be checked after its new sizes were refused")
+        raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} {state}: putting {text} back failed "
+                                   f"({recovery.failure_text(e)})") from None
     return True
 
 

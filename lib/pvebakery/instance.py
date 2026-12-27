@@ -1434,10 +1434,10 @@ def disk_gib(spec):
 
 
 def check_ours(what, cfg, made_by):
-    """Raises NotOurs (OtherName for its name) unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG, named as our
-    instances are (a clone made by hand has their tags and note, but another name) and its note names <made_by>, the
-    owner token it had when it was made or judged a leftover (None: no owner). Another build, or anyone, may have made a
-    new guest with that VMID since."""
+    """Raises NotOurs (OtherName for its name) unless <what> ("VM 9000"), whose config <cfg> has just been read, is
+    tagged TAG, named as our instances are (a clone made by hand has their tags and note, but another name) and its note
+    names <made_by>, the owner token it had when it was made or judged a leftover (None: no owner). Another build, or
+    anyone, may have made a new guest with that VMID since."""
     if TAG not in str(cfg.get("tags", "")).split(";"):
         raise NotOurs(f"{what} isn't tagged {TAG}; not destroying it")
     name = str(cfg.get("name") or cfg.get("hostname") or "")   # a VM's, a container's
