@@ -196,7 +196,8 @@ sequenceDiagram
 
 A build runs on one node, the build node (the infrastructure's `preferredNode` when it's online and has room, else
 the runner), in a VMID range of its own, and every build and test instance carries the build tag. That tag is the
-only thing pvebakery ever destroys without a launch template naming it.
+only thing pvebakery ever destroys without a launch template naming it. With `jobs.max_builds` above 1, a second build
+may go to the runner instead of waiting for the `preferredNode`: that node has no room for it beside the first.
 
 **VM:** `qm create` from the cached parent, with cloud-init user data that pvebakery writes each build (the QEMU guest
 agent, and sshd's password login off, which stays in the image). Once the agent runs a command and cloud-init has
@@ -750,17 +751,18 @@ that became the runner while the old one was still busy starts nothing that woul
 
 ### Which jobs run side by side
 
-A guest's refresh can run while an image builds. Two builds can't, and neither can two jobs that change the images or
-the guests. There are two locks:
+A guest's refresh can run while an image builds. Two jobs that change the images or the guests can't run together, and
+nor can two builds, unless the site sets [`jobs.max_builds`](config.md#jobs) above 1: then up to that many builds of
+different recipes do. There are two kinds of lock:
 
 | Lock | Held by | Protects |
 |---|---|---|
-| **Build** | A build, for its whole run | Staging, the clean-up of build instances, their `vmidRange` |
+| **Build** | A build, for its whole run: one of `jobs.max_builds` slots, and its recipe | The number of builds at a time, and a recipe's build number |
 | **Library** | A refresh, `distribute` and `restore-image`, for their whole run; a build from when it publishes to its end | Images, manifests, baselines, the recycle bin, the per-recipe records, every guest and its records |
 
 ```mermaid
 flowchart LR
-  subgraph B["build lock: one build"]
+  subgraph B["a build slot, one build per recipe"]
     B1["build, test"] --> B2["waits for<br/>the library"]
     subgraph L["library lock"]
       B3["publish, record, copy,<br/>prune, own guests"]
@@ -770,22 +772,62 @@ flowchart LR
   R["refresh, distribute,<br/>restore-image"] -->|"hold it too,<br/>before or after"| L
 ```
 
-These are pvebakery's own rules, not a Proxmox VE limit. Each lock is a file lock on the node (`build.lock`,
-`library.lock`, freed with the process) and an entry in the cluster-wide `run.json`, so it holds whichever node a job
-starts on. Every job also holds `run.lock`, shared, for its whole run: v0.14.0 and earlier take it exclusively for any
-job, so their jobs and these never overlap on a node.
+These are pvebakery's own rules, not a Proxmox VE limit. Each lock is a file lock on the node (`library.lock`;
+`build-1.lock`, `build-2.lock` and so on for the slots, and `recipe-<name>.lock`; all freed with the process) and an
+entry in the cluster-wide `run.json`, so it holds whichever node a job starts on.
 
-**One build at a time**, because a build first destroys every VM and container in its `vmidRange` that carries
-pvebakery's tag, on the build node and the runner, and empties staging: with the lock held they can only be leftovers
-of a run that was cut off. It takes the first free VMID, and checks free space, without reserving either. And builds
-would compete with each other, and with the guests, for the build node's CPU, memory and disk.
+**Beside an older release,** after an upgrade or a rollback, two more locks are held shared. Every job holds `run.lock`,
+which v0.14.0 and earlier take exclusively for any job, so their jobs and these never overlap on a node. Every build
+holds `build.lock`, which a build of v0.15.0 takes exclusively, so it never runs beside one of these: its clean-up takes
+every instance with the build tag, and everything in staging, for a leftover. On two nodes, `run.json` keeps them apart.
+
+**One build at a time by default**, because builds compete with each other, and with the guests, for the build node's
+CPU, memory and disk. With `jobs.max_builds` above 1, builds of different recipes run side by side. Two builds of one
+recipe never do: they would use the same build number.
+
+**What a build made is marked as its own.** Each build and test instance has a line `pvebakery-owner: <node> <boot ID>
+<PID> <process start> <time>` in its notes, and each build has its own directory in staging, named the same way
+(`run_…`). A build starts by clearing what builds that were cut off left: the instances with pvebakery's build tag in
+its own `vmidRange`, on the build node and the runner, and the directories in staging. It goes by the owner:
+
+| The owner | What happens |
+|---|---|
+| Its process is gone, or its node has restarted | Destroyed, or deleted |
+| It still runs | Left alone |
+| Its node is offline or can't say | Left alone, however old, with an alert once a day: check it by hand |
+| The line can't be read, or there are two | Left alone, with an alert once a day: check it by hand |
+| There is none (made by v0.15.0 or older) | Destroyed, unless a job of such a release may be running |
+
+The owner, the tag and the name (`naming.instance_prefix`) are read again right before each destroy, also when a build
+cleans up after itself, so a guest that took the VMID meanwhile is left alone. So is one with the tag but another name,
+a clone of an instance or one from before the prefix was changed, with an alert once a day. While Proxmox creates a
+guest it has no tags, name or notes yet, just `lock: create` and a `meta` line of Proxmox's own: one cut off just then
+is left alone too, and named in the log of each build that uses the range. Don't edit the notes of a build instance you
+keep for a look (`terminateOnFailure: false`): the next build destroys it as before, once the build that made it has
+ended.
+
+**What a build keeps for itself.** Its `run.json` entry has, each checked and written in one step under the mutex below:
+
+- **A VMID** of its range, for the instance it's about to make. If a guest made outside pvebakery takes it first, the
+  build leaves that guest alone and tries another, three VMIDs in all.
+- **Disk space** in pvebakery's storage: twice the recipe's `rootDiskGiB` on the build node, and `rootDiskGiB` on the
+  runner when that's another node. `distribute`, `restore-image` and other builds leave it free, on top of the 10 GiB
+  margin. The storage that holds the instances' disks (`storage.disk`) isn't checked, as before.
+- **Memory**, the infrastructure's `memoryMiB`, on the build node. It's compared with what the node has available only
+  when another build keeps some there, so not for a build that goes to a runner where none does. ZFS's cache counts as used, so the figure is on the low side.
+
+A build that finds too little room beside another one waits up to 30 minutes for it, holding none of these meanwhile.
+Then it stops with a routine notification, isn't recorded as a failed build, and goes back in line in its old place: its
+unit is started again when one of those builds ends, or by the next daily run. With no other build in the way, too
+little disk space is a failure at once, as it always was. What a running build has used already is counted twice, as
+used and as kept, so there may be fewer builds at once than would just fit.
 
 **When a build publishes.** Once its image is tested, the build waits for a refresh, `distribute` or `restore-image` to
 end: until `jobs.max_minutes` have passed since it began, and at least 30 minutes. A refresh that starts meanwhile on
 that node lets it go first. If it never gets the library, or is stopped while it waits, it publishes and records
-nothing, and the next run builds again. If its image was ready within `jobs.max_minutes`, its unit has at least an hour
-left after the longest wait, to copy the image and refresh its guests; a build that took longer may have less. With the
-library held:
+nothing, and the next run builds again. If its image was ready within `jobs.max_minutes` (not counting a wait for room
+beside another build), its unit has at least an hour left after the longest wait, to copy the image and refresh its
+guests; a build that took longer may have less. With the library held:
 
 - It reads the tree again. A refresh may have applied a newer one while it built, and pruning and refreshing its guests
   by the older one would undo that. If the tree no longer passes its checks, it publishes and copies its image, prunes
@@ -798,23 +840,26 @@ library held:
 
 **Its parent image** is the one library file a build uses before then. It writes the parent's name in its `run.json`
 entry before it looks whether the file is there, and the lifecycle deletes a parent only after checking those entries,
-both under the mutex below. So a parent is either kept, or gone before the build looks, and then downloaded.
+both under the mutex below. So a parent is either kept, or gone before the build looks, and then downloaded. Of two
+builds with the same parent on one node, the later waits for the earlier one's download. A parent whose checksum is
+wrong is deleted, unless another running build has already found it right.
 
 **Shared state files.** Builds, refreshes and the daily run write some of the same files, `state.json`, `daily.json`,
 `parents.json`, `waiting.json` and `run.json`. Each change is made under one mutex for the whole cluster, usually held
-for well under a second: it reads the file again and writes back only what it changed. The lifecycle also holds it
-while a node deletes an old parent image, for up to 30 seconds. The mutex is a directory in `/etc/pve/priv/lock`,
-Proxmox VE's own way of locking (its `cfs_lock`): only one node can make it, and none can without quorum. One left by
-a holder that died goes when the next job wants it: Proxmox VE removes it once another process asks and it hasn't
-changed for 120 s. A holder writes nothing once it has had it for 60 s, and then leaves the directory to expire, as it
-may be another node's by then.
+for well under a second: it reads the file again and writes back only what it changed. The lifecycle also holds it while
+a node deletes an old parent image, and a build while it deletes a parent whose checksum is wrong, for up to 30 seconds.
+The mutex is a directory in `/etc/pve/priv/lock`, Proxmox VE's own way of locking (its `cfs_lock`): only one node can
+make it, and none can without quorum. One left by a holder that died goes when the next job wants it: Proxmox VE removes
+it once another process asks and it hasn't changed for 120 s. A holder writes nothing once it has had it for 60 s, and
+then leaves the directory to expire, as it may be another node's by then.
 
 **Is a job still running?** `run.json` has an entry for each job, with its process. One on another node is asked about
 over the cluster's root SSH, so a job that was killed stops counting at once. A node that can't answer keeps its job's
-entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits, an hour to
-publish, and the units' stop limit). A job on a node that the cluster has down doesn't hold up the others, once the node
-has stayed down for 30 seconds and doesn't answer. Down is by the cluster's membership (`/cluster/status`), not by the
-status Proxmox VE's node list shows: that one also goes when a node's `pvestatd` hangs, with its jobs still running.
+entry until the job's unit limits have passed (`jobs.max_minutes`, plus a build's two 30-minute waits (three with
+`jobs.max_builds` above 1), an hour to publish, and the units' stop limit). A job on a node that the cluster has down
+doesn't hold up the others, once the node has stayed down for 30 seconds and doesn't answer. Down is by the cluster's
+membership (`/cluster/status`), not by the status Proxmox VE's node list shows: that one also goes when a node's
+`pvestatd` hangs, with its jobs still running.
 
 The 30 seconds are for a restart of `pve-cluster`, as a package update does. The membership is of Proxmox VE's cluster
 filesystem, so the node leaves it for a few seconds with its jobs running, and asking can't tell that from a node that's
@@ -826,13 +871,16 @@ What a job does when another holds its lock:
 
 | Job | Waits for | If it's taken |
 |---|---|---|
-| Build | The build lock | Waits up to 30 minutes, then exits 1 without starting, its place in line kept. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
+| Build | A free slot, and any build of its recipe | Waits up to 30 minutes, then exits 1 without starting, its place in line kept. It notifies (`info`) with the holder's name, and isn't recorded as a failed build, so there's no back-off |
 | Refresh | The library | The same |
 | `distribute` | The library | Exits 0: a build or refresh distributes when it's done |
 | `restore-image` | The library | Exits 1 at once: run it again when the other job is done |
 
 Waiting jobs get the lock in the order they came, and one that gave up is started again when the lock frees,
 if its unit can repeat it ([waiting for the run lock](#waiting-for-the-run-lock)).
+
+**Several builds that are ready to publish** at once do so in the order they became ready. A refresh lets them go first,
+but only until it has waited 30 minutes: then it has the next turn, so neither can keep the other out.
 
 The wait is only for a job on the same node (a build about to publish waits for one on any). When `run.json` shows a
 job on another node that holds the lock, a build or refresh gives up at once, with the same notification, and keeps its
@@ -848,10 +896,11 @@ run starts. Every node runs the timers; each node that isn't the runner exits qu
 
 ### Waiting for the run lock
 
-A build or a refresh that finds its lock taken joins a line, `waiting.json` in the cluster's state, and the lock goes
-to the jobs in the order they came. Builds and refreshes wait for different locks, so each waits only behind its own
-kind. Among the refreshes, the scheduled one goes before those of guests by name while the `refreshWindow` of any
-enabled guest is open.
+A build or a refresh that finds its lock taken joins a line, `waiting.json` in the cluster's state, and the lock goes to
+the jobs in the order they came. Builds and refreshes wait for different locks, so each waits only behind its own kind.
+With `jobs.max_builds` above 1, a build goes once a slot is left after the builds ahead of it, and one whose recipe is
+building already doesn't hold up those behind it. Among the refreshes, the scheduled one goes before those of guests by
+name while the `refreshWindow` of any enabled guest is open.
 
 ```mermaid
 flowchart LR

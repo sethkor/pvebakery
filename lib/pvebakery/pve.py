@@ -94,11 +94,17 @@ def free_gib(node):
     return int(st["avail"]) / 2**30
 
 
-# Driven from the runner node, as root, one pipeline at a time (a lock), on the build node (the infrastructure's
-# preferredNode when it's up with room, else the runner): build instance from the cached parent, apt full-upgrade
-# and every component's build then validate phases through the guest agent, seal, export the disk as a qcow2, then
-# a test instance from that file runs every test phase. Only a tested image is published into STORAGE's import on
-# this node; distribution copies it to the other nodes and applies the lifecycle.
+def free_mib(node):
+    """The memory <node> has available, in MiB: Proxmox's own figure where it gives one, else total less used."""
+    m = pvesh_json("get", f"/nodes/{node}/status")["memory"]
+    return int(m["available"] if m.get("available") is not None else int(m["total"]) - int(m["used"])) // 2**20
+
+
+# Driven from the runner node, as root, up to jobs.max_builds at a time (jobs.JobLock), on the build node (the
+# infrastructure's preferredNode when it's up with room, else the runner): build instance from the cached parent, apt
+# full-upgrade and every component's build then validate phases through the guest agent, seal, export the disk as a
+# qcow2, then a test instance from that file runs every test phase. Only a tested image is published into STORAGE's
+# import on this node; distribution copies it to the other nodes and applies the lifecycle.
 
 QM = config.env("QM", "qm")
 PVESM = config.env("PVESM", "pvesm")

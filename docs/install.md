@@ -134,8 +134,8 @@ quorum.
   setting, and what the cluster filesystem means for it.
 - While `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
 
-**When to run install.sh again.** The systemd units carry two settings from the site config, `naming.unit_prefix`
-and `jobs.max_minutes`. If you set either, run this on every node once the config is written:
+**When to run install.sh again.** The systemd units carry three settings from the site config: `naming.unit_prefix`,
+`jobs.max_minutes` and `jobs.max_builds`. If you set any, run this on every node once the config is written:
 
 ```sh
 /usr/local/lib/pvebakery/current/install.sh --this-node
@@ -172,7 +172,7 @@ sha256. It upgrades in place, and offers the new release to the other nodes as a
 
 ## Rolling back
 
-To go back to the release before, run this on one node, as root:
+First read what [Upgrading](config.md#upgrading) says about going back from the release you're on. To go back to the release before, run this on one node, as root:
 
 ```sh
 /usr/local/lib/pvebakery/current/install.sh --rollback

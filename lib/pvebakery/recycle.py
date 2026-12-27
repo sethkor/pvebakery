@@ -85,6 +85,17 @@ def expire(days, log, now=None):
             log(f"lifecycle: {f} deleted for good from the recycle bin on {pve.here()} (after {days} days)")
 
 
+def size_gib(pinned=()):
+    """What deleting the whole bin but <pinned> would free, in GiB. Best effort, never raises."""
+    total = 0
+    try:
+        for f in in_bin().keys() - set(pinned):
+            total += os.stat(os.path.join(BIN, f)).st_blocks * 512
+    except OSError:   # one went meanwhile
+        pass
+    return total / 2**30
+
+
 def make_room(node, gib, log, pinned=()):
     """When <node> is this one and has under <gib> GiB free in STORAGE, delete the bin's images, oldest first, until it
     has (or the bin is empty), but none of <pinned> (pins): the next refresh or distribute takes those out. Free

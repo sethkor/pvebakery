@@ -74,7 +74,9 @@ def job_running():
     held); None when none does. The lock is only tested, never kept: a destroy needs the dataset it's in unused."""
     other = jobs.other_job()
     if other:
-        return f"an image job runs on {other}"
+        every = jobs.running()   # several: all of them, wherever they run
+        return (f"an image job runs on {other}" if len(every) < 2 else
+                f"image jobs run: {', '.join(f'{what} {how}' for what, how in every.items())}")
     try:
         fd = os.open(os.path.join(config.LIB, "run.lock"), os.O_RDONLY)
     except FileNotFoundError:   # no job has run here, or the dataset isn't mounted

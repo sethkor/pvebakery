@@ -1,15 +1,16 @@
 """pvebakery.waiting: the line of jobs waiting for a lock (CLUSTER_LIB/waiting.json), served in the order they
-arrived, and started again when the lock frees if they gave up. Builds wait for the build lock and refreshes for the
-library (jobs.JobLock), so each waits only behind its own kind (queue_kind).
+arrived, and started again when the lock frees if they gave up. Builds wait for a build slot and their recipe, and
+refreshes for the library (jobs.JobLock), so each waits only behind its own kind (queue_kind).
 
 A build or a refresh that finds its lock taken puts itself in the line (queue_join) before it waits, so one that gives
 up, or whose process or node dies, is still there. The job that releases the lock starts each such entry's unit again
 (queue_start, from jobs.finish_job); it waits as any other does, in its old place. The runner's daily run does the
 same, for entries nothing released the lock for (a node restarted, or another node became the runner).
 
-An entry: {since, node, proc (queue_proc: the process waiting, None once it gave up), windows, restart, starting}. Its
-key is the job ("build hello", "refresh"). A job no unit can repeat (a refresh by name, another --root or --state) has
-its pid in the key and restart false: it holds a place only while it waits.
+An entry: {since, node, proc (queue_proc: the process waiting, None once it gave up), windows, restart, starting,
+recipe (a build's, else null; not in one of v0.15.0's or older), room (true: a build that had a slot but found no room beside
+the others, queue_room)}. Its key is the job ("build hello", "refresh"). A job no unit can repeat (a refresh by name,
+another --root or --state) has its pid in the key and restart false: it holds a place only while it waits.
 
 The file is changed under this node's waiting.lock and the cluster's mutex (cluster.py), so no node's write loses
 another's.
@@ -26,7 +27,7 @@ import subprocess
 import sys
 import time
 
-from pvebakery import cluster, common, config, pve, schedule, times
+from pvebakery import cluster, common, config, jobs, pve, schedule, times
 
 START_GRACE = 120   # seconds a unit started again has to take its place before jobs behind it stop waiting for it
 
@@ -55,6 +56,24 @@ def queue_proc(pid):
     except (OSError, IndexError):
         return None
     return f"{boot} {pid} {start}"
+
+
+def proc_here(proc):
+    """Whether process <proc> (queue_proc's) still runs on this node: "live", "dead" or "unknown". Dead only when /proc
+    says so, by answering without it: any other error says nothing."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            text = f.read()
+    except (OSError, ValueError):
+        return "unknown"
+    try:
+        with open(f"/proc/{proc.split()[1]}/stat", encoding="utf-8", errors="replace") as f:
+            text += f.read()
+    except (FileNotFoundError, ProcessLookupError):   # none with that pid, or it ended just now
+        pass
+    except OSError:
+        return "unknown"
+    return proc_verdict(proc, text)
 
 
 def proc_verdict(proc, text):
@@ -131,21 +150,53 @@ def queue_order(line):
     return sorted(line, key=rank)
 
 
-def queue_ahead(key):
-    """The job this one lets go first, or None: the first of its kind in line before <key> (behind them all if <key>
-    has no entry) that is waiting on this node now, or was started again less than START_GRACE ago."""
-    line = queue_read()
+def queue_coming(e):
+    """Whether entry <e> is waiting on this node now, or was started again less than START_GRACE ago."""
+    return queue_live(e) or 0 <= time.time() - (e.get("starting") or 0) < START_GRACE
+
+
+def queue_turn(ahead, recipe, running, max_builds):
+    """The job a build of <recipe> lets go first, or None when it may take a slot. <ahead>: (job, recipe or None) of the
+    builds before it in line, in order; <running>: the recipes building here. One whose recipe is building, or before it
+    in line already, waits for that build and not for a slot, so it holds nobody up. Whether a slot is really free is
+    for the locks to say (jobs.JobLock): a build that's over may be in <running> a moment longer."""
+    busy, first = set(running) if max_builds > 1 else set(), []
+    for job, r in ahead:
+        if r is None or r not in busy:
+            first.append(job)
+            if r is not None and r == recipe:
+                return job
+            busy.add(r)
+    return first[0] if len(first) >= max(1, max_builds - len(set(running))) else None
+
+
+def queue_ahead(key, recipe=None):
+    """The job this one (a build's <recipe>) lets go first, or None: of those of its kind that wait before <key> in line
+    (all of them if <key> has no entry), the first; a build only if they leave it no slot (queue_turn)."""
+    line, ahead = queue_read(), []
     for k in queue_order(line):
         if k == key:
-            return None
-        if queue_kind(k) != queue_kind(key):
-            continue
-        if queue_live(line[k]) or 0 <= time.time() - (line[k].get("starting") or 0) < START_GRACE:
-            return k
-    return None
+            break
+        if queue_kind(k) == queue_kind(key) and queue_coming(line[k]):
+            ahead.append((k, line[k].get("recipe")))
+    if queue_kind(key) == "library" or not ahead:
+        return ahead[0][0] if ahead else None
+    return queue_turn(ahead, recipe, {e.get("recipe") for e in queue_holders("build")}, jobs.MAX_BUILDS)
 
 
-def queue_join(key, windows=(), restart=True):
+def queue_joined(key):
+    """When <key> came to the line (time.time()), or None if it isn't in it."""
+    return (queue_read().get(key) or {}).get("since")
+
+
+def queue_next_refresh():
+    """When the refresh that's first in line, and coming, joined it (time.time()); None with none."""
+    line = queue_read()
+    return next((line[k]["since"] for k in queue_order(line)
+                 if queue_kind(k) == "library" and queue_coming(line[k])), None)
+
+
+def queue_join(key, windows=(), restart=True, recipe=None):
     """This process waits as <key>: a new entry, or the one it left when it gave up, whose place it keeps. Raises
     Displaced if another process on this node waits as <key> already."""
     me = os.getpid()
@@ -154,7 +205,7 @@ def queue_join(key, windows=(), restart=True):
         if queue_live(old) and old["proc"] != queue_proc(me):
             raise Displaced(f"process {old['proc'].split()[1]} already waits for the lock to run it")
         line[key] = {"since": old.get("since", time.time()), "node": pve.here(), "proc": queue_proc(me),
-                     "windows": list(windows), "restart": restart}
+                     "windows": list(windows), "restart": restart, "recipe": recipe}
 
 
 def queue_mine(key):
@@ -192,6 +243,26 @@ def queue_give_up(key):
                 del line[key]
 
 
+def queue_room(key, recipe, since):
+    """This build, run by its unit, found no room beside the others: it's in line again, its place as of <since>, and
+    given up, so a build that ends starts it (queue_start). One asked for again meanwhile keeps its own entry."""
+    with queue_change() as line:
+        if not queue_live(line.get(key) or {}):
+            line[key] = {"since": since, "node": pve.here(), "proc": None, "windows": [], "restart": True,
+                         "recipe": recipe, "room": True}
+
+
+def queue_done(key):
+    """The entry of <key>, the job finishing now, goes if it was asked for again while it ran, and gave up: it has just
+    run. Before its run.json entry does, which keeps others from starting its unit (queue_start)."""
+    if key not in queue_read():
+        return
+    with queue_change() as line:
+        if key in line and not queue_coming(line[key]):
+            del line[key]
+            print(f"{config.LOG_PREFIX}: {key} was asked for again while it ran, and gave up waiting: not run again")
+
+
 def queue_drop(*keys):
     """The entries of <keys> go: started, done, or no longer wanted."""
     with queue_change() as line:
@@ -205,12 +276,12 @@ def queue_unit(key):
     return f"{config.UNIT_PREFIX}@{name}.service" if kind == "build" else f"{config.UNIT_PREFIX}-refresh.service"
 
 
-def queue_running(kind=None):
-    """The jobs run.json marks as running on this node (their process gone counts as none), of <kind> if given: those
-    that hold the lock a job of that kind waits for."""
+def queue_holders(kind=None):
+    """run.json's entries of the jobs running on this node (their process gone counts as none), of <kind> if given:
+    those that hold a lock a job of that kind waits for."""
     try:
         entries = [e for e in cluster.run_entries(again=True) if e["node"] == pve.here()]
-        out = set()
+        out = []
         for e in entries:
             if not e.get("proc"):   # v0.14.0's or older: it holds everything
                 alive, mine = queue_proc(int(e["pid"])), True
@@ -218,16 +289,30 @@ def queue_running(kind=None):
                 alive = queue_proc(e["proc"].split()[1]) == e["proc"]
                 mine = kind is None or bool(e.get("recipe") if kind == "build" else e.get("library"))
             if alive and mine:
-                out.add(e.get("what"))
+                out.append(e)
         return out
     except (OSError, ValueError, KeyError, TypeError):
-        return set()
+        return []
 
 
-def queue_start(only=None, done=None, kinds=None):
+def queue_running():
+    """The names of the jobs running on this node."""
+    return {e.get("what") for e in queue_holders()}
+
+
+def queue_full(kind, recipe=None):
+    """Whether running jobs keep one of <kind> from starting, rather than those before it in line: for a build, one of
+    its <recipe>, one of v0.15.0's (jobs.conflict), or as many as may run."""
+    held = queue_holders(kind)
+    return bool(held) if kind == "library" else (
+        len(held) >= jobs.MAX_BUILDS or any(e.get("recipe") in (None, recipe) or not e.get("owned") for e in held))
+
+
+def queue_start(only=None, done=None, kinds=None, room=True):
     """Starts each entry nothing on this node waits as (it gave up, its process died, or it waited on another node),
     first in line first; <only>: of these jobs alone (the daily run); <kinds>: of these kinds alone (queue_kind), whose
-    lock has just been freed: any other would only wait again. Each then waits in its place. Returns the jobs
+    lock has just been freed: any other would only wait again; <room> False: the job that ends found no room itself and
+    so has freed none, and those that wait for it (queue_room) are left. Each then waits in its place. Returns the jobs
     started. <done>: the job finishing now, whose entry (asked for again while it ran, and given up) goes: it has just
     run, and a restart would stop its own unit. One started before that never took its place (its unit refuses: the
     storage or the tree isn't right, say) is left to the daily run, or every job behind it would wait for it again.
@@ -242,7 +327,7 @@ def queue_start(only=None, done=None, kinds=None):
                 e = line[k]
                 if kinds is not None and queue_kind(k) not in kinds:
                     continue
-                if k in running or queue_live(e) or 0 <= time.time() - (e.get("starting") or 0) < START_GRACE:
+                if k in running or queue_coming(e) or (e.get("room") and not room):
                     continue
                 if k == done:
                     del line[k]

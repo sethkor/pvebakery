@@ -42,7 +42,7 @@ DEFAULTS = {
     "guest.test_secrets_dir": "/run/pvebakery/secrets",
     "timezone": None,
     "refresh.replicate_schedule": "*/15", "warn.source_down_days": 2, "warn.image_max_days": 35,
-    "jobs.max_minutes": 240,
+    "jobs.max_minutes": 240, "jobs.max_builds": 1,
     "runner.node": None, "runner.check": None, "runner.no_line": None,
     "notify.backend": "none", "notify.slack.dir": "/etc/pvebakery", "notify.slack.webhook_file": "slack-webhook",
     "notify.slack.alerts_webhook_file": "slack-webhook-alerts", "notify.command": None,
@@ -219,6 +219,14 @@ class Config(ConfigBase):
         self.assertEqual((("/usr/local/sbin/keep", "{path}"), ("/a/get", "{dest}", "{baseline}")),
                          (m.ARCHIVE_HOOK, m.RESTORE_HOOK))
 
+    def test_more_than_one_build_at_a_time(self):
+        m = self.fresh("jobs: {max_builds: 3}\n")
+        self.assertEqual(3, m.MAX_BUILDS)
+        for name, limit in (("pvebakery@.service", 390), ("pvebakery-refresh.service", 270)):
+            self.assertIn(f"TimeoutStartSec={limit}min\n", m.render(None, "/x", None)[name],
+                          "30 more minutes for a build, which may wait for room beside another")
+        self.assertEqual(390 * 60 + m.STOP_LIMIT, m.job_stale_after())
+
     def test_strict(self):
         self.fails("storage:\n  datset: x/y\n", "unknown key storage.datset (known: base, dataset, disk", 2)
         self.fails("naming:\n  tags:\n    guest: a\n    guest: b\n", "naming.tags.guest: set twice", 4)
@@ -238,6 +246,13 @@ class Config(ConfigBase):
             with self.subTest(max_minutes=good):
                 cfg = pk.load_config(self.write(f"jobs: {{max_minutes: {good}}}\n"))
                 self.assertEqual(good, cfg["jobs.max_minutes"])
+        for bad in ("0", "9", "'2'", "true", "1.5", "null"):
+            with self.subTest(max_builds=bad):
+                self.fails(f"jobs: {{max_builds: {bad}}}\n", "jobs.max_builds: a whole number of builds (1-8)", 1)
+        for good in (1, 8):
+            with self.subTest(max_builds=good):
+                cfg = pk.load_config(self.write(f"jobs: {{max_builds: {good}}}\n"))
+                self.assertEqual(good, cfg["jobs.max_builds"])
         self.fails("naming: {image_prefix: Img}\n", "naming.image_prefix: 'Img' isn't a valid value")
         self.fails("naming: {tags: {guest: 'a;b'}}\n", "naming.tags.guest")
         self.fails("timezone: Mars/Olympus\n", "timezone: an IANA zone name")
