@@ -335,6 +335,16 @@ class Refresh(bakery.RefreshBase):
         self.drift_run(NOW + datetime.timedelta(days=1))
         self.assertEqual(len(self.posts) - before, 2, "and again the next day while it stays")
 
+    def test_the_scheduled_run_never_sets_a_vms_size(self):
+        self.enable("hello-same")
+        self.run_it()
+        self.tree["launch-templates"]["hello-same"].update(cores=2, memoryMiB=2048)
+        calls = len(self.calls())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, NOW, rotate=True), 0)
+        self.assertIn("Nothing changes a running guest by itself", self.posts[-1][1])
+        self.assertNotIn("--memory", self.calls()[calls:])
+
     def test_no_drift_no_warning(self):
         self.enable("hello", "hello-same")
         self.run_it()

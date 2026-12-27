@@ -223,9 +223,10 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
     and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
     work). A container asked for by name that differs in nothing but cores, memory or swap gets them while it runs
-    (resize.resize_ct), with no swap. Returns a one-line summary, or None if up to date or its idleCheck says the
-    guest is busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not asked). Raises BuildFailed (the guest that
-    was running before still runs, or is put back) or another error.
+    (resize.resize_ct), with no swap; so does one the scheduled run (<rotate>) finds up to date
+    (resize.resize_scheduled), unless its secrets are rotated: that swap applies them. Returns a one-line summary, or
+    None if up to date or its idleCheck says the guest is busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`,
+    not asked). Raises BuildFailed (the guest that was running before still runs, or is put back) or another error.
 
     An `onDemand` guest (a same-identity VM kept off between uses) is made, swapped and started only by a refresh asked
     for by name (<force>), which always swaps it onto a fresh root disk, even on the image it runs, and starts it. A
@@ -263,7 +264,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     drift, secrets = forced or ([], [])
     resized = None
     if lxc and resize.size_only(drift, secrets):   # set while it runs; then the up-to-date pass below, as on any run
-        resized = resize.resize_ct(lt, name, cur, log)
+        resized = resize.resize_ct(lt, name, cur, now, log)
         forced = None
     rotating = False   # a scheduled rotation: a swap onto the same image for secret drift alone
     if cur.get("image") == image and not forced:
@@ -274,6 +275,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         # failing): nothing is touched, and gone_from_cluster isn't asked.
         active = cur.get("active")
         alive = False   # ours and running: only then is its secret rotation checked
+        sizes_due = False   # a container whose cores, memory or swap this scheduled run sets
         try:
             where = guest_node(active) if active else None
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:
@@ -300,7 +302,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                     if not m or (not lxc and m.group(1) != image_note(image).split(": ", 1)[1]) or rb:
                         set_note(g, image, rb)
                         log.line(f"{name}: up to date; {image_note(image, rb)} written into its description")
-                    configdrift.drift_warning(lt, name, g, lxc, image, now, log)   # never raises
+                    # never raises
+                    sizes_due = configdrift.drift_warning(lt, name, g, lxc, image, now, log, scheduled=rotate)
                     if cur.get("drop") and not lxc:   # old root disks a swap couldn't delete
                         left = recovery.drop_recorded(g, name, state, log)
                         if left:
@@ -333,6 +336,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if not rotating:
             if lt.get("idleCheck"):   # up to date: a count of busy windows it had ends (a rotation's: once it's gone)
                 idlecheck.forget_idle(name, log, now)
+            # Last too, and after the rotation check: a rotation's swap applies the sizes itself. A changed secret that
+            # only gets a ⚠️ doesn't hold them up: setting them leaves the guest's secrets as they are. The idleCheck
+            # isn't asked, as by name: nothing is interrupted.
+            if sizes_due:
+                resized = resize.resize_scheduled(lt, name, cur, now, log)
             return resized
         forced = (drift, secrets)   # the swap paths below: onto the same image, its secret drift applied
     content = "vztmpl" if lxc else "import"
@@ -817,10 +825,11 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, ro
     """Every enabled launch template (or the ones named), one after another. Returns the number of failures.
     A template with a refreshWindow (a quiet hour) is skipped outside it unless `force` (a refresh asked for by
     name), checked by `clock()` when the run reaches it (`now` without one). `rotate`: the scheduled run (`pvebakery
-    refresh` with no names), which checks up-to-date guests' secrets (secretprints.rotation_check); a build's
-    refreshes never do. `skip_idle`: `refresh --force` (by name), which doesn't ask a guest's idleCheck. Slack: ✅ per
-    refresh, ❌ per failure (the old guest's state in the message), and one notice naming the guests whose
-    fingerprints were baselined. <busy>: a list, given (name, why) for each guest asked for by name (`force`) that
+    refresh` with no names), which checks up-to-date guests' secrets (secretprints.rotation_check) and sets their
+    containers' changed cores, memory and swap (resize.resize_scheduled); a build's refreshes never do either.
+    `skip_idle`: `refresh --force` (by name), which doesn't ask a guest's idleCheck. Slack: ✅ per refresh, ❌ per
+    failure (the old guest's state in the message), and one notice naming the guests whose fingerprints were
+    baselined. <busy>: a list, given (name, why) for each guest asked for by name (`force`) that
     wasn't refreshed because its idleCheck said busy: not a failure, so cli.py exits BUSY_EXIT for it."""
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
@@ -911,11 +920,12 @@ def set_hold(tree, name, lt, step, now, log):
 
 
 def clear_hold(name, log):
-    """A refresh that worked (or found nothing to do) ends its guest's hold. Best effort: a hold left behind only
-    matters while its image and template stay the same, which held() checks."""
+    """A refresh that worked (or found nothing to do) ends its guest's hold, and its failed resize's
+    (resize.size_hold). Best effort: a hold left behind only matters while its image and template stay the same, which
+    held() and size_hold() check."""
     try:
         holds = common.load_json(holds_path())
-        if holds.pop(name, None) is not None:
+        if [k for k in (name, resize.size_hold_key(name)) if holds.pop(k, None) is not None]:
             common.write_json(holds_path(), holds)
             log.line(f"refresh {name}: its hold ended")
     except (OSError, ValueError) as e:
@@ -1011,7 +1021,8 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
     image the guest already runs is never held: nothing tries it again by itself, and a hold
     would stop its up-to-date pass (files, HA, a runner's registration) until the next image. Nor is a scheduled
     rotation's (also onto the same image): one that fails in HOLD_STEPS records the digest of the values it tried
-    instead (secretprints.set_rotation_hold), so the next check doesn't try them again."""
+    instead (secretprints.set_rotation_hold), so the next check doesn't try them again. Nor is a failed resize's
+    (e.size_held), which has a record of its own (resize.size_hold)."""
     try:
         same = force and (common.load_json(guest.guests_path()).get(name) or {}).get("image") == target_image(tree, lt)
     except (OSError, ValueError, AttributeError):
@@ -1041,6 +1052,7 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
         rotation = digest is not None   # a rotation swap is onto the same image: never an image's hold
         # Never an onDemand guest's: only a refresh by name swaps it, and that ignores holds
         hold = (lt["refresh"] in HOLD_KINDS and e.step in HOLD_STEPS and not same and not rotation
+                and e.size_held is None
                 and not lt.get("onDemand") and set_hold(tree, name, lt, e.step, now, log))
         stuck = (rotation and e.step in HOLD_STEPS
                  and secretprints.set_rotation_hold(name, digest, target_image(tree, lt), e.step, now, log))
@@ -1053,7 +1065,9 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
               f" Held: not tried again on {target_image(tree, lt)} until it or the launch template changes "
               f"(`{config.hint('refresh', name=name)}` tries it now)." if hold else "") + (
               f" Not tried again with these values: changed values, a new image or "
-              f"`{config.hint('refresh', name=name)}` try again." if stuck else ""),
+              f"`{config.hint('refresh', name=name)}` try again." if stuck else "") + (
+              f" The scheduled run doesn't try these sizes again until the launch template or the image changes "
+              f"(`{config.hint('refresh', name=name)}` tries them now)." if e.size_held else ""),
               alert=True)
         return 1
     except Exception as e:   # anything else (a TypeError from an API shape) is this guest's ❌, never the run's
@@ -1065,9 +1079,11 @@ def refresh_one(tree, name, lt, now, log, force=False, rotate=False, skip_idle=F
         return 1
     (getattr(log, "rotations", None) or {}).pop(name, None)
     if summary:   # it did something (a None may be a busy runner's, not a pass): a hold it had ends
-        clear_hold(name, log)
-        if lt.get("idleCheck"):   # and so does its count of busy windows
-            idlecheck.forget_idle(name, log)
+        # but a scheduled resize says nothing about a failed rotation, or one that waits for an idle guest
+        if name not in (getattr(log, "resized", None) or ()):
+            clear_hold(name, log)
+            if lt.get("idleCheck"):   # and so does its count of busy windows
+                idlecheck.forget_idle(name, log)
         testing = secretsrc.file_sources_used(log, name)
         common.slack(f":white_check_mark: {summary}" + (
             f"; secrets from file source {', '.join(testing)}: testing only" if testing else ""), alert=False)

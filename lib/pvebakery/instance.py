@@ -132,6 +132,7 @@ class BuildFailed(Exception):
         self.recorded = False   # record_failure() sets it: the same inputs aren't built again (plan() says 'failed')
         self.published = None   # build() sets it on a stop after a good build: the published image's manifest
         self.record = True      # False: not a failure of the build's inputs, so build() doesn't record it
+        self.size_held = None   # resize.resize_ct() sets it: a failed resize, True if the scheduled run won't retry it
 
 
 class Superseded(BuildFailed):

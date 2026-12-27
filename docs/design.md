@@ -677,16 +677,17 @@ flowchart TD
   S -->|"killed mid-swap"| RS["next run: put back<br/>from the marker first"]
 ```
 
-A refresh by name of a container on its target image, when only its cores, memory or swap differ:
+A refresh by name, or the scheduled run in the guest's window, of a container on its target image, when only its cores,
+memory or swap differ:
 
 ```mermaid
 flowchart TD
-  D["only cores, memory or swap differ,<br/>no secret changed"] --> U{"uses more than<br/>the new limit?"}
+  D["only cores, memory or swap differ,<br/>no swap due"] --> U{"uses more than<br/>the new limit?"}
   U -->|yes| R["refused,<br/>nothing changed"]
   U -->|no| SET["set on the running container"]
   SET --> RB{"in effect in its cgroup,<br/>health check passes?"}
   RB -->|yes| DONE["✅ no restart,<br/>drift gone"]
-  RB -->|no| BACK["old values set and<br/>read back; ❌"]
+  RB -->|no| BACK["old values set and<br/>read back; ❌, and the<br/>scheduled run leaves it"]
 ```
 
 How a refresh fails:
@@ -703,7 +704,12 @@ How a refresh fails:
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret. That's a
   swap onto the same image, except for a container that differs only in cores, memory or swap: those are set while it
   runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values put back
-  if either fails ([tree.md](tree.md#a-containers-size)).
+  if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
+  (`resize.resize_scheduled`), last in an up-to-date guest's pass: after the rotation check, since a rotation's swap
+  applies the sizes itself, and never in a build's refreshes. One that failed once the sizes were set is recorded in
+  `holds.json` under a key of its own (`size:<guest>`, with the image and the launch template's hash), and the scheduled
+  run doesn't try it again until either changes. It isn't a hold on the guest: the up-to-date pass still runs, and a
+  failed rotation's entry is neither replaced nor cleared by it.
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
   every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
   offline, the image not cached there, its root disk's size not known) and a two-slots VM's image check on the
@@ -989,7 +995,7 @@ from the plugin's documentation and pvebakery's code:
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
 | Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent (none `cache` recorded of one no recipe names); an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
-| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily |
+| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily, and a container's size put right |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |
 | Provenance | The `manifest` post-processor lists the artifacts built | Each image's manifest: parent version and checksum, resolved source versions, components with their parameters and file checksums, package list, pvebakery's release (its `VERSION`) and the tree's git commit (from a `COMMIT` file at the tree's root, when there is one), CVE counts or unknown, baseline. A published image is never replaced |
 | Runs on | Any machine that reaches the Proxmox API, with a user's password or an API token | The nodes themselves, as root: Python 3 and PyYAML, systemd timers, state in the cluster filesystem. No controller, database or API token |

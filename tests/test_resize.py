@@ -1,6 +1,7 @@
-"""A running container's cores, memory and swap set in place by a refresh asked for by name (pvebakery.resize), when
-nothing else about it differs from its launch template: hello-ct's CT 9011 on node2 of the stub cluster, whose cgroup
+"""A running container's cores, memory and swap set in place by a refresh asked for by name or the scheduled run
+(pvebakery.resize), when nothing else about it differs from its launch template: hello-ct's CT 9011 on node2 of the stub cluster, whose cgroup
 files (the stub's cgroup_dir) follow each config set. What a real node's kernel and pvestatd do isn't tested here."""
+import datetime
 import io
 import os
 import shutil
@@ -35,11 +36,22 @@ class Resize(Lxc, bakery.RefreshBase):
         self.was = self.node()["cts"]["9011"]["cfg"]
         self.before = len(self.calls())
 
-    def refresh(self, force=True):
+    def refresh(self, force=True, at=NOW, **kw):
+        """By name; <force> False: a build's refresh of its own guests (no window or secret check asked for)."""
         out = io.StringIO()
         with redirect_stdout(out):
-            fails = pk.refresh_all(self.tree, NOW, ("hello-ct",) if force else (), force=force)
+            fails = pk.refresh_all(self.tree, at, ("hello-ct",) if force else (), force=force, **kw)
         return fails, out.getvalue()
+
+    def scheduled(self, at=NOW, fails=0):
+        """The scheduled run (`pvebakery refresh` with no names); returns its output."""
+        n, out = self.refresh(force=False, at=at, rotate=True)
+        self.assertEqual(n, fails, out)
+        return out
+
+    def change_secret(self):
+        with open(os.path.join(self.secrets, "hello-ct-test-secret"), "w", encoding="utf-8") as f:
+            f.write("changed\n")
 
     def cfg(self):
         return self.node()["cts"]["9011"]["cfg"]
@@ -73,7 +85,8 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertEqual(self.cfg()["rootfs"], self.was["rootfs"])
         self.assertNotIn("unused0", self.cfg())
 
-    def assert_failed(self, *says, step="resize"):
+    def assert_failed(self, *says, step="resize", held=False):
+        """By name: a ❌, never an image's hold; <held>: recorded, so the scheduled run doesn't try it again."""
         fails, out = self.refresh()
         self.assertEqual(fails, 1, out)
         alert, text = self.posts[-1]
@@ -81,7 +94,9 @@ class Resize(Lxc, bakery.RefreshBase):
         for x in (f"guest hello-ct not refreshed ({step})", *says):
             self.assertIn(x, text)
         self.assert_never_stopped()
-        self.assertNotIn("hello-ct", self.holds(), "never held")
+        self.assertNotIn("hello-ct", self.holds(), "never an image's hold")
+        self.assertEqual("size:hello-ct" in self.holds(), held)
+        self.assertEqual("The scheduled run doesn't try these sizes again until" in text, held, text)
         return text
 
     # ---- applied
@@ -137,7 +152,7 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertEqual(self.limit("cpuset.cpus.effective"), "0-3")
 
     # ---- not this path
-    def test_the_scheduled_run_only_reports_it_with_the_command(self):
+    def test_a_builds_refresh_only_reports_it_with_the_command(self):
         self.lt["memoryMiB"] = 1024
         fails, out = self.refresh(force=False)
         self.assertEqual(fails, 0, out)
@@ -145,6 +160,7 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertIn("`pvebakery refresh hello-ct` applies them now with no restart (set while it runs; "
                       "if a secret changed or has no record, a swap that stops it for about a minute)",
                       self.posts[-1][1])
+        self.assertIn("The scheduled run sets them while it runs", self.posts[-1][1])
         self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
 
     def test_with_any_other_difference_or_a_changed_secret_it_is_swapped(self):
@@ -155,8 +171,7 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertNotEqual(self.cfg()["rootfs"], self.was["rootfs"])
         disk = self.cfg()["rootfs"]
         self.lt["memoryMiB"] = 2048
-        with open(os.path.join(self.secrets, "hello-ct-test-secret"), "w", encoding="utf-8") as f:
-            f.write("changed\n")
+        self.change_secret()
         fails, out = self.refresh()
         self.assertEqual(fails, 0, out)
         self.assertNotEqual(self.cfg()["rootfs"], disk)
@@ -216,7 +231,8 @@ class Resize(Lxc, bakery.RefreshBase):
     def test_a_failed_health_check_puts_the_old_sizes_back(self):
         self.lt.update(cores=2, memoryMiB=1024)
         self.node(fail=["9011|ssh-keygen -yf"])
-        self.assert_failed("failed its health check", "CT 9011 has its old sizes", step="health check")
+        self.assert_failed("failed its health check", "CT 9011 has its old sizes", step="health check",
+                           held=True)
         self.assertEqual((self.sizes(), self.limit("memory.max"), self.limit("cpuset.cpus.effective")),
                          ((1, 512, 0), str(512 * MIB), "0-0"))
         self.node(fail=[])
@@ -230,7 +246,7 @@ class Resize(Lxc, bakery.RefreshBase):
         self.uses("cpuset.cpus.effective", "0-3")
         self.uses("memory.swap.max", 512 * MIB)
         self.node(fail=["9011|ssh-keygen -yf"])
-        self.assert_failed(step="health check")   # to cores 1, swapMiB 0
+        self.assert_failed(step="health check", held=True)   # to cores 1, swapMiB 0
         self.assertNotIn("cores", self.cfg())
         self.assertEqual((int(self.cfg()["swap"]), self.limit("memory.swap.max")), (512, str(512 * MIB)),
                          "written, not deleted: a deleted line would leave the running container none")
@@ -238,7 +254,7 @@ class Resize(Lxc, bakery.RefreshBase):
     def test_a_limit_the_container_didnt_get_is_a_failure(self):
         self.lt.update(cores=2, memoryMiB=1024)
         self.node(cgroup_stuck=["memory.max"])
-        self.assert_failed("it runs with memoryMiB 512, not 1024", "CT 9011 has its old sizes")
+        self.assert_failed("it runs with memoryMiB 512, not 1024", "CT 9011 has its old sizes", held=True)
         self.assertEqual(self.sizes(), (1, 512, 0))
 
     def test_a_refused_set_leaves_it_as_it_was(self):
@@ -268,7 +284,7 @@ class Resize(Lxc, bakery.RefreshBase):
         def mismatch(g, values):
             raise subprocess.CalledProcessError(255, ["pvesh", "get"], "", "no answer")
         self.patch("size_mismatch", mismatch)
-        self.assert_failed("CT 9011 may still have the new sizes", "no answer", step="restore")
+        self.assert_failed("CT 9011 may still have the new sizes", "no answer", step="restore", held=True)
 
     def test_a_set_that_timed_out_is_followed_by_the_old_sizes(self):
         """It may still land on the container's node, so an unchanged config isn't taken for an answer."""
@@ -281,7 +297,7 @@ class Resize(Lxc, bakery.RefreshBase):
                 raise pk.subprocess.TimeoutExpired(argv, 120)
             return real(argv, *a, **kw)
         with mock.patch.object(pk.subprocess, "run", run):
-            self.assert_failed("TimeoutExpired", "It still has its old sizes")
+            self.assert_failed("TimeoutExpired", "It still has its old sizes", held=True)
         self.assertEqual((self.sizes(), len(self.sets())), ((1, 512, 0), 1), "512 set again")
 
     def test_a_put_back_that_fails_too_says_so(self):
@@ -290,7 +306,7 @@ class Resize(Lxc, bakery.RefreshBase):
         text = self.assert_failed("CT 9011 may still have the new sizes", "putting memoryMiB 512 back failed",
                                   "CT is locked (backup)",
                                   "The refresh had failed first: CT 9011 failed its health check",
-                                  step="restore")
+                                  step="restore", held=True)
         self.assertNotIn("still runs", text)
 
     def test_a_container_that_grew_past_its_old_memory_isnt_squeezed_back(self):
@@ -300,7 +316,8 @@ class Resize(Lxc, bakery.RefreshBase):
             self.uses("memory.current", 900 * MIB)
             return False
         with mock.patch.object(pk.CtGuest, "healthy", grown):
-            self.assert_failed("it uses 850 MiB of memory now, more than memoryMiB 512", step="restore")
+            self.assert_failed("it uses 850 MiB of memory now, more than memoryMiB 512", step="restore",
+                               held=True)
         self.assertEqual(self.sizes(), (1, 1024, 0))
 
     def test_a_stop_after_the_set_puts_the_old_sizes_back_and_ends_the_run(self):
@@ -316,6 +333,179 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertIn("CT 9011 has its old sizes", self.posts[-1][1])
         self.assertEqual((self.sizes(), self.limit("memory.max")), ((1, 512, 0), str(512 * MIB)))
         self.assert_never_stopped()
+        self.assertNotIn("size:hello-ct", self.holds(), "cut short, not failed: tried again")
+
+    # ---- the scheduled run
+    def test_the_scheduled_run_sets_them_and_says_so(self):
+        self.lt.update(cores=2, memoryMiB=1024)
+        before, checks = len(self.posts), self.checks()
+        self.scheduled()
+        self.assertEqual([(a, t) for a, t in self.posts[before:]],
+                         [(False, ":white_check_mark: hello-ct: cores 1 → 2, memoryMiB 512 → 1024 applied to CT 9011 "
+                                  "while it ran, with no restart (the scheduled run)")], "and no drift warning first")
+        self.assertEqual((self.sizes(), self.limit("memory.max")), ((2, 1024, 0), str(GIB)))
+        self.assertEqual((len(self.sets()), self.checks()), (1, checks + 1))
+        self.assert_never_stopped()
+        self.assertNotIn("drift", self.scheduled())
+        self.assertEqual((len(self.sets()), len(self.posts) - before), (1, 1), "once")
+
+    def test_a_size_changed_by_hand_goes_back_to_the_templates(self):
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["memory"] = 2048
+        self.node(st)
+        self.uses("memory.max", 2 * GIB)
+        self.scheduled()
+        self.assertEqual((self.sizes(), self.limit("memory.max")), ((1, 512, 0), str(512 * MIB)))
+        self.assertIn("memoryMiB 2048 → 512 applied", self.posts[-1][1])
+
+    def test_only_in_its_window_and_not_with_a_disabled_template(self):
+        self.lt.update(memoryMiB=1024, refreshWindow="03:00-04:00")
+        self.assertIn("refresh hello-ct: outside its window 03:00-04:00; at the next one", self.scheduled())
+        self.lt["enabled"] = False
+        self.scheduled(NOW.replace(hour=3, minute=30))
+        self.assertEqual(self.sets(), [])
+        self.lt["enabled"] = True
+        self.scheduled(NOW.replace(hour=3, minute=30))
+        self.assertEqual(self.sizes(), (1, 1024, 0))
+
+    def test_a_pinned_container_and_a_busy_one_get_them_too(self):
+        self.lt.update(memoryMiB=1024, pin=self.guests()["hello-ct"]["image"], idleCheck={"command": "busy-now"})
+        self.node(fail=["9011|busy-now"])
+        out = self.scheduled()
+        self.assertEqual(self.sizes(), (1, 1024, 0))
+        self.assertNotIn("isn't idle", out, "nothing is interrupted, so it isn't asked")
+        self.assert_never_stopped()
+
+    def test_with_a_new_image_due_the_scheduled_run_only_swaps(self):
+        self.lt["enabled"] = False
+        self.assertEqual(self.run_it()[0], 0)   # build 2, the guest left on 1
+        self.lt.update(enabled=True, memoryMiB=1024)
+        self.before = len(self.calls())
+        self.scheduled()
+        self.assertNotEqual(self.cfg()["rootfs"], self.was["rootfs"])
+        self.assertEqual(int(self.cfg()["memory"]), 1024)
+        self.assertEqual(self.calls()[self.before:].count("--memory 1024"), 1, "with the swap, not on its own first")
+
+    def test_another_difference_is_only_reported(self):
+        self.lt["memoryMiB"] = 1024
+        self.lt["network"] = dict(self.lt["network"], vlan=200)
+        self.scheduled()
+        self.assertIn("Nothing changes a running guest by itself", self.posts[-1][1])
+        self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
+
+    def test_a_changed_secret_that_is_only_notified_doesnt_hold_them_up(self):
+        self.lt["memoryMiB"] = 1024
+        self.change_secret()
+        before = len(self.posts)
+        self.scheduled(NOW + datetime.timedelta(days=1))   # secrets are checked once a day, the launch's included
+        texts = [t for _, t in self.posts[before:]]
+        self.assertTrue(any("test-secret" in t and "not applied" in t for t in texts), texts)
+        self.assertEqual(self.sizes(), (1, 1024, 0))
+        self.assert_never_stopped()
+
+    def test_a_secret_rotation_applies_them_with_its_swap(self):
+        self.lt.update(memoryMiB=1024, secretRotation="auto")
+        self.change_secret()
+        self.scheduled(NOW + datetime.timedelta(days=1))
+        self.assertNotEqual(self.cfg()["rootfs"], self.was["rootfs"])
+        self.assertEqual(int(self.cfg()["memory"]), 1024)
+        self.assertEqual(self.calls()[self.before:].count("--memory 1024"), 1, "one path, not a resize and a swap")
+
+    def test_the_scheduled_run_leaves_a_stopped_container_alone(self):
+        self.lt["memoryMiB"] = 1024
+        st = self.node()
+        st["cts"]["9011"]["status"] = "stopped"
+        self.node(st)
+        before = len(self.posts)
+        self.scheduled()
+        self.assertEqual((self.sets(), self.posts[before:]), ([], []))
+
+    def test_a_swap_size_taken_out_of_the_template_stays_as_it_is(self):
+        self.lt.pop("swapMiB")
+        self.assertNotIn("drift", self.scheduled())
+        self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
+
+    def test_a_failed_scheduled_resize_is_held_and_warned_about_once_a_day(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.scheduled(fails=1)
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        for x in ("guest hello-ct not refreshed (health check)", "CT 9011 has its old sizes",
+                  "The scheduled run doesn't try these sizes again until the launch template or the image changes "
+                  "(`pvebakery refresh hello-ct` tries them now)"):
+            self.assertIn(x, text)
+        self.assertNotIn("Held", text)
+        self.assertEqual(list(self.holds()), ["size:hello-ct"], "not an image's hold: the up-to-date pass runs on")
+        self.assertEqual((self.sizes(), len(self.sets())), ((1, 512, 0), 2), "set, and put back")
+        before = len(self.posts)
+        for _ in range(2):
+            self.scheduled()
+        self.assertEqual(len(self.sets()), 2, "not tried again")
+        self.assertEqual(len(self.posts) - before, 1, "once a day")
+        self.assertIn("Setting them while it runs failed at health check", self.posts[-1][1])
+        self.scheduled(NOW + datetime.timedelta(days=1))
+        self.assertEqual(len(self.posts) - before, 2, "and the next day")
+        self.node(fail=[])
+        self.lt["memoryMiB"] = 768   # a template change ends it
+        self.scheduled()
+        self.assertEqual((self.sizes(), self.holds()), ((1, 768, 0), {}))
+
+    def test_a_refresh_by_name_ends_a_held_resize(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.scheduled(fails=1)
+        self.node(fail=[])
+        self.assertEqual(self.refresh()[0], 0)
+        self.assertEqual((self.sizes(), self.holds()), ((1, 1024, 0), {}))
+
+    def test_one_that_failed_by_name_isnt_repeated_by_the_scheduled_run(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.assert_failed(step="health check", held=True)
+        n = len(self.sets())
+        self.scheduled()
+        self.assertEqual(len(self.sets()), n)
+
+    def test_a_failed_rotation_and_a_resize_dont_share_a_record(self):
+        rotation = {"rotation": "digest", "image": self.guests()["hello-ct"]["image"], "step": "health check",
+                    "at": "2026-10-15T02:00:00Z"}
+        pk.write_json(pk.holds_path(), {"hello-ct": rotation})
+        self.lt["memoryMiB"] = 1024
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.scheduled(fails=1)
+        self.assertEqual(self.holds()["hello-ct"], rotation)
+        self.node(fail=[])
+        self.lt["memoryMiB"] = 768
+        self.scheduled()
+        self.assertEqual(self.holds(), {"hello-ct": rotation}, "its values aren't tried again")
+
+    def test_a_size_that_doesnt_fit_is_a_warning_a_day_and_tried_again(self):
+        self.lt["memoryMiB"] = 256
+        self.uses("memory.current", 450 * MIB)
+        before = len(self.posts)
+        self.scheduled()
+        self.scheduled()
+        self.assertEqual(len(self.posts) - before, 1)
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn(":warning: guest hello-ct: memoryMiB 512 → 256 not applied to CT 9011: it uses 400 MiB of memory "
+                      "now, more than memoryMiB 256. Nothing changed. Each scheduled run tries again", text)
+        self.assertEqual((self.sets(), pk.load_json(pk.holds_path())), ([], {}))
+        self.uses("memory.current", 100 * MIB)
+        self.scheduled()
+        self.assertEqual(self.sizes(), (1, 256, 0))
+
+    def test_a_locked_container_is_tried_again_by_the_next_run(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(ct_set_ok=0)
+        self.scheduled()
+        self.assertIn("CT is locked (backup)", self.posts[-1][1])
+        self.assertTrue(self.posts[-1][1].startswith(":warning:"))
+        self.assertEqual(self.sizes(), (1, 512, 0))
+        self.node(ct_set_ok=None)
+        self.scheduled()
+        self.assertEqual(self.sizes(), (1, 1024, 0))
 
     def test_cpu_lists_are_counted(self):
         self.assertEqual([pk.cpu_count(x) for x in ("0", "0-3", "0-3,7", "2,5-6", "")], [1, 4, 5, 3, 0])

@@ -489,7 +489,14 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **The release after v0.14.0**: nothing to change in the site config or the tree.
+- **The release after v0.14.0**: nothing to change in the site config or the tree, unless a container's size was changed
+  by hand and should stay (the first item).
+  - **The scheduled run now sets a container's cores, memory and swap to its launch template's**, while it runs and
+    inside its `refreshWindow`, when nothing else differs. It used to only report the difference. **A size changed by
+    hand (`pct set --memory` in an emergency, say) is put back to the template's at the next window, and so is one that
+    already differs when you upgrade:** put a size you want to keep in the launch template first. A resize that fails its
+    checks is put back and not tried again until the launch template or the image changes. VMs, and any other
+    difference, are still only reported ([tree.md](tree.md#a-containers-size)).
   - **New: [`jobs.max_builds`](#jobs), builds of different recipes at the same time.** The default is 1, one at a time
     as before. Set it only once every node has this release: an older one doesn't know the key and refuses the config.
     Remove it, and wait for the running builds to end, before going back.

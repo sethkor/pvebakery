@@ -7,7 +7,7 @@ call, which is where tests patch it.
 import re
 import subprocess
 
-from pvebakery import config, guest, instance, launch, pve, resize, schedule, secretprints, secretsrc
+from pvebakery import config, guest, instance, launch, pve, resize, schedule, secretprints, secretsrc, times
 
 
 def net_settings(line):
@@ -243,22 +243,32 @@ def forced_drift(lt, name, cur, lxc, log):
     return drift, secrets
 
 
-def drift_warning(lt, name, g, lxc, image, now, log):
+def drift_warning(lt, name, g, lxc, image, now, log, scheduled=False):
     """The up-to-date path's check: a log line every run and a ⚠️ once a day per guest while a
     running guest's config differs from its launch template in a field only a new guest gets (a template change, or
-    one by hand). Nothing is changed. The config is read with current=1: what the guest runs with, not a change by
+    one by hand). Nothing is changed here. The config is read with current=1: what the guest runs with, not a change by
     hand that's pending until its next start. A second drift found the same day is logged, and posted the next day.
-    Never raises: a config it can't read or make sense of is a log line."""
+    Never raises: a config it can't read or make sense of is a log line. Returns True, with no ⚠️, for a container that
+    differs only in cores, memory or swap in the scheduled run (<scheduled>), which sets them next
+    (resize.resize_scheduled); not if that failed before with this template on this image (resize.size_hold)."""
     try:
         drift = template_drift(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
             AttributeError) as e:
         log.line(f"{name}: up to date; template drift not checked ({type(e).__name__})")
-        return
+        return False
     if not drift:
-        return
+        return False
     what = drift_text(drift)
     log.line(f"{name}: up to date on {image}; template drift: {what}")
+    itself = "Nothing changes a running guest by itself"
+    if lxc and resize.size_only(drift):
+        h = resize.size_hold(lt, name, image)
+        if scheduled and not h:
+            return True
+        itself = "The scheduled run sets them while it runs (in its refreshWindow, if it has one)" if not h else (
+            f"Setting them while it runs failed at {h.get('step')} ({times.shown_time(h.get('at'))}), and the "
+            "scheduled run doesn't try again until the launch template or the image changes")
     how = ("a new VMID is a new guest, which no refresh makes: put the template's vmids back" if drift[0][0] == "vmids" else f"`{config.hint('refresh', name=name)}` applies them now with " + (
            ("a new slot from the same image, down a minute or two while its data volume moves over"
             if lt.get("dataVolume") else "no downtime (a new slot from the same image)") if lt["refresh"] == "two-slots"
@@ -268,4 +278,5 @@ def drift_warning(lt, name, g, lxc, image, now, log):
            else "a swap onto the same image (stopped for about a minute)") + ", or its next image does")
     schedule.daily_warn(name, f"drift:{name}", now, f":warning: guest {name}: {g.word} {g.vmid} is on its target image, but "
                f"its config differs from its launch template (a template change since it was made, or a change by "
-               f"hand): {what}. Nothing changes a running guest by itself: {how}", log)
+               f"hand): {what}. {itself}: {how}", log)
+    return False
