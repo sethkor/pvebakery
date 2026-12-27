@@ -370,7 +370,7 @@ def size_waits(lt, name, vmid, image, now, log, busy=False, rotation=False):
     log.line(f"{name}: {text}")
     hint = config.hint("refresh_force" if busy else "refresh", name=name)
     schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. `{hint}` "
-                        f"{'sets' if rotation else 'swaps'} it now{limits_note(name, g)}", log)
+                        f"{'tries that swap again' if rotation else 'swaps it'} now{limits_note(name, g)}", log)
 
 
 def resize_scheduled(lt, name, cur, now, log):
