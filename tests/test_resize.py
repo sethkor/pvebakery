@@ -275,7 +275,8 @@ class Resize(Lxc, bakery.RefreshBase):
                 raise RuntimeError("its cgroup can't be read")
             return real(g)
         self.patch("cgroup_sizes", cgroup_sizes)
-        text = self.assert_failed("CT 9011 couldn't be checked after its new sizes were refused", step="restore")
+        text = self.assert_failed("CT 9011 couldn't be checked after its new sizes were refused", step="restore",
+                                  held=True)
         self.assertNotIn("may still have", text)
 
     def test_a_read_that_fails_after_the_set_isnt_called_a_refusal(self):
@@ -506,6 +507,132 @@ class Resize(Lxc, bakery.RefreshBase):
         self.node(ct_set_ok=None)
         self.scheduled()
         self.assertEqual(self.sizes(), (1, 1024, 0))
+
+    def killed(self):
+        """The scheduled run in a forked child that dies like SIGKILL (no except, no finally) after the sizes are set,
+        as its health check begins."""
+        pid = os.fork()
+        if not pid:
+            try:
+                with mock.patch.object(pk.CtGuest, "healthy", lambda g: os._exit(9)):
+                    self.scheduled()
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+        self.assertEqual(self.holds()["size:hello-ct"]["step"], "started")
+
+    def test_a_killed_runs_size_is_checked_by_the_next_one(self):
+        self.lt["memoryMiB"] = 1024
+        self.killed()
+        self.assertEqual(self.sizes(), (1, 1024, 0), "no drift left to see")
+        before, checks = len(self.posts), self.checks()
+        out = self.scheduled()
+        self.assertIn("the size an unfinished resize left it is checked now", out)
+        self.assertEqual((self.checks(), self.holds(), len(self.posts)), (checks + 1, {}, before))
+        self.scheduled()
+        self.assertEqual(self.checks(), checks + 1, "once")
+
+    def test_a_killed_runs_size_that_fails_its_check_is_a_warning_a_day(self):
+        self.lt["memoryMiB"] = 1024
+        self.killed()
+        self.node(fail=["9011|ssh-keygen -yf"])
+        before = len(self.posts)
+        self.scheduled()
+        self.scheduled()
+        self.assertEqual(len(self.posts) - before, 1)
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        for x in ("from a resize that was cut off", "it fails its health check", "It had memoryMiB 512 before"):
+            self.assertIn(x, text)
+        self.node(fail=[])
+        self.scheduled()
+        self.assertEqual(self.holds(), {})
+
+    def test_nothing_is_set_if_the_record_cant_be_written(self):
+        self.lt["memoryMiB"] = 1024
+        real = pk.write_json
+
+        def write_json(path, data):
+            if path == pk.holds_path():
+                raise OSError(30, "Read-only file system")
+            return real(path, data)
+        self.patch("write_json", write_json)
+        self.scheduled()
+        self.assertIn("holds.json can't be written", self.posts[-1][1])
+        self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
+
+    def test_a_scheduled_put_back_that_fails_is_checked_again(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(fail=["9011|ssh-keygen -yf"], ct_set_ok=1)
+        self.scheduled(fails=1)
+        self.assertIn("CT 9011 may still have the new sizes", self.posts[-1][1])
+        self.assertEqual((self.sizes(), self.holds()["size:hello-ct"]["step"]), ((1, 1024, 0), "restore"))
+        self.scheduled()
+        self.assertIn("a resize that failed and couldn't be put back", self.posts[-1][1])
+        self.node(fail=[], ct_set_ok=None)
+        self.scheduled()
+        self.assertEqual(self.holds(), {})
+
+    def test_a_partly_applied_set_is_put_back_and_held(self):
+        """memory.high alone changed: neither the config nor memory.max shows it."""
+        self.lt["memoryMiB"] = 1024
+        high = self.limit("memory.high")
+        self.node(ct_set_partial=1)
+        self.scheduled(fails=1)
+        self.assertIn("Part of it had been: it has its old sizes again", self.posts[-1][1])
+        self.assertEqual((self.sizes(), self.limit("memory.high")), ((1, 512, 0), high))
+        n = len(self.sets())
+        self.scheduled()
+        self.assertEqual(len(self.sets()), n, "not every night")
+
+    def test_a_busy_containers_rotation_waits_but_its_size_doesnt(self):
+        self.lt.update(memoryMiB=1024, secretRotation="auto", idleCheck={"command": "busy-now"})
+        self.change_secret()
+        self.node(fail=["9011|busy-now"])
+        self.scheduled(NOW + datetime.timedelta(days=1))
+        self.assertEqual(self.sizes(), (1, 1024, 0))
+        self.assert_never_stopped()
+        self.assertEqual(pk.load_json(pk.idle_path())["hello-ct"]["skips"], 1, "the rotation still waits")
+
+    def test_its_failed_resize_isnt_recorded_as_the_rotations(self):
+        self.lt.update(memoryMiB=1024, secretRotation="auto", idleCheck={"command": "busy-now"})
+        self.change_secret()
+        self.node(fail=["9011|busy-now", "9011|ssh-keygen -yf"])
+        self.scheduled(NOW + datetime.timedelta(days=1), fails=1)
+        self.assertEqual(list(self.holds()), ["size:hello-ct"])
+        self.assertNotIn("a secret rotation", self.posts[-1][1])
+
+    def test_a_template_that_goes_back_ends_a_held_resize(self):
+        """B fails, A again, then B: tried again, whether the run that found no drift was scheduled or by name."""
+        for size, force in ((1024, False), (2048, True)):
+            was = self.lt["memoryMiB"]
+            self.lt["memoryMiB"] = size
+            self.node(fail=["9011|ssh-keygen -yf"])
+            self.scheduled(fails=1)
+            self.assertIn("size:hello-ct", self.holds())
+            self.lt["memoryMiB"] = was
+            self.node(fail=[])
+            self.assertEqual(self.refresh(force=force, rotate=not force)[0], 0)
+            self.assertEqual(self.holds(), {})
+            self.lt["memoryMiB"] = size
+            self.scheduled()
+            self.assertEqual(self.sizes(), (1, size, 0))
+
+    def test_a_size_waiting_for_a_busy_or_held_swap_is_reported(self):
+        self.lt["enabled"] = False
+        self.assertEqual(self.run_it()[0], 0)   # build 2, the guest left on 1
+        self.lt.update(enabled=True, memoryMiB=1024, idleCheck={"command": "busy-now"})
+        self.node(fail=["9011|busy-now"])
+        self.before, before = len(self.calls()), len(self.posts)
+        self.scheduled()
+        self.scheduled()
+        self.assertEqual(len(self.posts) - before, 1, "once a day")
+        self.assertIn("(memoryMiB 512 → 1024) and waits for its swap onto img-hello-ct-1.0.0-2.tar.zst, which waits "
+                      "until the guest is idle", self.posts[-1][1])
+        self.assertTrue(pk.set_hold(self.tree, "hello-ct", self.lt, "health check", NOW, pk.RunLog(lambda text: None)))
+        self.scheduled(NOW + datetime.timedelta(days=1))
+        self.assertIn("which is held", self.posts[-1][1])
+        self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
 
     def test_cpu_lists_are_counted(self):
         self.assertEqual([pk.cpu_count(x) for x in ("0", "0-3", "0-3,7", "2,5-6", "")], [1, 4, 5, 3, 0])

@@ -263,6 +263,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                   if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
     drift, secrets = forced or ([], [])
     resized = None
+    sizes_due = False   # a container whose cores, memory or swap this scheduled run sets
     if lxc and resize.size_only(drift, secrets):   # set while it runs; then the up-to-date pass below, as on any run
         resized = resize.resize_ct(lt, name, cur, now, log)
         forced = None
@@ -275,7 +276,6 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         # failing): nothing is touched, and gone_from_cluster isn't asked.
         active = cur.get("active")
         alive = False   # ours and running: only then is its secret rotation checked
-        sizes_due = False   # a container whose cores, memory or swap this scheduled run sets
         try:
             where = guest_node(active) if active else None
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:
@@ -302,7 +302,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                     if not m or (not lxc and m.group(1) != image_note(image).split(": ", 1)[1]) or rb:
                         set_note(g, image, rb)
                         log.line(f"{name}: up to date; {image_note(image, rb)} written into its description")
-                    # never raises
+                    # never raises but for a stop
                     sizes_due = configdrift.drift_warning(lt, name, g, lxc, image, now, log, scheduled=rotate)
                     if cur.get("drop") and not lxc:   # old root disks a swap couldn't delete
                         left = recovery.drop_recorded(g, name, state, log)
@@ -362,6 +362,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     # isn't counted as a busy window.
     if not idlecheck.idle_gate(lt, name, cur, image, lxc, now, log, by_name=force, skip=skip_idle,
                                rotation=rotating):
+        if sizes_due:   # the rotation's swap would have applied them: they don't wait for an idle guest
+            (getattr(log, "rotations", None) or {}).pop(name, None)   # a failed resize isn't the rotation's failure
+            return resize.resize_scheduled(lt, name, cur, now, log)
+        if lxc and not force and not rotating:
+            resize.size_waits(lt, name, cur.get("active"), image, now, log, busy=True)
         return None
     # Each path below reads the secrets (secretsrc.read_secrets) just before its first change to a guest (the idle
     # slot's destroy, a swap's marker, a create), and after any return that changes nothing: one that can't be read
@@ -940,12 +945,20 @@ def hold_warning(name, h, now, log):
                f"launch template changes. `{config.hint('refresh', name=name)}` tries it now", log)
 
 
-def held_upkeep(name, lt, log):
-    """A held two-slots template with a dataVolume: its active slot's missing replication jobs made again. A handover
+def held_upkeep(tree, name, lt, now, log):
+    """A held container's changed size, which waits for the held swap, reported (resize.size_waits). And a held
+    two-slots template with a dataVolume: its active slot's missing replication jobs made again. A handover
     whose replica drop timed out (a target offline) sets the old slot's jobs up again at once, but a job still waiting
     for its removal then counts as there, so that target gets none once the removal finishes; and while the template is
     held, the up-to-date pass that would add it doesn't run. Nor does the one that would put the slot back in its
     `haRule`, if the put-back couldn't: that's tried here too. Best effort: a log line."""
+    if containers.is_lxc(tree, lt):
+        try:
+            active = (common.load_json(guest.guests_path()).get(name) or {}).get("active")
+        except (OSError, ValueError, AttributeError):
+            return
+        resize.size_waits(lt, name, active, target_image(tree, lt), now, log)
+        return
     if lt["refresh"] != "two-slots" or not lt.get("dataVolume") or not lt.get("replicate"):
         return
     try:
@@ -994,7 +1007,7 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=Fal
         h = None if force else held(tree, name, lt)
         if h:
             hold_warning(name, h, now, log)
-            held_upkeep(name, lt, log)
+            held_upkeep(tree, name, lt, now, log)
             continue
         fails += refresh_one(tree, name, lt, now, log, force, rotate, skip_idle)
     # A run that began before a window opened and is still going when it does: the scheduled run's start joined it
@@ -1008,7 +1021,7 @@ def refresh_each(tree, now, only, log, force, clock, rotate=False, skip_idle=Fal
             h = held(tree, name, lt)
             if h:
                 hold_warning(name, h, at, log)
-                held_upkeep(name, lt, log)
+                held_upkeep(tree, name, lt, at, log)
                 continue
             fails += refresh_one(tree, name, lt, at, log, rotate=rotate)
         else:

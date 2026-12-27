@@ -706,10 +706,15 @@ How a refresh fails:
   runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values put back
   if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
   (`resize.resize_scheduled`), last in an up-to-date guest's pass: after the rotation check, since a rotation's swap
-  applies the sizes itself, and never in a build's refreshes. One that failed once the sizes were set is recorded in
-  `holds.json` under a key of its own (`size:<guest>`, with the image and the launch template's hash), and the scheduled
-  run doesn't try it again until either changes. It isn't a hold on the guest: the up-to-date pass still runs, and a
-  failed rotation's entry is neither replaced nor cleared by it.
+  applies the sizes itself, and never in a build's refreshes. Every resize has an entry
+  in `holds.json` under a key of its own (`size:<guest>`: the image, the launch template's hash, the step and the old
+  sizes), written before the set and removed when it ends well or changed nothing. One that failed once anything had
+  changed keeps it, with the step that failed, and the scheduled run doesn't try it again until the image or the
+  template changes. It isn't a hold on the guest: the up-to-date pass still runs, and a failed rotation's entry is
+  neither replaced nor cleared by it. That pass ends the entry of a container that has its template's sizes
+  (`resize.settle`), after a health check if the run was killed or the put-back failed. A set that Proxmox refused may
+  have changed some of the cgroup's limits before its error (never the config), so those are compared with what they
+  were.
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
   every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
   offline, the image not cached there, its root disk's size not known) and a two-slots VM's image check on the

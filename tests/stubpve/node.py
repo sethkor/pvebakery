@@ -54,15 +54,17 @@ def taken(v):   # like Proxmox: no create over a VMID any guest on any node has
     if v in vms or v in cts or any(str(o["vmid"]) == v for o in st.get("others", [])):
         print(f"unable to create VM {v}: it already exists", file=sys.stderr)
         sys.exit(255)
-def cgroup(v):
+def cgroup(v, only=None):
     # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
-    # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. What it uses is
+    # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. <only>: the
+    # files a set that then failed had written. What it uses is
     # written at its start, for a test to change: 100 MiB in use, 50 MiB of page cache, no swap.
     root = st.get("cgroup_dir")
     if not root:
         return
     x, dr = cts[str(v)], os.path.join(root, "lxc", str(v))
     files = {"memory.max": int(x["cfg"].get("memory", 512)) * 2**20,
+             "memory.high": int(x["cfg"].get("memory", 512)) * 1016 * 2**10,
              "memory.swap.max": int(x["cfg"].get("swap", 512)) * 2**20,
              "cpuset.cpus.effective": f"0-{min(int(x['cfg'].get('cores', 4)), 4) - 1}"}
     if not os.path.isdir(dr):
@@ -72,7 +74,7 @@ def cgroup(v):
         files.update({"memory.current": 150 * 2**20, "memory.swap.current": 0,
                       "memory.stat": f"anon {100 * 2**20}\nactive_file {20 * 2**20}\ninactive_file {30 * 2**20}"})
     else:
-        files = {k: f for k, f in files.items() if k not in st.get("cgroup_stuck", [])}
+        files = {k: f for k, f in files.items() if k not in st.get("cgroup_stuck", []) and (not only or k in only)}
     for k, text in files.items():
         with open(os.path.join(dr, k), "w") as f:
             f.write(f"{text}\n")
@@ -554,6 +556,14 @@ elif me == "pvesh":
                 print("CT is locked (backup)", file=sys.stderr)
                 sys.exit(255)
             st["ct_set_ok"] -= 1
+        if st.get("ct_set_partial"):   # ct_set_partial: n sets that fail at memory.max, after swap's and memory.high
+            st["ct_set_partial"] -= 1   # were written; Proxmox then leaves the config as it was
+            was, c["cfg"] = c["cfg"], {**c["cfg"], **{k[2:]: x for k, x in opts.items()}}
+            cgroup(gp[4], only=("memory.swap.max", "memory.high"))
+            c["cfg"] = was
+            save()
+            print("unable to hotplug memory: write failed", file=sys.stderr)
+            sys.exit(255)
         if opts.get("--delete") == "cores":   # as Proxmox: every host core
             c["cfg"].pop(opts.pop("--delete"))
         if "--delete" in opts:   # as Proxmox: an unusedN line deleted frees its volume, which must be on the node

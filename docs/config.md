@@ -495,8 +495,8 @@ entry below says what to change; read it before you deploy that release.
     inside its `refreshWindow`, when nothing else differs. It used to only report the difference. **A size changed by
     hand (`pct set --memory` in an emergency, say) is put back to the template's at the next window, and so is one that
     already differs when you upgrade:** put a size you want to keep in the launch template first. A resize that fails its
-    checks is put back and not tried again until the launch template or the image changes. VMs, and any other
-    difference, are still only reported ([tree.md](tree.md#a-containers-size)).
+    checks is put back and not tried again until the launch template or the image changes, or `pvebakery refresh <name>`
+    applies it. VMs, and any other difference, are still only reported ([tree.md](tree.md#a-containers-size)).
   - **New: [`jobs.max_builds`](#jobs), builds of different recipes at the same time.** The default is 1, one at a time
     as before. Set it only once every node has this release: an older one doesn't know the key and refuses the config.
     Remove it, and wait for the running builds to end, before going back.

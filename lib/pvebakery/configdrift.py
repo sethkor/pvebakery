@@ -248,15 +248,19 @@ def drift_warning(lt, name, g, lxc, image, now, log, scheduled=False):
     running guest's config differs from its launch template in a field only a new guest gets (a template change, or
     one by hand). Nothing is changed here. The config is read with current=1: what the guest runs with, not a change by
     hand that's pending until its next start. A second drift found the same day is logged, and posted the next day.
-    Never raises: a config it can't read or make sense of is a log line. Returns True, with no ⚠️, for a container that
+    Never raises but for a stop: a config it can't read or make sense of is a log line. Returns True, with no ⚠️, for a container that
     differs only in cores, memory or swap in the scheduled run (<scheduled>), which sets them next
-    (resize.resize_scheduled); not if that failed before with this template on this image (resize.size_hold)."""
+    (resize.resize_scheduled); not if that failed before with this template on this image (resize.size_hold). A
+    container whose sizes are the template's has an earlier resize's entry settled (resize.settle)."""
     try:
         drift = template_drift(lt, g, pve.pvesh_json("get", g.api("/config"), "--current", "1"), lxc)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
             AttributeError) as e:
         log.line(f"{name}: up to date; template drift not checked ({type(e).__name__})")
         return False
+    fields = {f for f, _, _ in drift}
+    if lxc and not fields & {"vmids", *resize.SIZE_FIELDS.values()}:   # vmids: nothing else was compared
+        resize.settle(lt, name, g, now, log)
     if not drift:
         return False
     what = drift_text(drift)

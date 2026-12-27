@@ -512,10 +512,12 @@ template to keep it.
 
 - **Swaps come first.** With a new image due, or a secret that `secretRotation: auto` rotates in that run, the swap
   applies the size, with no resize before it. A changed secret that only gets a ⚠️ (`notify`) doesn't hold the size up:
-  the container keeps the secrets it has.
+  the container keeps the secrets it has. Nor does a rotation that waits for an idle guest. A new image's swap that is
+  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so.
 - **A resize that failed after the sizes were set isn't tried again**, whether a refresh by name or the scheduled run
   made it, until the launch template, its hook script or the image changes, or `pvebakery refresh <name>` applies it.
-  The guest's other upkeep goes on, and a ⚠️ a day reports the drift and the failure.
+  A template that goes back to the old sizes ends it too, so the new ones can be tried again later. The guest's other
+  upkeep goes on, and a ⚠️ a day reports the drift and the failure.
 - **Where nothing was changed** (it uses more than the new limit, or a backup holds its lock) the next scheduled run
   tries again, with a ⚠️ a day, not a ❌.
 - **Left alone:** a disabled template and a stopped container. A template pinned to an image has its size applied like
@@ -535,9 +537,11 @@ In both cases:
   runs.
 - **Put back** if a value isn't in effect, the health check fails or the run is stopped: the old values are set and read
   back, and the ❌ says so. If that fails too, or the container has come to use more than the old limit, the ❌ says it
-  may still have the new sizes: look at it by hand, because its config may then match the template and no drift be
-  reported. The same goes for a run killed outright (a node reboot) before its health check. After any other failure
-  the drift is reported until a refresh succeeds.
+  may still have the new sizes. Its config may then match the template, with no drift to report, and so may that of a
+  run killed outright (a node reboot) before its health check. So each resize is recorded in the cluster state before
+  it sets anything (no record, no resize), and the next run that finds one unfinished checks the limits and the health
+  check again: a ⚠️ a day, with the old sizes, until they pass. After any other failure the drift is reported until a
+  refresh succeeds.
 - It isn't asked its `idleCheck`, since nothing is interrupted. A stopped container is left alone, one HA has moved is
   changed on the node it's on, and the library lock keeps it apart from other jobs that change guests, as for any
   refresh.
