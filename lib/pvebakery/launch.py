@@ -797,6 +797,25 @@ def refresh_template(tree, name, now, log):
     return f"{name}: " + "; ".join(done)
 
 
+def template_found(slots, image):
+    """{active, image} of the pair's current template when guests.json doesn't name one that's there (its row was lost,
+    or names one destroyed by hand), or None: of the finished templates in <slots> ({VMID: Guest}), the one whose
+    note (host side) says it's from <image>, the target, else the one from the newest image. Destroying whichever
+    VMID comes first could take the one the pool clones."""
+    found = []
+    for v, g in slots.items():
+        cfg = g.config() if g.exists() else {}
+        m = guest.NOTE_IMAGE.search(str(cfg.get("description", "")))
+        file = f"{m.group(1)}.qcow2" if m else ""
+        key = distribution.image_key(file)
+        if key and str(cfg.get("template", "0")) == "1":
+            found.append((file == image, key[1:], -v, file))
+    if not found:
+        return None
+    _, _, v, file = max(found)
+    return {"active": -v, "image": file}
+
+
 def refresh_template_node(tree, name, row, image, now, log):
     """refresh_template for one node's pair; returns what it did (None if nothing), or raises BuildFailed."""
     lt = dict(tree["launch-templates"][name], node=row["node"], vmids=row["vmids"])
@@ -813,6 +832,14 @@ def refresh_template_node(tree, name, row, image, now, log):
         if g.exists() and (guest_node(v) != node or not g.ours()):
             raise instance.BuildFailed("refresh", "tags", f"VM {v} isn't a {g.tags()} VM on {node}; not touching {node}'s pair")
     active = cur.get("active") if cur.get("active") in slots and slots[cur["active"]].exists() else None
+    if not active:
+        found = template_found(slots, image)
+        if found:
+            cur = dict(found, at=times.stamp(now), previous=None)
+            active = cur["active"]
+            save(cur)
+            log.line(f"{name}: guests.json named no template VM on {node} that's there; VM {active}, made from "
+                     f"{cur['image']}, is taken as the current one")
     a, b = row["vmids"]
     older = (b if active == a else a) if active else None
     if active and cur.get("image") == image:

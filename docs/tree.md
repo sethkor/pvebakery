@@ -642,6 +642,10 @@ written then, by the mount after boot), so `RequiresMountsFor=` alone doesn't ho
 the volume starts from the launch command, which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount
 point so a boot without it skips it.
 
+If HA moved either slot to another node while the new one was made, the refresh stops before step 2: nothing is
+stopped but the new slot, the old one runs on with its volume, and the ❌ isn't held, since the next refresh makes the
+new slot beside the volume.
+
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
 is held (step `handover`). A `haRule` the old slot can't join again is only a log line: the guest runs without it, and
@@ -804,7 +808,9 @@ Per node, two VMIDs used in turn. When a new image arrives, each node gets a Pro
 VMID not in use; it is never started. The older template is destroyed once no linked clone uses it. Whatever makes the
 linked clones (a CI runner manager, say) is the site's software. A template VM is tagged `naming.tags.template` and
 `<name>` (not `lt-<name>`), and pvebakery's state names each node's current one (`nodes.<node>.active` in
-`guests.json`).
+`guests.json`). If that names none that's there (the row was lost), the next refresh takes the pair's template made from
+the target image, else from the newest one, as the current one and records it, so the one being cloned isn't the one
+destroyed to make room.
 
 | Key | Required | Meaning |
 |---|---|---|

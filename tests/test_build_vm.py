@@ -1424,6 +1424,34 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(self.in_storage(f), "x")
         self.assertNotIn(f, self.binned())
 
+    def test_a_bad_copy_in_the_bin_goes_when_storages_is_the_manifests(self):
+        f = self.pinned_in_the_bin()
+        self.in_storage(f, "x")
+        with open(os.path.join(pk.BIN, f), "w", encoding="utf-8") as fh:
+            fh.write("cut sh")
+        self.distribute_quietly()
+        self.assertEqual(self.in_storage(f), "x")
+        self.assertNotIn(f, self.binned())
+
+    def test_two_copies_are_both_kept_when_neither_is_the_manifests(self):
+        f = self.pinned_in_the_bin()
+        self.in_storage(f, "another")
+        with open(os.path.join(pk.BIN, f), "w", encoding="utf-8") as fh:
+            fh.write("cut sh")
+        out = self.distribute_quietly()
+        self.assertEqual(self.in_storage(f), "another")
+        self.assertIn(f, self.binned())
+        self.assertTrue(any("neither is its manifest's" in x for x in out), out)
+
+    def test_a_bin_that_cant_be_listed_is_a_log_line(self):
+        def refuse(*a, **k):
+            raise OSError(5, "Input/output error")
+        self.patch("in_bin", refuse)
+        out = []
+        pk.unbin_pins(self.tree, out.append)
+        self.assertEqual(out, [f"lifecycle: no pinned image taken out of the recycle bin on {LOCAL}: OSError: "
+                               "[Errno 5] Input/output error"])
+
     def test_the_runner_empties_the_bin_oldest_first_for_room(self):
         """Free space is read once and each deleted file's blocks added (ZFS frees them late): 1 MiB files, 5 GiB
         free, 1.5 MiB more needed: the two oldest go, the newest stays."""
