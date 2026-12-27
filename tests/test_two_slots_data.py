@@ -370,6 +370,37 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertEqual(self.guests()["hello"]["active"], 9001)
         self.assertIn("VM 9002 is stopped with a data volume (scsi1)", self.alerts()[-1])
         self.assertIn("`qm destroy 9002 --purge 1`", first)
+        self.node(strays={})   # the volume freed, the half-made slot forgotten
+        self.run_it()
+        self.assertEqual((self.vm(9001)["image"], self.vm(9001)["status"]), (IMG1, "running"), "untouched still")
+        alert = self.alerts()[-1]
+        self.assertIn("doesn't record it as the active slot, and VM 9001, the recorded one, runs without that volume",
+                      alert)
+        self.assertIn("`qm disk move 9002 scsi1 --target-vmid 9001 --target-disk scsi1`", alert)
+        st = self.node()
+        st["vms"].pop("9002")
+        self.node(st)
+        self.run_it()
+        self.assertEqual((self.guests()["hello"]["active"], self.vm(9002)["status"]), (9002, "running"))
+        self.assertTrue(self.data(9002))
+
+    def test_a_first_slot_kept_before_it_had_a_volume_is_only_the_idle_one(self):
+        real = pk.Guest
+
+        def fails(g, *a, **kw):
+            real.create_from(g, *a, **kw)
+            raise pk.BuildFailed("refresh", "resize", "planted")
+        self.node(strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        self.patch("Guest", type("Guest", (real,), {"create_from": fails}))
+        self.run_it()
+        self.assertIsNone(self.data(9001))
+        self.assertIn("is stopped and kept", self.alerts()[-1])
+        self.assertNotIn("qm destroy", self.alerts()[-1], "the next refresh makes it again once the volume is gone")
+        self.patch("Guest", real)
+        self.node(strays={})
+        self.run_it()
+        self.assertEqual((self.guests()["hello"]["active"], self.vm(9001)["status"]), (9001, "running"))
+        self.assertTrue(self.data(9001))
 
     def test_a_recorded_stopped_slot_beside_a_volume_no_config_names_is_still_the_rollback(self):
         self.run_it()

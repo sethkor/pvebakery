@@ -39,6 +39,8 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
     cfg = g.config()
     old = cfg["rootfs"].split(",", 1)[0]
     gib = int(max(disk, instance.disk_gib(cfg["rootfs"])))
+    m = re.search(r",size=([^,]+)", cfg["rootfs"])
+    size = m.group(1) if m else ""   # the old one's, as its line has it: a put-back writes that, not the new one's
     note = str(cfg.get("description", ""))
     m = guest.NOTE_IMAGE.search(note)
     was = m.group(1) if m else cur.get("image") or "unknown"   # what the old root filesystem runs, for its note
@@ -78,8 +80,8 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
     # filesystem back (SIGKILL after TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts
     # the old one back, or frees the new volume, before anything else (resume_ct, as resume_swap for a VM). No
     # marker, nothing made.
-    state[name] = dict(cur, swap={"rootfs": old, "new": new, "node": g.node, "gib": gib, "image": image, "was": was,
-                                  "at": times.stamp(now), **({"config": before} if fields else {})})
+    state[name] = dict(cur, swap={"rootfs": old, "new": new, "node": g.node, "gib": gib, "size": size, "image": image,
+                                  "was": was, "at": times.stamp(now), **({"config": before} if fields else {})})
     try:
         common.write_json(guest.guests_path(), state)
     except OSError as e:   # /etc/pve/priv read-only (no quorum)
@@ -113,14 +115,15 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
     try:
         g.stop()
         stopped_in = round(time.monotonic() - down)
-        g.swap(new, gib, old, launch.image_note(image), fields)   # the rollback line only once the check has passed
+        # The note's rollback line only once the check has passed
+        g.swap(new, f"{gib}G", old, launch.image_note(image), fields)
         g.start()
         g.prepare()
     except BaseException as e:   # anything after the stop, a SIGTERM included: the old root filesystem back, up again
         with recovery.stop_deferred():   # a stop now waits until the put-back is done
             log.line(f"{name}: refresh failed ({e}); putting {old} back")
             try:
-                g.swap_back(old, new, gib, was, log, before)
+                g.swap_back(old, new, size, was, log, before)
             except instance.BuildFailed as r:   # the marker stays: the next run puts it back
                 raise recovery.restore_failed(e, r) from None
             clear_swap(name, cur, state, log)
