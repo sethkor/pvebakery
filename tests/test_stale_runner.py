@@ -62,9 +62,9 @@ class StaleRunner(bakery.RefreshBase):
         does, since a recipe's only ever grows. Build 3 is the newest, not the first to go."""
         self.built(2)
         self.elsewhere(3, record=False)
-        self.assertEqual(pk.manifests_behind(), {})
         self.distribute()
         self.assertEqual(self.on_other(), [IMG1, IMG2, IMG3], "1 and 2 are the runner's newest two; 3 is newer still")
+        self.assertEqual(pk.manifests_behind(), {})
 
     def test_an_image_with_no_manifest_here_is_placed_by_its_build_number(self):
         """One between two builds this node knows goes after the older of them, not before every known build."""
@@ -83,7 +83,6 @@ class StaleRunner(bakery.RefreshBase):
             f.write(b"its baseline")
         record = os.path.join(pk.CLUSTER_RECORDS, "hello.json")
         os.remove(record)   # the builds' own, naming build 2 as current
-        self.assertEqual(pk.manifests_behind(), {"hello": (3, 2)})
         del self.posts[:]
         out = self.distribute()
         out += self.distribute()
@@ -93,6 +92,7 @@ class StaleRunner(bakery.RefreshBase):
         self.assertTrue(any("hello" in line and "not pruned" in line and BEHIND in line for line in out), out)
         self.assertEqual(len(self.alerts()), 1, self.posts)
         self.assertIn("hello (state.json records build 3, the newest manifest here is build 2)", self.alerts()[0])
+        self.assertEqual(pk.manifests_behind(), {"hello": (3, 2)})
         # Its manifest arrives (copied from a node that has it): nothing is behind, and the record is written again
         with open(self.manifest(2), encoding="utf-8") as f:
             m = json.load(f)
@@ -119,12 +119,12 @@ class StaleRunner(bakery.RefreshBase):
         self.elsewhere(1, record=False)   # beyond keep on node2
         with open(pk.STATE, "w", encoding="utf-8") as f:
             f.write("{not json")
-        self.assertIsNone(pk.manifests_behind())
-        self.assertIsNone(pk.target_image(self.tree, self.tree["launch-templates"]["hello"]))
         del self.posts[:]
         self.distribute()
         self.assertEqual(self.on_other(), [IMG1, IMG2, IMG3])
         self.assertEqual(len(self.alerts("state.json can't be read")), 1, self.posts)
+        self.assertIsNone(pk.target_image(self.tree, self.tree["launch-templates"]["hello"]))
+        self.assertIsNone(pk.manifests_behind())
 
     # ---- the guests
 
@@ -138,7 +138,6 @@ class StaleRunner(bakery.RefreshBase):
 
     def test_guests_on_a_newer_build_are_not_refreshed_down(self):
         self.on_build_2()
-        self.assertEqual(pk.manifests_behind(), {"hello": (2, 1)})
         fails, out = self.refresh_now()
         self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG2), out)
         self.assertEqual(self.vm(9001)["status"], "stopped", out)
@@ -148,6 +147,7 @@ class StaleRunner(bakery.RefreshBase):
         self.assertEqual(len(self.alerts()), 1, self.posts)
         self.assertIn("hello (state.json records build 2, the newest manifest here is build 1)", self.alerts()[0])
         self.assertIn("guests not refreshed: hello", self.alerts()[0])
+        self.assertEqual(pk.manifests_behind(), {"hello": (2, 1)})
         self.refresh_now()
         self.assertEqual(len(self.alerts()), 1, "once a day")
 

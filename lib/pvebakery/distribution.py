@@ -240,76 +240,6 @@ def newest_manifests(tree):
     return out
 
 
-def manifests_behind(manifests=None):
-    """{recipe: (the build state.json records, the build of this node's newest manifest of it, 0 with none)} for each
-    recipe with a good build this node has no manifest of. state.json is the cluster's, the same on every node; a
-    manifest is this node's own copy, pushed by whichever node was the runner then (sync_manifests). So a node that
-    was away while another built, and is the runner now, doesn't know that build: its newest is an older one. For
-    such a recipe distribute() prunes no image and launch.target_image() names none, so no guest is refreshed down,
-    until the manifests are here (copied from a node that has them) or this node has built the recipe itself.
-    None when state.json can't be read: every recipe then counts as behind. Fails closed: a wrong "behind" only
-    delays a prune or a refresh, and says so (behind_warning). <manifests>: newest_manifests(), if the caller has
-    it. A record without a build number (from before it was kept) says nothing: the lifecycle then still places an
-    image with no manifest here by its file's build number (distribute's age)."""
-    try:
-        state = common.load_json(config.STATE)
-    except (OSError, ValueError):
-        return None
-    if manifests is None:
-        manifests = newest_manifests(None)
-    recorded = {}
-    for rec in state.values():
-        if isinstance(rec, dict) and isinstance(rec.get("recipe"), str) and isinstance(rec.get("build"), int):
-            rn = rec["recipe"].partition("/")[0]
-            recorded[rn] = max(recorded.get(rn, 0), rec["build"])
-    out = {}
-    for rn, build in sorted(recorded.items()):
-        known = max((image_key(m["file"])[2] for m in manifests.get(rn) or []), default=0)
-        if build > known:
-            out[rn] = (build, known)
-    return out
-
-
-def is_behind(behind, rn):
-    """Whether recipe <rn> counts as behind, by manifests_behind()'s answer <behind> (None: every recipe does)."""
-    return behind is None or rn in behind
-
-
-def behind_text(behind, rn=None):
-    """What manifests_behind()'s answer <behind> (not {}) says, about recipe <rn> or about all of them."""
-    if behind is None:
-        return f"state.json can't be read ({config.STATE}), so this node can't tell whether its manifests are complete"
-
-    def one(r):
-        build, known = behind[r]
-        return (f"{r} (state.json records build {build}, "
-                + (f"the newest manifest here is build {known})" if known else "no manifest of it is here)"))
-    return "this node's manifests are behind for " + (one(rn) if rn else ", ".join(one(r) for r in sorted(behind)))
-
-
-def behind_warning(behind, log, now=None, guests=()):
-    """This node's manifests are behind (manifests_behind() gave <behind>, not {}), so images are kept and guests
-    left alone: a ⚠️ at most once a day (schedule.daily_warn), on top of each run's log lines. <guests>: the launch
-    templates a refresh left alone for it, which has a daily key of its own: a distribute that ran first that day
-    (it names no guest) doesn't keep the guests' names out of the alerts."""
-    here, lib = pve.here(), os.path.join(config.LIB, "images")
-    if behind is None:
-        why, until, whose = "", "Until it can", "any recipe"
-        fix = "Once it reads again the next run goes on by itself"
-    else:
-        why = (": another node built since, while this one was away or couldn't be reached, or the manifests were "
-               "removed here")
-        until, whose = "Until they are here", "such a recipe"
-        fix = (f"Copy the manifests from a node that has them (on {here}: `rsync -a --ignore-existing "
-               f"root@NODE:{lib}/ {lib}/`), or build the recipe again here")
-    schedule.daily_warn("lifecycle", "lifecycle:behind" + (":guests" if guests else ""), now or times.utc_now(),
-                        f":warning: lifecycle on {here}: {behind_text(behind)}{why}. {until} no image of {whose} "
-                        f"is pruned on any node, no baseline is removed, and no guest of it is refreshed unless its "
-                        f"launch template pins an image"
-                        + (f"; guests not refreshed: {', '.join(guests)}" if guests else "") + f". {fix}",
-                        types.SimpleNamespace(line=log))
-
-
 # Images checked against their manifest's sha512 in this refresh run (refresh_all clears it), by (node, file, sha512):
 # a run that refreshes several guests from one image hashes it once per node.
 _VERIFIED = set()
@@ -589,8 +519,8 @@ def need_room(n, m):
 def copy_out(m, log=print):
     """The image of manifest <m>, just published here, with its baseline and manifest, to every other online node, and
     nothing else: what a build does in distribute()'s place once this node isn't the runner, or its tree doesn't pass.
-    Nothing is pruned: this node may lack the manifests of what a new runner has built since, which is for the runner
-    to judge (manifests_behind). Returns the number of nodes that failed."""
+    Nothing is pruned: this node may lack the manifests of what a new runner has built since, and distribute() takes an
+    image without one for the oldest. Returns the number of nodes that failed."""
     local, name = pve.here(), m["file"]
     try:
         nodes, _ = pve.online_nodes()
@@ -623,8 +553,7 @@ def copy_out(m, log=print):
 def distribute(tree, log=print):
     """Every node online: the newest images of every recipe, as many as recipe_keep says (copied if missing, sha512
     checked), older ones of ours deleted unless pinned or a guest still runs them (the runner's go into the
-    recycle bin, recycle.py), and none of a recipe this node's manifests are behind for (manifests_behind: no baseline
-    is removed anywhere then either, and that recipe's record isn't written),
+    recycle bin, recycle.py),
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
     only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
@@ -654,15 +583,6 @@ def distribute(tree, log=print):
     manifests = newest_manifests(tree)
     published = {rn: [m for m in ms if is_published(m)] for rn, ms in manifests.items()}
     created = {m["file"]: times.time_key(m.get("created")) for ms in manifests.values() for m in ms}
-    # Each recipe's known builds, (build number, when built): where age() places a file with no manifest here
-    known = {}
-    for ms in manifests.values():
-        for m in ms:
-            k = image_key(m["file"])
-            known.setdefault(k[0], []).append((k[2], created[m["file"]]))
-    # A recipe another runner has built since this node last got its manifests (or all of them, None, when state.json
-    # can't say): this node's "newest" isn't, so nothing of that recipe is pruned, and no baseline removed, anywhere.
-    behind = manifests_behind(manifests)
     # A launch template's pin (a rollback through a PR) is kept, and copied, however old it is.
     pins = recycle.pins(tree)
     # The recycle bin, before `wanted` is read: a pinned image in it comes back out (and so is copied out again),
@@ -703,27 +623,21 @@ def distribute(tree, log=print):
         return f.removesuffix(LXC_EXT).removesuffix(".qcow2") in running
 
     def beyond_keep(have):
-        """{recipe: its images among <have> beyond its newest recipe_keep, but those the runner still wants or a
-        launch template pins (with or without a manifest here), oldest first}. No recipe this node's manifests are
-        behind for: prune() says so."""
+        """{recipe: its images among <have> beyond its newest recipe_keep, but those the runner still wants, oldest
+        first}."""
         mine = {}
         for f in have:
             k = image_key(f)
             if k:
                 mine.setdefault(k[0], []).append(f)
         return {r: [f for f in reversed(sorted(files, key=age, reverse=True)[recipe_keep(tree, r):])
-                    if f not in wanted and f not in pins]
-                for r, files in sorted(mine.items()) if not is_behind(behind, r)}
+                    if f not in wanted]
+                for r, files in sorted(mine.items())}
 
     def age(f):
-        """Sorts oldest built first: by the manifest's time, then the build number. A file with no manifest here (an
-        orphan, or a build another runner made while this node was away) is unknown, not the oldest: it goes by its
-        build number, which only ever grows per recipe, so just after the newest known build with a lower one, and
-        before every known build when there's none."""
-        r, _, build = image_key(f)
-        if f in created:
-            return created[f], build
-        return max((t for b, t in known.get(r, ()) if b < build), default=times.OLDEST), build
+        """Sorts oldest built first: by the manifest's time, else (a file with no manifest here) its build number,
+        which only ever grows per recipe."""
+        return created.get(f, times.OLDEST), image_key(f)[2]
 
     def find_waiting():
         """Fills <waiting> before the first node's prune, which may hold a newer image than another node's. A node
@@ -763,9 +677,6 @@ def distribute(tree, log=print):
         recorded."""
         have = ours(n)
         held = []
-        for r in sorted({image_key(f)[0] for f in have if image_key(f)}) if behind != {} else []:
-            if is_behind(behind, r):
-                tell(n, f"lifecycle: {r}'s images on {n} not pruned: {behind_text(behind, r if behind else None)}")
         for files in beyond_keep(have).values():
             for f in files:
                 if running is None:
@@ -843,8 +754,7 @@ def distribute(tree, log=print):
             else:
                 unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
                 sync_baselines(n, local, {**wanted, **unarchived}, log, running, manifests, deadline,
-                               # this node may be the runner next; behind: it may hold one this node doesn't know
-                               clear=not (ARCHIVE_HOOK and unseen) and behind == {})
+                               clear=not (ARCHIVE_HOOK and unseen))   # this node may be the runner next
             sync_manifests(n, local, log, deadline)
         except errors as e:
             failed(n, e)
@@ -853,9 +763,8 @@ def distribute(tree, log=print):
             unseen.append(n)
     # The runner's clean-up, once no node's archive can still need a baseline it would remove. A node may hold an image
     # this one no longer has, and its archive copies the baseline from here: so with an archive the baseline of every
-    # image on any node stays, and nothing goes in a run where a node was offline or failed. Nor while this node's
-    # manifests are behind: as on the other nodes, above.
-    if runner_synced and not (ARCHIVE_HOOK and unseen) and behind == {}:
+    # image on any node stays, and nothing goes in a run where a node was offline or failed.
+    if runner_synced and not (ARCHIVE_HOOK and unseen):
         try:
             unarchived = {f: by_file[f] for f, why in archived.items() if why is not None and f in by_file}
             held = {f: by_file[f] for f in holding if f in by_file}
@@ -866,8 +775,6 @@ def distribute(tree, log=print):
             if local not in failed_nodes:
                 failed_nodes.append(local)
     for rn, ms in published.items():
-        if is_behind(behind, rn):   # its newest here isn't the newest: the record stays as its runner wrote it
-            continue
         record = os.path.join(CLUSTER_RECORDS, f"{rn}.json")
         # None either while a recipe that publishes again waits for its build: its last published image was pruned
         if not recipe_keep(tree, rn) or (manifests[rn] and not is_published(manifests[rn][0])):
@@ -885,8 +792,6 @@ def distribute(tree, log=print):
                 log(f"distribute: {record} not written ({e})")
     if held_on:
         held_warning(held_on, log)
-    if behind != {}:
-        behind_warning(behind, log)
     not_archived = {f: archived[f] for f in sorted(archived, key=lambda f: bool(unarchivable(by_file.get(f))))
                     if archived[f] is not None}   # else in the order tried
     if not_archived:
@@ -894,7 +799,7 @@ def distribute(tree, log=print):
     # Only the nodes whose distribution went through (a failed one may lack the image)
     ok = [n for n in nodes if n not in failed_nodes]
     for rn, ms in published.items():
-        if ms and is_published(manifests[rn][0]) and recipe_keep(tree, rn) and not is_behind(behind, rn):
+        if ms and is_published(manifests[rn][0]) and recipe_keep(tree, rn):
             log(f"{config.LOG_PREFIX}: {ms[0]['image']} on {', '.join(ok) or 'no node'}"
                 + (f" ({', '.join(failed_nodes)} failed)" if failed_nodes else ""))
     return fails
