@@ -412,6 +412,67 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertEqual(int(self.cfg()["memory"]), 1024)
         self.assertEqual(self.calls()[self.before:].count("--memory 1024"), 1, "one path, not a resize and a swap")
 
+    def size_warnings(self, since):
+        """The ⚠️ posted since <since> that say this container's memory isn't its template's 1024."""
+        return [t for alert, t in self.posts[since:]
+                if t.startswith(":warning: guest hello-ct:") and "memoryMiB 512 → 1024" in t]
+
+    def test_a_size_a_failed_rotation_would_have_applied_is_reported(self):
+        """The rotation's swap applies the size, so nothing else does in that run: when it fails, that's said."""
+        day = NOW + datetime.timedelta(days=1)
+        self.lt.update(memoryMiB=1024, secretRotation="auto")
+        self.change_secret()
+        node, self.lt["node"] = self.lt["node"], "node9"   # offline: refused before the swap
+        before = len(self.posts)
+        self.scheduled(day, fails=1)
+        self.assertTrue(any("(a secret rotation)" in t for _, t in self.posts[before:]), self.posts[before:])
+        found = self.size_warnings(before)
+        self.assertEqual(len(found), 1, self.posts[before:])
+        self.assertIn("secret rotation", found[0])
+        self.assertIn("`pvebakery refresh hello-ct`", found[0])
+        self.assertEqual((self.sets(), self.sizes()), ([], (1, 512, 0)))
+        self.lt["node"] = node
+        self.scheduled(day + datetime.timedelta(hours=1))   # secrets already checked that day: the size goes in
+        self.assertEqual(self.sizes(), (1, 1024, 0))
+        self.assertEqual(len(self.size_warnings(before)), 1)
+
+    def test_a_size_whose_rotation_cant_read_its_secret_again_is_reported(self):
+        self.lt.update(memoryMiB=1024, secretRotation="auto")
+        self.change_secret()
+        real, reads = pk.read_secrets, []
+
+        def read(lt, log):
+            reads.append(lt["name"])
+            if len(reads) > 1:   # the rotation check read it; the swap can't
+                raise pk.SecretUnavailable(lt["name"], "s", "vault", "a/b", "no such item", temporary=False)
+            return real(lt, log)
+
+        self.patch("read_secrets", read)
+        before = len(self.posts)
+        self.scheduled(NOW + datetime.timedelta(days=1), fails=1)
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(len(self.size_warnings(before)), 1, self.posts[before:])
+        self.assert_never_stopped()
+
+    def test_a_size_whose_rotation_was_put_back_is_reported(self):
+        self.lt.update(memoryMiB=1024, secretRotation="auto")
+        self.change_secret()
+        self.node(fail=["9011|ssh-keygen -yf"])
+        before = len(self.posts)
+        self.scheduled(NOW + datetime.timedelta(days=1), fails=1)
+        self.assertEqual(self.sizes(), (1, 512, 0), "the old size back with the old root filesystem")
+        self.assertEqual(len(self.size_warnings(before)), 1, self.posts[before:])
+
+    def test_a_failed_rotation_with_another_difference_is_one_drift_warning(self):
+        """Another field differs too, so the up-to-date pass's own warning has named the size already."""
+        self.lt.update(memoryMiB=1024, secretRotation="auto", node="node9")
+        self.lt["network"] = dict(self.lt["network"], vlan=200)
+        self.change_secret()
+        before = len(self.posts)
+        self.scheduled(NOW + datetime.timedelta(days=1), fails=1)
+        self.assertEqual(len(self.size_warnings(before)), 1, self.posts[before:])
+        self.assertIn("network.vlan", self.size_warnings(before)[0])
+
     def test_the_scheduled_run_leaves_a_stopped_container_alone(self):
         self.lt["memoryMiB"] = 1024
         st = self.node()
