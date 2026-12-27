@@ -1674,6 +1674,31 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIsNone(self.on()["previous"])
         self.assertIn(f"• template runner-ephemeral on {OTHER}: VM 9024 from {IMG2}", pk.summary(self.tree, NOW))
 
+    def test_an_older_template_with_a_volume_no_config_names_stays(self):
+        # https://github.com/sethkor/pvebakery/issues/315
+        self.templates()
+        self.run_it()
+        self.node(strays={OTHER: ["local-zfs:vm-9023-disk-4"]})
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.on()["active"], 9024, "the new one is made and current")
+        self.assertIsNotNone(self.vm(9023), "the older one isn't destroyed")
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9023-disk-4"])
+        self.assertIn("local-zfs:vm-9023-disk-4", self.posts[-1][1])
+        self.node(strays={})
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertIsNone(self.vm(9023))
+
+    def test_a_worker_with_a_volume_no_config_names_keeps_working(self):
+        self.pool()
+        self.build()
+        self.node(strays={LOCAL: ["local-zfs:vm-9041-disk-4"]})
+        n = len(self.calls().splitlines())
+        self.build()   # a new image: every worker is due, 9041 first
+        self.assertEqual(self.node()["strays"][LOCAL], ["local-zfs:vm-9041-disk-4"])
+        self.assertNotIn(f"pvesh delete /nodes/{LOCAL}/qemu/9041 ", "\n".join(self.calls().splitlines()[n:]))
+        self.assertIn(9041, self.listed(), "refused before it's taken out of the pool")
+        self.assertTrue(any(a and "local-zfs:vm-9041-disk-4" in t for a, t in self.posts), self.posts)
+
     def test_a_new_image_waits_while_the_older_template_is_still_cloned(self):
         self.templates()
         self.run_it()

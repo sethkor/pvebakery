@@ -490,6 +490,11 @@ elif me == "qemu-img":
 elif me == "pvesh":
     path = a[1]
     gp = path.split("/")
+
+    def strays(storage, n, v):
+        """Volumes named for guest <v> that no config names: "strays", {node: [volume id, ...]}."""
+        return [{"volid": x} for x in st.get("strays", {}).get(n, []) if x.startswith(storage and storage + ":")
+                and f"-{v}-" in x]
     if len(gp) > 4 and gp[1] == "nodes" and gp[3] == "qemu" and gp[4] in vms:   # only a guest's own node answers
         x = vms[gp[4]]
         if x.get("node_down"):
@@ -589,7 +594,15 @@ elif me == "pvesh":
         save()
     elif a[0] == "get" and path.endswith(f"/storage/{DISK}/content"):   # a node's datasets of one guest
         v = a[a.index("--vmid") + 1]
-        out([{"volid": DISK + ":" + x} for x in st.get("vols", {}).get(gp[2], []) if f"-{v}-disk-" in x])
+        out([{"volid": DISK + ":" + x} for x in st.get("vols", {}).get(gp[2], []) if f"-{v}-disk-" in x]
+            + strays(DISK, gp[2], v))
+    elif a[0] == "get" and len(gp) == 4 and gp[3] == "storage":   # a node's storages; "storages": more of them
+        out([{"storage": DISK, "active": 1}] + [{"active": 1, **x} for x in st.get("storages", [])])
+    elif a[0] == "get" and path == "/storage":   # the same ones' configuration
+        out([{"storage": DISK, "type": "zfspool", "pool": DISK_POOL}] + st.get("storages", []))
+    elif (a[0] == "get" and len(gp) > 5 and gp[5] == "content"
+          and gp[4] in [x["storage"] for x in st.get("storages", [])]):
+        out(strays(gp[4], gp[2], a[a.index("--vmid") + 1]))
     elif a[0] == "create" and path.endswith(f"/storage/{DISK}/content"):
         opts = dict(zip(a[2::2], a[3::2]))
         assert opts["--format"] == "subvol" and opts["--size"].endswith("G"), opts
@@ -801,6 +814,10 @@ elif me == "pvesh":
             print(f"base volume '{DISK}:base-{v}-disk-0' is still in use by linked cloned", file=sys.stderr)
             sys.exit(255)
         vms.pop(v)
+        if "--destroy-unreferenced-disks" in a:   # as Proxmox: every volume named for the VM on its node goes too
+            gone = [x["volid"] for x in strays("", gp[2], v)]
+            if gone:
+                st["strays"][gp[2]] = [x for x in st["strays"][gp[2]] if x not in gone]
         st.setdefault("acl", {}).pop("/vms/" + path.split("/")[4], None)   # like Proxmox, --purge or not
         save()
     elif a[0] == "get" and path.endswith("/snapshot"):
