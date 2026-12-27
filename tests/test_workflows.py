@@ -86,9 +86,9 @@ class Workflows(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             jobs = yaml.safe_load(fh)["jobs"]
         runs = [s.get("run", "") for s in jobs["publish"]["steps"]]
-        create = next(i for i, r in enumerate(runs) if "gh release create" in r)
-        checks = [r for r in runs[:create] if "git/ref/tags/$TAG" in r]
-        self.assertEqual(len(checks), 1, "one publish step reads the tag again before the release is created")
+        attest = next(i for i, s in enumerate(jobs["publish"]["steps"]) if "attest-build" in s.get("uses", ""))
+        checks = [r for r in runs[:attest] if "git/ref/tags/$TAG" in r]
+        self.assertEqual(len(checks), 1, "one publish step reads the tag again before anything is made public")
         self.assertIn("object", jobs["version"]["outputs"])
         env = {"TAG": "v0.1.0", "GH_REPO": "o/r", "VERIFIED": "a" * 40}
         for says, want in (("echo " + "a" * 40, 0), ("echo " + "b" * 40, 1), ("exit 1", 1), ("true", 1)):
@@ -105,7 +105,7 @@ class Workflows(unittest.TestCase):
         run = next(s["run"] for s in steps if "shellcheck" in s.get("run", ""))
         files = {"a.sh": "echo a\n", "lib/check": "#!/bin/sh\ntrue\n", "lib/run it": "#!/usr/bin/env bash\ntrue\n",
                  "lib/py": "#!/usr/bin/env python3\n", "README": "see\n#!/bin/sh\n", "empty": "",
-                 "one": "#!/bin/bash -e"}
+                 "one": "#!/bin/bash -e", "crlf": "#!/bin/sh\r\n"}
         with tempfile.TemporaryDirectory() as d:
             for name, text in files.items():
                 os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
@@ -116,7 +116,7 @@ class Workflows(unittest.TestCase):
             code, out = self.run_step(run, d, "shellcheck", 'for a; do echo "checked: $a"; done')
         self.assertEqual(code, 0, out)
         got = sorted(line.removeprefix("checked: ") for line in out.splitlines() if line.startswith("checked: "))
-        self.assertEqual([g for g in got if g != "--version"], ["a.sh", "lib/check", "lib/run it", "one"])
+        self.assertEqual([g for g in got if g != "--version"], ["a.sh", "crlf", "lib/check", "lib/run it", "one"])
 
     def test_the_pull_request_template_gives_the_scan_that_passes(self):
         # Without the allowlist the scan finds the release key's public half, so the command as written always failed

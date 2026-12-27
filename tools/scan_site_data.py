@@ -32,6 +32,8 @@ IPV4 = re.compile(r"(?<![\d.])(?<!\b[vV])(\d{1,3}(?:\.\d{1,3}){3})(?!\d|\.\d)")
 IPV6 = re.compile(r"(?<![0-9A-Za-z:.])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![0-9A-Za-z:])")
 MAC = re.compile(r"(?<![0-9A-Fa-f:-])([0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\2){4}[0-9A-Fa-f]{2})(?![0-9A-Fa-f:-])")
 
+LINE_END = re.compile(rb"\r\0?\n?|\n")   # CRLF, CR or LF, in UTF-16 too
+
 # (category, regex, redact): redact=True prints only the first characters, so a CI log never repeats a secret.
 PATTERNS = [
     ("pem-block", re.compile(r"-----BEGIN [A-Z0-9 ]+-----"), False),
@@ -184,7 +186,7 @@ def scan_tree(root, site, allow, skip):
             print(f"{path}: can't read: {e.strerror}", file=sys.stderr)
             hits += 1
             continue
-        for n, line in enumerate(data.split(b"\n"), 1):
+        for n, line in enumerate(LINE_END.split(data), 1):
             for cat, text, redact in scan_bytes(line, site, allow):
                 print(f"{rel}:{n}: {cat}: {show(text, redact)}")
                 hits += 1

@@ -8,8 +8,8 @@
 # is for (tools/verify-release-tag.sh, then main's head). The checks (ci.yml) run again on that commit; then the
 # tarball (git archive, without CI and tests: the build step's pathspecs), SHA256SUMS and a build provenance
 # attestation of the tarball, in GitHub's attestation store and attached as its Sigstore bundle,
-# pvebakery-vX.Y.Z.tar.gz.sigstore.json (OpenSSF Scorecard's Signed-Releases looks at release files). Just before the
-# release is created the tag must still be the object that was verified. Only the publish job can write, and it runs
+# pvebakery-vX.Y.Z.tar.gz.sigstore.json (OpenSSF Scorecard's Signed-Releases looks at release files). Before the
+# attestation the tag must still be the object that was verified. Only the publish job can write, and it runs
 # nothing from the repo.
 name: Release
 
@@ -127,15 +127,9 @@ jobs:
         with:
           name: dist
           path: dist
-      # GitHub attests only in a public repository on this plan, so a private one (staging) releases without it
-      - name: Attest the tarball's build provenance
-        id: attest
-        if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/pvebakery-${{ needs.version.outputs.tag }}.tar.gz
       # The checks and the build took minutes, or days when "Re-run failed jobs" runs this job alone. The tag's object,
-      # not only its commit: one made again on the same commit may not be signed
+      # not only its commit: one made again on the same commit may not be signed. First, as an attestation is public
+      # for good
       - name: The tag is still the one the version job verified
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,6 +141,13 @@ jobs:
             { echo "::error::can't read the tag $TAG again"; exit 1; }
           [[ -n $VERIFIED && $now == "$VERIFIED" ]] || { echo "::error::$TAG is $now now, not the ${VERIFIED:-?}" \
             "that was verified: it moved while this ran. Nothing is released"; exit 1; }
+      # GitHub attests only in a public repository on this plan, so a private one (staging) releases without it
+      - name: Attest the tarball's build provenance
+        id: attest
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/pvebakery-${{ needs.version.outputs.tag }}.tar.gz
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}

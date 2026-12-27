@@ -100,6 +100,7 @@ class VerifyReleaseTag(unittest.TestCase):
         self.tag("v0.1.0", key="other")
         self.assertRefused("v0.1.0", "isn't signed by a key in")
 
+    @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgconf"), "needs gpg")
     def test_a_pgp_signature_is_refused_even_one_git_verifies(self):
         """git verify-tag takes any key in the caller's PGP keyring: only an SSH key in the file may sign a release."""
         home = os.path.join(os.path.dirname(self.d), "g")

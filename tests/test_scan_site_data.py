@@ -73,6 +73,14 @@ class ScanSiteData(unittest.TestCase):
                 self.assertIn(f": private-ipv4: {dotted(10, 7, 7, 7)}", out)
         self.assertEqual(self.scan_files({"f.txt": "nothing here\n".encode("utf-16")}, "--history")[0], 0)
 
+    def test_every_line_ending_counts_one_line(self):
+        for end in ("\n", "\r\n", "\r"):
+            for enc in ("utf-8", "utf-16-le", "utf-16-be"):
+                with self.subTest(end=end, enc=enc):
+                    text = end.join(("first", "", f"host {dotted(10, 7, 7, 7)}", "last"))
+                    code, out = self.scan_files({"f.txt": text.encode(enc)})
+                    self.assertEqual((code, out), (1, f"f.txt:3: private-ipv4: {dotted(10, 7, 7, 7)}\n"))
+
     def test_a_binary_files_strings_in_the_tree(self):
         """Its NULs end strings as often as they pad them: "ab", an address and "1" are three strings, not one."""
         data = b"\x7fELF\0ab" + b"\0" + dotted(10, 7, 7, 7).encode() + b"\0" + b"1\0\n"
