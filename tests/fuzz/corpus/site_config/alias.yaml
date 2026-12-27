@@ -1,0 +1,3 @@
+tree: &t /srv/tree
+state:
+  dir: *t

@@ -284,6 +284,47 @@ class Config(ConfigBase):
                          pk.load_config(self.write(
                              "runner: {check: [/usr/bin/leader], no_line: '(\\S+) no (\\S+)'}\n")))
 
+    def test_a_path_that_is_only_slashes_or_dots_is_refused(self):
+        """`//` read as the empty string, which a command then took as the current directory."""
+        for bad in ("//", "///", "/.", "/./", "/x/..", "/..//"):
+            with self.subTest(bad=bad):
+                self.fails(f"state:\n  records: '{bad}'\n", "state.records: an absolute path", 2)
+                self.fails(f"secrets:\n  sources:\n    t:\n      type: file\n      path: '{bad}'\n",
+                           "path: an absolute path other than /", 5)
+        for good, want in (("/srv/x/", "/srv/x"), ("/srv//x", "/srv//x"), ("/x", "/x")):   # as before
+            with self.subTest(good=good):
+                self.assertEqual(want, pk.load_config(self.write(f"state: {{records: {good}}}\n"))["state.records"])
+
+    def test_a_value_yaml_cant_read_names_its_line(self):
+        for text, line in (("tree: !!int x\n", 1), ("warn:\n  image_max_days: !!bool x\n", 2),
+                           ("storage:\n  quota: !!timestamp x\n", 2), ("timezone: 2026-13-45\n", 1),
+                           ("runner:\n  check:\n    - /x\n    - !!int y\n", 4),
+                           ("sources:\n  a:\n    type: !!float x\n", 3)):
+            with self.subTest(text=text):
+                self.fails(text, "not YAML: a value it can't read", line)
+
+    def test_deep_nesting_is_not_yaml_not_a_crash(self):
+        self.fails("timezone: null\ntree: " + "[" * 2000 + "]" * 2000 + "\n", "not YAML: nested too deeply", 2)
+
+    def test_a_secret_sources_env_sets_each_variable_once(self):
+        self.fails("secrets:\n  sources:\n    op:\n      type: command\n      argv: [/x, '{ref}']\n"
+                   "      env:\n        A: '1'\n        A: '2'\n", "secrets.sources.op.env.A: set twice", 8)
+
+    def test_a_no_line_python_cant_compile_is_refused(self):
+        for rx in ("(a{99999999999999999999})(b)", "(" * 3000):
+            with self.subTest(rx=rx[:30]):
+                self.fails(f"runner: {{check: [/x], no_line: '{rx}'}}\n", "runner.no_line: a regular expression", 1)
+
+    def test_a_hint_is_only_plain_fields(self):
+        """A conversion or a format passed the check, then failed (or not) when the hint was used, in a message."""
+        for bad in ("{name!x}", "{name!r}", "{name:d}", "{name:>10}", "{name:{vmid}}", "{name.x}", "{name[0]}", "{}"):
+            with self.subTest(bad=bad):
+                self.fails(f"hints:\n  refresh: 'bake {bad}'\n",
+                           "hints.refresh: one line of text whose fields are only {name}", 2)
+        for good in ("bake {name} {name}", "bake {{x}} {name}", "bake"):
+            with self.subTest(good=good):
+                self.assertEqual(good, pk.load_config(self.write(f"hints: {{refresh: '{good}'}}\n"))["hints.refresh"])
+
     def test_a_bad_config_fails_the_import(self):
         # Imported (not run as a program), config raises. The load's modules are its own, so its ConfigError is its
         # own class too (bakery.load): pvebakery.config's ConfigError, not pk's

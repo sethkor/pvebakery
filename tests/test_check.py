@@ -2,6 +2,8 @@
 tree (bakery.TreeCase); infrastructure's preferredNode; a component version's own files (components/<name>/<x.y.z>/),
 packed the same way every time."""
 import base64
+import builtins
+import errno
 import io
 import os
 import shutil
@@ -733,6 +735,67 @@ class Check(bakery.TreeCase):
                 with self.assertRaisesRegex(pk.Invalid, "guestName", msg=repr(bad)):
                     pk.check_all(self.root)
 
+    def rename(self, old, new, **more):
+        """Launch template <old> as <new>, its file too, with <more> set (None: the key removed)."""
+        rel = f"launch-templates/{new}.yml"
+        os.rename(os.path.join(self.root, "launch-templates", f"{old}.yml"), os.path.join(self.root, rel))
+
+        def change(d):
+            d.update(more, name=new)
+            for k in [k for k, v in more.items() if v is None]:
+                del d[k]
+        self.edit(rel, change)
+        return rel
+
+    def test_a_guests_name_with_its_vmid_fits_in_a_hostname(self):
+        """<name>-<vmid> is a guest's hostname: 63 characters at most, as for a pipeline's build instances."""
+        for old, more in (("hello-same", {}), ("hello-pool", {"guestName": None})):
+            with self.subTest(old=old):
+                self.setUp()
+                self.rename(old, "x" * 58, **more)   # and -<4 digits>: 63
+                pk.check_all(self.root)
+                self.setUp()
+                rel = self.rename(old, "x" * 59, **more)
+                self.fails(f"{rel}: its guest's name ({'x' * 59}-90")
+                self.edit(rel, lambda d: d.update(guestName="short"))
+                pk.check_all(self.root)
+        self.setUp()
+        self.rename("hello-ct", "x" * 63)   # launched as its hostname
+        self.rename("runner-ephemeral", "y" * 63, guestName=None)   # a template VM never starts
+        pk.check_all(self.root)
+
+    def test_a_bridge_is_a_name_proxmox_takes(self):
+        """What pve-bridge-id takes (PVE::JSONSchema), SDN vnets included; a comma would add net0 options."""
+        for rel in ("infrastructure/default.yml", "launch-templates/hello.yml", "launch-templates/hello-pool.yml",
+                    "launch-templates/runner-ephemeral.yml"):
+            for bad in ("vmbr0,firewall=1", "vmbr0 ", "vmbr0\n", "br/0", "", None, 0):
+                with self.subTest(rel=rel, bad=bad):
+                    self.setUp()
+                    self.edit(rel, lambda d, b=bad: d["network"].update(bridge=b))
+                    self.fails(f"{rel}: network bridge")
+            for good in ("vmbr0.10", "my_bridge", "br-lan", "vnet1", "1"):
+                with self.subTest(rel=rel, good=good):
+                    self.setUp()
+                    self.edit(rel, lambda d, g=good: d["network"].update(bridge=g))
+                    pk.check_all(self.root)
+
+    def test_files_may_not_name_the_secrets_directory(self):
+        self.edit("launch-templates/hello.yml",
+                  lambda d: d.update(files=[{"path": "/etc/pvebakery/secrets", "content": "x\n"}]))
+        self.fails("files: an absolute path (not /etc/pvebakery/secrets")
+
+    def test_schema_version_is_not_a_boolean(self):
+        for bad in (True, "1", 2):
+            with self.subTest(bad=bad):
+                self.setUp()
+                self.edit("components/hello/1.0.0.yml", lambda d, b=bad: d.update(schemaVersion=b))
+                self.fails("schemaVersion must be 1.0")
+        for good in (1.0, "1.0", 1):
+            with self.subTest(good=good):
+                self.setUp()
+                self.edit("components/hello/1.0.0.yml", lambda d, g=good: d.update(schemaVersion=g))
+                pk.check_all(self.root)
+
     def test_hostname_is_a_same_identity_containers_only(self):
         # A one-of-a-kind container launches as its own name (hello-ct), not <guestName>-<vmid>
         self.edit("launch-templates/hello-ct.yml", lambda d: d.update(hostname="hello-two"))
@@ -938,16 +1001,76 @@ class ComponentFiles(bakery.TreeCase):
         self.fails("testSecrets: names of files")
 
 
-class EveryProblem(bakery.TreeCase):
-    """check reports every problem it can in one run, as a linter does, each line as it always was: every unknown
-    or removed key in every document, and each document's first other problem. A document whose cross-references
-    need one that failed says nothing more (no "doesn't exist" for a file that's there but broken)."""
+class EveryProblemCase(bakery.TreeCase):
+    """A broken tree's whole problem list. No tests of its own."""
 
     def problems(self):
         with self.assertRaises(pk.Problems) as cm:
             pk.check_all(self.root)
         self.assertEqual(str(cm.exception), "\n".join(cm.exception.lines))
         return cm.exception.lines
+
+
+class UnreadableFiles(EveryProblemCase):
+    """A file or directory of the tree that can't be read is one line of the problem list naming it, never a traceback,
+    and nothing that refers to it is told it doesn't exist. The tests may run as root, whom no mode stops, so a refused
+    read is a patched open(), listdir() or scandir()."""
+
+    def refuse(self, module, name, rel):
+        """<module>.<name> raises PermissionError for the tree's <rel>, for the rest of the test."""
+        real, path = getattr(module, name), os.path.join(self.root, rel)
+
+        def call(*a, **kw):
+            if a and a[0] == path:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+            return real(*a, **kw)
+        p = mock.patch.object(module, name, call)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_dangling_symlink(self):
+        for rel in ("distribution/every-node.yml", "infrastructure/default.yml", "pipelines/hello.yml",
+                    "launch-templates/hello.yml", "recipes/hello/1.0.0.yml", "components/hello/1.0.0.yml",
+                    "components/hello-files/1.0.0.yml"):
+            with self.subTest(rel=rel):
+                self.setUp()
+                os.remove(os.path.join(self.root, rel))
+                os.symlink("/nonexistent/x.yml", os.path.join(self.root, rel))
+                self.assertEqual(self.problems(), [f"{rel}: can't be read: No such file or directory"])
+
+    def test_a_directory_named_as_a_document(self):
+        rels = ["components/hello/9.9.9.yml", "recipes/hello/9.9.9.yml", "distribution/extra.yml"]
+        for rel in rels:
+            os.mkdir(os.path.join(self.root, rel))
+        self.assertEqual(self.problems(), [f"{rel}: can't be read: Is a directory" for rel in rels])
+
+    def test_a_refused_document(self):
+        self.refuse(builtins, "open", "distribution/every-node.yml")
+        self.assertEqual(self.problems(), ["distribution/every-node.yml: can't be read: Permission denied"])
+
+    def test_a_refused_recipe_or_component_directory(self):
+        for rel in ("recipes/hello", "components/hello"):
+            with self.subTest(rel=rel):
+                self.setUp()
+                self.refuse(os, "listdir", rel)
+                self.assertEqual(self.problems(), [f"{rel}: can't be read: Permission denied"])
+
+    def test_a_refused_component_file(self):
+        rel = "components/hello-files/1.0.0/bin/hello-check"
+        self.refuse(builtins, "open", rel)
+        self.assertEqual(self.problems(), [f"{rel}: can't be read: Permission denied"])
+
+    def test_a_refused_component_subdirectory_is_not_packed_as_empty(self):
+        """os.walk skips a directory it can't list: the image would be built without its files."""
+        rel = "components/hello-files/1.0.0/bin"
+        self.refuse(os, "scandir", rel)
+        self.assertEqual(self.problems(), [f"{rel}: can't be read: Permission denied"])
+
+
+class EveryProblem(EveryProblemCase):
+    """check reports every problem it can in one run, as a linter does, each line as it always was: every unknown
+    or removed key in every document, and each document's first other problem. A document whose cross-references
+    need one that failed says nothing more (no "doesn't exist" for a file that's there but broken)."""
 
     def test_every_unknown_and_removed_key_in_one_run(self):
         """A tree migrating across a release that dropped keys: all of them at once, each named once (a removed key
@@ -1072,6 +1195,19 @@ class EveryProblem(bakery.TreeCase):
         with open(os.path.join(self.root, "components", "README.md"), "w", encoding="utf-8") as f:
             f.write("x\n")
         self.assertEqual(self.problems(), ["components/README.md: expected a directory <name>/"])
+
+    def test_a_recipe_version_with_no_kind_is_one_problem(self):
+        """A warm pool's or template VMs' recipe must be a VM's in every version: one that says no kind, or another,
+        is its own problem, not also a KeyError or "a vm recipe" on each launch template."""
+        for recipe in ("hello-files", "github-actions-runner"):
+            for change, msg in ((lambda d: d.pop("kind"), "missing kind"),
+                                (lambda d: d.update(kind="pod"), "kind must be vm or lxc")):
+                with self.subTest(recipe=recipe, msg=msg):
+                    self.setUp()
+                    d = os.path.join(self.root, "recipes", recipe)
+                    shutil.copy(os.path.join(d, "1.0.0.yml"), os.path.join(d, "9.0.0.yml"))
+                    self.edit(f"recipes/{recipe}/9.0.0.yml", lambda x, c=change: (x.update(version="9.0.0"), c(x)))
+                    self.assertEqual(self.problems(), [f"recipes/{recipe}/9.0.0.yml: {msg}"])
 
     def test_a_rejected_component_directory_with_files_is_one_problem(self):
         """components/<bad name>/ with a <x.y.z>/ files directory: named once, not again as files for a version with
