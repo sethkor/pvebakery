@@ -353,7 +353,7 @@ class RefreshMore(bakery.RefreshBase):
         disk, first, new = self.cut_off_with_the_new_disk_detached()
         st = self.guests()
         del st["hello-same"]["swap"]["disks"]
-        pk.write_json(pk.guests_path(), st)
+        pk.write_json(pk.GUESTS, st)
         data = self.detach_data()
         fails, out, _ = self.resume()
         self.assert_put_back(disk, fails, out, f"{disk} was still in place")
@@ -1691,9 +1691,13 @@ class RefreshMore(bakery.RefreshBase):
     def test_a_worker_with_a_volume_no_config_names_keeps_working(self):
         self.pool()
         self.build()
+        st = self.guests()
+        for w in st["hello-pool"]["workers"].values():   # due by image only, as after a build whose dispatcher stays
+            w["want"]["image"] = "img-hello-files-0.9.0-1.qcow2"
+        pk.write_json(pk.GUESTS, st)
         self.node(strays={LOCAL: ["local-zfs:vm-9041-disk-4"]})
         n = len(self.calls().splitlines())
-        self.build()   # a new image: every worker is due, 9041 first
+        self.refresh_now("hello-pool")
         self.assertEqual(self.node()["strays"][LOCAL], ["local-zfs:vm-9041-disk-4"])
         self.assertNotIn(f"pvesh delete /nodes/{LOCAL}/qemu/9041 ", "\n".join(self.calls().splitlines()[n:]))
         self.assertIn(9041, self.listed(), "refused before it's taken out of the pool")

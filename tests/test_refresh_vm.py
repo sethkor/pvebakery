@@ -191,8 +191,9 @@ class Refresh(bakery.RefreshBase):
         g = self.hello_guest(9011, pk.CtGuest)
         with mock.patch.object(g, "ours", return_value=True), mock.patch.object(g, "ha"), \
                 mock.patch.object(g, "drop_replicas"), mock.patch.object(g, "stop"), \
-                mock.patch.object(pk, "api_task") as task:
+                mock.patch.object(g, "only_its_own") as own, mock.patch.object(pk, "api_task") as task:
             g.destroy()
+        own.assert_called_once_with()
         task.assert_called_once_with(OTHER, "delete", f"/nodes/{OTHER}/lxc/9011", "--purge", "1",
                                      "--destroy-unreferenced-disks", "1")
 
