@@ -662,6 +662,43 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertIn("local-zfs:vm-9001-", self.data(9001))
         self.assertIsNone(self.data(9002))
 
+    def move_old_slot_meanwhile(self):
+        """HA moves 9001, which holds the volume, to node3 while the new slot 9002 is made: once."""
+        real, once = pk.Guest.prepare, []
+
+        def prepare(g, *a, **k):
+            real(g, *a, **k)
+            if g.vmid == 9002 and not once:
+                once.append(True)
+                st = self.node()
+                st["vms"]["9001"]["moved_to"] = "node3"
+                for j in st.get("repl", []):   # as Proxmox on a migration: the job to the new node now points back
+                    if j["id"].startswith("9001-") and j["target"] == "node3":
+                        j["target"] = OTHER
+                self.node(st)
+        self.patch("Guest", type("Guest", (pk.Guest,), {"prepare": prepare}))
+
+    def test_an_old_slot_ha_moves_while_the_new_one_is_made_stops_nothing(self):
+        # https://github.com/sethkor/pvebakery/issues/316: the volume can't follow to another node, so nothing stops
+        self.node(nodes={bakery.LOCAL: "online", OTHER: "online", "node3": "online"})
+        self.run_it()
+        self.move_old_slot_meanwhile()
+        before = len(self.calls())
+        self.run_it()
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
+        self.assertNotRegex(self.calls()[before:], r"/nodes/\S+/qemu/9001/status/shutdown", "never down")
+        self.assertTrue(self.data(9001))
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        self.assertNotIn("handover", self.guests()["hello"], "no marker written")
+        self.assertTrue([j for j in self.node()["repl"] if j["id"].startswith("9001-")], "still replicated")
+        self.assertIn("VM 9001 is on node3 now", self.alerts()[-1])
+        self.assertNotIn("hello", self.holds(), "the next run makes the new slot beside it: not held")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 0)
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["node"], self.vm(9002)["image"]),
+                         ("running", "node3", IMG2))
+        self.assertTrue(self.data(9002), "handed over there")
+
     def test_the_image_missing_beside_the_moved_volume_costs_no_rollback_slot(self):
         # https://github.com/sethkor/pvebakery/issues/106: checked before the idle slot's destroy, not after
         before = self.moved_holder()

@@ -570,10 +570,23 @@ def held_warning(held_on, log, now=None):
 
 def unbin_pins(tree, log=print):
     """Each image a launch template pins that's in this node's recycle bin, back into its storage (distribute; and
-    a refresh first, so a guest on this node can use it at once). Never raises: a failure is a log line."""
-    for f in sorted(recycle.pins(tree)):
+    a refresh first, so a guest on this node can use it at once). Never raises: a failure is a log line, and two
+    files of that name that differ, with neither known to be right, a ⚠️ a day as well."""
+    try:
+        binned = recycle.in_bin()
+        pinned = sorted(f for f in recycle.pins(tree) if f in binned)
+        recorded = {m["file"]: m.get("sha512") for ms in newest_manifests(tree).values() for m in ms} if pinned else {}
+    except OSError as e:
+        log(f"lifecycle: no pinned image taken out of the recycle bin on {pve.here()}: {type(e).__name__}: {e}")
+        return
+    for f in pinned:
         try:
-            recycle.take_out(f, image_dir(f), log)
+            if not recycle.take_out(f, image_dir(f), log, recorded.get(f)) and f in recycle.in_bin():
+                schedule.daily_warn("lifecycle", f"lifecycle:bin:{f}", times.utc_now(),
+                                    f":warning: lifecycle: {f}, which a launch template pins, is in the storage of "
+                                    f"{pve.here()} and in its recycle bin ({recycle.BIN}), and the two differ: guests "
+                                    "are made from the storage's. Delete the wrong one; each refresh and distribute "
+                                    "compares them until then", types.SimpleNamespace(line=log))
         except OSError as e:
             log(f"lifecycle: {f} not taken out of the recycle bin on {pve.here()}: {type(e).__name__}: {e}")
 
@@ -671,7 +684,7 @@ def distribute(tree, log=print):
     days = recycle.days_of(tree)
     unbin_pins(tree, log)
     try:
-        recycle.expire(days, log)
+        recycle.expire(days, log, pinned=pins)
     except OSError as e:
         log(f"lifecycle: the recycle bin on {local} not expired: {type(e).__name__}: {e}")
     wanted = {m["file"]: m for rn, ms in published.items() for m in ms[:recipe_keep(tree, rn)]

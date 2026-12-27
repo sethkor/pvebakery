@@ -554,7 +554,11 @@ wins), then is deleted for good. `recycleDays: 0` turns the bin off and empties 
 
 - **Getting one back:** pin it in a launch template (`pin: <file>`). The next refresh or distribute takes it out of
   the bin, and distribute copies it to every node, as it does any pin. Its manifest was never removed, and its
-  baseline was kept on the runner.
+  baseline was kept on the runner. If the storage already has a file of that name, the two are compared: the bin's copy
+  is deleted only when the storage's is the same file or the one the manifest records, replaces it when only the bin's
+  is, and otherwise both stay, with a log line and a ⚠️ a day until one is deleted by hand. A pinned image that couldn't
+  be taken out is never expired: it stays in the bin past its `recycleDays`, and the next refresh or distribute tries
+  again.
   A refresh runs before its own distribute, so a guest on a node other than the runner may fail that first refresh
   with `<image> isn't in <storage>:import on <node> yet`. That failure isn't held: the next refresh, after the copy,
   uses the image. Run `pvebakery distribute` after the pin to avoid it.
