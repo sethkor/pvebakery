@@ -161,7 +161,7 @@ secrets:
 | Current value | The value as the provider holds it now, never a local copy or an agent's cache: otherwise a rotation is missed silently |
 | Temporary failure | Exit 75 (`EX_TEMPFAIL`), or no answer within `timeout`: the manager is unreachable or rate-limited |
 | Permanent failure | Any other exit, empty output, more than 60 KiB, or output that isn't UTF-8: the ref is wrong, revoked or not readable |
-| stderr | Its last 3 lines go to the journal, prefixed `secret source <name>: `, never to a notification. The journal can be read by the `adm` and `systemd-journal` groups, so never print the value there |
+| stderr | Its last 3 lines go to the journal (or the terminal, for a build or refresh run by hand), prefixed `secret source <name>: `, never to a notification or a build's `run.log`. The journal can be read by the `adm` and `systemd-journal` groups, so never print the value there |
 | Its own credential | The command reads it itself, from a file under `/etc/pve/priv/pvebakery/sources/` |
 
 Each ref is read once per run (once per guest, for a source whose `argv` has `{guest}`). After a source's first

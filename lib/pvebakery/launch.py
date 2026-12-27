@@ -1190,5 +1190,7 @@ class RunLog:
     def line(self, text):
         self.out(text)
 
+    journal_line = line   # pipeline.Log's
+
     def step(self, name, out, err):
         pass
