@@ -17,6 +17,7 @@ from pvebakery import cluster, config, distribution, instance, jobs, pve, recycl
 
 ROOM_WAIT = 1800   # seconds a build waits for room beside others; it holds nothing then, so no two wait for each other
 ROOM_POLL = 30
+UNSEEN = "memory not looked at"   # claim_room's <mib> when no other build kept any, its answer when one does now
 RIDE_OUT = 300   # seconds run.json may stay unwritable (no quorum) before that ends a build that's under way
 
 
@@ -91,15 +92,18 @@ def crowded(node, need, memory):
 
 
 def claim_room(mine, now, node, space, memory, free, mib):
-    """take_room's <space> and <memory> in entry <mine>, given <free> ({node: GiB}) and <mib> of memory (None: not
-    known), beside the jobs <now>: None once they are, else why not."""
+    """take_room's <space> and <memory> in entry <mine>, given <free> ({node: GiB}) and <mib> of memory (None: it
+    couldn't be read), beside the jobs <now>: None once they are, else why not. UNSEEN, for a <mib> that is: a build
+    that keeps memory there came after this one looked, so memory has to be looked at first."""
     for n, gib in space.items():
         kept, need = kept_on(now, "space", n), config.MIN_FREE_GIB + gib
         if free[n] < need + kept:
             return (f"{free[n]:.1f} GiB free in {config.STORAGE} on {n}, {kept} of it kept for other builds; "
                     f"needs {need}")
     kept = kept_on(now, "memory", node)
-    if kept and (mib is None or mib < memory + kept):   # None: that build came while this one looked
+    if kept and mib is UNSEEN:
+        return UNSEEN
+    if kept and (mib is None or mib < memory + kept):
         return (f"{'unknown' if mib is None else mib} MiB of memory available on {node}, {kept} of it kept for other "
                 f"builds; needs {memory}")
     mine.update(on=node, space=dict(space), memory={node: memory})
@@ -113,7 +117,7 @@ def take_room(node, space, memory, log, pinned=()):
 
     Raises BuildFailed ("free space", backed off) when a node hasn't the room and no other build keeps any there. When
     one does, waits for it to end, up to ROOM_WAIT, then raises NoRoom."""
-    began, told = time.monotonic(), False
+    began, told, look = time.monotonic(), False, False
     while True:
         beside, over = others()
         freed, free = {}, {}
@@ -127,10 +131,13 @@ def take_room(node, space, memory, log, pinned=()):
             if free[n] < need and not kept:
                 raise instance.BuildFailed("setup", "free space", f"only {free[n]:.1f} GiB free in {config.STORAGE} on "
                                            f"{n}; needs {need} for this build")
-        mib = memory_free(node) if kept_on(beside, "memory", node) else None
+        mib = memory_free(node) if look or kept_on(beside, "memory", node) else UNSEEN
 
         why = noted(lambda mine, now, free=free, over=over, mib=mib: claim_room(mine, [e for e in now if jobs.job_key(e)
                     not in over], node, space, memory, free, mib))
+        if why is UNSEEN:   # two builds that began together: at once, not after ROOM_POLL, and only once
+            look = True
+            continue
         waited = time.monotonic() - began
         if why is None:
             if told:

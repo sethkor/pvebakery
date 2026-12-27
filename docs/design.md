@@ -796,9 +796,10 @@ its own `vmidRange`, on the build node and the runner, and the directories in st
 
 The owner, the tag and the name (`naming.instance_prefix`) are read again right before each destroy, also when a build
 cleans up after itself, so a guest that took the VMID meanwhile is left alone, and so is a clone of an instance. While
-Proxmox creates a guest it has no tags, name or notes yet, only `lock: create`: one cut off just then is left alone too,
-and named in the log of each build that uses the range. Don't edit the notes of a build instance you keep for a look
-(`terminateOnFailure: false`): the next build destroys it as before, once the build that made it has ended.
+Proxmox creates a guest it has no tags, name or notes yet, just `lock: create` and a `meta` line of Proxmox's own: one
+cut off just then is left alone too, and named in the log of each build that uses the range. Don't edit the notes of a
+build instance you keep for a look (`terminateOnFailure: false`): the next build destroys it as
+before, once the build that made it has ended.
 
 **What a build keeps for itself.** Its `run.json` entry has, each checked and written in one step under the mutex below:
 

@@ -1482,8 +1482,8 @@ def our_instances(node, infra, kind="qemu"):
 
 def half_made(node, infra, kind):
     """VMIDs in the build range on <node> whose guest is still being created, or was when that was cut off: Proxmox
-    first writes a config with nothing but `lock: create`, and the tags and note only once its disks are there. So it
-    can't be told whose it is."""
+    first writes a config with `lock: create` and its own `meta` line (`rtime`, `uid`), and the tags, name and note only
+    once its disks are there. So it can't be told whose it is."""
     a, b = infra["vmidRange"]
     out = []
     for g in pve.pvesh_json("get", "/cluster/resources", "--type", "vm"):

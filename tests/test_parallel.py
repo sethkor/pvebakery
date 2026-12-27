@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import io
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -407,9 +408,10 @@ class CleanUp(Base):
         self.assertEqual(len(made), 1)
 
     def test_a_create_cut_off_from_here_may_run_on_so_no_second_instance_is_made(self):
-        """The SSH connection dropped: Proxmox has written only `lock: create` yet."""
+        """The SSH connection dropped: Proxmox has written `lock: create` and its meta line, no tags."""
         def create(inst, *a, **kw):
-            self.node(vms={str(inst.vmid): {"name": "", "tags": "", "status": "stopped", "cfg": {"lock": "create"}}})
+            cfg = {"lock": "create", "meta": "rtime=1798338020301,uid=yztr3n2kuxpcyhocubac"}
+            self.node(vms={str(inst.vmid): {"name": "", "tags": "", "status": "stopped", "cfg": cfg}})
             raise subprocess.CalledProcessError(255, ["qm", "create"], stderr="client_loop: send disconnect")
         with mock.patch.object(pk.Instance, "create", create):
             rc, out = self.run_it()
@@ -494,6 +496,48 @@ class Room(Base):
             self.room(34)
         self.assertEqual(waits, [(pk.ROOM_POLL, False)] * 2, "it holds nothing while it waits")
         self.assertIn("waiting for build second since", self.said[0])
+
+    def test_a_build_that_comes_while_it_looks_has_memory_looked_at_at_once(self):
+        """Two builds that begin together: the first look finds no other, the claim finds its entry."""
+        self.add(memory={LOCAL: 1})
+        real, looks = pk.others, []
+
+        def others():
+            looks.append(1)
+            return ([], set()) if len(looks) == 1 else real()
+        self.patch("others", others)
+        real_sleep = time.sleep   # subprocess sleeps too, for milliseconds
+
+        def sleep(s):
+            self.assertNotEqual(s, pk.ROOM_POLL, "it waited")
+            real_sleep(s)
+        with mock.patch.object(pk.time, "sleep", sleep):
+            self.room(20)
+        self.assertEqual((len(looks), self.said), (2, []))
+        self.assertEqual(self.mine()["memory"], {LOCAL: 2048})
+        self.assertEqual(len(re.findall(f"/nodes/{LOCAL}/status ", self.calls())), 1)
+
+    def test_memory_that_cant_be_read_is_unknown_and_waited_for(self):
+        self.add(memory={LOCAL: 1})
+        real, reads, waits = pk.others, [], []
+
+        def others():
+            reads.append(1)
+            return ([], set()) if len(reads) == 1 else real()
+        self.patch("others", others)
+        self.patch("memory_free", lambda node: None)
+
+        real_sleep = time.sleep
+
+        def sleep(s):
+            if s != pk.ROOM_POLL:
+                return real_sleep(s)
+            waits.append(s)
+            self.drop()
+        with mock.patch.object(pk.time, "sleep", sleep):
+            self.room(20)
+        self.assertEqual(waits, [pk.ROOM_POLL], "no busy loop")
+        self.assertIn("unknown MiB of memory available", self.said[0])
 
     def test_the_recycle_bin_stays_when_emptying_it_isnt_enough(self):
         self.add(space={LOCAL: 15})
