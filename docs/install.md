@@ -90,8 +90,11 @@ On each node it installs, `install.sh`:
 It never writes your site config, your tree or anything in pvebakery's image storage.
 
 Until there's a site config, the timers exit quietly, so nothing builds yet. They do the same on every node that
-isn't the runner. So all nodes can have the timers on, and the runner can move from one node to another. A site config
-that goes missing after pvebakery was set up is different: the timers' runs then fail ([config.md](config.md)).
+isn't the runner. So all nodes can have the timers on, and the runner can move from one node to another. A node
+with no site config where pvebakery's state shows it was set up is different: the timers' runs fail there
+([config.md](config.md)). That's a config that went missing, or an older install's per-node
+`/etc/pvebakery/pvebakery.yaml` that only some nodes have: move it to `/etc/pve/pvebakery/pvebakery.yaml`, which every
+node sees ([how](#moving-the-site-config-to-etcpve)).
 
 ## The other nodes
 

@@ -52,9 +52,10 @@ Three [Atheris](https://github.com/google/atheris) harnesses in `tests/fuzz/` fu
 most directly: `fuzz_tree_check.py`, the tree check (`schema.check_all`, one document of `examples/hello` at a time),
 `fuzz_site_config.py`, the site config (`config.load_config`), and `fuzz_file_source.py`, a `file` secret source's
 file (`secretsrc._file_value`). Each treats the parser's own refusal (`config.Invalid`, `config.ConfigError`,
-`secretsrc._Failed`) as fine; any other exception, or one input taking over 10 s, is a finding. Their seed corpora are `tests/fuzz/corpus/<harness>/`: add an input there when it reaches something new (a
-tree check seed's first line names the document it replaces). `.github/workflows/fuzz.yml` runs each for 60 s every
-week and on Run workflow; it isn't a pull request check, and `tests/run.sh` never collects the harnesses.
+`secretsrc._Failed`) as fine; any other exception, or one input taking over 10 s, is a finding. Their seed corpora
+are `tests/fuzz/corpus/<harness>/`: add an input there when it reaches something new (a tree check seed's first line
+names the document it replaces). `.github/workflows/fuzz.yml` runs each for 60 s every week and on Run workflow; it
+isn't a pull request check, and `tests/run.sh` never collects the harnesses.
 
 To run one locally (Linux x86_64 and CPython 3.12 to 3.14, which atheris has wheels for; a Debian 13 container will
 do), in a venv:
