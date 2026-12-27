@@ -580,6 +580,81 @@ class ScheduledRotation(SecretsBase):
         self.assertNotIn("hello", self.holds(), "a rotation that worked ends it")
         self.assert_nothing_leaks(out)
 
+    # ---- a runner whose manifests are behind: the guest's own image is its target meanwhile
+
+    def recorded_build(self, n):
+        """state.json's last good build of hello: above this node's newest manifest, another runner built it since."""
+        st = self.state()
+        st["hello"]["build"] = n
+        pk.write_json(pk.STATE, st)
+
+    def without_manifest(self):
+        """hello's guest on build 1, whose manifest this node lacks; returns a function that puts it back."""
+        self.enable("hello")
+        self.secret("hello")
+        self.run_it()
+        path = os.path.join(pk.LIB, "images", "hello", "1.0.0-1.json")
+        os.rename(path, path + ".away")
+        self.secret("hello", NEW)
+        return lambda: os.rename(path + ".away", path)
+
+    def test_a_rotation_goes_ahead_while_a_newer_builds_manifest_is_missing(self):
+        self.enable("hello")
+        self.secret("hello")
+        self.run_it()
+        self.recorded_build(2)
+        self.secret("hello", NEW)
+        out = self.scheduled()
+        self.assertEqual(self.guests()["hello"]["active"], 9002, out)
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG1), "its own image")
+        self.assertEqual(self.node()["files"]["/etc/pvebakery/secrets/test-token"], NEW)
+        self.assert_nothing_leaks(out)
+
+    def test_a_rotation_waits_for_the_manifest_of_the_image_its_guest_runs(self):
+        """No manifest, no sha512 to check the image against: the swap waits, said once, and isn't recorded as failed."""
+        put_back = self.without_manifest()
+        posts = len(self.posts)
+        out = self.scheduled()
+        self.assertIsNone(self.vm(9002), "no new slot")
+        self.assertEqual(self.vm(9001)["status"], "running")
+        said = [t for _, t in self.posts[posts:] if "guest hello: secret test-token changed" in t]
+        self.assertEqual(len(said), 1, self.posts[posts:])
+        self.assertIn(f"{IMG1}, the image it runs, has no manifest on {bakery.LOCAL}", said[0])
+        self.assertFalse([t for _, t in self.posts[posts:] if t.startswith(":x:")])
+        self.assertNotIn("hello", self.holds(), "not a failed rotation")
+        put_back()
+        out += self.scheduled(self.day(1))
+        self.assertEqual(self.guests()["hello"]["active"], 9002, "the next day's check, with the manifest here")
+        self.assertEqual(self.vm(9002)["image"], IMG1)
+        self.assert_nothing_leaks(out)
+
+    def test_a_refresh_by_name_that_needs_the_missing_manifest_fails_with_nothing_changed(self):
+        self.without_manifest()
+        out = self.forced("hello", rc=1)
+        alert, text = self.posts[-1]
+        self.assertTrue(alert)
+        self.assertIn(f"guest hello not refreshed (image): {IMG1}, the image it runs, has no manifest on "
+                      f"{bakery.LOCAL}", text)
+        self.assertTrue(text.endswith("The guest that ran before still runs."), text)
+        self.assertIsNone(self.vm(9002))
+        self.assertEqual(self.vm(9001)["status"], "running")
+        self.assertNotIn("hello", self.holds())
+        self.assert_nothing_leaks(out)
+
+    def test_a_rotation_that_fails_while_the_manifests_are_behind_isnt_tried_again(self):
+        self.enable("hello")
+        self.secret("hello")
+        self.run_it()
+        self.recorded_build(2)
+        self.secret("hello", NEW)
+        self.node(fail=["9002|systemctl is-active -q hello.service"])
+        out = self.scheduled(rc=1)
+        self.assertEqual(self.holds()["hello"]["image"], IMG1, "recorded for the image it was tried on")
+        made = self.calls().count("/qemu --vmid 9002 ")
+        out += self.scheduled(self.day(1))
+        self.assertEqual(self.calls().count("/qemu --vmid 9002 "), made, "the same values on the same image")
+        self.assert_nothing_leaks(out)
+
     def test_notify_warns_once_a_day_and_never_swaps(self):
         self.enable("hello-same")
         self.secret("hello-same")

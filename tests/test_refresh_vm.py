@@ -1088,6 +1088,23 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(self.vm(9001)["status"], "running")
         self.assertIsNone(self.vm(9002))
 
+    def test_a_refusal_beside_a_stopped_active_slot_doesnt_say_it_runs(self):
+        self.active_stopped(1)
+        self.tree["launch-templates"]["hello"]["node"] = "node9"   # not in the cluster: refused, nothing changed
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guest hello not refreshed (node): node9, the template's node, is offline", alert)
+        self.assertTrue(alert.endswith("The guest that ran before, VM 9001, is stopped."), alert)
+        self.assertEqual(self.vm(9001)["status"], "stopped")
+
+    def test_a_first_launch_refused_claims_no_guest(self):
+        self.enable("hello")
+        self.tree["launch-templates"]["hello"]["node"] = "node9"
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guest hello not refreshed (node)", alert)
+        self.assertNotIn("The guest that ran before", alert)
+
     def test_a_failed_retire_of_a_stopped_active_slot_says_it_may_start_again(self):
         self.active_stopped(1)
         real = pk.Guest.retire

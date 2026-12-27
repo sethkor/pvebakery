@@ -644,6 +644,17 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assert_swapped(3, 0, "img-hello-ct-1.0.0-2")
         self.assertEqual(self.node()["vols"][OTHER], ["subvol-9011-disk-0", "subvol-9011-disk-1", "subvol-9011-disk-3"])
 
+    def test_a_refusal_beside_a_stopped_container_doesnt_say_it_runs(self):
+        self.run_it()
+        st = self.node()
+        st["cts"]["9011"]["status"] = "stopped"
+        self.node(st)
+        self.tree["launch-templates"]["hello-ct"]["node"] = "node9"
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guest hello-ct not refreshed (node)", alert)
+        self.assertTrue(alert.endswith("The guest that ran before, CT 9011, is stopped."), alert)
+
     def hook_order(self):
         """The guest's pct exec scripts and the hook runs, in order: (kind, text)."""
         return [("hook", sc) if n.endswith(":hook") else ("exec", sc) for n, sc in self.node()["scripts"]
