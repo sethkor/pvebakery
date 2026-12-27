@@ -459,11 +459,11 @@ two-slots template may have.
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
 Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
-it is reported as drift, and a refresh asked for by name applies it: with a swap onto the same image, or, for a
-container that differs in nothing but `cores`, `memoryMiB` or `swapMiB`, [while it runs](#a-containers-size). So does
-a changed, added or removed secret, including a new value in the file or the manager: a refresh by name compares each
-with the fingerprint recorded when the guest was given it, and swaps onto the same image if any differs
-([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
+it is reported as drift, and a refresh asked for by name applies it with a swap onto the same image. The exception is a
+container that differs in nothing but `cores`, `memoryMiB` or `swapMiB`: a refresh by name and the scheduled run both
+set those [while it runs](#a-containers-size). A refresh by name also applies a changed, added or removed secret,
+including a new value in the file or the manager: it compares each with the fingerprint recorded when the guest was
+given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
 
 #### Expected secrets
@@ -500,10 +500,32 @@ warning. A guest still on an image older than the newest isn't compared.
 ### A container's size
 
 `pvebakery refresh <name>` of a container on its target image that differs from its launch template only in `cores`,
-`memoryMiB` or `swapMiB` sets them on the running container: no stop, the same root filesystem. The scheduled run only
-reports the drift, with this command. Any other difference, a changed secret (or one with no fingerprint recorded) or
-a new image swaps it as usual and applies the size with it. A VM's size always goes in with a swap. A secret, or the
-fingerprint key, that can't be read fails the refresh, since nothing then says whether one changed.
+`memoryMiB` or `swapMiB` sets them on the running container: no stop, the same root filesystem. Any other difference, a
+changed secret (or one with no fingerprint recorded) or a new image swaps it as usual and applies the size with it. A
+VM's size always goes in with a swap. A secret, or the fingerprint key, that can't be read fails the refresh, since
+nothing then says whether one changed.
+
+**The scheduled run does the same by itself**, inside the container's `refreshWindow` (at any scheduled run without
+one), with the same checks and put-back, and posts a ✅ with what it applied. So the launch template always wins: a size
+changed by hand (`pct set --memory` in an emergency, say) goes back to the template's at the next window. Change the
+template to keep it.
+
+- **Swaps come first.** With a new image due, or a secret that `secretRotation: auto` rotates in that run, the swap
+  applies the size, with no resize before it. A changed secret that only gets a ⚠️ (`notify`) doesn't hold the size up:
+  the container keeps the secrets it has. Nor does a rotation that waits for an idle guest. A new image's swap that is
+  held, or waits for an idle guest, does: the size waits with it, and a ⚠️ a day says so.
+- **A resize that failed after the sizes were set isn't tried again**, whether a refresh by name or the scheduled run
+  made it, until the launch template, its hook script or the image changes, or `pvebakery refresh <name>` applies it.
+  A template that goes back to the old sizes ends it too, so the new ones can be tried again later. The guest's other
+  upkeep goes on, and a ⚠️ a day reports the drift and the failure.
+- **Where nothing was changed** (it uses more than the new limit, or a backup holds its lock) the next scheduled run
+  tries again, with a ⚠️ a day, not a ❌.
+- **Left alone:** a disabled template and a stopped container. A template pinned to an image has its size applied like
+  any other. A build's refresh of its own recipe's guests, and any other difference, only report the drift.
+- **`swapMiB` taken out of the template** leaves the container's swap as it is, with no drift, as does a refresh by
+  name. `cores` and `memoryMiB` can't be left out.
+
+In both cases:
 
 - **Refused** when the container uses more memory or swap than the new limit, with both numbers and nothing changed: a
   memory limit below what's in use gets processes killed, and the kernel doesn't take back swap already in use. Memory
@@ -515,9 +537,14 @@ fingerprint key, that can't be read fails the refresh, since nothing then says w
   runs.
 - **Put back** if a value isn't in effect, the health check fails or the run is stopped: the old values are set and read
   back, and the ❌ says so. If that fails too, or the container has come to use more than the old limit, the ❌ says it
-  may still have the new sizes: look at it by hand, because its config may then match the template and no drift be
-  reported. The same goes for a run killed outright (a node reboot) before its health check. After any other failure
-  the drift is reported until a refresh succeeds.
+  may still have the new sizes. A set that Proxmox itself broke off half-way is the one case pvebakery doesn't put back:
+  the config still has the old values, and Proxmox ignores a value the config already has. The ❌, and a ⚠️ a day until
+  it's right, then name the limits that are off and the `pct set` commands that put them back (one that sets 1 MiB more,
+  one that sets the old value); `pvebakery refresh <name>` applies the new sizes instead. After a put-back that failed,
+  the config may match the template, with no drift to report, and so may that of a run killed outright (a node reboot)
+  before its health check. So each resize is recorded in the cluster state before it sets anything (no record, no
+  resize), and the next run that finds one unfinished checks the limits and the health check again: a ⚠️ a day, with
+  the old sizes, until they pass. After any other failure the drift is reported until a refresh succeeds.
 - It isn't asked its `idleCheck`, since nothing is interrupted. A stopped container is left alone, one HA has moved is
   changed on the node it's on, and the library lock keeps it apart from other jobs that change guests, as for any
   refresh.

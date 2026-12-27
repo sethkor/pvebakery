@@ -132,6 +132,7 @@ class BuildFailed(Exception):
         self.recorded = False   # record_failure() sets it: the same inputs aren't built again (plan() says 'failed')
         self.published = None   # build() sets it on a stop after a good build: the published image's manifest
         self.record = True      # False: not a failure of the build's inputs, so build() doesn't record it
+        self.size_held = None   # resize.resize_ct() sets it: a failed resize, True if the scheduled run won't retry it
 
 
 class Superseded(BuildFailed):
@@ -1433,10 +1434,10 @@ def disk_gib(spec):
 
 
 def check_ours(what, cfg, made_by):
-    """Raises NotOurs (OtherName for its name) unless <what> ("VM 9000"), whose config <cfg> has just been read, is tagged TAG, named as our
-    instances are (a clone made by hand has their tags and note, but another name) and its note names <made_by>, the
-    owner token it had when it was made or judged a leftover (None: no owner). Another build, or anyone, may have made a
-    new guest with that VMID since."""
+    """Raises NotOurs (OtherName for its name) unless <what> ("VM 9000"), whose config <cfg> has just been read, is
+    tagged TAG, named as our instances are (a clone made by hand has their tags and note, but another name) and its note
+    names <made_by>, the owner token it had when it was made or judged a leftover (None: no owner). Another build, or
+    anyone, may have made a new guest with that VMID since."""
     if TAG not in str(cfg.get("tags", "")).split(";"):
         raise NotOurs(f"{what} isn't tagged {TAG}; not destroying it")
     name = str(cfg.get("name") or cfg.get("hostname") or "")   # a VM's, a container's
