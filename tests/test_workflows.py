@@ -118,12 +118,16 @@ class Workflows(unittest.TestCase):
         got = sorted(line.removeprefix("checked: ") for line in out.splitlines() if line.startswith("checked: "))
         self.assertEqual([g for g in got if g != "--version"], ["a.sh", "crlf", "lib/check", "lib/run it", "one"])
 
-    def test_the_pull_request_template_gives_the_scan_that_passes(self):
+    def test_the_documented_scan_commands_use_the_allowlist(self):
         # Without the allowlist the scan finds the release key's public half, so the command as written always failed
         root = os.path.dirname(HERE)
-        for name in ("CONTRIBUTING.md", os.path.join(".github", "pull_request_template.md")):
+        scan = "tools/scan-site-data.sh --history --allow tools/site-data-allow"
+        for name, command in (
+                ("CONTRIBUTING.md", f"`{scan} .`"),
+                (os.path.join(".github", "pull_request_template.md"), f"`{scan} .`"),
+                (os.path.join("tools", "denylist.example"), f"#   {scan} --denylist ~/.config/pvebakery/denylist .\n")):
             with self.subTest(name), open(os.path.join(root, name), encoding="utf-8") as fh:
-                self.assertIn("`tools/scan-site-data.sh --history --allow tools/site-data-allow .`", fh.read())
+                self.assertIn(command, fh.read())
 
     def test_the_site_data_scan_runs_mains_scanner_and_allowlist(self):
         # A pull request that weakens tools/scan_site_data.py or adds to tools/site-data-allow can't pass its own scan:
