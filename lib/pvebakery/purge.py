@@ -15,8 +15,9 @@ is named, with what to run once it's back.
 --state: the cluster's pvebakery state in /etc/pve/priv (state.dir, state.records, secrets.dir and the secret
 sources' credentials), once for the cluster; refused while an image job runs. What's in pvebakery's own directory,
 /etc/pve/priv/pvebakery (the default for all of them), goes whole. In a directory the site config names elsewhere, which
-may hold others' files, only the files pvebakery writes by name go: the state files and the records, never a secret
-(put there by hand, or a host key beside them). What stays is named, and the directory goes only when that empties it.
+may hold others' files, only the files pvebakery writes by name go: the state files, the records and the secret
+fingerprint key, never a secret (put there by hand, or a host key beside them). What stays is named, and the directory
+goes only when that empties it.
 
 Storage first, then state (not after a storage part that was refused, declined or failed). Each part asks first
 ([y/N]), naming what goes; --yes doesn't ask; with no terminal and no --yes it refuses. Never touched: guests and
