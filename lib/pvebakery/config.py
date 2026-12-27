@@ -219,7 +219,7 @@ CONFIG = {
     "warn.image_max_days": (35, "days"),
     # The longest a build or a refresh runs once it holds its lock (jobs.JOB_MAX): the build and refresh units'
     # start limit is this plus the waits for its locks and a build's time to publish (jobs.job_limit), and another node
-    # that can't ask about a job takes it for over only once that limit and the units' stop limit have passed
+    # that can't ask about a job treats it as finished only once that limit and the units' stop limit have passed
     # (jobs.job_stale_after), so they move together.
     "jobs.max_minutes": (240, "minutes"),
     # How many builds may run at the same time, each of another recipe (jobs.MAX_BUILDS). The units' limits move with it

@@ -285,8 +285,8 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   `SHA512SUMS`: whoever can serve `cloud.debian.org` with a valid certificate can pick the Debian VM parent.
 - **A node cut off from the cluster isn't stopped.** Jobs on different nodes are kept apart by the run record in the
   cluster filesystem, checked and written in one step under a cluster-wide lock (a directory in `/etc/pve/priv/lock`,
-  as Proxmox VE's own). A job whose node can't be asked is taken for over once its unit limits have passed, and one on
-  an offline node doesn't hold up the others at all: that node can't write the cluster's state, but a build it was
+  as Proxmox VE's own). A job whose node can't be asked is treated as finished only once its unit limits have passed, and
+  one on an offline node doesn't hold up the others at all: that node can't write the cluster's state, but a build it was
   running goes on, on a third node too if it can still reach it over SSH, and the next build on that third node destroys
   its instances. When it's back in the cluster it publishes and records nothing if another build of that pipeline was
   recorded meanwhile. `cache` takes no lock.
