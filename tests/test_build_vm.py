@@ -1361,6 +1361,69 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(seen, [True], "back in storage before any guest is refreshed")
         self.assertNotIn(files[0], self.binned())
 
+    def pinned_in_the_bin(self, sha512=True):
+        """img-hello-1.0.0-1 in the bin and pinned, its manifest (with its sha512, unless not <sha512>) here."""
+        files = self.old_hello_here()
+        self.distribute_quietly()
+        self.assertIn(files[0], self.binned())
+        mdir = os.path.join(pk.LIB, "images", "hello")
+        os.makedirs(mdir, exist_ok=True)
+        if sha512:
+            with open(os.path.join(mdir, "1.0.0-1.json"), "w", encoding="utf-8") as fh:
+                json.dump({"image": files[0][:-6], "file": files[0], "created": "2026-10-01T03:00",
+                           "sha512": hashlib.sha512(b"x").hexdigest(), "size": 1}, fh)
+        lt = next(n for n, d in self.tree["launch-templates"].items() if d["recipe"] == "hello")
+        self.tree["launch-templates"][lt]["pin"] = files[0]
+        return files[0]
+
+    def in_storage(self, f, text=None):
+        """What STORAGE's <f> holds, written first if <text> is given."""
+        path = os.path.join(pk.IMPORT_DIR, f)
+        if text is not None:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_a_pinned_image_that_couldnt_be_taken_out_isnt_expired(self):
+        """https://github.com/sethkor/pvebakery/issues/316: a take-out that fails leaves the pinned image in the bin,
+        past its days, and it may be the only copy there is."""
+        f = self.pinned_in_the_bin()
+        old = time.time() - 30 * 86400
+        for x in self.binned():
+            os.utime(os.path.join(pk.BIN, x), (old, old))
+
+        def refuse(*a, **k):
+            raise OSError(5, "Input/output error")
+        self.patch("take_out", refuse)
+        out = self.distribute_quietly()
+        self.assertEqual(self.binned(), [f], "the pinned one kept; the other, as old, deleted")
+        self.assertIn(f"lifecycle: {f} not taken out of the recycle bin on {LOCAL}: OSError: [Errno 5] Input/output "
+                      "error", out)
+
+    def test_a_bad_copy_in_storage_is_replaced_by_the_bins(self):
+        f = self.pinned_in_the_bin()
+        self.in_storage(f, "cut sh")
+        out = self.distribute_quietly()
+        self.assertEqual(self.in_storage(f), "x", "the file its manifest records, from the bin")
+        self.assertNotIn(f, self.binned())
+        self.assertIn(f"lifecycle: {f} taken out of the recycle bin on {LOCAL} (a launch template pins it)", out)
+
+    def test_two_copies_that_differ_are_both_kept_when_no_manifest_says_which(self):
+        f = self.pinned_in_the_bin(sha512=False)
+        self.in_storage(f, "another")
+        out = self.distribute_quietly()
+        self.assertEqual(self.in_storage(f), "another")
+        self.assertIn(f, self.binned(), "never deleted for a copy that isn't the same file")
+        self.assertTrue(any(f"lifecycle: {f} left in the recycle bin on {LOCAL}" in x for x in out), out)
+
+    def test_the_bins_copy_goes_when_storage_has_the_same_file(self):
+        f = self.pinned_in_the_bin()
+        self.in_storage(f, "x")
+        self.distribute_quietly()
+        self.assertEqual(self.in_storage(f), "x")
+        self.assertNotIn(f, self.binned())
+
     def test_the_runner_empties_the_bin_oldest_first_for_room(self):
         """Free space is read once and each deleted file's blocks added (ZFS frees them late): 1 MiB files, 5 GiB
         free, 1.5 MiB more needed: the two oldest go, the newest stays."""
