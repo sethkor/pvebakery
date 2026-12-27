@@ -166,10 +166,16 @@ def check_image(node, image):
 def target_image(tree, lt):
     """The image file a guest should run: the template's pin, else its recipe's newest build. None until
     there is one, or while the newest wasn't published (made while lifecycle.keep was 0, which pruned the older ones):
-    the next build is due."""
+    the next build is due. None too while this node's manifests are behind for the recipe
+    (distribution.manifests_behind: another runner built it since, so the newest build here isn't the newest, and a
+    guest on the newer one would be refreshed down): the guest is left as it is, and refresh_all says so. A pin names
+    its image itself, so it's followed all the same."""
     if lt.get("pin"):
         return lt["pin"]
-    ms = distribution.newest_manifests(tree).get(lt["recipe"]) or []
+    manifests = distribution.newest_manifests(tree)
+    if distribution.is_behind(distribution.manifests_behind(manifests), lt["recipe"]):
+        return None
+    ms = manifests.get(lt["recipe"]) or []
     return ms[0]["file"] if ms and distribution.is_published(ms[0]) else None
 
 
@@ -855,6 +861,16 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, ro
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
+    behind = distribution.manifests_behind()
+    if behind != {}:   # target_image names no image for these: said here, once per run, and a ⚠️ once a day
+        left = [n for n, lt in sorted(tree["launch-templates"].items())
+                if (n in only if only else lt["enabled"]) and not lt.get("pin")
+                and (force or not lt.get("onDemand"))   # refresh() leaves an onDemand guest alone anyway, and says so
+                and distribution.is_behind(behind, lt["recipe"])]
+        for n in left:
+            log.line(f"refresh {n}: not refreshed: "
+                     f"{distribution.behind_text(behind, tree['launch-templates'][n]['recipe'] if behind else None)}")
+        distribution.behind_warning(behind, log.line, now, left)
     try:
         return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate, skip_idle)
     finally:
