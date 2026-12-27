@@ -118,7 +118,8 @@ def resume_swap(lt, name, cur, state, log):
     """guests.json still holds a same-identity VM's swap marker: the run that wrote it was cut
     off before it finished or put the old disk back (SIGKILL once TimeoutStopSec ran out, a node reboot, a crash).
     Whatever it got to (not yet stopped, stopped, the new disk imported, started, even through its check: none of it
-    was recorded), the marker's disk goes back as scsi0, any new one is deleted and the VM runs again; a VM still
+    was recorded), the marker's disk goes back as scsi0, the swap's new one is deleted (never a volume the marker lists
+    as in the VM's config before the swap, attached or detached) and the VM runs again; a VM still
     running on that disk is left as it is, except that HA is asked to keep it running if it was still asked to stop it
     (keep_running). Never taken as up to date, never swapped again in this run: always raises
     BuildFailed, so the ❌ says what was found; the next refresh (an onDemand guest's: only a refresh by name) tries
@@ -145,13 +146,28 @@ def resume_swap(lt, name, cur, state, log):
         else:
             ha = keep_running(g, sw, old)
         # Any other new disk (a put-back killed between its scsi0 and its delete, an import that finished late):
-        # only the disks attached before the swap stay.
-        if "unused" in sw:
-            keep = set(sw["unused"]) | {old}
+        # only a volume the VM's config didn't hold before the swap goes. The marker's `disks` lists every volume it
+        # held then, attached or detached, so a data volume detached since the cut-off stays. Known limit: a volume
+        # that first came into the config after the marker was written (attached or rescanned by hand, then left
+        # unusedN) can't be told from the swap's new disk, and is deleted with it.
+        # A marker without `disks` (an earlier release's): which detached volume is the swap's can't be told, so
+        # none is deleted; the ones it didn't list are named in the journal.
+        if "disks" in sw:
+            keep = set(sw["disks"]) | set(sw.get("unused") or ()) | {old}
             try:
                 drop_unused(g, lambda vol: vol not in keep, log)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, OSError) as e:
                 log.line(f"{name}: a new disk not deleted ({type(e).__name__}); delete it by hand (root)")
+        else:
+            try:
+                extra = sorted(set(unused_disks(g.config())) - set(sw.get("unused") or ()) - {old})
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, OSError) as e:
+                log.line(f"{name}: VM {vmid}'s detached disks not read ({type(e).__name__}); none deleted")
+                extra = []
+            if extra:
+                log.line(f"{name}: {', '.join(extra)} left detached on VM {vmid}: the cut-off swap's marker doesn't "
+                         "say which is its new disk, if any, so none is deleted: check each and delete the swap's by "
+                         "hand (root)")
         # The new disk may have replaced the runner's registration (config.sh --replace), even when it's no longer
         # in: a put-back killed between its scsi0 and its own registration leaves found == old. So with
         # the old disk found, it's registered again unless GitHub sees it online.

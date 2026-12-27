@@ -466,6 +466,25 @@ including a new value in the file or the manager: it compares each with the fing
 given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
 
+#### A same-identity VM's detached disks
+
+A same-identity VM's swap leaves the root disk it replaced on the VM, detached (`unusedN`), as the rollback. Once the
+new root passes its health check, the swap deletes the rollback before that one, after its journal is exported
+(`hooks.export_journal`).
+
+It deletes only detached disks the cluster state (`guests.json`) recorded: the last swap's rollback, and an older root
+disk Proxmox wouldn't delete yet. Any other detached volume is never deleted: the data volume or a disk detached by
+hand, a volume `qm rescan` added, or an old root disk the state lost track of. The refresh goes ahead, and its ✅ and the
+journal name each such volume as left detached, at every swap until you attach or delete it by hand (root).
+
+A swap that was cut off is the same. Its marker lists every volume the VM's config held before the swap, attached or
+detached, and the next run deletes only a detached volume that isn't in that list: the cut-off swap's new disk.
+
+- **Known limit:** a volume that first came into the VM's config between the cut-off and that next run, then left
+  detached, can't be told from the new disk, and is deleted with it.
+- A marker written by v0.16.0 or earlier has no such list. That next run then deletes no detached volume, and the
+  journal names the ones to check by hand.
+
 #### Expected secrets
 
 A recipe version's `expectsSecrets` is a contract between two files: the recipe's author knows
