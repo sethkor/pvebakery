@@ -444,12 +444,19 @@ class BuildLxc(Lxc, bakery.BuildBase):
         self.assertEqual(os.listdir(self.remote("node3")), ["img-hello-ct-1.0.0-1.tar.zst"])
 
     def test_lifecycle_keeps_a_container_image_a_guest_runs(self):
-        rc, out = self.run_it()   # img-hello-ct-1.0.0-1, published; node3 joins after it, so it's copied below
-        self.assertEqual(rc, 0, out)
-        r = self.remote("node3")
-        os.makedirs(r)
         keep = pk.lifecycle_keep(self.tree)
         old = [f"img-hello-ct-0.9.0-{b}.tar.zst" for b in range(1, keep + 2)]
+        # A recipe's build number only ever grows, so the build below is numbered after the old ones: the lifecycle
+        # places an image with no manifest here (node3's) by that number. The runner had the newest of them once.
+        was_here = os.path.join(pk.VZTMPL_DIR, old[-1])
+        with open(was_here, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        rc, out = self.run_it()   # published; node3 joins after it, so it's copied below
+        self.assertEqual(rc, 0, out)
+        os.remove(was_here)
+        new = f"img-hello-ct-1.0.0-{keep + 2}.tar.zst"
+        r = self.remote("node3")
+        os.makedirs(r)
         for f in old:
             with open(os.path.join(r, f), "w", encoding="utf-8") as fh:
                 fh.write("x")
@@ -459,7 +466,7 @@ class BuildLxc(Lxc, bakery.BuildBase):
         with mock.patch.object(pk, "running_images", lambda: {"img-hello-ct-0.9.0-1"}):
             self.assertEqual(pk.distribute(self.tree, log=out.append), 0, out)
         left = os.listdir(r)
-        self.assertIn("img-hello-ct-1.0.0-1.tar.zst", left, "copied: so prune ran again after the copy")
+        self.assertIn(new, left, "copied: so prune ran again after the copy")
         self.assertIn(old[0], left, "a guest runs it")
         self.assertNotIn(old[1], left)
         self.assertEqual(out.count(f"lifecycle: {old[0]} kept on node3: a guest still runs it"), 1,

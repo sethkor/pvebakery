@@ -31,11 +31,13 @@ def public_key(text, what):
     return f"ssh-ed25519 {parts[1]}"
 
 
-def retire_failed(idle, image, active, e):
+def retire_failed(idle, image, active, e, serving=True):
     """What a failed retire leaves and how to finish it. retire() takes the old slot out of HA first, so after a
-    late failure (the shutdown, onboot, replication) the ha_stop hint no longer applies: then it's root."""
+    late failure (the shutdown, onboot, replication) the ha_stop hint no longer applies: then it's root. Not
+    <serving>: the old slot was already stopped."""
+    left = "still be running" if serving else "start again, though it was already stopped"
     return (f"VM {idle} runs {image} and is active; retiring VM {active} failed ({type(e).__name__}), so it may "
-            f"still be running. Stop it: `{config.hint('ha_stop', vmid=active)}` if it's still HA-managed, else as "
+            f"{left}. Stop it: `{config.hint('ha_stop', vmid=active)}` if it's still HA-managed, else as "
             f"root (break-glass), `qm shutdown {active}` on its node, and `qm set {active} --onboot 0`")
 
 
@@ -166,10 +168,16 @@ def check_image(node, image):
 def target_image(tree, lt):
     """The image file a guest should run: the template's pin, else its recipe's newest build. None until
     there is one, or while the newest wasn't published (made while lifecycle.keep was 0, which pruned the older ones):
-    the next build is due."""
+    the next build is due. None too while this node's manifests are behind for the recipe
+    (distribution.manifests_behind: another runner built it since, so the newest build here isn't the newest, and a
+    guest on the newer one would be refreshed down): the guest is left as it is, and refresh_all says so. A pin names
+    its image itself, so it's followed all the same."""
     if lt.get("pin"):
         return lt["pin"]
-    ms = distribution.newest_manifests(tree).get(lt["recipe"]) or []
+    manifests = distribution.newest_manifests(tree)
+    if distribution.is_behind(distribution.manifests_behind(manifests), lt["recipe"]):
+        return None
+    ms = manifests.get(lt["recipe"]) or []
     return ms[0]["file"] if ms and distribution.is_published(ms[0]) else None
 
 
@@ -189,14 +197,17 @@ def recipe_disk(tree, image_file, lt=None):
     return max(gib, (lt or {}).get("rootDiskGiB") or 0)
 
 
-def first_creation_failed(e, what):
-    """The error to raise for a VM's first creation that failed: step `create`, so refresh_one's ❌ doesn't say "the
-    guest that ran before still runs" when none did. A systemd stop is passed on as it is."""
+def first_creation_failed(e, what, stopped=None):
+    """The error to raise for a VM's creation that failed with no guest running: a first one, or a new slot made while
+    the active slot, VM <stopped>, was already stopped. Step `create`, so refresh_one's ❌ doesn't say "the guest that
+    ran before still runs" when none did, and it isn't held. A systemd stop is passed on as it is."""
     if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
         return e
     detail = f"{e.step}: {e.detail}" if isinstance(e, instance.BuildFailed) else \
         f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 3)}"
-    return instance.BuildFailed("refresh", "create", f"{detail}. Nothing ran before it: the half-made {what} is removed, and "
+    before = (f"VM {stopped}, the active slot, was already stopped and is left as it was" if stopped else
+              "Nothing ran before it")
+    return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is removed, and "
                        "the next refresh makes it again")
 
 
@@ -396,12 +407,16 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             if sg.node != lt["node"]:
                 log.line(f"{sg.name}: on {sg.node}, not the template's {lt['node']} (HA moved it); handled there")
             present.append(v)
-        # The active slot is the one running (the state file only breaks a tie): never take a running slot as idle.
+        # The active slot is the one running (the state file breaks a tie): never take a running slot as idle. With none
+        # running, it's the recorded one: stopped by hand or by HA, it's the newest, and still has its onboot, HA and
+        # replication until it's retired below.
         # With a data volume, the slot holding it is the active one, running or not (a handover that failed half-way
         # and couldn't put it back): it's never taken as idle, so never destroyed.
         running = [v for v in present if slots[v].status() == "running"]
         src = twoslots.data_holder(slots, present) if lt.get("dataVolume") else None
-        active = src or (cur.get("active") if cur.get("active") in running else (running[0] if running else None))
+        recorded = cur.get("active") if cur.get("active") in (running or present) else None
+        active = src or recorded or (running[0] if running else None)
+        serving = active in running   # else nothing is cut off, handed a key back to or said to run
         idle = b if active == a else a
         # Every refusal below before the first change (a stray running slot's retire, the idle slot's destroy), so
         # each one leaves both slots as they were.
@@ -462,8 +477,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         g.destroy()
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
-                if active is None:   # no slot ran before this one
-                    raise first_creation_failed(e, f"VM {idle}") from None
+                # No slot ran before this one, nor does the stopped active one now (HA may have started it since)
+                if active is None or (not serving and twoslots.known_stopped(slots[active])):
+                    raise first_creation_failed(e, f"VM {idle}", active) from None
                 raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
             try:
@@ -475,16 +491,20 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             except Exception as e:
                 log.line(f"{name}: VM {idle} not stopped ({type(e).__name__}); the next refresh destroys it")
             return None
+        # HA may have started a stopped active slot since: asked again (unreadable counts as running), as it's then
+        # handed over from and retired like any running one.
+        serving = serving or (active is not None and not twoslots.known_stopped(slots[active]))
         # A key read back with a slot running: the after-readback hook runs now so its readers take the new key, and
         # the old slot stopped only once the new one has used it. A handover that
-        # fails puts the old key back and keeps the old slot active (BuildFailed, held).
-        handed = twoslots.handover(lt, g, name, image, active, log) if active and lt.get("readBack") else None
+        # fails puts the old key back and keeps the old slot active (BuildFailed, held). Not with the old slot already
+        # stopped: the new one is the only one that can serve, so the hook runs at the run's end, as a first slot's.
+        handed = twoslots.handover(lt, g, name, image, active, log) if serving and lt.get("readBack") else None
         # The row this refresh records, made before the handover so its marker can carry it: a run that finishes the
         # handover but can't record it (guests.json not writable, a SIGKILL) is then recorded by the next one.
         row = {"active": idle, "image": image, "at": times.stamp(now),
                "previous": {"vmid": active, "image": cur.get("image")} if active else None,
                **secretprints.secret_record(lt, values, log)}
-        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log, row)
+        moved = (twoslots.handover_data(lt, g, slots[src], name, image, state, cur, now, log, row, serving)
                  if src is not None else None)
         if moved is not None:
             try:   # in HA and replicated now it has the volume (replication sends it in full once)
@@ -503,20 +523,25 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                               + (f"; its data volume handover's marker stays, so the next run keeps VM {idle} if it "
                                  "still holds the volume and passes its health check, or else moves the volume back "
                                  f"to VM {src}" if moved is not None
-                                 else f"; VM {active} wasn't retired and still runs" if active else "")) from None
+                                 else f"; VM {active} wasn't retired and still runs" if serving
+                                 else f"; VM {active} was already stopped but wasn't retired, so it may start again "
+                                      "(HA, or at its node's boot)" if active else "")) from None
         if active:
             try:
                 slots[active].retire()   # kept, stopped, not started at boot: the rollback, where it ran
             except instance.BuildFailed as e:
                 if e.stage == "stopped":   # systemd stopping the run: not a retire failure, the run ends here
                     raise
-                raise instance.BuildFailed("refresh", "retire", retire_failed(idle, image, active, e)) from None
+                raise instance.BuildFailed("refresh", "retire",
+                                           retire_failed(idle, image, active, e, serving)) from None
             except Exception as e:
-                raise instance.BuildFailed("refresh", "retire", retire_failed(idle, image, active, e)) from None
+                raise instance.BuildFailed("refresh", "retire",
+                                           retire_failed(idle, image, active, e, serving)) from None
         summary = (f"{name} refreshed: VM {idle} runs {image}"
-                   + (f"; VM {active} ({cur.get('image')}) stopped for rollback" if active else "")
+                   + (f"; VM {active} ({cur.get('image')}) " + ("stopped for rollback" if serving else
+                      "was already stopped, kept for rollback") if active else "")
                    + (f"; data volume handed over from VM {src}, {moved} s down" if moved is not None
-                      else ", no downtime")
+                      else ", no downtime" if serving or not active else "")
                    + (f"; handover: VM {idle}'s check passed {handed}, VM {active} stopped {twoslots.clock_hms()}"
                       if handed else "")
                    + (f"; {configdrift.drift_text(drift)} applied" if drift else ""))
@@ -581,7 +606,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         "once it's idle" if forced else "the next refresh run tries again"))
                     return None
             old_disk = g.disk()
-            had = sorted(recovery.unused_disks(g.config()))   # the older root disks: dropped after a swap that passes
+            # What's detached (unusedN) before the swap: of these, a swap that passes drops only the older root disks
+            # guests.json recorded. With every other volume the config holds, they go into the marker: a resume
+            # deletes none of them.
+            cfg = g.config()
+            had = sorted(recovery.unused_disks(cfg))
             # The template's cores, memory, network and name, set with the new disk (one call, so never one
             # without the other); what they were goes into the marker for a put-back.
             new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(forced) and not fresh, bool(secrets))
@@ -593,7 +622,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             # TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts old_disk back before
             # anything else (resume_swap). No marker, no stop.
             state[name] = dict(cur, swap={"disk": old_disk, "image": image, "at": times.stamp(now),
-                                       "unused": had, **({"config": before} if fields else {})})
+                                       "unused": had, "disks": sorted(set(twoslots.data_disks(cfg))),
+                                       **({"config": before} if fields else {})})
             try:
                 common.write_json(guest.guests_path(), state)
             except OSError as e:   # /etc/pve/priv read-only (no quorum)
@@ -623,7 +653,10 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                     raise
             downtime = round(time.monotonic() - down)
             # It passed its check: recorded first (the marker cleared), so nothing after this can make the next run
-            # put old_disk back or swap again. The old root disks before old_disk are recorded too, until deleted.
+            # put old_disk back or swap again. The old root disks before old_disk are recorded too, until deleted:
+            # only the ones guests.json already named, the last swap's rollback (previous.disk) and a drop still
+            # pending. Any other detached volume (one detached by hand, a data volume, one guests.json lost track of)
+            # is never deleted: it stays, and the ✅ names it.
             # Read before the stop: nothing between the check and this write calls Proxmox, so no failure here
             # can leave the marker on a swap that passed (the next run would undo it).
             prev = cur.get("previous") or {}
@@ -631,7 +664,9 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             # swap (Proxmox wouldn't delete it yet) keeps its image and export, so its journal isn't exported twice.
             pending = cur.get("drop") if isinstance(cur.get("drop"), dict) else {}
             drop = {vol: dict(pending.get(vol) or {"image": prev.get("image") if prev.get("disk") == vol else None,
-                                                   "exported": False}) for vol in had}
+                                                   "exported": False})
+                    for vol in had if vol in pending or vol == prev.get("disk")}
+            left = [vol for vol in had if vol not in drop]
             state[name] = {"active": vmid, "image": image, "at": times.stamp(now),
                            "previous": {"vmid": vmid, "image": cur.get("image"), "disk": old_disk},
                            **secretprints.secret_record(lt, g.values, log)}
@@ -660,12 +695,18 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         KeyError, OSError) as e:
                     log.line(f"{name}: {what} not done: {type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 1)}")
                     late.append(f"{what} not done ({type(e).__name__})")
+            if left:
+                log.line(f"{name}: {', '.join(left)} left detached on VM {vmid}: no refresh recorded "
+                         f"{'it' if len(left) == 1 else 'them'} as an old root disk, so pvebakery never deletes "
+                         f"{'it' if len(left) == 1 else 'them'}")
             summary = (f"{name} refreshed: VM {vmid} runs {image} "
                        + (f"on a fresh root disk (on demand), {downtime} s down" if fresh
                           else f"(was {cur.get('image')}), {downtime} s down")
                        + (f"; {configdrift.drift_text(drifted)} applied" if fields else "")
                        + (f"; {configdrift.UNREAD_FIELDS}" if forced and drifted is None else "")
-                       + (f"; {'; '.join(late)}: the next run tries again" if late else ""))
+                       + (f"; {'; '.join(late)}: the next run tries again" if late else "")
+                       + (f"; {', '.join(left)} left detached (not an old root disk a refresh recorded: attach or "
+                          "delete by hand)" if left else ""))
     if secrets:   # its own text, never in drift_text's three-field entries
         summary += f"; {secretprints.secret_drift_text(secrets)}: " + (
             "rotated (secretRotation auto)" if rotating else "applied")
@@ -839,6 +880,16 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, ro
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
+    behind = distribution.manifests_behind()
+    if behind != {}:   # target_image names no image for these: said here, once per run, and a ⚠️ once a day
+        left = [n for n, lt in sorted(tree["launch-templates"].items())
+                if (n in only if only else lt["enabled"]) and not lt.get("pin")
+                and (force or not lt.get("onDemand"))   # refresh() leaves an onDemand guest alone anyway, and says so
+                and distribution.is_behind(behind, lt["recipe"])]
+        for n in left:
+            log.line(f"refresh {n}: not refreshed: "
+                     f"{distribution.behind_text(behind, tree['launch-templates'][n]['recipe'] if behind else None)}")
+        distribution.behind_warning(behind, log.line, now, left)
     try:
         return refresh_each(tree, now, only, log, force, clock or (lambda: now), rotate, skip_idle)
     finally:

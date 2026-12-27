@@ -268,6 +268,98 @@ class RefreshMore(bakery.RefreshBase):
         self.assertNotIn("drop", self.guests()["hello-same"])
         self.assertEqual([e[0] for e in self.exports()].count(first), 1, "its journal exported once, not per retry")
 
+    # ---- a detached volume no refresh recorded is never deleted ----------------------------------------------------
+
+    def unused(self):
+        return sorted(v for k, v in self.vm(SAME)["cfg"].items() if k.startswith("unused"))
+
+    def detach_data(self):
+        """By hand (root), as an operator looking at a disk would: the data volume off scsi1, left as unused7."""
+        st = self.node()
+        cfg = st["vms"][str(SAME)]["cfg"]
+        vol = cfg.pop("scsi1").split(",")[0]
+        cfg["unused7"] = vol
+        self.node(st)
+        return vol
+
+    def test_a_swap_drops_only_the_old_root_disk_it_recorded_never_a_volume_detached_by_hand(self):
+        second = self.swapped_twice()   # image 2's disk runs; image 1's is the rollback guests.json recorded
+        (first,) = self.unused()
+        self.assertEqual(self.guests()["hello-same"]["previous"]["disk"], first)
+        data = self.detach_data()
+        fails, out, _ = self.resume()   # swapped onto image 1 again: a third root disk
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.unused(), sorted([second, data]), "the recorded rollback dropped, the detached volume "
+                                                                "kept beside the new rollback")
+        self.assertEqual([e[0] for e in self.exports()], [first], "only the old root disk's journal exported")
+        self.assertNotIn("drop", self.guests()["hello-same"], "nothing left to try again: never recorded as a drop")
+        ok = self.posts[-1]
+        self.assertFalse(ok[0], "a ✅, not an alert")
+        self.assertIn(f"hello-same refreshed: VM {SAME} runs {IMG1}", ok[1])
+        self.assertIn(f"{data} left detached", ok[1])
+        self.assertIn(f"{data} left detached", out)
+        self.tree["launch-templates"]["hello-same"]["pin"] = IMG2
+        fails, out, _ = self.resume()   # and at every later swap
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(len(self.unused()), 2, "one rollback and the detached volume")
+        self.assertIn(data, self.unused())
+        self.assertNotIn(second, self.unused(), "the rollback before this one dropped as ever")
+        self.assertNotIn(data, [e[0] for e in self.exports()])
+
+    def test_a_swap_drops_a_disk_still_pending_from_the_swap_before_and_keeps_a_detached_volume(self):
+        second = self.swapped_twice()
+        (first,) = self.unused()
+        data = self.detach_data()
+        self.failing(f"qemu/{SAME}/config --delete unused")   # an audit's clone holds image 1's disk
+        fails, out, _ = self.resume()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(list(self.guests()["hello-same"]["drop"]), [first], "pending; the detached volume isn't")
+        self.assertEqual(self.unused(), sorted([first, second, data]))
+        self.tree["launch-templates"]["hello-same"]["pin"] = IMG2
+        fails, out, c = self.resume()   # a swap, not the up-to-date pass: the pending drop and the rollback both go
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(c.count("--scsi0 local-zfs:0,import-from"), 1, "a swap")
+        self.assertEqual(len(self.unused()), 2, "the new rollback and the detached volume")
+        self.assertIn(data, self.unused())
+        self.assertNotIn(first, self.unused())
+        self.assertNotIn(second, self.unused())
+        self.assertNotIn("drop", self.guests()["hello-same"])
+        self.assertEqual(sorted(e[0] for e in self.exports()), sorted([first, second]), "each exported once")
+
+    def cut_off_with_the_new_disk_detached(self):
+        """A swap onto image 1 stopped mid-way and killed in its put-back, between the old disk going back as scsi0
+        and the new disk's delete: returns (the disk that runs, the rollback, the swap's untested disk), the last two
+        both unusedN."""
+        disk = self.swapped_twice()
+        (first,) = self.unused()
+        self.node(sigterm_on="mountpoint -q /srv/data")
+        hit = []
+        self.killed_at(at=lambda argv, data: f"qemu/{SAME}/config --delete unused" in argv and not hit.append(1),
+                       sigterm=True)
+        self.node(sigterm_on="")
+        self.assertEqual(self.disk_of(), disk)
+        (new,) = [v for v in self.unused() if v != first]
+        return disk, first, new
+
+    def test_a_cut_off_swap_keeps_a_data_volume_detached_since_and_deletes_the_new_disk(self):
+        disk, first, new = self.cut_off_with_the_new_disk_detached()
+        data = self.detach_data()   # between the cut-off and the next run
+        fails, out, _ = self.resume()
+        self.assert_put_back(disk, fails, out, f"{disk} was still in place")
+        self.assertEqual(self.unused(), sorted([first, data]), "the swap's new disk deleted, nothing else")
+
+    def test_a_cut_off_swap_whose_marker_lists_no_disks_deletes_nothing(self):
+        # a marker an earlier release wrote: which detached volume is the swap's can't be told, so none is deleted
+        disk, first, new = self.cut_off_with_the_new_disk_detached()
+        st = self.guests()
+        del st["hello-same"]["swap"]["disks"]
+        pk.write_json(pk.guests_path(), st)
+        data = self.detach_data()
+        fails, out, _ = self.resume()
+        self.assert_put_back(disk, fails, out, f"{disk} was still in place")
+        self.assertEqual(self.unused(), sorted([first, new, data]))
+        self.assertIn(f"{', '.join(sorted([new, data]))} left detached", out)
+
     def test_an_up_to_date_vm_with_a_longer_images_note_gets_its_own(self):
         self.swapped_twice()
         self.resume()   # on image 1 now
@@ -360,11 +452,32 @@ class RefreshMore(bakery.RefreshBase):
         self.run_it()
         self.run_it()
         g = self.guests()
-        g["hello-same"]["previous"] = None   # e.g. a guests.json from before "previous" held the disk
+        # a drop an earlier swap left pending without its image (the disk wasn't its `previous`), and no `previous`
+        g["hello-same"]["previous"] = None
+        g["hello-same"]["drop"] = {f"local-zfs:vm-{SAME}-disk-0": {"image": None, "exported": False}}
         with open(pk.GUESTS, "w", encoding="utf-8") as f:
             json.dump(g, f)
         self.run_it()
         self.assertEqual(self.exports(), [[f"local-zfs:vm-{SAME}-disk-0", "hello-same", f"unknown-vm-{SAME}-disk-0"]])
+        self.assertNotIn(f"local-zfs:vm-{SAME}-disk-0", self.unused(), "dropped")
+
+    def test_an_old_root_disk_guests_json_never_recorded_is_left_detached(self):
+        # a guests.json that lost its `previous` (or one from before it held the disk): the rollback can't be told
+        # from a volume detached by hand, so it's neither exported nor deleted, and the ✅ names it
+        self.enable("hello-same")
+        self.run_it()
+        self.run_it()
+        g = self.guests()
+        g["hello-same"]["previous"] = None
+        with open(pk.GUESTS, "w", encoding="utf-8") as f:
+            json.dump(g, f)
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.exports(), [])
+        self.assertIn(f"local-zfs:vm-{SAME}-disk-0", self.unused())
+        self.assertEqual(len(self.unused()), 2, "and the new rollback")
+        ok = [t for a, t in self.posts if not a and "hello-same refreshed" in t][-1]
+        self.assertIn(f"local-zfs:vm-{SAME}-disk-0 left detached", ok)
+        self.assertEqual([t for a, t in self.posts if a], [], "no alert")
 
     def test_a_half_made_slot_is_destroyed_without_an_export(self):
         self.enable("hello")
@@ -599,9 +712,10 @@ class RefreshMore(bakery.RefreshBase):
                 self.assertEqual(f.read(), KEY + " old\n")
             self.assertFalse(self.node().get("systemd_run"))
 
-    def second_slot(self, rule=False, **node):
+    def second_slot(self, rule=False, stopped=False, restarted=False, **node):
         """dispatcher with slot 9051 active on KEY2, then build 2 (slot 9052, its own key KEY) run with <node>;
-        rule: its slots in an HA rule (in_rule)."""
+        rule: its slots in an HA rule (in_rule); stopped: 9051 found stopped by build 2; restarted: and started
+        again (by HA, say) while the new slot was made."""
         sec = self.dispatcher(rule)
         self.patch("HANDOVER_WAIT", 0)
         self.patch("HANDOVER_POLL", 0)
@@ -609,6 +723,10 @@ class RefreshMore(bakery.RefreshBase):
         self.build()                       # 9051 active
         self.node(reads=dict(self.node()["reads"], **{"/etc/hello/pool-key.pub": KEY + " pool-key@x\n"}),
                   systemd_run=[], **node)
+        if stopped:
+            st = self.node()
+            st["vms"]["9051"]["status"] = "stopped"
+            self.node(st)
         self.order = []
         apply_now, base, reapply = pk.apply_now, pk.Guest, pk.reapply
 
@@ -629,12 +747,20 @@ class RefreshMore(bakery.RefreshBase):
             self.order.append(f"wait {g.vmid}")
             return base.handover(g)
 
+        def read_back(g):
+            if restarted:
+                st = self.node()
+                st["vms"]["9051"]["status"] = "running"
+                self.node(st)
+            return base.read_back(g)
+
         def reapply_(log, names=None):
             self.order.append("reapply")
             return reapply(log, names)
         self.patch("reapply", reapply_)
         self.patch("apply_now", applied)
-        self.patch("Guest", type("G", (base,), {"exec": exec_, "retire": retire, "handover": wait}))
+        self.patch("Guest", type("G", (base,), {"exec": exec_, "retire": retire, "handover": wait,
+                                                  "read_back": read_back}))
         rc, out = self.build()
         return sec, rc, out
 
@@ -669,6 +795,22 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIn("VM 9051 was never stopped and stays the active slot", msg)
         self.assertIn("Held", msg)
         self.assertEqual(self.holds()["hello-dispatcher"]["step"], "handover")
+
+    def test_a_stopped_active_slot_has_nothing_to_hand_over(self):
+        # No slot serves, so a handoverCheck that fails must not give the guest back to one that's stopped
+        sec, rc, out = self.second_slot(stopped=True, fail=["9052|test -s /etc/hello/pool-key.pub"])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["retire 9051", "reapply"], "no handover; the key applied at the run's end")
+        self.assertEqual((self.vm(9052)["status"], self.vm(9051)["status"]), ("running", "stopped"))
+        self.assertEqual(self.guests()["hello-dispatcher"]["active"], 9052)
+        with open(os.path.join(sec, "hello-pool-active.pub"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), KEY + " hello-disp-9052\n")
+
+    def test_a_stopped_active_slot_ha_started_again_is_handed_over_from(self):
+        _sec, rc, out = self.second_slot(stopped=True, restarted=True)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.order, ["apply", "wait 9052", "check 9052", "retire 9051"], "as one that ran throughout")
+        self.assertEqual((self.vm(9052)["status"], self.vm(9051)["status"]), ("running", "stopped"))
 
     def test_a_failed_handover_leaves_the_old_slot_alone_in_its_ha_rule(self):
         self.second_slot(rule=True, fail=["9052|test -s /etc/hello/pool-key.pub"])
