@@ -353,7 +353,7 @@ class RefreshMore(bakery.RefreshBase):
         disk, first, new = self.cut_off_with_the_new_disk_detached()
         st = self.guests()
         del st["hello-same"]["swap"]["disks"]
-        pk.write_json(pk.GUESTS, st)
+        pk.write_json(pk.guests_path(), st)
         data = self.detach_data()
         fails, out, _ = self.resume()
         self.assert_put_back(disk, fails, out, f"{disk} was still in place")
