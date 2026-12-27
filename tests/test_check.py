@@ -2,6 +2,8 @@
 tree (bakery.TreeCase); infrastructure's preferredNode; a component version's own files (components/<name>/<x.y.z>/),
 packed the same way every time."""
 import base64
+import builtins
+import errno
 import io
 import os
 import shutil
@@ -915,16 +917,76 @@ class ComponentFiles(bakery.TreeCase):
         self.fails("testSecrets: names of files")
 
 
-class EveryProblem(bakery.TreeCase):
-    """check reports every problem it can in one run, as a linter does, each line as it always was: every unknown
-    or removed key in every document, and each document's first other problem. A document whose cross-references
-    need one that failed says nothing more (no "doesn't exist" for a file that's there but broken)."""
+class EveryProblemCase(bakery.TreeCase):
+    """A broken tree's whole problem list. No tests of its own."""
 
     def problems(self):
         with self.assertRaises(pk.Problems) as cm:
             pk.check_all(self.root)
         self.assertEqual(str(cm.exception), "\n".join(cm.exception.lines))
         return cm.exception.lines
+
+
+class UnreadableFiles(EveryProblemCase):
+    """A file or directory of the tree that can't be read is one line of the problem list naming it, never a traceback,
+    and nothing that refers to it is told it doesn't exist. The tests may run as root, whom no mode stops, so a refused
+    read is a patched open(), listdir() or scandir()."""
+
+    def refuse(self, module, name, rel):
+        """<module>.<name> raises PermissionError for the tree's <rel>, for the rest of the test."""
+        real, path = getattr(module, name), os.path.join(self.root, rel)
+
+        def call(*a, **kw):
+            if a and a[0] == path:
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+            return real(*a, **kw)
+        p = mock.patch.object(module, name, call)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_dangling_symlink(self):
+        for rel in ("distribution/every-node.yml", "infrastructure/default.yml", "pipelines/hello.yml",
+                    "launch-templates/hello.yml", "recipes/hello/1.0.0.yml", "components/hello/1.0.0.yml",
+                    "components/hello-files/1.0.0.yml"):
+            with self.subTest(rel=rel):
+                self.setUp()
+                os.remove(os.path.join(self.root, rel))
+                os.symlink("/nonexistent/x.yml", os.path.join(self.root, rel))
+                self.assertEqual(self.problems(), [f"{rel}: can't be read: No such file or directory"])
+
+    def test_a_directory_named_as_a_document(self):
+        rels = ["components/hello/9.9.9.yml", "recipes/hello/9.9.9.yml", "distribution/extra.yml"]
+        for rel in rels:
+            os.mkdir(os.path.join(self.root, rel))
+        self.assertEqual(self.problems(), [f"{rel}: can't be read: Is a directory" for rel in rels])
+
+    def test_a_refused_document(self):
+        self.refuse(builtins, "open", "distribution/every-node.yml")
+        self.assertEqual(self.problems(), ["distribution/every-node.yml: can't be read: Permission denied"])
+
+    def test_a_refused_recipe_or_component_directory(self):
+        for rel in ("recipes/hello", "components/hello"):
+            with self.subTest(rel=rel):
+                self.setUp()
+                self.refuse(os, "listdir", rel)
+                self.assertEqual(self.problems(), [f"{rel}: can't be read: Permission denied"])
+
+    def test_a_refused_component_file(self):
+        rel = "components/hello-files/1.0.0/bin/hello-check"
+        self.refuse(builtins, "open", rel)
+        self.assertEqual(self.problems(), [f"{rel}: can't be read: Permission denied"])
+
+    def test_a_refused_component_subdirectory_is_not_packed_as_empty(self):
+        """os.walk skips a directory it can't list: the image would be built without its files."""
+        rel = "components/hello-files/1.0.0/bin"
+        self.refuse(os, "scandir", rel)
+        self.assertEqual(self.problems(), [f"{rel}: can't be read: Permission denied"])
+
+
+class EveryProblem(EveryProblemCase):
+    """check reports every problem it can in one run, as a linter does, each line as it always was: every unknown
+    or removed key in every document, and each document's first other problem. A document whose cross-references
+    need one that failed says nothing more (no "doesn't exist" for a file that's there but broken)."""
 
     def test_every_unknown_and_removed_key_in_one_run(self):
         """A tree migrating across a release that dropped keys: all of them at once, each named once (a removed key

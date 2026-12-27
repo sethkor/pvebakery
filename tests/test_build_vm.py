@@ -609,6 +609,72 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(self.state()["hello"]["failed"]["stage"], "stopped signal 15")
         self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back")
 
+    def due_for_its_age(self):
+        """hello built once, longer ago than its maxAgeDays, so it's due with inputs that never change. Returns that
+        record."""
+        rec = {"recipe": self.tree["pipelines"]["hello"]["recipe"], "build": 1, "image": "img-hello-1.0.0-1",
+               "sources": {s: v["version"] for s, v in SRCS.items()},
+               "built": "2026-08-01T03:00Z"}
+        os.makedirs(os.path.dirname(pk.STATE), exist_ok=True)
+        pk.write_json(pk.STATE, {"hello": rec})
+        self.assertEqual(self.decision(), "build")
+        return rec
+
+    def decision(self):
+        """What the daily run would do with hello now."""
+        return pk.plan(self.tree, pk.load_state(pk.STATE), SRCS, NOW, ("hello",))[0][1]
+
+    def test_a_node_shutdown_mid_build_isnt_recorded_and_the_next_run_builds_it(self):
+        """The runner restarts while a build that's due only for its age runs: nothing is wrong with its inputs, so
+        it stays due. The same if systemd no longer answers (""): it can't be told from a shutdown."""
+        for system in ("stopping", ""):
+            with self.subTest(system=system):
+                rec = self.due_for_its_age()
+                self.node(system=system, sigterm_on="systemd-analyze verify")
+                rc, out = self.run_it()
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(self.node()["vms"], {}, "instances destroyed")
+                self.assertEqual(self.state()["hello"], rec, "no failure recorded")
+                self.assertEqual(self.decision(), "build", "still due")
+                alert, text = self.posts[-1]
+                self.assertTrue(alert)
+                self.assertIn("image pipeline hello failed at stopped (signal 15)", text)
+                self.assertIn(f"{LOCAL} is shutting down", text)
+                self.assertIn("Retries at the next run if it's due", text)
+                self.assertNotIn("when an input changes", text)
+
+    def test_a_time_limit_mid_build_is_recorded(self):
+        """The unit's time limit, or `systemctl stop`, on a node that stays up: the same build would only be stopped
+        again, so it waits for a new input."""
+        for system in ("running", "degraded"):
+            with self.subTest(system=system):
+                self.due_for_its_age()
+                self.node(system=system, sigterm_on="systemd-analyze verify")
+                rc, out = self.run_it()
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(self.state()["hello"]["failed"]["stage"], "stopped signal 15")
+                self.assertEqual(self.decision(), "failed")
+                self.assertIn("Retries when an input changes", self.posts[-1][1])
+                self.assertNotIn("is shutting down", self.posts[-1][1])
+
+    def test_the_runners_shutdown_while_it_builds_on_another_node_isnt_recorded(self):
+        self.on_other(system="stopping", sigterm_on="systemd-analyze verify")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"root@{OTHER} qm create", self.calls(), "built there")
+        self.assertNotIn("failed", self.state().get("hello", {}))
+        self.assertIn(f"{LOCAL} is shutting down", self.posts[-1][1])
+
+    def test_a_shutdown_during_a_retry_by_hand_keeps_the_failure_it_retried(self):
+        self.node(fail=[f"build|> '{PAGE}'"])
+        self.run_it()
+        failed = self.state()["hello"]["failed"]
+        self.node(fail=[], system="stopping", sigterm_on="systemd-analyze verify")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("failed at stopped", self.posts[-1][1])
+        self.assertEqual(self.state()["hello"]["failed"], failed, "that one was of its inputs")
+
     def test_a_stop_while_a_failed_build_is_cleaned_up_waits_for_it_and_ends_the_run(self):
         self.node(fail=[f"build|> '{PAGE}'"])
         with self.stop_at(" destroy 99"):   # the failed build instance's
