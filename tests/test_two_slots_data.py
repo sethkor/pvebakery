@@ -321,6 +321,79 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertTrue(self.data(9001) and self.data(9002))
         self.assertEqual(self.vm(9002)["status"], "running")
 
+    def test_a_first_slot_kept_half_made_is_never_taken_as_the_active_one(self):
+        # https://github.com/sethkor/pvebakery/issues/335: it holds the new, blank volume, so the next refresh did
+        self.node(fail=["9001|systemctl is-active -q hello.service"],
+                  strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        self.run_it()
+        self.assertEqual(self.vm(9001)["status"], "stopped")
+        self.assertTrue(self.data(9001))
+        self.assertNotIn("hello", pk.load_json(pk.GUESTS))
+        first = self.alerts()[-1]
+        self.node(fail=[])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            fails = pk.refresh_all(self.tree, bakery.NOW)
+        self.assertIsNone(self.vm(9002), "no slot made to take over from it")
+        self.assertEqual(fails, 1, out.getvalue())
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9001-disk-7"])
+        alert = self.alerts()[-1]
+        self.assertIn("VM 9001 is stopped with a data volume (scsi1), guests.json doesn't record it as the active "
+                      "slot, and local-zfs:vm-9001-disk-7", alert)
+        self.assertNotIn("still runs", alert)
+        self.assertIn("`qm destroy 9001 --purge 1`", first, "the first ❌ says so too")
+        st = self.node()   # settled by hand: the volume freed, the half-made slot destroyed
+        st["vms"].pop("9001")
+        self.node(st)
+        self.node(strays={})
+        with redirect_stdout(out):
+            self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 0, out.getvalue())
+        self.assertEqual((self.guests()["hello"]["active"], self.vm(9001)["status"]), (9001, "running"))
+
+    def test_a_half_made_slot_with_a_blank_volume_never_costs_the_slot_that_runs(self):
+        """A dataVolume added to a template whose slot runs without one: the new slot, with a blank volume, fails and
+        is kept. Taken as the active one, it would have the next refresh destroy the slot that runs."""
+        lt = self.tree["launch-templates"]["hello"]
+        volume = lt.pop("dataVolume")
+        self.run_it()
+        lt["dataVolume"] = volume
+        self.node(fail=["9002|systemctl is-active -q hello.service"],
+                  strays={OTHER: ["local-zfs:vm-9002-disk-7"]})
+        self.run_it()
+        self.assertEqual((self.vm(9001)["status"], self.vm(9002)["status"]), ("running", "stopped"))
+        self.assertTrue(self.data(9002))
+        first = self.alerts()[-1]
+        self.node(fail=[])
+        self.run_it()
+        self.assertEqual((self.vm(9001)["image"], self.vm(9001)["status"]), (IMG1, "running"), "untouched")
+        self.assertEqual((self.vm(9002)["image"], self.vm(9002)["status"]), (IMG2, "stopped"))
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        self.assertIn("VM 9002 is stopped with a data volume (scsi1)", self.alerts()[-1])
+        self.assertIn("`qm destroy 9002 --purge 1`", first)
+
+    def test_a_recorded_stopped_slot_beside_a_volume_no_config_names_is_still_the_rollback(self):
+        self.run_it()
+        st = self.node()
+        st["vms"]["9001"]["status"] = "stopped"
+        self.node(st)
+        self.node(strays={OTHER: ["local-zfs:vm-9001-disk-7"]})   # nothing is destroyed: it can stay
+        self.run_it()
+        self.assertEqual((self.vm(9002)["image"], self.vm(9002)["status"]), (IMG2, "running"))
+        self.assertTrue(self.data(9002), "handed over")
+        self.assertEqual((self.vm(9001)["image"], self.vm(9001)["status"]), (IMG1, "stopped"))
+        self.assertEqual(self.guests()["hello"]["previous"]["vmid"], 9001)
+
+    def test_a_stopped_slot_with_the_volume_whose_record_is_lost_is_still_handed_over_from(self):
+        self.run_it()
+        st = self.node()
+        st["vms"]["9001"]["status"] = "stopped"
+        self.node(st)
+        pk.write_json(pk.GUESTS, {})
+        self.run_it()
+        self.assertEqual((self.guests()["hello"]["active"], self.vm(9002)["status"]), (9002, "running"))
+        self.assertTrue(self.data(9002), "the guest's data, never a new, blank volume")
+        self.assertEqual(self.vm(9001)["status"], "stopped")
+
     def test_a_slot_with_the_volume_left_unused_is_never_destroyed(self):
         # https://github.com/sethkor/pvebakery/issues/106: a reassign cut off can leave the volume as unusedN, which
         # `--destroy-unreferenced-disks` would take with the slot
