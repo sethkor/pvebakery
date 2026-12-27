@@ -47,7 +47,7 @@ class Helpers:
         return self.state()["hello"]["failed"]
 
     def hold_lock(self, what="refresh"):
-        """run.lock held as another job on this node holds it, run.json marked (as mark_job writes it)."""
+        """run.lock held as v0.14.0's job on this node holds it, run.json as that release marks it."""
         os.makedirs(pk.LIB, exist_ok=True)
         lock = open(os.path.join(pk.LIB, "run.lock"), "w")
         self.addCleanup(lock.close)

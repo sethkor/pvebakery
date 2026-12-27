@@ -1,7 +1,8 @@
-"""pvebakery.waiting: the line of jobs waiting for the run lock (CLUSTER_LIB/waiting.json), served in the order they
-arrived, and started again when the lock frees if they gave up.
+"""pvebakery.waiting: the line of jobs waiting for a lock (CLUSTER_LIB/waiting.json), served in the order they
+arrived, and started again when the lock frees if they gave up. Builds wait for the build lock and refreshes for the
+library (jobs.JobLock), so each waits only behind its own kind (queue_kind).
 
-A build or a refresh that finds the lock taken puts itself in the line (queue_join) before it waits, so one that gives
+A build or a refresh that finds its lock taken puts itself in the line (queue_join) before it waits, so one that gives
 up, or whose process or node dies, is still there. The job that releases the lock starts each such entry's unit again
 (queue_start, from jobs.finish_job); it waits as any other does, in its old place. The runner's daily run does the
 same, for entries nothing released the lock for (a node restarted, or another node became the runner).
@@ -10,8 +11,8 @@ An entry: {since, node, proc (queue_proc: the process waiting, None once it gave
 key is the job ("build hello", "refresh"). A job no unit can repeat (a refresh by name, another --root or --state) has
 its pid in the key and restart false: it holds a place only while it waits.
 
-The file is changed under this node's waiting.lock. Only the runner's jobs wait, so another node's write beside one of
-these is as rare as two runners (docs/threat-model.md, "The run lock is advisory across nodes").
+The file is changed under this node's waiting.lock and the cluster's mutex (cluster.py), so no node's write loses
+another's.
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -20,17 +21,23 @@ import contextlib
 import datetime
 import fcntl
 import os
+import re
 import subprocess
 import sys
 import time
 
-from pvebakery import common, config, pve, schedule, times
+from pvebakery import cluster, common, config, pve, schedule, times
 
 START_GRACE = 120   # seconds a unit started again has to take its place before jobs behind it stop waiting for it
 
 
 class Displaced(Exception):
     """This job's entry is gone or another process's: that one runs the job (or already has), so this one mustn't."""
+
+
+def queue_kind(key):
+    """Which lock job <key> waits for: "build" or "library"."""
+    return "build" if key.startswith("build ") else "library"
 
 
 def queue_path():
@@ -48,6 +55,21 @@ def queue_proc(pid):
     except (OSError, IndexError):
         return None
     return f"{boot} {pid} {start}"
+
+
+def proc_verdict(proc, text):
+    """Whether process <proc> (queue_proc's) still runs on the node that answered `cat boot_id /proc/<pid>/stat` with
+    <text>: "live", "dead" (another boot, no such process, or another one with its pid) or "unknown" (no answer)."""
+    boot, _, stat = text.partition("\n")
+    if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot):
+        return "unknown"
+    want_boot, _, want_start = proc.split()
+    if boot != want_boot or not stat.strip():
+        return "dead"
+    fields = stat.rpartition(")")[2].split()
+    if len(fields) < 20:
+        return "unknown"
+    return "live" if fields[19] == want_start else "dead"
 
 
 def queue_live(e):
@@ -89,16 +111,18 @@ def queue_change():
     """The line, to change: written back at the end if it did change. Raises OSError without quorum."""
     with open(os.path.join(config.LIB, "waiting.lock"), "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        line = queue_read()
-        before = {k: dict(e) for k, e in line.items()}
-        yield line
-        if line != before:
-            common.write_json(queue_path(), line)
+        with cluster.mutex() as section:
+            line = queue_read()
+            before = {k: dict(e) for k, e in line.items()}
+            yield line
+            if line != before:
+                section.check()
+                common.write_json(queue_path(), line)
 
 
 def queue_order(line):
     """The jobs of <line>, first to run first: by arrival, but a refresh with a guest whose refreshWindow is open now
-    goes before the builds, any of which could outlast the window."""
+    goes first (among the refreshes: builds don't wait for the same lock)."""
     now = times.utc_now()
 
     def rank(key):
@@ -108,12 +132,14 @@ def queue_order(line):
 
 
 def queue_ahead(key):
-    """The job this one lets go first, or None: the first in line before <key> (behind them all if <key> has no
-    entry) that is waiting on this node now, or was started again less than START_GRACE ago."""
+    """The job this one lets go first, or None: the first of its kind in line before <key> (behind them all if <key>
+    has no entry) that is waiting on this node now, or was started again less than START_GRACE ago."""
     line = queue_read()
     for k in queue_order(line):
         if k == key:
             return None
+        if queue_kind(k) != queue_kind(key):
+            continue
         if queue_live(line[k]) or 0 <= time.time() - (line[k].get("starting") or 0) < START_GRACE:
             return k
     return None
@@ -179,18 +205,29 @@ def queue_unit(key):
     return f"{config.UNIT_PREFIX}@{name}.service" if kind == "build" else f"{config.UNIT_PREFIX}-refresh.service"
 
 
-def queue_running():
-    """The job run.json marks as running on this node, or None (its process gone counts as none)."""
+def queue_running(kind=None):
+    """The jobs run.json marks as running on this node (their process gone counts as none), of <kind> if given: those
+    that hold the lock a job of that kind waits for."""
     try:
-        j = common.load_json(os.path.join(config.CLUSTER_LIB, "run.json"))
-        return j.get("what") if j.get("node") == pve.here() and queue_proc(int(j["pid"])) else None
+        entries = [e for e in cluster.run_entries(again=True) if e["node"] == pve.here()]
+        out = set()
+        for e in entries:
+            if not e.get("proc"):   # v0.14.0's or older: it holds everything
+                alive, mine = queue_proc(int(e["pid"])), True
+            else:
+                alive = queue_proc(e["proc"].split()[1]) == e["proc"]
+                mine = kind is None or bool(e.get("recipe") if kind == "build" else e.get("library"))
+            if alive and mine:
+                out.add(e.get("what"))
+        return out
     except (OSError, ValueError, KeyError, TypeError):
-        return None
+        return set()
 
 
-def queue_start(only=None, done=None):
+def queue_start(only=None, done=None, kinds=None):
     """Starts each entry nothing on this node waits as (it gave up, its process died, or it waited on another node),
-    first in line first; <only>: of these jobs alone (the daily run). Each then waits in its place. Returns the jobs
+    first in line first; <only>: of these jobs alone (the daily run); <kinds>: of these kinds alone (queue_kind), whose
+    lock has just been freed: any other would only wait again. Each then waits in its place. Returns the jobs
     started. <done>: the job finishing now, whose entry (asked for again while it ran, and given up) goes: it has just
     run, and a restart would stop its own unit. One started before that never took its place (its unit refuses: the
     storage or the tree isn't right, say) is left to the daily run, or every job behind it would wait for it again.
@@ -203,7 +240,9 @@ def queue_start(only=None, done=None):
             running = queue_running()   # asked for again meanwhile, and a restart would cut it off (daily)
             for k in queue_order(line):
                 e = line[k]
-                if k == running or queue_live(e) or 0 <= time.time() - (e.get("starting") or 0) < START_GRACE:
+                if kinds is not None and queue_kind(k) not in kinds:
+                    continue
+                if k in running or queue_live(e) or 0 <= time.time() - (e.get("starting") or 0) < START_GRACE:
                     continue
                 if k == done:
                     del line[k]

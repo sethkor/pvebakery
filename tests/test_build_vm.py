@@ -756,8 +756,8 @@ class Build(Helpers, bakery.BuildBase):
     def test_a_stop_after_the_mark_clears_it(self):
         real = pk.mark_job
 
-        def mark_then_stopped(job):
-            real(job)
+        def mark_then_stopped(*a):
+            real(*a)
             pk.stopped(signal.SIGTERM, None)
         self.patch("mark_job", mark_then_stopped)
         rc, out = self.run_it()
@@ -785,7 +785,7 @@ class Build(Helpers, bakery.BuildBase):
         with mock.patch.object(pk.time, "sleep", lambda s: signal.raise_signal(signal.SIGTERM)):
             rc, out = self.run_it()   # no traceback: run_it would raise
         self.assertEqual(rc, 1)
-        self.assertIn("systemd stopped it while it waited for run.lock", out)
+        self.assertIn("systemd stopped it while it waited for its lock", out)
         self.assertEqual([(a, "not started" in t) for a, t in self.posts], [(False, True)], "a notice, once")
         self.assertNotIn("hello", self.state() if os.path.exists(pk.STATE) else {}, "not recorded as failed")
         self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler is put back")
@@ -1061,7 +1061,7 @@ class Build(Helpers, bakery.BuildBase):
 
     def test_a_build_makes_room_once_per_node_for_its_largest_need(self):
         calls = []
-        with mock.patch.object(pk, "make_room", lambda n, gib, log: calls.append((n, gib)) or 0):
+        with mock.patch.object(pk, "make_room", lambda n, gib, log, pinned: calls.append((n, gib)) or 0):
             self.run_it()
         nodes = [n for n, _ in calls]
         self.assertTrue(nodes and len(nodes) == len(set(nodes)), f"once per node: {calls}")
@@ -1314,6 +1314,24 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(len(out), 2, out)
         with mock.patch.object(pk, "free_gib", lambda n: self.fail("another node's bin isn't this one's")):
             self.assertEqual(pk.make_room("node3", 15, out.append), 0)
+
+    def test_a_pinned_image_is_never_deleted_for_room(self):
+        """A refresh or distribute may be about to take it out: a build makes room without the library lock."""
+        files = ["img-hello-1.0.0-1.qcow2", "img-hello-1.0.0-2.qcow2"]
+        for i, f in enumerate(files):
+            with open(os.path.join(pk.BIN, f), "w", encoding="utf-8") as fh:
+                fh.write("x")
+            os.utime(os.path.join(pk.BIN, f), (time.time() - (2 - i) * 86400,) * 2)
+        lt = next(n for n, d in self.tree["launch-templates"].items() if d["recipe"] == "hello")
+        self.tree["launch-templates"][lt]["pin"] = files[0]
+        with mock.patch.object(pk, "free_gib", lambda n: 1):
+            pk.make_room(LOCAL, 15, [].append, pk.pins(self.tree))
+            self.assertEqual(self.binned(), files[:1], "the older one stays")
+            self.assertEqual(pk.make_room(LOCAL, 15, [].append, pk.pins(self.tree)), 0, "nothing else to delete")
+        asked = []
+        with mock.patch.object(pk, "make_room", lambda n, gib, log, pinned: asked.append(pinned) or 0):
+            self.run_it()
+        self.assertTrue(asked and all(p == {files[0]} for p in asked), asked)
 
     def test_an_image_in_the_bin_keeps_its_baseline_on_the_runner(self):
         bdir = os.path.join(pk.LIB, "baselines")

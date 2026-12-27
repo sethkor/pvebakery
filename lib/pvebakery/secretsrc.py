@@ -24,6 +24,7 @@ a day (launch.refresh_one).
 A name used from another of pvebakery's modules is read as that module's attribute (guest.SECRETS_DIR,
 config.SECRET_SOURCES) at each call, which is where tests patch it.
 """
+import copy
 import os
 import selectors
 import signal
@@ -35,7 +36,7 @@ import time
 
 import yaml
 
-from pvebakery import common, config, guest, instance, pipeline, schedule, schema, times
+from pvebakery import cluster, common, config, guest, instance, pipeline, schedule, schema, times
 
 SECRET_VALUE_MAX = 60 * 1024   # bytes of a value from a source; secrets.dir files aren't capped
 SECRET_FILE_MAX = 1024 * 1024  # bytes of a file source
@@ -384,6 +385,7 @@ def report_sources(log, now):
         except (OSError, ValueError) as e:
             log.line(f"secret sources: daily.json unreadable ({type(e).__name__}); a warning may post again")
             rec = {}
+        before = copy.deepcopy(rec)
         for key in run.read_ok:   # read again: a later failure is news the same day
             rec.get("alerted", {}).pop(key, None)
         # When each source that's down was first found down (cleared once it answers): "since" counts from there,
@@ -410,7 +412,7 @@ def report_sources(log, now):
                                f":warning: secret source {source} unavailable{since}: "
                                + ("; ".join(what) if builds else f"{what[0]}; retried each run"))
         try:
-            common.write_json(schedule.daily_path(), rec)
+            cluster.update_json(schedule.daily_path(), before, rec)
         except OSError as e:
             log.line(f"secret sources: daily.json not written ({type(e).__name__}); a warning may post again")
     except instance.BuildFailed:   # a stop (pipeline.stopped's SIGTERM) must end the run, as in _read_source
