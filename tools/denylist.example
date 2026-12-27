@@ -3,7 +3,7 @@
 # fill in your own site: the real list names your domain, nodes, hosts and people, so it is site data and must never
 # be committed here.
 #
-#   tools/scan-site-data.sh --history --denylist ~/.config/pvebakery/denylist .
+#   tools/scan-site-data.sh --history --allow tools/site-data-allow --denylist ~/.config/pvebakery/denylist .
 #
 # Your domain(s), with or without subdomains
 example\.net

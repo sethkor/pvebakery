@@ -171,11 +171,12 @@ def tree_files(root):
 
 def scan_tree(root, site, allow, skip):
     """Every file's path and content, a binary's bytes and UTF-16 text included. A symlink's content is its target's
-    name, as git has it: what it points to isn't read."""
+    name, as git has it: what it points to isn't read. <skip>, the denylists' real paths, are left out, but never a
+    symlink to one: its name and target are published too."""
     hits = 0
     for path in sorted(tree_files(root)):
         link = os.path.islink(path)
-        if os.path.realpath(path) in skip or not (link or os.path.isfile(path)):
+        if not link and (os.path.realpath(path) in skip or not os.path.isfile(path)):
             continue
         rel = os.path.relpath(path, root)
         for cat, text, redact in scan_line(rel, site, allow):
