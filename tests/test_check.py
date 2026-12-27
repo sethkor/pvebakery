@@ -80,6 +80,17 @@ class Check(bakery.TreeCase):
         self.assertEqual(0, p.returncode, p.stderr)
         self.assertIn(f"warning: {warned[0]}\n", p.stderr, "`check` passes and says so")
 
+    def test_a_window_no_scheduled_run_starts_in_is_a_warning(self):
+        env = {k: v for k, v in os.environ.items() if k != "PVEBAKERY_CONFIG"}
+        for window, warned in (("12:00-13:00", True), ("02:00-05:00", False)):
+            with self.subTest(window):
+                self.edit("launch-templates/hello-same.yml", lambda d: d.update(refreshWindow=window, enabled=True))
+                p = subprocess.run([sys.executable, "-I", bakery.BIN, "--config", bakery.SITE_CONFIG, "--root",
+                                    self.root, "check"], capture_output=True, text=True, env=env, timeout=120)
+                self.assertEqual(0, p.returncode, p.stderr)
+                self.assertEqual(warned, "warning: launch-templates/hello-same.yml: refreshWindow 12:00-13:00: no "
+                                         "scheduled run starts in it" in p.stderr, p.stderr)
+
     def test_component_refuses_actions_outside_the_subset(self):
         self.edit("components/hello/1.0.0.yml", lambda d: d["phases"][0]["steps"][0].update(action="S3Download"))
         self.fails("action 'S3Download' not supported")
