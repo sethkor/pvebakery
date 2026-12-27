@@ -1,5 +1,6 @@
-"""examples/claude-remote's idle check (claude-remote-idle.sh) under bash, with fake systemctl, ps and
-find and its home in a temporary directory: when a refresh would cut something off, and when it wouldn't."""
+"""examples/claude-remote's scripts under bash. The idle check (claude-remote-idle.sh), with fake systemctl, ps and
+find and its home in a temporary directory: when a refresh would cut something off, and when it wouldn't. The launch
+command (claude-remote-launch.sh), with fakes that log who ran them: root stays out of rc's home."""
 import os
 import subprocess
 import tempfile
@@ -7,8 +8,9 @@ import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCRIPT = os.path.join(os.path.dirname(HERE), "examples", "claude-remote", "components", "claude-remote", "1.0.0",
-                      "claude-remote-idle.sh")
+SCRIPTS = os.path.join(os.path.dirname(HERE), "examples", "claude-remote", "components", "claude-remote", "1.0.0")
+SCRIPT = os.path.join(SCRIPTS, "claude-remote-idle.sh")
+LAUNCH = os.path.join(SCRIPTS, "claude-remote-launch.sh")
 DAY = 86400
 # pid, ppid, seconds since it started, name: the server (100) with the session it made as it started (101)
 SERVER = [(1, 0, 9 * DAY, "systemd"), (100, 1, 6 * DAY, "claude"), (101, 100, 6 * DAY - 4, "claude")]
@@ -122,6 +124,49 @@ class Idle(unittest.TestCase):
     def test_transcripts_that_cant_be_read_are_busy_and_none_yet_are_idle(self):
         self.assertEqual(self.idle(SERVER, find_exit=1), (1, "busy: can't read the transcripts\n"))
         self.assertEqual(self.idle(SERVER, folder=False), (0, ""))
+
+
+class Launch(unittest.TestCase):
+    def launch(self, link=None):
+        """(exit code, stderr, the calls made and who made them, the data directory); <link>: a symlink left in it."""
+        log = 'echo "${AS:-root} ${0##*/} $*" >> "$D/log"\n'
+        fakes = {"install": log, "systemctl": log,
+                 "runuser": '[ "$1 $2 $3" = "-u rc --" ] || exit 9\nshift 3\nAS=rc exec "$@"\n'}
+        with tempfile.TemporaryDirectory() as d:
+            data = os.path.join(d, "data")
+            os.makedirs(data)
+            if link:
+                os.symlink("/nonexistent", os.path.join(data, link))
+            with open(LAUNCH, encoding="utf-8") as f:
+                script = f.read()
+            self.assertEqual(script.count("data=/data\n"), 1)
+            script = script.replace("data=/data\n", f"data={data}\n")
+            for name, body in fakes.items():
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write("#!/bin/bash\n" + body)
+                os.chmod(os.path.join(d, name), 0o755)
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False,
+                               env={**os.environ, "D": d, "PATH": f"{d}:{os.environ['PATH']}"})
+            with open(os.path.join(d, "log"), encoding="utf-8") as f:
+                return r.returncode, r.stderr, f.read().splitlines(), data
+
+    def test_root_touches_nothing_below_rcs_home(self):
+        """Root's `install -d` on a symlink rc left there would change its target; rc's own can't."""
+        code, err, calls, data = self.launch()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(calls, [
+            f"root install -d -m 0755 -o root -g root {data}",
+            f"root install -d -m 0750 -o rc -g rc {data}/rc {data}/log",
+            f"rc install -d -m 0750 {data}/rc/work",
+            "root systemctl daemon-reload", "root systemctl restart claude-remote.service"])
+
+    def test_a_link_left_in_data_stops_the_launch(self):
+        """From when /data could be rc's: /data is root's again first, and the link isn't followed."""
+        for name in ("rc", "log"):
+            with self.subTest(name=name):
+                code, err, calls, data = self.launch(link=name)
+                self.assertEqual((code, calls), (1, [f"root install -d -m 0755 -o root -g root {data}"]))
+                self.assertIn(f"{data}/{name} is a symlink", err)
 
 
 if __name__ == "__main__":
