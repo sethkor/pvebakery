@@ -579,7 +579,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                             kept = g.discard()
                             if kept:   # the next run would take it as the guest, and swap it
                                 kept += (f" once you've also destroyed the half-made VM {vmid}, after the volume is "
-                                         f"moved or freed (`qm destroy {vmid} --purge 1`): else it's taken as the guest")
+                                         f"moved or freed (`qm destroy {vmid} --purge 1`); else it becomes the guest")
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
                     raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None
@@ -597,8 +597,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 raise instance.BuildFailed("refresh", "tags", f"VM {vmid} isn't tagged {g.tags()}; not touching it")
             left = g.unreferenced() if not cur else []
             if left:   # most likely a first creation that failed and Guest.discard kept: never swapped as the guest
-                raise instance.BuildFailed(
-                    "refresh", "unreferenced volume", f"guests.json doesn't record VM {vmid}, and {', '.join(left)} on "
+                raise instance.BuildFailed(   # `create`: the ❌ doesn't say a guest from before still runs
+                    "refresh", "create", f"guests.json doesn't record VM {vmid}, and {', '.join(left)} on "
                     f"{g.node} is named for it but isn't in its config: most likely a first creation that failed. "
                     f"Nothing changed. Move or free the volume (docs/tree.md), and if the VM is half-made destroy it "
                     f"(`qm destroy {vmid} --purge 1`), so the next refresh makes it whole")

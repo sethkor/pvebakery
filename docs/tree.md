@@ -689,8 +689,9 @@ nothing. To keep it, as root on that node: `qm disk rescan --vmid <vmid>` adds i
 `pvesm free <volume>`. This refusal isn't held: the next refresh looks again. Replicas on other nodes don't count.
 
 A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
-same-identity VM, destroy the half-made one by hand as well (the ❌ has the command). Refreshes refuse it while the volume
-is there, but once that's gone the next one would take the VM as the guest.
+same-identity VM, always destroy the half-made one by hand too, after moving or freeing the volume (the ❌ has the
+command). A refresh refuses a VM that `guests.json` doesn't record while such a volume is there, but once the volume is
+gone, or in the config after a rescan, the next one takes the VM as the guest.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new

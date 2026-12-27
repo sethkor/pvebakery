@@ -422,6 +422,7 @@ class Refresh(bakery.RefreshBase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(pk.refresh_all(self.tree, NOW), 1)
         self.assertIn("guests.json doesn't record VM 9003, and local-zfs:vm-9003-disk-7", self.posts[-1][1])
+        self.assertNotIn("still runs", self.posts[-1][1])
         self.assertEqual((self.vm(9003)["status"], self.vm(9003)["cfg"]["scsi0"]), ("stopped", disk),
                          "never swapped as if it were the guest")
 
