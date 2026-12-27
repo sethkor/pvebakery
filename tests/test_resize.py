@@ -1,6 +1,6 @@
 """A running container's cores, memory and swap set in place by a refresh asked for by name or the scheduled run
-(pvebakery.resize), when nothing else about it differs from its launch template: hello-ct's CT 9011 on node2 of the stub cluster, whose cgroup
-files (the stub's cgroup_dir) follow each config set. What a real node's kernel and pvestatd do isn't tested here."""
+(pvebakery.resize), when nothing else about it differs from its launch template: hello-ct's CT 9011 on node2 of the stub
+cluster, whose cgroup files (the stub's cgroup_dir) follow each config set that changes a value, as Proxmox's do. What a real node's kernel and pvestatd do isn't tested here."""
 import datetime
 import io
 import os
@@ -573,17 +573,110 @@ class Resize(Lxc, bakery.RefreshBase):
         self.scheduled()
         self.assertEqual(self.holds(), {})
 
-    def test_a_partly_applied_set_is_put_back_and_held(self):
-        """memory.high alone changed: neither the config nor memory.max shows it."""
+    LEFT = "memory.high is 1016 MiB, not 508, though its config is right"
+
+    def by_hand(self, *sizes):
+        for mib in sizes:
+            pk.pvesh("set", "/nodes/node2/lxc/9011/config", "--memory", str(mib))
+
+    def test_a_partly_applied_set_isnt_called_put_back(self):
+        """memory.high alone changed: neither the config nor memory.max shows it, and Proxmox ignores a set of 512."""
         self.lt["memoryMiB"] = 1024
         high = self.limit("memory.high")
         self.node(ct_set_partial=1)
         self.scheduled(fails=1)
-        self.assertIn("Part of it had been: it has its old sizes again", self.posts[-1][1])
-        self.assertEqual((self.sizes(), self.limit("memory.high")), ((1, 512, 0), high))
-        n = len(self.sets())
+        text = self.posts[-1][1]
+        for x in ("CT 9011 still has part of the new sizes", self.LEFT,
+                  "on node2: `pct set 9011 --memory 513 && pct set 9011 --memory 512`"):
+            self.assertIn(x, text)
+        self.assertNotIn("has its old sizes", text)
+        self.assertEqual((self.sizes(), self.holds()["size:hello-ct"]["step"]), ((1, 512, 0), "restore"))
+        self.assertEqual(len(self.sets()), 1, "no set that would be ignored")
         self.scheduled()
-        self.assertEqual(len(self.sets()), n, "not every night")
+        self.assertIn(f"It still has part of a resize that failed: {self.LEFT}", self.posts[-1][1])
+        self.assertEqual(len(self.sets()), 1, "not tried every night")
+        self.by_hand(512)
+        self.assertNotEqual(self.limit("memory.high"), high, "ignored")
+        self.by_hand(513, 512)
+        self.assertEqual(self.limit("memory.high"), high)
+        before = len(self.posts)
+        self.scheduled(NOW + datetime.timedelta(days=1))
+        self.assertEqual(len(self.posts) - before, 1, "the drift alone")
+        self.assertNotIn("memory.high", self.posts[-1][1])
+
+    def test_a_partly_applied_swap_limit_is_named_too(self):
+        self.lt.update(memoryMiB=1024, swapMiB=256)
+        self.node(ct_set_partial=1)
+        self.assert_failed("memory.swap.max is 256 MiB, not 0, " + self.LEFT,
+                           "`pct set 9011 --memory 513 --swap 1 && pct set 9011 --memory 512 --swap 0`",
+                           step="restore", held=True)
+
+    def test_a_partly_applied_line_it_didnt_have_is_put_back(self):
+        """No swap line: Proxmox has nothing to compare the old size with, so it sets it."""
+        st = self.node()
+        del st["cts"]["9011"]["cfg"]["swap"]
+        self.node(st)
+        self.uses("memory.swap.max", 512 * MIB)
+        self.lt["memoryMiB"] = 1024
+        self.node(ct_set_partial=1)
+        self.assert_failed(self.LEFT, step="restore", held=True)
+        self.assertEqual((self.limit("memory.swap.max"), int(self.cfg()["swap"])), (str(512 * MIB), 512))
+
+    def test_a_limit_left_by_a_failed_resize_is_seen_with_no_drift(self):
+        """The template goes back to the old size: only memory.high still says otherwise."""
+        self.lt["memoryMiB"] = 1024
+        self.node(ct_set_partial=1)
+        self.scheduled(fails=1)
+        self.lt["memoryMiB"] = 512
+        self.scheduled()
+        self.assertIn("couldn't be put back", self.posts[-1][1])
+        self.assertIn(self.LEFT, self.posts[-1][1])
+        self.assertIn("size:hello-ct", self.holds())
+        self.by_hand(513, 512)
+        self.scheduled()
+        self.assertEqual(self.holds(), {})
+
+    def test_a_second_refused_try_doesnt_take_the_left_limit_for_the_old_one(self):
+        self.lt["memoryMiB"] = 1024
+        self.node(ct_set_partial=2)
+        for _ in range(2):
+            self.assert_failed(self.LEFT, step="restore", held=True)
+        self.assertEqual(self.refresh()[0], 0)
+        self.assertEqual((self.sizes(), self.limit("memory.high"), self.holds()), ((1, 1024, 0), str(1016 * MIB), {}))
+
+    def test_a_container_that_never_had_a_memory_high_isnt_called_wrong(self):
+        """Started by an older Proxmox."""
+        self.uses("memory.high", "max")
+        self.lt["swapMiB"] = 256
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.assert_failed("CT 9011 has its old sizes", step="health check", held=True)
+        self.assertEqual(self.limit("memory.high"), "max")
+
+    def test_a_health_check_that_fails_as_it_boots_isnt_a_warning_yet(self):
+        self.lt["memoryMiB"] = 1024
+        self.killed()
+        self.node(fail=["9011|ssh-keygen -yf"])
+        before = len(self.posts)
+        for uptime, posts in ((60, 0), (3600, 1)):
+            st = self.node()
+            st["cts"]["9011"]["uptime"] = uptime
+            self.node(st)
+            self.scheduled()
+            self.assertEqual(len(self.posts) - before, posts)
+            self.assertIn("size:hello-ct", self.holds())
+
+    def test_a_killed_runs_size_is_checked_while_a_swap_waits_too(self):
+        self.lt["memoryMiB"] = 1024
+        self.killed()
+        self.lt["enabled"] = False
+        self.assertEqual(self.run_it()[0], 0)   # build 2, the guest left on 1
+        self.lt.update(enabled=True, idleCheck={"command": "busy-now"})
+        self.node(fail=["9011|busy-now", "9011|ssh-keygen -yf"])
+        self.scheduled()
+        self.assertIn("from a resize that was cut off", self.posts[-1][1])
+        self.node(fail=["9011|busy-now"])
+        self.assertIn("the size an unfinished resize left it is checked now", self.scheduled())
+        self.assertNotIn("size:hello-ct", self.holds())
 
     def test_a_busy_containers_rotation_waits_but_its_size_doesnt(self):
         self.lt.update(memoryMiB=1024, secretRotation="auto", idleCheck={"command": "busy-now"})

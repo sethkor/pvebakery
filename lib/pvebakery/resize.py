@@ -8,6 +8,8 @@ and pvestatd gives it that many host CPUs at its next pass, some 10 s later. So 
 cgroup is read until it says so. `memory` can't be deleted while it runs (it stays pending), and deleting `swap` sets
 the running limit to 0, not Proxmox's default, so neither line is ever deleted here: its default is written instead.
 Deleting `cores` takes effect like setting it (it's in LXC_FASTPLUG_OPTIONS, which the delete branch applies at once).
+A value the config already has is dropped before any of that (pve-guest-common's AbstractConfig, cleanup_pending), so
+setting it again never reaches the cgroup.
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -18,6 +20,7 @@ import time
 from pvebakery import common, config, configdrift, guest, instance, launch, pve, recovery, schedule, times
 
 SIZE_FIELDS = {"cores": "cores", "memory": "memoryMiB", "swap": "swapMiB"}   # config line: launch template field
+LINES = {"memory": "memory", "high": "memory", "swap": "swap"}   # cgroup_sizes()'s limit: the config line it's from
 SIZE_DEFAULTS = {"memory": 512, "swap": 512}   # Proxmox's, for a config without the line; no cores: every host core
 CGROUP_DIR = "/sys/fs/cgroup"
 SIZE_WAIT = 60   # for pvestatd's next pass (cores); a busy node's can be late
@@ -26,6 +29,7 @@ SIZE_POLL = 2
 CGROUP_READ = ('cd "$1/lxc/$2" && grep -H . cpuset.cpus.effective memory.max memory.high memory.swap.max '
                'memory.current memory.swap.current memory.stat ../../cpuset.cpus.effective')
 MIB = 2**20
+BOOTING = 300   # seconds after its start in which a container's failed health check may only mean it isn't up yet
 SIZE_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
                AttributeError, RuntimeError)
 
@@ -87,9 +91,8 @@ def not_fitting(now, values):
     return " and ".join(over)
 
 
-def size_mismatch(g, values):
-    """How the running container differs from <values>, as text, or "": its config, with and without pending changes,
-    and its cgroup. More cores than the node has is all of them, as at a start."""
+def config_mismatch(g, values):
+    """How the running container's config, with and without pending changes, differs from <values>: a list of texts."""
     wrong = []
     for args in (("--current", "1"), ()):
         cfg = pve.pvesh_json("get", g.api("/config"), *args)
@@ -98,6 +101,13 @@ def size_mismatch(g, values):
             if (None if have is None else int(have)) != (None if want is None else int(want)):
                 wrong.append(f"its config{'' if args else ' (pending)'} has {SIZE_FIELDS[k]} "
                              f"{'none' if have is None else have}, not {'none' if want is None else want}")
+    return wrong
+
+
+def size_mismatch(g, values):
+    """How the running container differs from <values>, as text, or "": its config (config_mismatch) and its cgroup.
+    More cores than the node has is all of them, as at a start."""
+    wrong = config_mismatch(g, values)
     now = cgroup_sizes(g)
     for k, want in values.items():
         have = now[k]
@@ -128,6 +138,57 @@ def set_sizes(g, values):
         time.sleep(SIZE_POLL)
 
 
+def in_config(g, values):
+    """The keys of <values> whose line in the running container's config says the same: Proxmox ignores a set of
+    those. One with no line isn't among them, whatever its default."""
+    cfg = pve.pvesh_json("get", g.api("/config"), "--current", "1")
+    return {k for k, v in values.items() if str(cfg.get(k)) == str(v)}
+
+
+def limits_off(now, values, was):
+    """[(config line, cgroup file, its value, what it should be)], in bytes, for each limit of <now> (cgroup_sizes())
+    that is neither what Proxmox sets for <values> nor what it was before (<was>, the same; one from an older Proxmox
+    may have had no memory.high). memory.high as PVE::LXC::Config's calculate_memory_constraints has it."""
+    want = []
+    if "swap" in values:
+        want.append(("swap", "memory.swap.max", "swap", int(values["swap"]) * MIB))
+    if "memory" in values:
+        m = int(values["memory"])
+        want += [("memory", "memory.high", "high", (m - 128) * MIB if m >= 16384 else m * 1016 * 1024),
+                 ("memory", "memory.max", "memory", m * MIB)]
+    return [(line, file, now[k], n) for line, file, k, n in want if now[k] not in (n, was.get(k, n))]
+
+
+def limits_left(g, old, was):
+    """What a set that failed half-way left in the running container's cgroup and setting <old> again can't bring back,
+    as text with the way to do it by hand, or "": a limit that is off (limits_off) while its config line is as <old>
+    has it. Nothing here does it: it takes a size the container shouldn't have, written to its config first."""
+    kept = in_config(g, old)
+    off = [x for x in limits_off(cgroup_sizes(g), old, was) if x[0] in kept]
+    if not off:
+        return ""
+    lines = sorted({line for line, _, _, _ in off})
+    sets = " && ".join(f"pct set {g.vmid} " + " ".join(f"--{k} {int(old[k]) + more}" for k in lines) for more in (1, 0))
+    what = ", ".join(f"{file} is {'max' if now is None else f'{now / MIB:g} MiB'}, not {want / MIB:g}"
+                     for _, file, now, want in off)
+    return (f"{what}, though its config is right, and Proxmox ignores a set of what the config already has. By hand, "
+            f"on {g.node}: `{sets}`")
+
+
+def limits_note(name, g):
+    """limits_left() of <name>'s resize that wasn't put back, for its daily warnings; "" with none, or if it can't be
+    read."""
+    h = size_entry(name) or {}
+    if h.get("step") not in (STARTED, "restore") or not isinstance(h.get("old"), dict) \
+            or not isinstance(h.get("was"), dict):
+        return ""
+    try:
+        left = limits_left(g, h["old"], h["was"])
+    except SIZE_ERRORS:
+        return ""
+    return f". It still has part of a resize that failed: {left}" if left else ""
+
+
 def sizes_back(g, old, was, log, refused):
     """The sizes from before a resize that failed, set again and read back. Returns False if nothing had changed.
     Raises BuildFailed (step restore) if that can't be told or the put-back fails, or if the container has come to use
@@ -135,24 +196,36 @@ def sizes_back(g, old, was, log, refused):
     stops it before it touches anything, but a cgroup write that fails comes after others may have worked (swap, then
     memory.high, then memory.max; PVE::CGroup::change_memory_limit), and the config is then never written
     (PVE::API2::LXC::Config). So the cgroup is compared with <was> (cgroup_sizes() before the set), memory.high too,
-    and nothing is set if nothing changed. A set that timed out or was cut off may still land on another node, so there
-    the old sizes are always set."""
+    and nothing is set if nothing changed. What did change can't be set back while the config still has the old value
+    (limits_left): a failed put-back too, which says how to do it by hand. A set that timed out or was cut off may
+    still land on another node, so there the old sizes are always set."""
     text = sizes_text(old)
-    changed = not refused
+    changed, left = not refused, ""
     try:
         g.follow()   # wherever HA has it now
         now = cgroup_sizes(g)
-        if refused and not size_mismatch(g, old) and now["high"] == was["high"]:
+        if refused and not config_mismatch(g, old) and not limits_off(now, old, was):
             return False
         changed = True
         over = not_fitting(now, old)
         if over:
             raise RuntimeError(over)
-        set_sizes(g, old)
+        kept = in_config(g, old) if refused else ()   # their sets would be ignored, and waited for in vain
+        todo = {k: v for k, v in old.items() if k not in kept}
+        try:
+            if todo:
+                set_sizes(g, todo)
+        except instance.BuildFailed:
+            left = limits_left(g, old, was)
+            if not left:
+                raise
+        left = left or limits_left(g, old, was)
+        if left:
+            raise instance.BuildFailed("refresh", "restore", left)
     except (*SIZE_ERRORS, instance.BuildFailed) as e:
         log.line(f"{g.name}: putting {text} back failed too: {recovery.failure_text(e)}")
         raise instance.BuildFailed("refresh", "restore", f"CT {g.vmid} " + (
-            "may still have the new sizes" if changed else "couldn't be checked after its new sizes were refused")
+            "still has part of the new sizes" if left else "may still have the new sizes" if changed else "couldn't be checked after its new sizes were refused")
                                    + f": putting {text} back failed ({recovery.failure_text(e)})") from None
     return True
 
@@ -162,7 +235,8 @@ def sizes_text(values):
 
 
 # A container's resize has an entry in holds.json from before its sizes are set, as a swap has its marker: {image,
-# template (launch.template_hash), step, at, old (its sizes before)}. <step> is STARTED until it ends; one that ended
+# template (launch.template_hash), step, at, old (its sizes before), was (its cgroup's memory, high and swap before, in
+# bytes)}. <step> is STARTED until it ends; one that ended
 # well, or changed nothing, leaves none. A failed one's is the step that failed: a hold (size_hold()). STARTED (the run
 # was killed) or restore (the put-back failed) on a container that has the template's sizes means nothing has checked
 # them: settle() does, in the next up-to-date pass.
@@ -213,19 +287,37 @@ def write_size_entry(name, entry, log):
         return False
 
 
+def booting(g):
+    """Whether the container started less than BOOTING seconds ago (after a power loss, say)."""
+    up = pve.pvesh_json("get", g.api("/status/current")).get("uptime")
+    return up is not None and int(up) < BOOTING
+
+
 def settle(lt, name, g, now, log):
-    """A resize entry of a running container that has its template's sizes, in the up-to-date pass. One that failed and
-    was put back is over: the template went back to the old sizes, or someone set the new ones by hand. One that
-    nothing checked (cut off, or its put-back failed) is checked now, sizes in effect and health check: passed, it's
-    over; else a ⚠️ a day, and the next pass checks again. Never raises but for a stop."""
+    """A resize entry of a running container that has its template's sizes, in the up-to-date pass or while its swap
+    waits (size_waits). One that failed and was put back is over: the template went back to the old sizes, or someone
+    set the new ones by hand. One that nothing checked (cut off, or its put-back failed) is checked now, sizes in effect
+    and health check: passed, it's over; else a ⚠️ a day, and the next pass checks again. A health check that fails
+    while it boots is left to the next pass, with no ⚠️. Never raises but for a stop."""
     h = size_entry(name)
     if not h:
         return
     step = h.get("step")
     if step in (STARTED, "restore"):
+        left = ""
         try:
             values = {k: lt[f] for k, f in SIZE_FIELDS.items() if f in lt}
-            wrong = size_mismatch(g, values) or ("" if g.healthy() else "it fails its health check")
+            old, was = h.get("old") or {}, h.get("was") or {}
+            # What a limit was before counts only where the size is the same as then
+            was = {k: was[k] for k in was if str(old.get(LINES[k], values.get(LINES[k]))) == str(values.get(LINES[k]))}
+            left = limits_left(g, values, was)
+            wrong = left or size_mismatch(g, values)
+            if not wrong and not g.healthy():
+                if booting(g):
+                    log.line(f"{name}: it fails its health check, but has just started: the size an unfinished resize "
+                             "left it is checked at the next pass")
+                    return
+                wrong = "it fails its health check"
         except (*SIZE_ERRORS, instance.BuildFailed) as e:
             if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
                 raise
@@ -236,18 +328,20 @@ def settle(lt, name, g, now, log):
             text = (f"CT {g.vmid} has its launch template's size from a resize that "
                     + ("was cut off" if step == STARTED else "failed and couldn't be put back")
                     + f" ({times.shown_time(h.get('at'))}), and {wrong}")
-            log.line(f"{name}: up to date; {text}")
-            schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. It had {was or 'unknown'} "
-                                "before: put that in its launch template if the new size is the cause. Each run checks "
-                                "it again", log)
+            log.line(f"{name}: {text}")
+            schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. " + (
+                "" if left else f"It had {was or 'unknown'} before: put that in its launch template if the new size is "
+                                "the cause. ") + "Each run checks it again", log)
             return
-        log.line(f"{name}: up to date; the size an unfinished resize left it is checked now")
+        log.line(f"{name}: the size an unfinished resize left it is checked now")
     write_size_entry(name, None, log)
 
 
 def size_waits(lt, name, vmid, image, now, log, busy=False):
     """A scheduled or build's refresh whose swap onto the new <image> is held, or waits for an idle guest (<busy>): a
-    container's changed size waits with it, as the swap applies it, and that's a ⚠️ a day. Never raises."""
+    container's changed size waits with it, as the swap applies it, and that's a ⚠️ a day. With its size as the
+    template's, an earlier resize's entry is settled, as in the up-to-date pass, which doesn't run meanwhile. Never
+    raises but for a stop."""
     try:
         node = launch.guest_node(vmid) if vmid else None
         if not node:
@@ -257,19 +351,23 @@ def size_waits(lt, name, vmid, image, now, log, busy=False):
         if not g.ours() or g.status() != "running":
             return
         cfg = pve.pvesh_json("get", g.api("/config"), "--current", "1")
-        drift = [d for d in configdrift.template_drift(lt, g, cfg, True) if d[0] in SIZE_FIELDS.values()]
+        found = configdrift.template_drift(lt, g, cfg, True)
+        drift = [d for d in found if d[0] in SIZE_FIELDS.values()]
     except (*SIZE_ERRORS, instance.BuildFailed) as e:
         if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
             raise
         log.line(f"{name}: its size not compared with its launch template's ({type(e).__name__})")
         return
     if not drift:
+        if not any(f == "vmids" for f, _, _ in found):   # else nothing else was compared
+            settle(lt, name, g, now, log)
         return
     text = (f"CT {vmid}'s size differs from its launch template ({configdrift.drift_text(drift)}) and waits for its "
             f"swap onto {image}, which " + ("waits until the guest is idle" if busy else "is held"))
     log.line(f"{name}: {text}")
     hint = config.hint("refresh_force" if busy else "refresh", name=name)
-    schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. `{hint}` swaps it now", log)
+    schedule.daily_warn(name, f"size:{name}", now, f":warning: guest {name}: {text}. `{hint}` swaps it now"
+                        f"{limits_note(name, g)}", log)
 
 
 def resize_scheduled(lt, name, cur, now, log):
@@ -323,8 +421,12 @@ def resize_ct(lt, name, cur, now, log):
         raise unchanged("resize", f"{what} not applied to CT {vmid}: {over}. Nothing changed")
     old = {k: SIZE_DEFAULTS.get(k) if v is None else v for k, v in old.items()}
     before = size_entry(name)
+    was = {k: was[k] for k in LINES}
+    if before and before.get("step") in (STARTED, "restore") and isinstance(before.get("was"), dict) \
+            and {k: str(v) for k, v in old.items()} == {k: str(v) for k, v in dict(before.get("old") or {}).items()}:
+        was.update(before["was"])   # an earlier resize from the same sizes may have left its own limits
     entry = {"image": cur["image"], "template": launch.template_hash(lt), "step": STARTED, "at": times.stamp(now),
-             "old": old}
+             "old": old, "was": was}
     if not write_size_entry(name, entry, log):
         raise unchanged("resize", f"{what} not applied to CT {vmid}: holds.json can't be written, so a resize cut off "
                         "half-way would go unnoticed. Nothing changed")

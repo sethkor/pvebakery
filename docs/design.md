@@ -708,14 +708,17 @@ How a refresh fails:
   if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
   (`resize.resize_scheduled`), last in an up-to-date guest's pass: after the rotation check, since a rotation's swap
   applies the sizes itself, and never in a build's refreshes. Every resize has an entry
-  in `holds.json` under a key of its own (`size:<guest>`: the image, the launch template's hash, the step and the old
-  sizes), written before the set and removed when it ends well or changed nothing. One that failed once anything had
+  in `holds.json` under a key of its own (`size:<guest>`: the image, the launch template's hash, the step, the old sizes
+  and the cgroup limits it had), written before the set and removed when it ends well or changed nothing. One that failed once anything had
   changed keeps it, with the step that failed, and the scheduled run doesn't try it again until the image or the
   template changes. It isn't a hold on the guest: the up-to-date pass still runs, and a failed rotation's entry is
   neither replaced nor cleared by it. That pass ends the entry of a container that has its template's sizes
-  (`resize.settle`), after a health check if the run was killed or the put-back failed. A set that Proxmox refused may
-  have changed some of the cgroup's limits before its error (never the config), so those are compared with what they
-  were.
+  (`resize.settle`), after a health check if the run was killed or the put-back failed; while a new image's swap is
+  held or waits, that's done too. A set that Proxmox refused may have changed some of the cgroup's limits before its
+  error (never the config), so those are compared with what they were. They can't be set back: Proxmox drops a value
+  equal to the config's before it reaches the cgroup. Setting another value first would do it, but it would leave a size
+  nobody asked for in the config if the run died in between, for a failure that should hardly ever happen. So it's
+  reported as not put back, with the commands to do it by hand (`resize.limits_left`).
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
   every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
   offline, the image not cached there, its root disk's size not known) and a two-slots VM's image check on the

@@ -511,7 +511,7 @@ elif me == "pvesh":
         out(x["cfg"] if "cfg" in x else {"rootfs": x.get("rootfs", ""), "tags": x["tags"],
                                        "hostname": x.get("name", ""), "description": x.get("description", "")})
     elif len(gp) > 4 and gp[3] == "lxc" and a[0] == "get" and path.endswith("/status/current"):
-        out({"status": cts[gp[4]]["status"]})
+        out({k: cts[gp[4]][k] for k in ("status", "uptime") if k in cts[gp[4]]})
     # ---- containers through the API: made with Proxmox's three host keys in the new root filesystem
     elif a[0] == "create" and path.endswith("/lxc") and path.count("/") == 3:
         if st.get("ct_create_fail"):
@@ -556,10 +556,15 @@ elif me == "pvesh":
                 print("CT is locked (backup)", file=sys.stderr)
                 sys.exit(255)
             st["ct_set_ok"] -= 1
-        if st.get("ct_set_partial"):   # ct_set_partial: n sets that fail at memory.max, after swap's and memory.high
+        # As Proxmox (AbstractConfig's cleanup_pending): a value the config already has is dropped, so it never reaches
+        # the cgroup; memory writes memory.high and memory.max. cores is pvestatd's, from the config, at every pass
+        new = {k[2:] for k, x in opts.items() if k != "--delete" and str(c["cfg"].get(k[2:])) != x}
+        writes = {"cpuset.cpus.effective", *(["memory.swap.max"] if "swap" in new else []),
+                  *(["memory.high", "memory.max"] if "memory" in new else [])}
+        if st.get("ct_set_partial") and "memory" in new:   # ct_set_partial: n sets that fail at memory.max, after swap's and memory.high
             st["ct_set_partial"] -= 1   # were written; Proxmox then leaves the config as it was
             was, c["cfg"] = c["cfg"], {**c["cfg"], **{k[2:]: x for k, x in opts.items()}}
-            cgroup(gp[4], only=("memory.swap.max", "memory.high"))
+            cgroup(gp[4], only=writes - {"memory.max", "cpuset.cpus.effective"})
             c["cfg"] = was
             save()
             print("unable to hotplug memory: write failed", file=sys.stderr)
@@ -580,7 +585,7 @@ elif me == "pvesh":
         c["cfg"].update({k[2:]: x for k, x in opts.items()})
         st.setdefault("ct_sets", []).append(opts)
         if c["status"] == "running":
-            cgroup(gp[4])
+            cgroup(gp[4], only=writes)
         save()
     elif a[0] == "get" and path.endswith(f"/storage/{DISK}/content"):   # a node's datasets of one guest
         v = a[a.index("--vmid") + 1]

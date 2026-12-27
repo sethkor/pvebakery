@@ -537,11 +537,14 @@ In both cases:
   runs.
 - **Put back** if a value isn't in effect, the health check fails or the run is stopped: the old values are set and read
   back, and the ❌ says so. If that fails too, or the container has come to use more than the old limit, the ❌ says it
-  may still have the new sizes. Its config may then match the template, with no drift to report, and so may that of a
-  run killed outright (a node reboot) before its health check. So each resize is recorded in the cluster state before
-  it sets anything (no record, no resize), and the next run that finds one unfinished checks the limits and the health
-  check again: a ⚠️ a day, with the old sizes, until they pass. After any other failure the drift is reported until a
-  refresh succeeds.
+  may still have the new sizes. A set that Proxmox itself broke off half-way is the one case pvebakery doesn't put back:
+  the config still has the old values, and Proxmox ignores a value the config already has. The ❌, and a ⚠️ a day until
+  it's right, then name the limits that are off and the `pct set` commands that put them back (one that sets 1 MiB more,
+  one that sets the old value); `pvebakery refresh <name>` applies the new sizes instead. After a put-back that failed,
+  the config may match the template, with no drift to report, and so may that of a run killed outright (a node reboot)
+  before its health check. So each resize is recorded in the cluster state before it sets anything (no record, no
+  resize), and the next run that finds one unfinished checks the limits and the health check again: a ⚠️ a day, with
+  the old sizes, until they pass. After any other failure the drift is reported until a refresh succeeds.
 - It isn't asked its `idleCheck`, since nothing is interrupted. A stopped container is left alone, one HA has moved is
   changed on the node it's on, and the library lock keeps it apart from other jobs that change guests, as for any
   refresh.
