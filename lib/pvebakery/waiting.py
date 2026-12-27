@@ -375,8 +375,9 @@ def queue_since():
 
 
 def queue_shutdown():
-    """Whether a stop came from the node going down (its jobs stay in line) rather than from an operator stopping the
-    unit (that job leaves it). Can't tell: it stays, as a job lost is worse than one run again."""
+    """Whether a stop came from the node going down (its jobs stay in line, and a build it cut short isn't recorded as
+    failed: pipeline.shutdown_failure) rather than from an operator stopping the unit or its time limit (that job leaves
+    the line, or is recorded). Can't tell: True, as a job lost is worse than one run again."""
     try:
         p = subprocess.run([schedule.SYSTEMCTL, "is-system-running"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):

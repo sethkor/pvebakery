@@ -456,9 +456,12 @@ written before `unknown` existed has only `error`, read as `failed`.
 **A failed build** is recorded, so the same inputs aren't built again until one changes, and alerts. Its instances are
 destroyed, or kept for inspection with `terminateOnFailure: false`; a test instance that held test secrets is always
 destroyed. A systemd stop during that cleanup ends the run once it's done; one just after a good build leaves the image
-recorded and published on the runner, and the next `distribute` copies it. A failure that fixes itself (no free space, a
-parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed off for 6
-hours.
+recorded and published on the runner, and the next `distribute` copies it. A build stopped while it builds or tests, by
+its unit's time limit or an operator's `systemctl stop`, is recorded like any other failure. One stopped because the
+runner is shutting down alerts but isn't recorded, so the next daily run builds it if it's still due
+(`systemctl is-system-running` tells the two apart; no answer counts as a shutdown). A failure that fixes itself (no
+free space, a parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed
+off for 6 hours.
 
 **Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`, and
 `{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
@@ -504,6 +507,42 @@ images each node kept, and a ⚠️ alert says so at most once a day). There's n
 offline node runs is the one it would be remade from, so it stays however long the node is gone. So a run of builds
 can't delete what a guest was made from; the log names each image kept because a guest runs it, once per node per
 distribute.
+
+### A runner whose manifests are behind
+
+An image's manifest is each node's own copy, pushed by the node that was the runner when it was built; `state.json`,
+which records each pipeline's last good build number, is the cluster's. So a node that was offline while another built,
+and is the runner next (a `runner.check` that follows a lease, a `runner.node` changed in the site config), has a
+`state.json` that names a build it has no manifest of. Its newest build of that recipe isn't the newest. For such a
+recipe (`distribution.manifests_behind`), until its manifests are there:
+
+- **No image of the recipe is pruned on any node**, no baseline is removed on any node (the newer image's is one this
+  node doesn't know to keep), and the recipe's record in `state.records` isn't written. Images this node does know are
+  still copied to nodes that lack them, and its manifests still go to every node.
+- **No guest of the recipe is refreshed**, unless its launch template pins an image: the guests that run the newer
+  build stay on it rather than being swapped down to an older one. The refresh's log names each guest left alone
+  (`refresh <name>: not refreshed: this node's manifests are behind for <recipe> (…)`), and it isn't a failure. A swap
+  that was cut off is still put back. Everything else a refresh does for a guest that's up to date waits too: its HA
+  and replication settings, a container's resize, a secret rotation, and a warm pool following its dispatcher's new
+  slot or key.
+- **A ⚠️ alert says so at most once a day** (one from a distribute, and one from a refresh that left guests alone,
+  which names them), naming each recipe, the build `state.json` records and the newest this node has a manifest of.
+
+It ends by itself when this node builds the recipe again (its new build is then the newest everywhere), though the
+builds in between stay without a manifest there, so that node can't use one as a pin. To end it at once, copy the
+manifests from a node that has them: the alert gives the command (`rsync -a --ignore-existing` of
+`<storage.base>/lib/images/` from that node; manifests never change once written, so nothing is overwritten). When
+`state.json` can't be read at all, every recipe counts as behind until it can: this fails closed, and only delays a
+prune or a refresh.
+
+Every record in `state.json` counts, one of a pipeline since removed from the tree too (its images are still on the
+nodes, and still pruned). So a recipe that was only built while this node was away, and whose pipeline is gone, stays
+behind there, with its daily alert, until its manifests are copied: there's no pipeline left to build it again.
+
+A pipeline record without a build number can't say any of this. The lifecycle then still doesn't take an image with no
+manifest on the runner for the oldest: it places it by the build number in its file name, which only ever grows per
+recipe, so a build newer than every one the runner knows is the newest. An image a launch template pins is never
+pruned, with or without a manifest on the runner.
 
 ### The recycle bin
 
@@ -696,12 +735,14 @@ How a refresh fails:
 
 - **Held.** A two-slots or same-identity refresh that fails its health check, data volume, launch command, launch
   hook, handover or image check is held: not retried until a newer target image arrives, the launch template or its
-  hook script changes, or you run `pvebakery refresh <name>`.
+  hook script changes, or you run `pvebakery refresh <name>`. A first launch whose new guest
+  fails isn't held (a refused image file is), nor is a two-slots refresh whose new slot fails before any handover
+  while no slot was running: the next run tries again.
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
-  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running, and
-  one cut off while handing its data volume over has a marker too: the next run keeps the volume on the new slot if
-  it has it and passes its whole health check there, or else puts it back on the old slot, first
-  ([tree.md](tree.md#a-two-slots-data-volume)).
+  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running (with
+  neither slot running, from the active slot in `guests.json`), and one cut off while handing its data volume over has a
+  marker too: the next run keeps the volume on the new slot if it has it and passes its whole health check there, or
+  else puts it back on the old slot, first ([tree.md](tree.md#a-two-slots-data-volume)).
 - **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
   at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret. That's a
   swap onto the same image, except for a container that differs only in cores, memory or swap: those are set while it
@@ -753,8 +794,10 @@ flowchart LR
 ```
 
 State is JSON in the cluster filesystem: the same on every node, root-only, and written only with quorum, so a node
-cut off from the cluster changes nothing. Images, manifests and baselines are copied to every node's dataset, so any
-node can become the runner and know every published image. Build logs stay on the node that built.
+cut off from the cluster changes nothing. Images, manifests and baselines are copied to every online node's dataset, so
+any node can become the runner and know every published image; one that was offline for a build and becomes the runner
+before it's caught up prunes and refreshes nothing of that recipe until it is
+([a runner whose manifests are behind](#a-runner-whose-manifests-are-behind)). Build logs stay on the node that built.
 
 **Only one node runs at a time.** The runner is chosen by a rule in the site config: a fixed node (`runner.node`),
 or a command (`runner.check`) that answers "this node", "not this node" or "can't tell" (which counts as no, and
@@ -1010,7 +1053,7 @@ from the plugin's documentation and pvebakery's code:
 | Distribution | A template on the node it was built on, usable from other nodes only if its disk is on shared storage | Copied to every online node over the cluster's root SSH, checksum checked on arrival; no shared storage assumed |
 | Lifecycle | Yours | Each node keeps the newest N images per recipe (5 unless set) and of each parent (none `cache` recorded of one no recipe names); an image a guest is pinned to or still runs is never pruned; a pruned one waits in the runner's recycle bin for `recycleDays` (default 7) |
 | Guests | Out of scope: clone or deploy the template with something else | Launch templates and four refresh strategies: `two-slots`, `same-identity` (the old root put back if the new one fails), `warm-pool` and `template` |
-| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs; a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily, and a container's size put right |
+| Failures | The build fails; rerun it | A failed build isn't retried with the same inputs (one cut short by its node shutting down is); a failed two-slots or same-identity refresh is held until the image, the launch template or its hook changes; a same-identity swap cut off mid-way is put back on the next run; drift from a launch template is reported daily, and a container's size put right |
 | When it runs | When you or your CI runs it | A daily timer: due on a new recipe version or the newest image older than `maxAgeDays`, and (with `startCondition: dependency-updates-available`) a new parent or source version or a security fix for a package in the image, from its parent's security index |
 | Provenance | The `manifest` post-processor lists the artifacts built | Each image's manifest: parent version and checksum, resolved source versions, components with their parameters and file checksums, package list, pvebakery's release (its `VERSION`) and the tree's git commit (from a `COMMIT` file at the tree's root, when there is one), CVE counts or unknown, baseline. A published image is never replaced |
 | Runs on | Any machine that reaches the Proxmox API, with a user's password or an API token | The nodes themselves, as root: Python 3 and PyYAML, systemd timers, state in the cluster filesystem. No controller, database or API token |
