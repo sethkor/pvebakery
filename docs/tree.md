@@ -809,7 +809,7 @@ VMID not in use; it is never started. The older template is destroyed once no li
 linked clones (a CI runner manager, say) is the site's software. A template VM is tagged `naming.tags.template` and
 `<name>` (not `lt-<name>`), and pvebakery's state names each node's current one (`nodes.<node>.active` in
 `guests.json`). If that names none that's there (the row was lost), the next refresh takes the pair's template made from
-the target image, else from the newest one, as the current one and records it, so the one being cloned isn't the one
+the target image, else from the highest version, as the current one and records it, so the one being cloned isn't the one
 destroyed to make room.
 
 | Key | Required | Meaning |

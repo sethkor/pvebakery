@@ -800,8 +800,8 @@ def refresh_template(tree, name, now, log):
 def template_found(slots, image):
     """{active, image} of the pair's current template when guests.json doesn't name one that's there (its row was lost,
     or names one destroyed by hand), or None: of the finished templates in <slots> ({VMID: Guest}), the one whose
-    note (host side) says it's from <image>, the target, else the one from the newest image. Destroying whichever
-    VMID comes first could take the one the pool clones."""
+    note (host side) says it's from <image>, the target, else the one from the highest version and build.
+    Destroying whichever VMID comes first could take the one the pool clones."""
     found = []
     for v, g in slots.items():
         cfg = g.config() if g.exists() else {}

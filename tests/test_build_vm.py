@@ -1416,6 +1416,10 @@ class Build(Helpers, bakery.BuildBase):
         self.assertEqual(self.in_storage(f), "another")
         self.assertIn(f, self.binned(), "never deleted for a copy that isn't the same file")
         self.assertTrue(any(f"lifecycle: {f} left in the recycle bin on {LOCAL}" in x for x in out), out)
+        self.distribute_quietly()
+        warned = [t for _, t in self.posts if f"lifecycle: {f}, which a launch template pins" in t]
+        self.assertEqual(len(warned), 1, "a ⚠️, once a day")
+        self.assertIn("the two differ", warned[0])
 
     def test_the_bins_copy_goes_when_storage_has_the_same_file(self):
         f = self.pinned_in_the_bin()
