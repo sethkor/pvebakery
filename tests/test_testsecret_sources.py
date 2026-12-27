@@ -144,6 +144,18 @@ class TestSecretsBuild(Helpers, bakery.BuildBase):
         self.assertFalse(os.path.exists(pk.refs_sidecar_path(pk.STATE)), "no failure: no sidecar")
         self.assert_no_leak(out)
 
+    def test_a_sources_stderr_is_in_the_journal_and_in_no_file(self):
+        """Whether its read fails or works: more users can read a build's run.log than the journal."""
+        for body, code in ((f'echo "{VALUE}" >&2; exit 1', 1), (f'echo "{VALUE}" >&2; printf x', 0)):
+            with self.subTest(code=code):
+                self.command(body)
+                rc, out = self.run_it()
+                self.assertEqual(rc, code, out)
+                self.assertIn(f"secret source op: {VALUE}\n", out)
+                logs = [os.path.join(d, "run.log") for d, _, fs in os.walk(pk.LOGS) if "run.log" in fs]
+                self.assertTrue(logs, "the build has a run.log, which the leak grep reads")
+                self.assert_no_leak("")   # not <out>: the journal has it on purpose
+
     def test_file_and_source_entries_together(self):
         self.secret_setup()
         self.command(f'printf "%s" "{VALUE}"')

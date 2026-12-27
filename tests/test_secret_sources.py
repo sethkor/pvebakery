@@ -32,6 +32,8 @@ class Log:
     def line(self, text):
         self.lines.append(text)
 
+    journal_line = line
+
 
 class SourcesConfig(ConfigBase):
     """secrets.sources: none by default; each checked by its type, its argv, env and paths."""
