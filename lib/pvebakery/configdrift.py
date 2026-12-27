@@ -250,7 +250,8 @@ def drift_warning(lt, name, g, lxc, image, now, log, scheduled=False):
     hand that's pending until its next start. A second drift found the same day is logged, and posted the next day.
     Never raises but for a stop: a config it can't read or make sense of is a log line. Returns True, with no ⚠️, for a
     container that differs only in cores, memory or swap in the scheduled run (<scheduled>), which sets them next
-    (resize.resize_scheduled); not if that failed before with this template on this image (resize.size_hold). A
+    (resize.resize_scheduled), or leaves them to a due secret rotation's swap (whose failure then reports them:
+    launch.rotation_left_size); not if that failed before with this template on this image (resize.size_hold). A
     container whose sizes are the template's has an earlier resize's entry settled (resize.settle), and the ⚠️ of one
     that kept part of a failed resize says so (resize.limits_note)."""
     try:

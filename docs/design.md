@@ -707,7 +707,8 @@ How a refresh fails:
   runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values put back
   if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
   (`resize.resize_scheduled`), last in an up-to-date guest's pass: after the rotation check, since a rotation's swap
-  applies the sizes itself, and never in a build's refreshes. Every resize has an entry
+  applies the sizes itself (one that fails is followed by a ⚠️ if they still differ, `launch.rotation_left_size`), and
+  never in a build's refreshes. Every resize has an entry
   in `holds.json` under a key of its own (`size:<guest>`: the image, the launch template's hash, the step, the old sizes
   and the cgroup limits it had), written before the set and removed when it ends well or changed nothing. One that failed once anything had
   changed keeps it, with the step that failed, and the scheduled run doesn't try it again until the image or the
