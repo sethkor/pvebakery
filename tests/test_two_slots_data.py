@@ -384,6 +384,22 @@ class TwoSlotsData(bakery.RefreshBase):
         self.assertEqual((self.guests()["hello"]["active"], self.vm(9002)["status"]), (9002, "running"))
         self.assertTrue(self.data(9002))
 
+    def test_a_stopped_slot_with_the_volume_whose_volumes_cant_be_listed_is_left(self):
+        self.run_it()
+        st = self.node()
+        st["vms"]["9001"]["status"] = "stopped"
+        self.node(st)
+        pk.write_json(pk.GUESTS, {})
+
+        def refuse(g):
+            raise pk.subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        self.patch("Guest", type("Guest", (pk.Guest,), {"unreferenced": refuse}))
+        self.run_it()
+        self.assertIn("the volumes named for it couldn't be listed to tell whether it's a new slot whose creation "
+                      "failed (CalledProcessError). Nothing changed", self.alerts()[-1])
+        self.assertIsNone(self.vm(9002))
+        self.assertTrue(self.data(9001))
+
     def test_a_first_slot_kept_before_it_had_a_volume_is_only_the_idle_one(self):
         real = pk.Guest
 

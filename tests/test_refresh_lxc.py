@@ -1099,7 +1099,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
                 patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
             patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
-            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", mock.Mock(),
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", "4G", "img", mock.Mock(),
                         {"mp1": old_line})
         names = [c[0] for c in order.mock_calls]
         self.assertEqual(names, ["stop", "free", "api_task", "start"])
@@ -1109,7 +1109,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
                 patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
             patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
-            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", mock.Mock(), {})
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", "4G", "img", mock.Mock(), {})
         self.assertEqual([c[0] for c in order.mock_calls], ["stop", "free", "start"], "no config: no set")
         order.reset_mock()
         order.api_task.side_effect = subprocess.CalledProcessError(255, "pvesh")
@@ -1118,7 +1118,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
                 patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
             patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
-            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", log,
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", "4G", "img", log,
                         {"mp1": old_line})
         self.assertEqual([c[0] for c in order.mock_calls], ["stop", "free", "api_task", "start"],
                          "a failed set is logged and it still starts")

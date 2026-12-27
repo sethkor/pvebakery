@@ -435,7 +435,13 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         # recorded slot runs: most likely a new slot that failed with a new, blank data volume, and that Guest.discard
         # kept. Never taken as the active one: it would be kept as the rollback, and the other slot destroyed.
         unsure = src is not None and src not in running and src != cur.get("active")
-        left = slots[src].unreferenced() if unsure else []
+        try:
+            left = slots[src].unreferenced() if unsure else []
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as e:
+            raise instance.BuildFailed(
+                "refresh", "create", f"VM {src} is stopped with a data volume (scsi1), guests.json doesn't record it "
+                "as the active slot, and the volumes named for it couldn't be listed to tell whether it's a new slot "
+                f"whose creation failed ({type(e).__name__}). Nothing changed; the next refresh tries again") from None
         beside = unsure and cur.get("active") in running
         if left or beside:   # `create`: the ❌ doesn't say what runs, and it isn't held
             why = [f"{', '.join(left)} on {slots[src].node} is named for it but isn't in its config"] if left else []
@@ -481,9 +487,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if made_on != g.node:
             log.line(f"{name}: the new slot is made on {made_on}, beside VM {src}'s data volume")
             g.node = made_on
+        blank = False   # the new slot was given a new, blank data volume (or that was tried)
         try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) goes (Guest.discard)
             g.create_from(image, disk)
             if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's
+                blank = True
                 pve.api_task(g.node, "set", g.api("/config"), "--scsi1",
                              f"{instance.DISK_STORAGE}:{lt['dataVolume']['sizeGiB']},discard=on")
             g.start()
@@ -509,8 +517,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 try:
                     if g.exists():
                         kept = g.discard()
-                        # Given a new, blank data volume before it failed: the only slot that holds one
-                        if kept and lt.get("dataVolume") and src is None and twoslots.data_disk(g.config()):
+                        if kept and blank:   # the only slot that holds a data volume
                             kept += kept_advice(idle)
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
