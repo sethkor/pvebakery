@@ -1068,6 +1068,26 @@ class Refresh(bakery.RefreshBase):
         self.assertEqual(fails, 0, out)
         self.assert_stopped_active_retired(9001, 9002, IMG1, IMG2)
 
+    def test_a_new_slot_that_fails_after_ha_started_the_active_one_again_is_held_as_usual(self):
+        self.active_stopped(1)
+        self.node(fail=["9002|systemctl is-active -q hello.service"])
+        real = pk.Guest.start
+
+        def start(g):   # the new slot's start: HA starts 9001 meanwhile
+            st = self.node()
+            st["vms"]["9001"]["status"] = "running"
+            self.node(st)
+            return real(g)
+        self.patch("Guest", type("G", (pk.Guest,), {"start": start}))
+        self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guest hello not refreshed (health check): ", alert)
+        self.assertIn("The guest that ran before still runs.", alert)
+        self.assertNotIn("already stopped", alert)
+        self.assertEqual(self.holds()["hello"]["step"], "health check")
+        self.assertEqual(self.vm(9001)["status"], "running")
+        self.assertIsNone(self.vm(9002))
+
     def test_a_failed_retire_of_a_stopped_active_slot_says_it_may_start_again(self):
         self.active_stopped(1)
         real = pk.Guest.retire

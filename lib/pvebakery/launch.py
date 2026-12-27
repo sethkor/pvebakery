@@ -471,7 +471,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         g.destroy()
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
-                if not serving:   # no slot ran before this one
+                # No slot ran before this one, nor does the stopped active one now (HA may have started it since)
+                if active is None or (not serving and twoslots.known_stopped(slots[active])):
                     raise first_creation_failed(e, f"VM {idle}", active) from None
                 raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
