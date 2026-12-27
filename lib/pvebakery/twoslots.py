@@ -385,13 +385,15 @@ def handover_data(lt, new, old, name, image, state, cur, now, log, row=None, ser
             log.line(f"{new.name}: not stopped ({type(e2).__name__}); stop it by hand")
         if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
             raise e
-        # With <old> already stopped, step `create`: no "still runs" and no hold, as any new slot that fails then
+        # With <old> already stopped, step `create`: no "still runs", and no hold, as any new slot that fails then. Each
+        # run in the window makes a slot again until it works: a hold would leave the guest down after, say, an offline
+        # replication target is back, until the next image.
         return instance.BuildFailed("refresh", ("handover" if serving else "create") if why else "state", why or (
             f"VM {old.vmid} not stopped: guests.json not writable ({type(e).__name__}), so a handover cut off "
             f"couldn't be found; it {as_before}"))
 
-    # Its replication jobs gone before the volume leaves it (they name its old volume id), first, while it still
-    # runs: one that can't be removed (a target offline) then costs no downtime.
+    # Its replication jobs gone before the volume leaves it (they name its old volume id), first, before it's
+    # stopped (if it runs): one that can't be removed (a target offline) then costs no downtime.
     try:
         old.drop_replicas()
     except BaseException as e:
