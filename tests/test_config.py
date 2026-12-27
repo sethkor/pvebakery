@@ -545,6 +545,12 @@ class Config(ConfigBase):
         self.assertTrue(m.in_window("17:00-18:00", now))
         self.assertEqual("Europe/Berlin", pk.load_config(self.write("timezone: Europe/Berlin\n"))["timezone"])
 
+    def test_the_timers_run_in_the_timezone_the_windows_are_read_in(self):
+        u = self.fresh("timezone: Europe/Berlin\n").render("kt", "/x")
+        self.assertIn("OnCalendar=*-*-* 02:15 Europe/Berlin\nOnCalendar=*-*-* 03:00 Europe/Berlin\n",
+                      u["kt-daily.timer"])
+        self.assertIn("OnCalendar=Mon *-*-* 09:00 Europe/Berlin\n", u["kt-summary.timer"])
+
 
 class Sources(ConfigBase):
     """pvebakery.yaml's `sources`: none by default; each checked by its type, naming the file and line."""

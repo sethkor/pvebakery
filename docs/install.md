@@ -138,8 +138,8 @@ quorum.
   setting, and what the cluster filesystem means for it.
 - While `/etc/pve` isn't mounted (pve-cluster down), pvebakery stops with an error rather than read another copy.
 
-**When to run install.sh again.** The systemd units carry three settings from the site config: `naming.unit_prefix`,
-`jobs.max_minutes` and `jobs.max_builds`. If you set any, run this on every node once the config is written:
+**When to run install.sh again.** The systemd units carry four settings from the site config: `naming.unit_prefix`,
+`timezone`, `jobs.max_minutes` and `jobs.max_builds`. If you set any, run this on every node once the config is written:
 
 ```sh
 /usr/local/lib/pvebakery/current/install.sh --this-node
