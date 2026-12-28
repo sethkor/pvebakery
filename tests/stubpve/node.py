@@ -98,17 +98,18 @@ def refuse(v, key, cmd=None):
     save()
     print(f"Agent error: Command {cmd or key} has been disabled: the command is not allowed", file=sys.stderr)
     sys.exit(255)
-def importing(v, on):
+def importing(v, on, guests=vms, disk="vm"):
     # create_hang: seconds a new VM's import takes, as in Proxmox: qm or pvesh only waits for the task, a process with a
     # session of its own (fork_worker). Until the disk is there the config has only `lock: create`. A TERM to qm or
     # pvesh is passed on to the task's process group, and the task then frees the disk and removes the config. When qm
     # or pvesh is killed instead, the task's next progress line kills it (SIGPIPE) and its qemu-img, here a sleep that
-    # holds the lock file "importing", runs on. create_stuck: the task ignores the TERM.
+    # holds the lock file "importing", runs on. create_stuck: the task ignores the TERM. A container's (cts,
+    # "subvol") is the same, with pct and tar.
     secs = st.get("create_hang")
     if not secs:
         return
-    vms[v] = {"name": f"VM {v}", "tags": "", "status": "stopped", "node": on, "cfg": {"lock": "create"}}
-    vol = f"{DISK}:vm-{v}-disk-0"
+    guests[v] = {"name": f"VM {v}", "tags": "", "status": "stopped", "node": on, "cfg": {"lock": "create"}}
+    vol = f"{DISK}:{disk}-{v}-disk-0"
     st.setdefault("strays", {}).setdefault(on, []).append(vol)
     save()
     r, w = os.pipe()
@@ -133,7 +134,7 @@ def importing(v, on):
             if child:
                 child.kill()
                 child.wait()
-            vms.pop(v)
+            guests.pop(v)
             st["strays"][on].remove(vol)
             save()
         finally:   # BrokenPipeError: nobody reads its progress any more
@@ -147,7 +148,7 @@ def importing(v, on):
         print("received interrupt", file=sys.stderr)
         sys.exit(255)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    vms.pop(v)
+    guests.pop(v)
     st["strays"][on].remove(vol)
 
 
@@ -260,6 +261,7 @@ if me == "pct":
         if st.get("pct_create_fail"):
             print("unable to create CT - no space", file=sys.stderr)
             sys.exit(255)
+        importing(v, node, cts, "subvol")
         os.makedirs(os.path.join(d, f"disk-subvol-{v}-disk-0", "etc", "cron.d"), exist_ok=True)   # the image's tree
         cts[v] = {"name": opts["--hostname"], "tags": opts["--tags"], "status": "stopped", "source": a[2],
                   "description": opts.get("--description", "") + "\n",
@@ -474,7 +476,7 @@ elif me == "ssh":
         st.setdefault("freed", []).append([host, w[2]])
         save()
         sys.exit(0)
-    if w[:2] == ["timeout", "--foreground"]:   # coreutils' own, over that node's qm or pvesh: a new VM's create
+    if w[:2] == ["timeout", "--foreground"]:   # coreutils' own, over that node's qm, pct or pvesh: a new guest's create
         if w[5] == "qm" and host != node:
             st["via"] = host
         save()
@@ -591,6 +593,7 @@ elif me == "pvesh":
             sys.exit(255)
         opts = dict(zip(a[2::2], a[3::2]))
         v = opts["--vmid"]
+        importing(v, path.split("/")[2], cts, "subvol")
         rootfs = os.path.join(d, f"disk-subvol-{v}-disk-0")
         os.makedirs(os.path.join(rootfs, "etc", "ssh"))
         os.makedirs(os.path.join(rootfs, "etc", "cron.d"))

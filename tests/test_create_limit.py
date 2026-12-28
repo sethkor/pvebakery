@@ -1,6 +1,7 @@
-"""A new VM whose disk import passes its time limit, or is met by a systemd stop, on this node and on another: a build's
-instance (qm create) and a guest (the API's create). In Proxmox the import runs in a task with a session of its own,
-which outlives a killed qm or pvesh; none may be left running, nor a half-made VM or its disk.
+"""A new VM whose disk import, or a container whose image's extract, passes its time limit, or is met by a systemd stop,
+on this node and on another: a build's instance (qm or pct create) and a guest (the API's create). In Proxmox the
+import runs in a task with a session of its own, which outlives a killed qm, pct or pvesh; none may be left running,
+nor a half-made guest or its disk.
 Run: tests/run.sh tests/test_create_limit.py"""
 import fcntl
 import io
@@ -15,6 +16,7 @@ from unittest import mock
 
 import bakery
 from _build import Helpers
+from _lxc import Lxc
 from bakery import LOCAL, NOW, OTHER, pk
 
 SAME = 9003   # hello-same's VM
@@ -24,12 +26,12 @@ class Imports:
     """The creates' own calls, in processes of their own: a time limit and a stop have something to kill."""
 
     def imports(self, limit=3, stop_after=None):
-        """From here on, the 900 s limit of a call that imports a disk is <limit> s, wherever it's given; <stop_after>:
+        """From here on, the 900 s limit of a call that creates a guest is <limit> s, wherever it's given; <stop_after>:
         seconds after the first one starts, systemd's stop (one SIGTERM to this process)."""
         real, timers = pk.subprocess.run, []
 
         def run(argv, *a, **kw):
-            if not any("import-from" in str(x) for x in argv):
+            if not re.search(r"import-from|pct create |/lxc --vmid", " ".join(map(str, argv))):
                 return real(argv, *a, **kw)
             if stop_after and not timers:
                 timers.append(threading.Timer(stop_after, os.kill, (os.getpid(), signal.SIGTERM)))
@@ -49,6 +51,7 @@ class Imports:
                 self.fail(f"the import's qemu-img still runs\n{said}")
         st = self.node()
         self.assertEqual({v: x["name"] for v, x in st["vms"].items()}, {}, f"no half-made VM\n{said}")
+        self.assertEqual(list(st.get("cts", {})), [], f"nor container\n{said}")
         self.assertEqual([v for vols in st["strays"].values() for v in vols], [], f"nor its disk\n{said}")
 
 
@@ -76,21 +79,39 @@ class BuildCreate(Imports, Helpers, bakery.BuildBase):
         rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
         self.assertRegex(self.posts[-1][1], rf"VM 99\d\d's create on {LOCAL} passed its 900 s, and wasn't seen to end "
-                                            "within 1 s of being told to: its task, or that task's qemu-img, may still")
+                                            "within 1 s of being told to: its task, or that task's qemu-img or tar, "
+                                            "may still")
 
     def test_a_create_that_fails_by_itself_is_no_time_limit(self):
         self.patch("run_on", mock.Mock(side_effect=subprocess.CalledProcessError(255, "qm")))
         with self.assertRaises(subprocess.CalledProcessError):
-            pk.create_vm(OTHER, 9900, [pk.QM, "create", "9900"], 900)
+            pk.create_guest("VM 9900", OTHER, [pk.QM, "create", "9900"], 900)
 
     def test_no_answer_from_the_node_is_not_taken_for_a_stopped_task(self):
         self.patch("run_on", mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 990)))
         with self.assertRaisesRegex(RuntimeError, "may still run there"):
-            pk.create_vm(OTHER, 9900, [pk.QM, "create", "9900"], 900)
+            pk.create_guest("VM 9900", OTHER, [pk.QM, "create", "9900"], 900)
 
     def test_a_stop_can_wait_for_a_create_and_its_clean_up(self):
         # the clean-up: destroy_vm's stop and destroy, for a build's two instances
-        self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.CREATE_LIMIT + pk.CREATE_ABORT_WAIT + 30 + 2 * (120 + 300))
+        self.assertGreaterEqual(pk.CREATE_CLEAN_UP_WORST,
+                                pk.CREATE_LIMIT + pk.CREATE_ABORT_WAIT + 30 + 2 * (120 + 300))
+        self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.CREATE_CLEAN_UP_WORST)
+
+    def test_a_dropped_ssh_says_the_import_may_still_run(self):
+        def fails(node, err):
+            self.patch("run_on", mock.Mock(side_effect=subprocess.CalledProcessError(255, "ssh", stderr=err)))
+            with self.assertRaises(subprocess.CalledProcessError) as cm:
+                pk.create_guest("VM 9900", node, [pk.QM, "create", "9900"], 900)
+            return cm.exception.stderr
+        dropped = "client_loop: send disconnect: Broken pipe\n"
+        said = fails(OTHER, dropped)
+        self.assertIn("client_loop: send disconnect", said)
+        self.assertIn(f"The connection to {OTHER} dropped during VM 9900's create: its task, or that task's qemu-img "
+                      "or tar, may still run there", said)
+        for node, err in ((OTHER, "unable to create VM 9900: it already exists\n"), (LOCAL, dropped),
+                          (OTHER, f"ssh: connect to host {OTHER} port 22: No route to host\n")):
+            self.assertEqual(fails(node, err), err)
 
     def test_a_stop_during_the_import_leaves_nothing(self):
         self.on_other()
@@ -153,6 +174,77 @@ class GuestCreate(Imports, bakery.RefreshBase):
         self.assertEqual(cm.exception.stage, "stopped")
         self.assert_nothing_left(cm.exception.detail)
         self.assertNotIn(f"qemu/{SAME}/status/start", self.calls())
+
+
+class BuildCreateLxc(Lxc, Imports, Helpers, bakery.BuildBase):
+    def setUp(self):
+        super().setUp()
+        self.lxc_setUp()
+
+    def past_its_limit(self):
+        self.node(create_hang=20)
+        self.imports()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assert_nothing_left(out)
+        self.assertIn("timed out", self.posts[-1][1])
+
+    def test_an_extract_past_its_limit_is_stopped_whole(self):
+        self.past_its_limit()
+
+    def test_an_extract_past_its_limit_on_another_node_is_stopped_there(self):
+        self.on_other()
+        cache = os.path.join(self.d, "nodes", OTHER, "vztmpl")
+        os.makedirs(cache, exist_ok=True)
+        with open(os.path.join(cache, bakery.LXC_PARENT["file"]), "wb") as f:   # as pveam cached it there
+            f.write(b"TEMPLATE")
+        self.past_its_limit()
+        self.assertRegex(self.calls(), rf"root@{OTHER} timeout --foreground -k 60 3 pct create 99")
+
+
+class GuestCreateLxc(Lxc, Imports, bakery.RefreshBase):
+    def setUp(self):
+        super().setUp()
+        self.lxc_setUp()
+        self.assertEqual(self.run_it()[0], 0)   # the image only
+        self.enable("hello-ct")
+
+    def refresh(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            fails = pk.refresh_all(self.tree, NOW)
+        return fails, out.getvalue()
+
+    def past_its_limit(self, node):
+        self.tree["launch-templates"]["hello-ct"]["node"] = node
+        self.node(create_hang=20)
+        self.imports()
+        fails, out = self.refresh()
+        self.assertEqual(fails, 1, out)
+        self.assert_nothing_left(out)
+        self.assertIn("timed out", self.posts[-1][1])
+
+    def test_an_extract_past_its_limit_is_stopped_whole(self):
+        self.past_its_limit(LOCAL)
+
+    def test_an_extract_past_its_limit_on_another_node_is_stopped_there(self):
+        self.past_its_limit(OTHER)
+
+    def test_a_stop_during_the_extract_waits_for_it_and_says_whats_left(self):
+        self.node(create_hang=5)
+        self.imports(limit=60, stop_after=2)
+        previous = signal.signal(signal.SIGTERM, pk.stopped)
+        try:
+            with self.assertRaises(pk.BuildFailed) as cm:
+                self.refresh()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertEqual(cm.exception.stage, "stopped")
+        self.assertIn("CT 9011, if it's there, was made but never set up or started", cm.exception.detail)
+        ct = self.node()["cts"]["9011"]
+        self.assertIn("lt-hello-ct", ct["tags"], "made whole: no create lock, tagged as ours")
+        self.assertEqual((ct["status"], ct["cfg"]["onboot"]), ("stopped", "0"))
+        self.assertNotIn("lxc/9011/status/start", self.calls())
 
 
 if __name__ == "__main__":

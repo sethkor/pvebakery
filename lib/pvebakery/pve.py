@@ -177,5 +177,5 @@ def pvesh_group(node, *args, limit):
 
 
 def api_task(node, *args, timeout=600):
-    """A task-starting API call on <node> (create, start, shutdown, config with an import), waited for."""
+    """A task-starting API call on <node> (create, start, shutdown), waited for."""
     run_task(node, args, timeout)

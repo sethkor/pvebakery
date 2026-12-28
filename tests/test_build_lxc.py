@@ -33,7 +33,8 @@ class BuildLxc(Lxc, bakery.BuildBase):
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
         c = self.calls()
-        self.assertEqual(len(re.findall(rf"root@{OTHER} pct create 99\d\d ", c)), 2, "the build and the test container")
+        self.assertEqual(len(re.findall(rf"root@{OTHER} timeout --foreground -k 60 900 pct create 99\d\d ", c)), 2,
+                         "the build and the test container")
         self.assertIn(f"root@{OTHER} pct exec 99", c)
         self.assertIn(f"root@{OTHER} bash -c 'set -o pipefail; lxc-usernsexec -m u:0:100000:65536", c, "exported there")
         self.assertIn(f"root@{OTHER} sha512sum " + os.path.join(pk.VZTMPL_DIR, LXC_PARENT["file"]), c, "its parent")

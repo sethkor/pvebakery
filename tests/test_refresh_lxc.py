@@ -509,7 +509,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertEqual(self.run_it()[0], 0)   # build 2 refreshes its recipe's guest: the swap
         self.assert_swapped(2, 0, "img-hello-ct-1.0.0-2")
         self.assertEqual(self.key(disk=2), key, "the same host key")
-        self.assertEqual(self.calls().count("pvesh create /nodes/node2/lxc --vmid"), 1, "never recreated")
+        self.assertEqual(self.calls().count("\npvesh create /nodes/node2/lxc --vmid"), 1, "never recreated")
         self.assertEqual(self.node()["allocs"], [[OTHER, "subvol-9011-disk-2", "4G"]])
         self.assertEqual(self.node()["extracted"],
                          [[OTHER, "img-hello-ct-1.0.0-2.tar.zst", "disk-subvol-9011-disk-2"]])
@@ -1386,7 +1386,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertEqual((fails, len(self.posts)), (0, n))
         self.assertIn("CT 9011 is stopped (a launch that failed parks it; or stopped by hand): not refreshed", out)
         self.assertEqual(self.ct()["status"], "stopped")
-        self.assertEqual(self.calls().count("pvesh create /nodes/node2/lxc --vmid"), 1)
+        self.assertEqual(self.calls().count("\npvesh create /nodes/node2/lxc --vmid"), 1)
 
     def test_a_stop_during_the_launch_parks_it_and_ends_the_run(self):
         self.node(sigterm_on="\n} && { mountpoint -q /srv/data")   # the guest's check, not the test stage's

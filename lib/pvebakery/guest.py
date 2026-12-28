@@ -138,7 +138,8 @@ class Guest(instance.Instance):
                  "--vga", "serial0", "--agent", "enabled=1", "--net0", self.net(), "--ipconfig0", self.ipconfig(),
                  "--ciupgrade", "0", "--onboot", "1" if onboot else "0", "--description",
                  launch.image_note(image_file)), instance.CREATE_LIMIT,
-                 call=lambda *a, timeout: instance.create_vm(self.node, self.vmid, [config.PVESH, *a], timeout))
+                 call=lambda *a, timeout: instance.create_guest(f"VM {self.vmid}", self.node, [config.PVESH, *a],
+                                                                timeout))
         self.grow(want_gib)
 
     def grow(self, want_gib):
@@ -833,15 +834,17 @@ class CtGuest(Guest):
         and left out of vzdump (backup=0): made here once, and nothing in the pipeline touches it again."""
         dv = self.lt.get("dataVolume")
         launch.check_image(self.node, image_file)
-        pve.api_task(self.node, "create", f"/nodes/{self.node}/lxc", "--vmid", str(self.vmid),
+        pve.run_task(self.node, ("create", f"/nodes/{self.node}/lxc", "--vmid", str(self.vmid),
                  "--ostemplate", f"{config.STORAGE}:vztmpl/{image_file}", "--hostname", self.lt.get("hostname") or self.name,
                  "--tags", self.tags(),
                  "--unprivileged", "1", "--features", "nesting=1", "--memory", str(self.lt["memoryMiB"]),
                  *(["--swap", str(self.lt["swapMiB"])] if "swapMiB" in self.lt else []),
                  "--cores", str(self.lt["cores"]), "--rootfs", f"{instance.DISK_STORAGE}:{want_gib}", "--net0", self.net(),
                  *(["--mp1", f"{instance.DISK_STORAGE}:{dv['sizeGiB']},mp={dv['mountPoint']},backup=0"] if dv else []),
-                 "--onboot", "1" if onboot else "0", "--start", "0", "--description", launch.image_note(image_file),
-                 timeout=900)
+                 "--onboot", "1" if onboot else "0", "--start", "0", "--description", launch.image_note(image_file)),
+                 instance.CREATE_LIMIT,
+                 call=lambda *a, timeout: instance.create_guest(f"CT {self.vmid}", self.node, [config.PVESH, *a],
+                                                                timeout))
         self.log.line(f"{self.name}: CT {self.vmid} created from {image_file}")
 
     def restore_etc(self, image_file):
