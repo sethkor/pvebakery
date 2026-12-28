@@ -15,8 +15,9 @@ phases:
         inputs:
           commands:
             - export DEBIAN_FRONTEND=noninteractive
-            - apt-get update -q
-            - apt-get install -y -q --no-install-recommends apache2 curl libapache2-mod-php
+            # The parent's own apt timers may hold the lock
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends apache2 curl libapache2-mod-php
             - systemctl enable apache2.service
       - name: Page
         action: CreateFile

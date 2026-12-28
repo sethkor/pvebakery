@@ -1,5 +1,6 @@
 # Serves /srv/www, which the launch template mounts its data volume on. The volume starts empty and hides what the image
-# has there, so the launch command copies the page in once and leaves the volume alone after that.
+# has there, so the launch command copies the page in once and leaves a marker: after that the volume is
+# yours, and a page you delete stays deleted.
 name: www-volume
 description: Apache's site served from /srv/www, a data volume
 schemaVersion: 1.0
@@ -29,7 +30,9 @@ phases:
               #!/bin/sh
               set -eu
               mountpoint -q /srv/www
-              test -e /srv/www/index.html || install -m 0644 /var/www/html/index.html /srv/www/index.html
+              test -e /srv/www/.page-copied && exit 0
+              install -m 0644 /var/www/html/index.html /srv/www/index.html
+              touch /srv/www/.page-copied
             permissions: "0755"
             overwrite: true
       - name: Site
@@ -47,4 +50,4 @@ phases:
         inputs:
           commands:
             - apache2ctl configtest
-            - apache2ctl -S | grep -q www-volume.conf
+            - grep -q www-volume.conf <<<"$(apache2ctl -S)"
