@@ -1103,6 +1103,9 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, ro
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it
     behind = distribution.manifests_behind()
+    gone = distribution.removed_recipes(tree, behind)   # no launch template names these: distribute() warns
+    if gone:
+        behind = {rn: b for rn, b in behind.items() if rn not in gone}
     if behind != {}:   # no new image for these: a ⚠️ once a day here, a line from each one's refresh() (behind_line)
         left = [n for n, lt in sorted(tree["launch-templates"].items())
                 if (n in only if only else lt["enabled"]) and not lt.get("pin")
