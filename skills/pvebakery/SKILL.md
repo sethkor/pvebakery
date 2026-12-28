@@ -50,10 +50,12 @@ For "Build me an Ubuntu VM with Apache installed, serving a hello world page", o
    only the refresh, except a bigger `rootDiskGiB`, which comes with the next image (so `run` too). A data volume that
    exists isn't resized: say so.
 
-   **A refresh by name ignores `refreshWindow`,** and a `same-identity` guest is down while it's replaced. So for a
-   running guest that has a window, run it outside the window only if the user said yes to that. Otherwise a new image
-   goes in by itself at the daily run in the window, and takes the launch template's changes with it. Most changes to the
-   launch template alone never do: refresh by name inside the window, or give the user the command and the hours.
+   **A refresh by name ignores `refreshWindow`** (not `idleCheck`: a busy guest is left alone, exit 3), and a
+   `same-identity` guest is down while it's replaced. So for a running guest that has a window, run it outside the
+   window only if the user said yes to that. Otherwise a new image goes in at the next daily run in the window (`check`
+   warns if it holds none), unless the guest is pinned, held or busy, and takes the launch template's changes with it.
+   Most changes to the launch template alone never go in by themselves: refresh by name inside the window, or give the
+   user the command and the hours.
 6. **Check it from outside the guest** (here, fetch the page) and report its address. On its node, `qm list` shows which
    of two slots runs, and `qm guest cmd VMID network-get-interfaces` a VM's address
    (`pct exec VMID -- ip -4 addr` a container's).

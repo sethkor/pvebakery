@@ -9,7 +9,7 @@ cloud images), each off until you set `enabled: true` in its pipeline.
 | File | What |
 |---|---|
 | `components/hello/1.0.0.yml` | Writes a page and a small web server unit (`python3 -m http.server`, as a dynamic user) in `build`, checks the unit in `validate`, and fetches the page in `test` |
-| `components/hello/1.1.0.yml` | The same, with the service as an OpenRC init script (run as `nobody`) where there's no systemd, so it runs on Alpine too. The other recipes stay on 1.0.0: a version is never edited, and 1.1.0 does the same there |
+| `components/hello/1.1.0.yml` | The same, with the service as an OpenRC init script (run as `nobody`) where there's no systemd, so it runs on Alpine too. The other recipes stay on the component's 1.0.0: a version is never edited, and 1.1.0 does the same there |
 | `recipes/hello/1.0.0.yml` | The Debian 13 recipe (its name doesn't say so; only the others need telling apart): `kind: vm`, parent the Debian 13 cloud image, the `hello` component, a 4 GiB root disk |
 | `recipes/hello-ubuntu/1.0.1.yml` | The same on Ubuntu 24.04 LTS: parent the Ubuntu cloud image, whose seal purges snapd, an 8 GiB root disk (1.0.0 had 4 GiB: [below](#minimum-requirements)) |
 | `recipes/hello-ubuntu26/1.0.1.yml` | The same on Ubuntu 26.04 LTS: parent the Ubuntu 26.04 cloud image, whose seal purges snapd too, an 8 GiB root disk (1.0.0 had 4 GiB: [below](#minimum-requirements)) |
