@@ -361,10 +361,25 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
 
 AI coding tools are often what writes a tree, and they don't know pvebakery: they guess at keys, edit a version that's
 already built, or work around what the tree can't say. The skill in [skills/pvebakery](skills/pvebakery/SKILL.md) tells
-them the tree's layout, the rules that are easy to get wrong, where secrets go, and to run `pvebakery check` before a
-tree is pushed. It's one page in the [Agent Skills](https://agentskills.io) format, and a test
+them the tree's layout, the rules that are easy to get wrong, where secrets go, how to get from a request to a running
+guest, and to run `pvebakery check` before a tree is pushed. It's one page in the [Agent Skills](https://agentskills.io) format, and a test
 (`tests/test_skill.py`) holds it to the code: its small tree must pass `check`, and the commands, parents and
 actions it names must be pvebakery's. It runs nothing itself, and pvebakery works the same without it.
+
+With it, you can say:
+
+> Build me an Ubuntu VM with Apache installed, serving a hello world page.
+
+The tool reads your site config and tree, writes the component, recipe, pipeline and launch template, and runs
+`pvebakery check`. Then it shows you a plan, with what you didn't say filled in:
+
+> An Ubuntu 26.04 VM on node1, in two slots (`apache-9001` and `apache-9002`): 1 core, 1 GiB of memory, an 8 GiB
+> disk, DHCP on vmbr0. The Ubuntu version, size, network and refresh strategy are defaults. Build and launch it?
+
+Say yes, and where it has root on the runner it builds the image, launches the guest, fetches the page and gives you the
+address. Without root it stops at the plan and gives you the commands. You can name anything the tree can say in the
+same sentence, such as "with 4 cores on node2, VLAN 20". [examples/requests](examples/requests/) has more requests, each
+beside the tree it leads to.
 
 In Claude Code, install it from this repository (the plugin is that one folder, its `SKILL.md` at its root, which
 Claude Code loads as a single skill, `pvebakery:pvebakery`):

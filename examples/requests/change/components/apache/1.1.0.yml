@@ -1,0 +1,53 @@
+# 1.0.0 plus PHP. A version is never edited, so 1.0.0 stays as it was and the recipe's 1.1.0 names this one.
+name: apache
+description: Apache with PHP, serving a one-line page on port 80
+schemaVersion: 1.0
+parameters:
+  - text:
+      type: string
+      default: hello world
+      description: The page's text
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            # The parent's own apt timers may hold the lock
+            - apt-get -o DPkg::Lock::Timeout=600 update -q
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends apache2 curl libapache2-mod-php
+            - systemctl enable apache2.service
+      - name: Page
+        action: CreateFile
+        inputs:
+          - path: /var/www/html/index.html
+            content: |
+              <h1>{{ text }}</h1>
+            permissions: "0644"
+            overwrite: true
+  - name: validate
+    steps:
+      - name: Configuration
+        action: ExecuteBash
+        inputs:
+          commands:
+            - apache2ctl configtest
+            - systemctl is-enabled -q apache2.service
+  - name: test
+    steps:
+      - name: PageIsServed
+        action: ExecuteBash
+        timeoutSeconds: 120
+        inputs:
+          commands:
+            - got=$(curl -fsS --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1/)
+            - test "$got" = '<h1>{{ text }}</h1>'
+      # The test instance is destroyed afterwards, so this file reaches no image
+      - name: PhpRuns
+        action: ExecuteBash
+        inputs:
+          commands:
+            - echo '<?php echo 6 * 7;' > /var/www/html/php-test.php
+            - test "$(curl -fsS http://127.0.0.1/php-test.php)" = 42

@@ -1,0 +1,10 @@
+name: apache
+version: 1.1.0
+description: Ubuntu 26.04 VM serving a hello world page with Apache and PHP
+kind: vm
+parent: ubuntu-26.04-server-cloudimg
+components:
+  - name: apache
+    version: 1.1.0
+# The build's upgrade installs a new kernel beside the image's own, which 4 GiB can't hold
+rootDiskGiB: 8

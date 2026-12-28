@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,63 @@ class Skill(unittest.TestCase):
         for k in sorted(keys):
             with self.subTest(k):
                 self.assertRegex(tree_md, rf"(?m)^\| `(?:[A-Za-z\[\].]+\.)?{k}[`.]")
+
+    def key_map(self):
+        """The word-to-key map's (file, key) pairs: the code in the last column's first sentence, without brackets
+        (which hold a value or a unit) and strategies' names."""
+        table = self.body.split("| The user says | File | Keys |\n|---|---|---|\n", 1)[1].split("\n\n", 1)[0]
+        out = []
+        for line in table.splitlines():
+            _, _, kind, cell, _ = line.split("|")
+            first = re.sub(r"\([^)]*\)", "", re.split(r"\. ", cell)[0])
+            out += [(kind.strip(), k) for k in re.findall(r"`([^`]+)`", first) if k not in STRATEGIES]
+        return out
+
+    def test_the_maps_keys_are_in_the_schema(self):
+        """Each key the map names, set in its file of the first request's tree, isn't an unknown key to
+        `pvebakery check`. The same key misspelt is, so check did look at that mapping."""
+        pairs = self.key_map()
+        self.assertLessEqual({("recipe", "parent"), ("launch template", "network.vlan"), ("launch template", "ha"),
+                              ("launch template", "dataVolume.sizeGiB"), ("pipeline", "schedule.maxAgeDays"),
+                              ("infrastructure", "memoryMiB")}, set(pairs))
+        files = {"component": "components/apache/1.0.0.yml", "recipe": "recipes/apache/1.0.0.yml",
+                 "infrastructure": "infrastructure/default.yml", "distribution": "distribution/every-node.yml",
+                 "pipeline": "pipelines/apache.yml", "launch template": "launch-templates/apache.yml"}
+
+        def unknown(kind, key):
+            with tempfile.TemporaryDirectory() as d:
+                root = os.path.join(d, "tree")
+                shutil.copytree(os.path.join(REPO, "examples", "requests", "minimal"), root)
+                path = os.path.join(root, files[kind])
+                with open(path, encoding="utf-8") as fh:
+                    doc = yaml.safe_load(fh)
+                *parents, leaf = key.split(".")
+                at = doc
+                for p in parents:
+                    at = at.setdefault(p, {})
+                at.setdefault(leaf, "x")
+                with open(path, "w", encoding="utf-8") as fh:
+                    yaml.safe_dump(doc, fh)
+                p = subprocess.run([sys.executable, CLI, "--config", os.path.join(REPO, "examples", "pvebakery.yaml"),
+                                    "--root", root, "check"], capture_output=True, text=True, timeout=120, check=False)
+                return re.findall(r"unknown key ([^\n]+)", p.stdout + p.stderr)
+
+        for kind, key in pairs:
+            with self.subTest(f"{kind}: {key}"):
+                self.assertEqual(unknown(kind, key), [])
+                self.assertIn(key.rsplit(".", maxsplit=1)[-1] + "Zz", " ".join(unknown(kind, key + "Zz")))
+
+    def test_the_rest_of_the_keys_are_one_link_away(self):
+        # A key the map leaves out is reached by its table in docs/tree.md: the skill links to each kind of file's
+        for section in ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates"):
+            self.assertIn(f"]({BLOB}docs/tree.md#{section})", self.body)
+
+    def test_it_links_to_every_request(self):
+        requests = os.path.join(REPO, "examples", "requests")
+        for name in sorted(os.listdir(requests)):
+            if os.path.isdir(os.path.join(requests, name)):
+                self.assertIn(f"]({TREE_URL}examples/requests/{name})", self.body)
+        self.assertIn(f"]({BLOB}examples/requests/README.md#two-slots-and-a-static-address)", self.body)
 
     def test_commands_and_options_exist(self):
         top = cli_help()

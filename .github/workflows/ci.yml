@@ -129,8 +129,8 @@ jobs:
           persist-credentials: false
       - name: pvebakery check on each example, with the example site config
         run: |
-          for t in examples/*/; do
-            [[ $t == examples/secret-sources/ ]] && continue   # wrappers, not a tree
+          for t in examples/*/ examples/requests/*/; do
+            [[ $t == examples/secret-sources/ || $t == examples/requests/ ]] && continue   # not trees themselves
             echo "== $t"
             python3 bin/pvebakery --config examples/pvebakery.yaml --root "$t" check
           done
