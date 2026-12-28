@@ -1456,7 +1456,6 @@ def create_vm(node, vmid, argv, timeout):
     (PUT_BACK_WORST): raised at once it would kill only the timeout, or the ssh, here. Raises CalledProcessError,
     TimeoutExpired once the task has ended at the limit (the VM is there if it had just finished), or RuntimeError if
     it isn't known to have ended."""
-    from pvebakery import recovery   # here: recovery imports this module
     cmd = ["timeout", "--foreground", "-k", str(CREATE_ABORT_WAIT), str(timeout), pve.tool(node, argv[0]), *argv[1:]]
     lost = RuntimeError(f"VM {vmid}'s create on {node} passed its {timeout} s, and wasn't seen to end within "
                         f"{CREATE_ABORT_WAIT} s of being told to: its task, or that task's qemu-img, may still run "
@@ -1554,3 +1553,7 @@ def free_vmid(infra, taken=()):
         if v not in used and v not in taken:
             return v
     raise BuildFailed("setup", "vmid", f"no free VMID in {a}-{b}")
+
+
+# Last: recovery, and what it imports, uses this module's names (guest.Guest is an Instance) as it's imported.
+from pvebakery import recovery  # noqa: E402
