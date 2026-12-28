@@ -1,0 +1,18 @@
+name: apache
+description: Apache in a container at a static address, updated between 2 and 4 am
+recipe: apache
+refresh: same-identity
+vmids: [9001]
+node: node1
+cores: 1
+memoryMiB: 512
+network:
+  bridge: vmbr0
+  vlan: null
+  address: 192.0.2.30/24
+  gateway: 192.0.2.1
+healthCheck:
+  baked: curl -fsS -o /dev/null http://127.0.0.1/
+# In the site config's timezone. The daily runs at 02:15 and 03:00 are both inside it
+refreshWindow: "02:00-04:00"
+enabled: true

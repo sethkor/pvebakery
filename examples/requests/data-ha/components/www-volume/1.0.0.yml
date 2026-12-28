@@ -1,0 +1,50 @@
+# Serves /srv/www, which the launch template mounts its data volume on. The volume starts empty and hides what the image
+# has there, so the launch command copies the page in once and leaves the volume alone after that.
+name: www-volume
+description: Apache's site served from /srv/www, a data volume
+schemaVersion: 1.0
+phases:
+  - name: build
+    steps:
+      - name: Folder
+        action: CreateFolder
+        inputs:
+          - path: /srv/www
+            permissions: "0755"
+      - name: Files
+        action: CreateFile
+        inputs:
+          - path: /etc/apache2/sites-available/www-volume.conf
+            content: |
+              <VirtualHost *:80>
+                DocumentRoot /srv/www
+                <Directory /srv/www>
+                  Require all granted
+                </Directory>
+              </VirtualHost>
+            permissions: "0644"
+            overwrite: true
+          - path: /usr/local/sbin/www-volume-launch
+            content: |
+              #!/bin/sh
+              set -eu
+              mountpoint -q /srv/www
+              test -e /srv/www/index.html || install -m 0644 /var/www/html/index.html /srv/www/index.html
+            permissions: "0755"
+            overwrite: true
+      - name: Site
+        action: ExecuteBash
+        inputs:
+          commands:
+            - a2dissite -q 000-default
+            - a2ensite -q www-volume
+            # The image's own copy, for the build's test instance, which has no data volume
+            - install -m 0644 /var/www/html/index.html /srv/www/index.html
+  - name: validate
+    steps:
+      - name: Configuration
+        action: ExecuteBash
+        inputs:
+          commands:
+            - apache2ctl configtest
+            - apache2ctl -S | grep -q www-volume.conf

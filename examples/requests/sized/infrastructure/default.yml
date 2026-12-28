@@ -1,0 +1,10 @@
+# Where images are built and tested, not where the guest runs: that's the launch template's
+name: default
+node: runner
+cores: 2
+memoryMiB: 2048
+vmidRange: [9900, 9999]
+network:
+  bridge: vmbr0
+  vlan: null
+terminateOnFailure: true

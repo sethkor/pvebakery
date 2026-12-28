@@ -27,7 +27,13 @@ EXAMPLES = os.path.join(REPO, "examples")
 # Every directory under examples/ holding a recipes/ folder (not secret-sources/, the wrappers)
 EXAMPLE_TREES = tuple(sorted(n for n in os.listdir(EXAMPLES) if os.path.isdir(os.path.join(EXAMPLES, n, "recipes"))))
 FIXTURE_TREE = os.path.join(HERE, "fixtures", "tree")
-TREES = {**{f"examples/{n}": os.path.join(EXAMPLES, n) for n in EXAMPLE_TREES}, "tests/fixtures/tree": FIXTURE_TREE}
+# The trees the skill's example requests lead to (examples/requests/README.md): each has the same guest, so they aren't
+# in the fixture tree, which has room for one of a name
+REQUESTS = os.path.join(EXAMPLES, "requests")
+REQUEST_TREES = tuple(sorted(n for n in os.listdir(REQUESTS) if os.path.isdir(os.path.join(REQUESTS, n))))
+TREES = {**{f"examples/{n}": os.path.join(EXAMPLES, n) for n in EXAMPLE_TREES},
+         **{f"examples/requests/{n}": os.path.join(REQUESTS, n) for n in REQUEST_TREES},
+         "tests/fixtures/tree": FIXTURE_TREE}
 KINDS = ("components", "recipes", "infrastructure", "distribution", "pipelines", "launch-templates")
 VERSIONED = ("components", "recipes")
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -209,6 +215,59 @@ class Trees(unittest.TestCase):
             self.assertIsNotNone(line, f"examples/{name}/README.md has no OS: line")
             for where, text in (("examples/README.md", row.group(2)), (f"examples/{name}/README.md", line.group(1))):
                 self.assertEqual({v for v in OS_NAMES.values() if v in text}, want, f"{where}'s OS for {name}")
+
+
+class Requests(unittest.TestCase):
+    """examples/requests: that each tree says what its request asked for."""
+
+    @staticmethod
+    def tree(name):
+        t = load(os.path.join(REQUESTS, name))
+        return t["recipes"]["apache"], t["pipelines"]["apache"], t["launch-templates"]["apache"]
+
+    def test_the_readme_lists_every_tree(self):
+        with open(os.path.join(REQUESTS, "README.md"), encoding="utf-8") as f:
+            rows = re.findall(r'^\| "[^|]+ \| \[([a-z-]+)\]\(\1/\) \|$', f.read(), re.MULTILINE)
+        self.assertEqual(sorted(rows), sorted(REQUEST_TREES))
+        self.assertEqual(set(rows), {"minimal", "sized", "static-address", "data-ha", "change"})
+
+    def test_minimal(self):
+        recipe, _, lt = self.tree("minimal")
+        self.assertEqual((recipe["1.0.0"]["kind"], recipe["1.0.0"]["parent"]), ("vm", "ubuntu-26.04-server-cloudimg"))
+        self.assertEqual((lt["refresh"], lt["network"]["address"]), ("two-slots", "dhcp"))
+
+    def test_sized(self):
+        recipe, _, lt = self.tree("sized")
+        self.assertEqual(recipe["1.0.0"]["parent"], "ubuntu-26.04-server-cloudimg")
+        self.assertEqual((lt["cores"], lt["memoryMiB"], lt["rootDiskGiB"], lt["node"], lt["network"]["vlan"]),
+                         (4, 8192, 40, "node2", 20))
+        self.assertLess(recipe["1.0.0"]["rootDiskGiB"], 40, "the guest's disk, not every build's")
+
+    def test_static_address(self):
+        recipe, _, lt = self.tree("static-address")
+        self.assertEqual((recipe["1.0.0"]["kind"], lt["refresh"], lt["refreshWindow"]),
+                         ("lxc", "same-identity", "02:00-04:00"))
+        self.assertNotEqual(lt["network"]["address"], "dhcp")
+        self.assertIn("gateway", lt["network"])
+
+    def test_data_ha(self):
+        recipe, pipeline, lt = self.tree("data-ha")
+        self.assertEqual((recipe["1.0.0"]["kind"], pipeline["schedule"]["maxAgeDays"]), ("vm", 7))
+        self.assertEqual(lt["dataVolume"], {"sizeGiB": 20, "mountPoint": "/srv/www"})
+        self.assertEqual((lt["ha"], lt["replicate"]), (True, True))
+
+    def test_change_adds_versions_and_edits_none(self):
+        recipe, pipeline, lt = self.tree("change")
+        before, after = (os.path.join(REQUESTS, n) for n in ("minimal", "change"))
+        for kind in VERSIONED:
+            files = glob.glob(os.path.join(before, kind, "*", "*.yml"))
+            self.assertTrue(files, kind)
+            for path in files:
+                with open(path, "rb") as a, open(os.path.join(after, os.path.relpath(path, before)), "rb") as b:
+                    self.assertEqual(a.read(), b.read(), f"{path}: an existing version edited")
+        self.assertEqual(sorted(recipe), ["1.0.0", "1.1.0"])
+        self.assertEqual(recipe["1.1.0"]["components"], [{"name": "apache", "version": "1.1.0"}])
+        self.assertEqual((pipeline["recipe"], lt["memoryMiB"]), ("apache/1.1.0", 8192))
 
 
 class Labgate(unittest.TestCase):

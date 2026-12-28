@@ -77,7 +77,7 @@ fi
 
 rc=0
 shopt -s nullglob
-docs=(examples/*/components/*/*.yml tests/fixtures/tree/components/*/*.yml)
+docs=(examples/*/components/*/*.yml examples/requests/*/components/*/*.yml tests/fixtures/tree/components/*/*.yml)
 (( ${#docs[@]} )) || { echo "awstoe-validate: no component documents found" >&2; exit 1; }
 for doc in "${docs[@]}"; do
   if out=$("$bin" validate --documents "$doc" 2>&1); then

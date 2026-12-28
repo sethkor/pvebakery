@@ -1,6 +1,6 @@
 ---
 name: pvebakery
-description: Write, change or review a pvebakery tree for Proxmox VE - its components, recipes, pipelines, launch templates and launch hooks. Use when the user mentions pvebakery, or when working in a directory that has components/, recipes/, pipelines/ and launch-templates/ of YAML. Covers the tree's layout, the rule that a component or recipe version is never edited, which refresh strategy takes which guest, where secrets go, and checking the tree with pvebakery check before it's pushed.
+description: Write, change or review a pvebakery tree for Proxmox VE - its components, recipes, pipelines, launch templates and launch hooks. Also builds a VM or container on Proxmox VE from a request in plain words, such as an Ubuntu VM with Apache. Use when the user mentions pvebakery, asks for a guest where pvebakery is in use, or when working in a directory that has components/, recipes/, pipelines/ and launch-templates/ of YAML. Covers the tree's layout, the rule that a component or recipe version is never edited, which refresh strategy takes which guest, where secrets go, and checking the tree with pvebakery check before it's pushed.
 ---
 
 # pvebakery
@@ -22,7 +22,79 @@ patched in place.
    [When the tree can't say it](#when-the-tree-cant-say-it).
 4. Every other command runs on a node, most of them as root, and most change the cluster (`pvebakery run PIPELINE`
    builds, `pvebakery refresh` replaces guests, `pvebakery purge` removes images and state): never run one unasked.
+   For a guest the user asked you to build, their yes to its plan is the asking ([Build me a guest](#build-me-a-guest)).
    `pvebakery run --dry-run` builds nothing and says what each pipeline would build and why.
+
+## Build me a guest
+
+For "Build me an Ubuntu VM with Apache installed, serving a hello world page", or a change to a guest the tree has:
+
+1. **Read first:** the site config (`/etc/pve/pvebakery/pvebakery.yaml`, or the file the user gives) and its `tree`, for
+   the nodes, bridge, VLAN, naming and VMIDs in use. On a node, `pvesh get /cluster/resources --type vm` lists every
+   VMID taken; without one, say that yours are only known to be free in the tree. Ask, in one message, only for what
+   you can't find and mustn't guess, such as a static address and its gateway.
+2. **Turn the request into keys** with the map below. Before you write anything, tell the user about:
+   - a conflict, with the choices: `two-slots` can't have a static `address`, and a container can't be `two-slots`;
+   - anything no key can say ([When the tree can't say it](#when-the-tree-cant-say-it)). Never drop it silently or set
+     it by hand on the guest.
+3. **Write the tree,** reusing its infrastructure and distribution files. A change follows the version rule below:
+   software means a new version of its component, or a new component, and always a new recipe version; size, network
+   and schedule are edits to the launch template or pipeline. Run `pvebakery check` until it passes.
+4. **Show a short plan and get one yes** for the build and the launch: kind, parent, node, VMIDs, cores, memory, disk,
+   network, refresh strategy, and which values were your defaults.
+5. **On the runner, as root:** `pvebakery run PIPELINE` builds and tests the image, which takes minutes, and usually
+   launches or replaces the guest too. Then `pvebakery refresh GUEST` does that if the build didn't (outside its
+   `refreshWindow`, say). A change to the launch template alone needs only the refresh.
+6. **Check it from outside the guest** (here, fetch the page) and report its address. On its node, `qm list` shows which
+   of two slots runs, and `qm guest cmd VMID network-get-interfaces` a VM's address
+   (`pct exec VMID -- ip -4 addr` a container's).
+
+Can't run commands as root on the runner? Stop after `check`, and give the plan and the exact commands (running them is
+the yes), or use the site's own way of deploying its tree. Never look for another way to get root.
+
+**Defaults** for what the user didn't say, unless the tree's other guests do it differently:
+
+- A VM on Debian 13. "Ubuntu" with no version is the newest one in the parents table.
+- 1 core, `memoryMiB: 1024` (512 for a container), `rootDiskGiB: 4` in the recipe (10 on AlmaLinux and Rocky Linux).
+- `address: dhcp`, `maxAgeDays: 30`, and no `ha`, data volume or `refreshWindow`.
+- `two-slots` for a VM; `same-identity` for one with a static address or a data volume, and for every container (it's
+  down for about a minute at each refresh: say so in the plan).
+- `healthCheck.baked` tests the service itself, such as fetching the page. The component installs what that needs
+  (`curl`, say). It runs on the launched guest too, so with a data volume it mustn't depend on the user's files.
+
+**From words to keys.** A key that isn't here is in docs/tree.md's tables for [components](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#components),
+[recipes](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#recipes), [infrastructure](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#infrastructure), [distribution](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#distribution),
+[pipelines](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#pipelines) and [launch templates](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#launch-templates).
+
+| The user says | File | Keys |
+|---|---|---|
+| Ubuntu 26.04, Rocky, a container | recipe | `parent`, `kind` |
+| Apache, PHP, a package, a page | component | `phases`, `parameters` |
+| 4 cores, 8 GB of memory | launch template | `cores`, `memoryMiB` (8 GB is 8192) |
+| a 40 GB disk | launch template | `rootDiskGiB`. In the recipe, every build would need 10 GiB plus twice it free |
+| on node2, VLAN 20, this bridge | launch template | `node`, `network.vlan`, `network.bridge` |
+| a fixed address | launch template | `network.address` (`a.b.c.d/nn`), `network.gateway` |
+| a fixed MAC | launch template | `network.mac`, or `network.macs` for `two-slots` |
+| call it web | launch template | `guestName` (the VMID is added), or `hostname` for a container |
+| keep its data, 100 GB at /srv/data | launch template | `dataVolume.sizeGiB`, `dataVolume.mountPoint`. It starts empty and hides the image's files there: fill it in `launchCommand` |
+| no downtime when it's updated | launch template | `refresh` (`two-slots`) |
+| only update between 2 and 4 am | launch template | `refreshWindow` (`"02:00-04:00"`, in the site config's `timezone`). A refresh by name ignores it, and builds aren't limited by it |
+| not while it's busy | launch template | `idleCheck.command` |
+| highly available | launch template | `ha` and `replicate`, both; `haRule` for a rule that exists |
+| stay on this image | launch template | `pin` |
+| off between uses | launch template | `onDemand` |
+| this setting in a file, this command at launch | launch template | `files`, `launchCommand` |
+| it needs this password or token | launch template | `secrets`. The user puts the value where the site keeps it: never ask for it |
+| fail the check if a secret is missing | recipe | `expectsSecrets` |
+| rebuild at least weekly | pipeline | `schedule.maxAgeDays` (at most 30) |
+| only rebuild on that schedule | pipeline | `schedule.startCondition` (`expression-match-only`) |
+| keep 5 images | pipeline | `lifecycle.keep` |
+| build it on node2, with more memory | infrastructure | `preferredNode`, `cores`, `memoryMiB` |
+
+**Examples:** [requests like these](https://github.com/sethkor/pvebakery/blob/main/examples/requests/README.md), each beside its tree:
+[the one above](https://github.com/sethkor/pvebakery/tree/main/examples/requests/minimal), [sized and placed](https://github.com/sethkor/pvebakery/tree/main/examples/requests/sized), [a static address](https://github.com/sethkor/pvebakery/tree/main/examples/requests/static-address),
+[a data volume and HA](https://github.com/sethkor/pvebakery/tree/main/examples/requests/data-ha), [a change](https://github.com/sethkor/pvebakery/tree/main/examples/requests/change), and one that
+[can't be done as asked](https://github.com/sethkor/pvebakery/blob/main/examples/requests/README.md#two-slots-and-a-static-address).
 
 ## The tree
 

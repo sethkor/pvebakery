@@ -1,0 +1,46 @@
+# Apache from the distribution's own packages, so it runs on any Debian or Ubuntu parent, VM or container. curl is
+# for the test here and the launch template's health check.
+name: apache
+description: Apache serving a one-line page on port 80
+schemaVersion: 1.0
+parameters:
+  - text:
+      type: string
+      default: hello world
+      description: The page's text
+phases:
+  - name: build
+    steps:
+      - name: Packages
+        action: ExecuteBash
+        inputs:
+          commands:
+            - export DEBIAN_FRONTEND=noninteractive
+            - apt-get update -q
+            - apt-get install -y -q --no-install-recommends apache2 curl
+            - systemctl enable apache2.service
+      - name: Page
+        action: CreateFile
+        inputs:
+          - path: /var/www/html/index.html
+            content: |
+              <h1>{{ text }}</h1>
+            permissions: "0644"
+            overwrite: true
+  - name: validate
+    steps:
+      - name: Configuration
+        action: ExecuteBash
+        inputs:
+          commands:
+            - apache2ctl configtest
+            - systemctl is-enabled -q apache2.service
+  - name: test
+    steps:
+      - name: PageIsServed
+        action: ExecuteBash
+        timeoutSeconds: 120
+        inputs:
+          commands:
+            - got=$(curl -fsS --retry 30 --retry-delay 2 --retry-connrefused http://127.0.0.1/)
+            - test "$got" = '<h1>{{ text }}</h1>'

@@ -1,0 +1,15 @@
+name: apache
+description: Apache serving a hello world page
+recipe: apache
+refresh: two-slots
+vmids: [9001, 9002]
+node: node1
+cores: 1
+memoryMiB: 8192
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+healthCheck:
+  baked: curl -fsS -o /dev/null http://127.0.0.1/
+enabled: true

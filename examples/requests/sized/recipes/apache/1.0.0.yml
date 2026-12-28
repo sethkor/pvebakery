@@ -1,0 +1,9 @@
+name: apache
+version: 1.0.0
+description: Ubuntu 26.04 VM serving a hello world page with Apache
+kind: vm
+parent: ubuntu-26.04-server-cloudimg
+components:
+  - name: apache
+    version: 1.0.0
+rootDiskGiB: 4

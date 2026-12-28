@@ -1,0 +1,17 @@
+name: apache
+description: Apache, 4 cores, 8 GiB and a 40 GiB disk on node2, VLAN 20
+recipe: apache
+refresh: two-slots
+vmids: [9001, 9002]
+node: node2
+cores: 4
+memoryMiB: 8192
+# The guest's disk, not the recipe's: a recipe's 40 GiB would make every build need 90 GiB free (10 plus twice the disk)
+rootDiskGiB: 40
+network:
+  bridge: vmbr0
+  vlan: 20
+  address: dhcp
+healthCheck:
+  baked: curl -fsS -o /dev/null http://127.0.0.1/
+enabled: true

@@ -33,6 +33,10 @@ service needs an init script there (as `hello`'s component 1.1.0 and `hello-ct`'
 needn't say its OS: the `-ubuntu` (24.04), `-ubuntu26`, `-almalinux`, `-rocky` and `-alpine` suffixes only tell each
 example's recipes apart, and `hello` and `hello-ct` are the Debian 13 ones.
 
+[requests](requests/) holds more trees, one for each of a few requests in plain words ("Build me an Ubuntu VM with Apache
+installed, serving a hello world page"), as an AI tool with the [skill](../skills/pvebakery/SKILL.md) should write them.
+`pvebakery init --example` doesn't take them.
+
 [secret-sources](secret-sources/) isn't a tree: it holds the reference secret-source wrappers, for 1Password and AWS
 ([docs/secret-sources.md](../docs/secret-sources.md)).
 

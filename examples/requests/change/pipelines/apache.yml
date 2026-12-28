@@ -1,0 +1,8 @@
+name: apache
+recipe: apache/1.1.0
+infrastructure: default
+distribution: every-node
+schedule:
+  startCondition: dependency-updates-available
+  maxAgeDays: 30
+enabled: true

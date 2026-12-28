@@ -1,0 +1,9 @@
+name: apache
+version: 1.0.0
+description: Debian 13 container serving a hello world page with Apache
+kind: lxc
+parent: debian-13-standard
+components:
+  - name: apache
+    version: 1.0.0
+rootDiskGiB: 4

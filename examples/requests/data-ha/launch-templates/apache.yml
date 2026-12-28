@@ -1,0 +1,24 @@
+name: apache
+description: Apache with /srv/www on a data volume, highly available
+recipe: apache
+refresh: same-identity
+vmids: [9001]
+node: node1
+cores: 1
+memoryMiB: 1024
+network:
+  bridge: vmbr0
+  vlan: null
+  address: dhcp
+dataVolume:
+  sizeGiB: 20
+  mountPoint: /srv/www
+launchCommand: /usr/local/sbin/www-volume-launch
+# Neither needs a page of yours to be there (curl without -f takes any answer), so what you delete can't fail a refresh
+healthCheck:
+  baked: systemctl is-active -q apache2.service
+  command: mountpoint -q /srv/www && curl -sS -o /dev/null http://127.0.0.1/
+# HA restarts the guest on another node from its last replicated copy, so ha needs replicate
+ha: true
+replicate: true
+enabled: true
