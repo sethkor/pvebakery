@@ -14,6 +14,7 @@
 # This node's name is $STUBPVE_NODE, else st["node"], else node1. stubpve/__init__.py installs and drives it; the
 # state keys that inject failures are listed beside the code that reads them.
 import base64
+import fcntl
 import gzip
 import hashlib
 import json
@@ -54,6 +55,57 @@ def taken(v):   # like Proxmox: no create over a VMID any guest on any node has
     if v in vms or v in cts or any(str(o["vmid"]) == v for o in st.get("others", [])):
         print(f"unable to create VM {v}: it already exists", file=sys.stderr)
         sys.exit(255)
+def importing(v, on):
+    # create_hang: seconds a new VM's import takes, as in Proxmox: qm or pvesh only waits for the task, a process with a
+    # session of its own (fork_worker). Until the disk is there the config has only `lock: create`. A TERM to qm or
+    # pvesh is passed on to the task's process group, and the task then frees the disk and removes the config. When qm
+    # or pvesh is killed instead, the task's next progress line kills it (SIGPIPE) and its qemu-img, here a sleep that
+    # holds the lock file "importing", runs on. create_stuck: the task ignores the TERM.
+    secs = st.get("create_hang")
+    if not secs:
+        return
+    vms[v] = {"name": f"VM {v}", "tags": "", "status": "stopped", "node": on, "cfg": {"lock": "create"}}
+    vol = f"{DISK}:vm-{v}-disk-0"
+    st.setdefault("strays", {}).setdefault(on, []).append(vol)
+    save()
+    r, w = os.pipe()
+    task = os.fork()
+    if not task:
+        def aborted(*_):
+            raise InterruptedError
+        os.setsid()
+        signal.signal(signal.SIGTERM, signal.SIG_IGN if st.get("create_stuck") else aborted)
+        os.close(r)
+        child = None
+        try:
+            with open(os.path.join(d, "importing"), "w") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                child = subprocess.Popen(["sleep", str(secs)], pass_fds=[f.fileno()], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            while child.poll() is None:
+                time.sleep(0.1)
+                os.write(w, b".")
+            os._exit(0)
+        except InterruptedError:
+            if child:
+                child.kill()
+                child.wait()
+            vms.pop(v)
+            st["strays"][on].remove(vol)
+            save()
+        finally:   # BrokenPipeError: nobody reads its progress any more
+            os._exit(1)
+    os.close(w)
+    signal.signal(signal.SIGTERM, lambda *_: os.killpg(task, signal.SIGTERM))
+    while os.read(r, 4096):
+        pass
+    os.close(r)
+    if os.waitpid(task, 0)[1]:
+        print("received interrupt", file=sys.stderr)
+        sys.exit(255)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    vms.pop(v)
+    st["strays"][on].remove(vol)
 def cgroup(v, only=None):
     # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
     # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. <only>: the
@@ -297,6 +349,7 @@ if me == "qm":
     if a[0] == "create":
         opts = dict(zip(a[2::2], a[3::2]))
         taken(v)
+        importing(v, via or node)
         # like Proxmox: the imported disk has its source's size (the parent 3G, our export the recipe's 4G)
         size = 4 if "staging" in opts["--scsi0"] else 3
         vms[v] = {"name": opts["--name"], "tags": opts["--tags"], "status": "stopped", "scsi0": opts["--scsi0"],
@@ -626,6 +679,7 @@ elif me == "pvesh":
             sys.exit(255)
         opts = dict(zip(a[2::2], a[3::2]))
         v = opts["--vmid"]
+        importing(v, path.split("/")[2])
         img = opts["--scsi0"].split(f"import-from={IMG}:import/")[1].split(",")[0]
         vms[v] = {"name": opts["--name"], "tags": opts["--tags"], "status": "stopped", "node": path.split("/")[2],
                   "disks": 1, "image": img, "net0": opts["--net0"],
