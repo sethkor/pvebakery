@@ -119,8 +119,8 @@ SAME_PUT_BACK_WORST = (IMPORT_LIMIT + 30 + 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_W
                        + 300 + 60 + 300)   # 300 + 60: the registration
 DATA_PUT_BACK_WORST = (SHUTDOWN_TIMEOUT + 60) + 300 + 600 + AGENT_WAIT + 120 + 120 + 12 * (60 + 10) + 300
 # A new guest's create that a stop waits for (create_guest), then its clean-up: a build's two instances stopped and
-# destroyed, or a container's failed launch parked (shut down).
-CREATE_CLEAN_UP_WORST = CREATE_LIMIT + CREATE_ABORT_WAIT + 30 + 2 * (SHUTDOWN_TIMEOUT + 60) + 300
+# destroyed, or a container's failed launch parked (shut down), which is shorter.
+CREATE_CLEAN_UP_WORST = CREATE_LIMIT + CREATE_ABORT_WAIT + 30 + 2 * (120 + 120 + 300)   # destroy_ct's calls
 PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST, CREATE_CLEAN_UP_WORST)
 UPGRADE_TIMEOUT = 1800
 BOOTSTRAP_TIMEOUT = 1200  # s: a bootstrap's route wait (300), apk's lock wait (600), the install

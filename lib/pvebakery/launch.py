@@ -71,14 +71,22 @@ def import_root(g, image, fields):
     stopped whole on the VM's node (pve.pvesh_group), so the put-back finds the config unlocked; what it had written
     is in no config, so it's named, not deleted. A stop waits for the import's end (stop_deferred), and a Ctrl-C is
     ignored until then: either would kill only the timeout or the ssh here, and leave pvesh running with the lock. The
-    volumes are listed after that wait, so a stop never waits for the listing (instance.SAME_PUT_BACK_WORST)."""
+    volumes are listed after that wait, so a stop never waits for the listing (instance.SAME_PUT_BACK_WORST): its ❌
+    only says that a half-made disk may be left."""
+    past = f"{image}'s import into VM {g.vmid} on {g.node} stopped after {instance.IMPORT_LIMIT} s"
     before = signal.signal(signal.SIGINT, signal.SIG_IGN)   # ignored in the ssh it starts too
     try:
         with recovery.stop_deferred():
-            pve.pvesh_group(g.node, "set", g.api("/config"), "--scsi0",
-                            f"{instance.DISK_STORAGE}:0,import-from={config.STORAGE}:import/{image},discard=on",
-                            *configdrift.config_args(fields), limit=instance.IMPORT_LIMIT)
-    except subprocess.TimeoutExpired:
+            try:
+                pve.pvesh_group(g.node, "set", g.api("/config"), "--scsi0",
+                                f"{instance.DISK_STORAGE}:0,import-from={config.STORAGE}:import/{image},discard=on",
+                                *configdrift.config_args(fields), limit=instance.IMPORT_LIMIT)
+            except subprocess.TimeoutExpired:   # what a stop kept until here says too
+                raise instance.BuildFailed("refresh", "import", f"{past}. A half-made disk may be left there, in no "
+                                           "config") from None
+    except instance.BuildFailed as failed:
+        if failed.stage == "stopped":
+            raise
         try:
             left = g.unreferenced()
             left = left and (f". {', '.join(left)} there is named for it but in no config, most likely the "
@@ -86,8 +94,7 @@ def import_root(g, image, fields):
                              + ", ".join(f"`pvesm free {v}`" for v in left) + " (root)")
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as e:
             left = f". A half-made disk may be left there (its volumes not listed: {type(e).__name__})"
-        raise instance.BuildFailed("refresh", "import", f"{image}'s import into VM {g.vmid} on {g.node} "
-                                   f"stopped after {instance.IMPORT_LIMIT} s" + (left or "")) from None
+        raise instance.BuildFailed("refresh", "import", past + (left or "")) from None
     finally:
         signal.signal(signal.SIGINT, before)
 

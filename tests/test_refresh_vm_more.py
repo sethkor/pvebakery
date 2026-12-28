@@ -188,6 +188,23 @@ class RefreshMore(bakery.RefreshBase):
         with self.assertRaises(subprocess.TimeoutExpired):
             pk.pvesh_group(OTHER, "set", "/x", limit=0)
 
+    def test_a_stop_during_an_import_that_passes_its_limit_says_a_disk_may_be_left(self):
+        def past_it(*a, **kw):
+            os.kill(os.getpid(), signal.SIGTERM)
+            raise subprocess.TimeoutExpired("pvesh", 900)
+        self.patch("pvesh_group", past_it)
+        g = mock.Mock(vmid=SAME, node=LOCAL)
+        previous = signal.signal(signal.SIGTERM, pk.stopped)
+        try:
+            with self.assertRaises(pk.BuildFailed) as cm:
+                pk.import_root(g, IMG1, {})
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertEqual(cm.exception.stage, "stopped")
+        self.assertIn(f"{IMG1}'s import into VM {SAME} on {LOCAL} stopped after 900 s. A half-made disk may be left",
+                      cm.exception.detail)
+        g.unreferenced.assert_not_called()
+
     def test_a_stop_during_the_import_waits_for_its_end_then_puts_the_old_disk_back(self):
         # Raised at once it would kill only the ssh or the timeout here, and the put-back would meet the config lock
         disk = self.swapped_twice()

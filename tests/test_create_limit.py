@@ -93,9 +93,9 @@ class BuildCreate(Imports, Helpers, bakery.BuildBase):
             pk.create_guest("VM 9900", OTHER, [pk.QM, "create", "9900"], 900)
 
     def test_a_stop_can_wait_for_a_create_and_its_clean_up(self):
-        # the clean-up: destroy_vm's stop and destroy, for a build's two instances
+        # the clean-up: destroy_ct's stop, unlock and destroy, for a build's two instances
         self.assertGreaterEqual(pk.CREATE_CLEAN_UP_WORST,
-                                pk.CREATE_LIMIT + pk.CREATE_ABORT_WAIT + 30 + 2 * (120 + 300))
+                                pk.CREATE_LIMIT + pk.CREATE_ABORT_WAIT + 30 + 2 * (120 + 120 + 300))
         self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.CREATE_CLEAN_UP_WORST)
 
     def test_a_dropped_ssh_says_the_import_may_still_run(self):
