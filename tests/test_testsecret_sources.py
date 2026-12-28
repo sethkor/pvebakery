@@ -219,6 +219,18 @@ class TestSecretsBuild(Helpers, bakery.BuildBase):
         self.assertFalse(self.warnings(":warning: image pipeline hello"), "one per source, not per pipeline")
         self.assert_no_leak(out)
 
+    def test_a_source_thats_down_beside_a_bad_daily_json_still_warns_once_a_day(self):
+        self.command("exit 75")
+        os.makedirs(pk.CLUSTER_LIB, exist_ok=True)
+        with open(pk.daily_path(), "w", encoding="utf-8") as f:
+            f.write("{trunc")
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1)
+        self.assertIn("daily.json unreadable (JSONDecodeError); a warning may post again", out)
+        self.assertIn("secret-source:op", self.daily()["alerted"], "written afresh")
+        self.run_it()
+        self.assertEqual(len(self.warnings(":warning: secret source op")), 1)
+
     def test_a_hang_is_temporary_and_takes_one_timeout(self):
         self.command("exec sleep 30", timeout=1)
         rc, out = self.run_it()
