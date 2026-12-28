@@ -1747,6 +1747,54 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(self.refresh_again(), 0)
         self.assertEqual(self.vm(9023)["image"], IMG3, "once it's free, the next refresh")
 
+    def test_an_older_template_with_a_volume_no_config_names_stays(self):
+        # https://github.com/sethkor/pvebakery/issues/315
+        self.templates()
+        self.run_it()
+        self.node(strays={OTHER: ["local-zfs:vm-9023-disk-4"]})
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.on()["active"], 9024, "the new one is made and current")
+        self.assertIsNotNone(self.vm(9023), "the older one isn't destroyed")
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9023-disk-4"])
+        self.assertIn("local-zfs:vm-9023-disk-4", self.posts[-1][1])
+        self.node(strays={})
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertIsNone(self.vm(9023))
+
+    def test_a_worker_with_a_volume_no_config_names_keeps_working(self):
+        self.pool()
+        self.build()
+        st = self.guests()
+        for w in st["hello-pool"]["workers"].values():   # due by image only, as after a build whose dispatcher stays
+            w["want"]["image"] = "img-hello-files-0.9.0-1.qcow2"
+        pk.write_json(pk.GUESTS, st)
+        self.node(strays={LOCAL: ["local-zfs:vm-9041-disk-4"]})
+        n = len(self.calls().splitlines())
+        self.refresh_now("hello-pool")
+        self.assertEqual(self.node()["strays"][LOCAL], ["local-zfs:vm-9041-disk-4"])
+        self.assertNotIn(f"pvesh delete /nodes/{LOCAL}/qemu/9041 ", "\n".join(self.calls().splitlines()[n:]))
+        self.assertIn(9041, self.listed(), "refused before it's taken out of the pool")
+        self.assertTrue(any(a and "local-zfs:vm-9041-disk-4" in t for a, t in self.posts), self.posts)
+
+    def test_a_volume_only_a_workers_snapshot_names_is_its_own(self):
+        self.pool()
+        self.build()
+        st = self.node()
+        st["vms"]["9041"]["snapcfg"] = {"clean": {"vmstate": "local-zfs:vm-9041-state-clean"}}
+        st["strays"] = {LOCAL: ["local-zfs:vm-9041-state-clean"]}
+        self.node(st)
+        self.build()
+        self.assertEqual(self.vm(9041)["image"], "img-hello-files-1.0.0-2.qcow2", self.posts[-1][1])
+
+    def test_a_half_made_template_with_a_volume_no_config_names_stays_for_a_look(self):
+        self.templates()
+        self.run_it()
+        self.node(template_fail=True, strays={OTHER: ["local-zfs:vm-9024-disk-4"]})
+        self.run_it()
+        self.assertIsNotNone(self.vm(9024))
+        self.assertEqual(self.node()["strays"][OTHER], ["local-zfs:vm-9024-disk-4"])
+        self.assertEqual(self.on()["active"], 9023, "the current one stays")
+
     def test_a_template_vmid_that_isnt_ours_stops_it_before_anything(self):
         self.templates()
         self.node(others=[{"type": "qemu", "vmid": 9024, "node": OTHER, "tags": "prod", "name": "x"}])
@@ -1763,6 +1811,46 @@ class RefreshMore(bakery.RefreshBase):
                            "name": "x"}])
         self.run_it()
         self.assertNotIn(f"delete /nodes/{OTHER}/qemu/9023", self.calls())
+
+    def two_templates_no_row(self):
+        """9023 from image 3 (the newer) and 9024 from image 2, which a linked clone uses; then the guests.json row is
+        lost and the clone gone. Returns how long the call log is."""
+        self.templates()
+        self.run_it()
+        self.node(linked=["9023"])
+        self.run_it()   # 9024 from image 2, 9023 still cloned
+        self.node(linked=[])
+        self.refresh_again()   # 9023 goes
+        self.node(linked=["9024"])
+        self.run_it()   # 9023 from image 3, 9024 still cloned
+        self.assertEqual((self.vm(9023)["image"], self.vm(9024)["image"]), (IMG3, IMG2))
+        st = self.guests()
+        del st["runner-ephemeral"]
+        pk.write_json(pk.guests_path(), st)
+        self.node(linked=[])
+        return len(self.calls())
+
+    def test_a_lost_row_finds_the_template_of_the_target_image_again(self):
+        # https://github.com/sethkor/pvebakery/issues/316: it destroyed the first VMID's, the one the pool clones
+        before = self.two_templates_no_row()
+        self.assertEqual(self.refresh_again(), 0)
+        c = self.calls()[before:]
+        self.assertNotIn(f"delete /nodes/{OTHER}/qemu/9023", c, "the current one never touched")
+        self.assertNotIn("/template", c, "nothing made again")
+        self.assertEqual((self.on()["active"], self.on()["image"]), (9023, IMG3), "recorded again")
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertIsNone(self.vm(9024), "the older one goes, as any older one")
+
+    def test_a_lost_row_and_a_new_image_keep_the_newer_template_until_its_made(self):
+        self.two_templates_no_row()
+        self.node(template_fail=True)
+        self.run_it()   # image 4's template fails
+        self.assertEqual((self.vm(9023) or {}).get("image"), IMG3, "the newer one stays for the pool")
+        self.assertIsNone(self.vm(9024), "the older one's VMID is the one used")
+        self.node(template_fail=False)
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertEqual(self.vm(9024)["image"], "img-hello-1.0.0-4.qcow2")
+        self.assertEqual(self.on()["active"], 9024)
 
     def test_a_pin_makes_a_template_from_the_pinned_image(self):
         self.templates()

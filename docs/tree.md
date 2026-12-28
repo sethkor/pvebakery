@@ -475,6 +475,13 @@ including a new value in the file or the manager: it compares each with the fing
 given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
 
+A `rootDiskGiB` raised above a running guest's root disk is only warned about, at most once a day: a refresh by name
+doesn't swap or resize a guest for it, and the next image's refresh makes the root disk at that size. A root disk bigger
+than the template's isn't drift. Options set by hand on a container's `rootfs` line (`mountoptions`, `acl`, `quota`) stay
+through its refreshes; its `size` is the largest of the recipe's, the template's and what it was. A failed or cut-off
+refresh puts the old root filesystem back with the size its line had. Where that refresh ran under v0.16.0 or earlier,
+the line can say the new one's size instead, until the next good refresh.
+
 #### A same-identity VM's detached disks
 
 A same-identity VM's swap leaves the root disk it replaced on the VM, detached (`unusedN`), as the rollback. Once the
@@ -644,6 +651,10 @@ written then, by the mount after boot), so `RequiresMountsFor=` alone doesn't ho
 the volume starts from the launch command, which runs once it's mounted, or has `ConditionPathIsMountPoint=` the mount
 point so a boot without it skips it.
 
+If HA moved either slot to another node while the new one was made, the refresh stops before step 2: nothing is
+stopped but the new slot, the old one runs on with its volume, and the ❌ isn't held, since the next refresh makes the
+new slot beside the volume.
+
 A failure from step 4 on puts the volume back: wherever it is now (read from both configs), it ends on the old slot,
 which starts, passes its whole check and becomes active again; the new slot stays stopped for a look, and the refresh
 is held (step `handover`). A `haRule` the old slot can't join again is only a log line: the guest runs without it, and
@@ -676,6 +687,25 @@ refresh fails naming it, before anything changed, and says what to do for its ca
 `dataVolume`; the other slot already holds the guest's volume; neither does), with the same rule: reassign with `qm
 disk move`, never `qm set` onto a VMID the volume isn't named for. The refusal holds the template, so once it's
 settled, `pvebakery refresh <name>` tries again.
+
+**A volume the config doesn't name.** Proxmox deletes every volume named for a VM (`vm-<vmid>-…`) with it, on every
+storage of its node that holds guests' disks, in its config or not. So before pvebakery destroys a slot, a warm pool's
+worker or an older template VM, it lists those volumes, and refuses while there is one that neither the guest's config
+nor a snapshot's names: a disk detached and forgotten, say, or one restored by hand. The ❌ names the volume and changes
+nothing. To keep it, as root on that node: `qm set <other> --scsiN <storage>:0,import-from=<volume>` copies it to
+another VM. Then, or if nothing needs it, `pvesm free <volume>`. Don't use `qm disk rescan` for this: it adds the volume
+to the guest's own config as `unusedN`, and the next refresh then deletes a worker or an older template with it. This
+refusal isn't held: the next refresh looks again. Replicas on other nodes don't count. A storage that isn't active can't
+be looked at: that's only a log line, and the destroy goes on.
+
+A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
+same-identity VM, and for a slot that was given a new, blank `dataVolume` (the template's first slot, or the first since
+it got a `dataVolume`), always destroy the half-made one by hand too, after copying or freeing the volume (the ❌ has
+the command). While such a volume is there, a refresh refuses a same-identity VM that `guests.json` doesn't record, and
+a stopped slot that holds the data volume but isn't the active slot `guests.json` records. Once the volume is gone, or
+in the config after a rescan, the next refresh takes that VM as the guest, or that slot as the active one. The exception is
+a slot beside the recorded one while that runs: it's refused either way, as taking it would destroy the slot that runs.
+If the slot's `scsi1` is the guest's data (you moved it there by hand), never destroy it: the ❌ says what to do instead.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new
@@ -717,7 +747,8 @@ a volume found on neither slot (neither started), an old slot that won't start, 
 (with and without the old slot's launch command run), a handover that finished but wasn't recorded (kept), a `haRule`
 with the slot as its only member (kept through a handover, a put-back and a resumed one), the old slot busy when asked
 again,
-the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
+the first launch with a blank volume, both slots holding a volume, and a half-made slot kept with a blank one (refused,
+first or beside a running slot). What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
 throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated
 every minute to two other nodes; the new one with a root disk, replicated to one of them. In the refresh's order, but
@@ -806,7 +837,9 @@ Per node, two VMIDs used in turn. When a new image arrives, each node gets a Pro
 VMID not in use; it is never started. The older template is destroyed once no linked clone uses it. Whatever makes the
 linked clones (a CI runner manager, say) is the site's software. A template VM is tagged `naming.tags.template` and
 `<name>` (not `lt-<name>`), and pvebakery's state names each node's current one (`nodes.<node>.active` in
-`guests.json`).
+`guests.json`). If that names none that's there (the row was lost), the next refresh takes the pair's template made from
+the target image, else from the highest version, as the current one and records it, so the one being cloned isn't the one
+destroyed to make room.
 
 | Key | Required | Meaning |
 |---|---|---|

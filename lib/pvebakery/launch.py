@@ -223,18 +223,29 @@ def recipe_disk(tree, image_file, lt=None):
     return max(gib, (lt or {}).get("rootDiskGiB") or 0)
 
 
-def first_creation_failed(e, what, stopped=None):
+def first_creation_failed(e, what, stopped=None, kept=None):
     """The error to raise for a VM's creation that failed with no guest running: a first one, or a new slot made while
     the active slot, VM <stopped>, was already stopped. Step `create`, so refresh_one's ❌ doesn't say "the guest that
-    ran before still runs" when none did, and it isn't held. A systemd stop is passed on as it is."""
+    ran before still runs" when none did, and it isn't held. A systemd stop is passed on as it is. <kept>: why the
+    clean-up left it, stopped (Guest.discard)."""
     if isinstance(e, instance.BuildFailed) and e.stage == "stopped":
         return e
     detail = f"{e.step}: {e.detail}" if isinstance(e, instance.BuildFailed) else \
         f"{type(e).__name__}: {common.tail(str(getattr(e, 'stderr', None) or e), 3)}"
     before = (f"VM {stopped}, the active slot, was already stopped and is left as it was" if stopped else
               "Nothing ran before it")
+    if kept:
+        return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is stopped and "
+                                    f"kept: {kept}")
     return instance.BuildFailed("refresh", "create", f"{detail}. {before}: the half-made {what} is removed, and "
                        "the next refresh makes it again")
+
+
+def kept_advice(vmid):
+    """What follows Guest.discard's reason for a kept, half-made VM <vmid> that the next refresh would take as the guest
+    (a same-identity VM, or a slot given a new, blank data volume), once no volume its config doesn't name is left."""
+    return (f" once you've also destroyed the half-made VM {vmid}, after the volume is copied or freed "
+            f"(`qm destroy {vmid} --purge 1`); else a later refresh may take it for the guest")
 
 
 def held_advice(lt, idle, src):
@@ -461,6 +472,30 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         active = src or recorded or (running[0] if running else None)
         serving = active in running   # else nothing is cut off, handed a key back to or said to run
         idle = b if active == a else a
+        # A stopped holder that isn't the recorded active slot, beside a volume its config doesn't name, or while the
+        # recorded slot runs: most likely a new slot that failed with a new, blank data volume, and that Guest.discard
+        # kept. Never taken as the active one: it would be kept as the rollback, and the other slot destroyed.
+        unsure = src is not None and src not in running and src != cur.get("active")
+        try:
+            left = slots[src].unreferenced() if unsure else []
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as e:
+            raise instance.BuildFailed(
+                "refresh", "create", f"VM {src} is stopped with a data volume (scsi1), guests.json doesn't record it "
+                "as the active slot, and the volumes named for it couldn't be listed to tell whether it's a new slot "
+                f"whose creation failed ({type(e).__name__}). Nothing changed; the next refresh tries again") from None
+        beside = unsure and cur.get("active") in running
+        if left or beside:   # `create`: the ❌ doesn't say what runs, and it isn't held
+            why = [f"{', '.join(left)} on {slots[src].node} is named for it but isn't in its config"] if left else []
+            if beside:
+                why.append(f"VM {cur['active']}, the recorded one, runs without that volume")
+            raise instance.BuildFailed(
+                "refresh", "create", f"VM {src} is stopped with a data volume (scsi1), guests.json doesn't record it "
+                f"as the active slot, and {', and '.join(why)}: most likely a new slot whose creation failed. Nothing "
+                "changed. " + ("Copy or free the volume its config doesn't name (docs/tree.md) first. " if left else "")
+                + f"If the VM is half-made, its scsi1 the new, blank one, destroy it with that (`qm destroy {src} "
+                "--purge 1`), so the next refresh makes it whole. If its scsi1 is the guest's data, never destroy it: "
+                + (f"`qm disk move {src} scsi1 --target-vmid {cur['active']} --target-disk scsi1` gives it to VM "
+                   f"{cur['active']}" if beside else "the next refresh then takes it as the active slot"))
         # Every refusal below before the first change (a stray running slot's retire, the idle slot's destroy), so
         # each one leaves both slots as they were.
         # The new slot is made beside the data volume it's to take over, on whichever node HA has moved it to: that
@@ -477,6 +512,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if held:   # never destroy a volume a slot holds besides its root disk, attached or left unusedN
             raise instance.BuildFailed("refresh", "data volume", f"VM {idle} holds {', '.join(held)} besides its root "
                                        f"disk; not destroying it, nothing changed: {held_advice(lt, idle, src)}")
+        if idle in present:
+            slots[idle].only_its_own()
         for v in running:
             if v != active:
                 slots[v].retire()
@@ -491,9 +528,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if made_on != g.node:
             log.line(f"{name}: the new slot is made on {made_on}, beside VM {src}'s data volume")
             g.node = made_on
-        try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) is removed
+        blank = False   # the new slot was given a new, blank data volume (or that was tried)
+        try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) goes (Guest.discard)
             g.create_from(image, disk)
             if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's
+                blank = True
                 pve.api_task(g.node, "set", g.api("/config"), "--scsi1",
                              f"{instance.DISK_STORAGE}:{lt['dataVolume']['sizeGiB']},discard=on")
             g.start()
@@ -515,14 +554,19 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 log.read_back.extend(g.read_back())
         except Exception as e:
             with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                kept = None
                 try:
                     if g.exists():
-                        g.destroy()
+                        kept = g.discard()
+                        if kept and blank:   # the only slot that holds a data volume
+                            kept += kept_advice(idle)
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
                 # No slot ran before this one, nor does the stopped active one now (HA may have started it since)
                 if active is None or (not serving and twoslots.known_stopped(slots[active])):
-                    raise first_creation_failed(e, f"VM {idle}", active) from None
+                    raise first_creation_failed(e, f"VM {idle}", active, kept) from None
+                if kept and isinstance(e, instance.BuildFailed) and e.stage != "stopped":   # say so now: it may be held
+                    e.detail += f". The new slot is stopped and kept: {kept}"
                 raise
         if busy:   # as the gate above: nothing more now, the next window tries again; the new slot kept for a look
             try:
@@ -609,12 +653,15 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 # A first creation that didn't finish is removed (there's nothing on it yet), so the next run
                 # creates it whole instead of taking the swap path without a data volume.
                 with recovery.stop_deferred():   # a stop now waits until the cleanup is done
+                    kept = None
                     try:
                         if g.exists():
-                            g.destroy()
+                            kept = g.discard()
+                            if kept:   # the next run would take it as the guest, and swap it
+                                kept += kept_advice(vmid)
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
-                    raise first_creation_failed(e, f"VM {vmid}") from None
+                    raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None
             state[name] = {"active": vmid, "image": image, "at": times.stamp(now), "previous": None,
                            **secretprints.secret_record(lt, g.values, log)}
             summary = f"{name} created: VM {vmid} runs {image}"
@@ -627,6 +674,13 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                                   "tries again")
             if not g.ours():
                 raise instance.BuildFailed("refresh", "tags", f"VM {vmid} isn't tagged {g.tags()}; not touching it")
+            left = g.unreferenced() if not cur else []
+            if left:   # most likely a first creation that failed and Guest.discard kept: never swapped as the guest
+                raise instance.BuildFailed(   # `create`: the ❌ doesn't say a guest from before still runs
+                    "refresh", "create", f"guests.json doesn't record VM {vmid}, and {', '.join(left)} on "
+                    f"{g.node} is named for it but isn't in its config: most likely a first creation that failed. "
+                    f"Nothing changed. Copy or free the volume (docs/tree.md), and if the VM is half-made destroy it "
+                    f"(`qm destroy {vmid} --purge 1`), so the next refresh makes it whole")
             if g.node != lt["node"]:
                 if image not in pve.cached_files(g.node, "import"):
                     raise instance.BuildFailed("refresh", "image", f"{image} isn't in {config.STORAGE}:import on {g.node}, where "
@@ -791,6 +845,7 @@ def remove_template(g, log):
         raise instance.BuildFailed("refresh", "tags", f"VM {g.vmid} isn't tagged {g.tags()}; not touching it")
     if str(g.config().get("template", "0")) != "1" and g.status() != "stopped":
         raise instance.BuildFailed("refresh", "template", f"VM {g.vmid} isn't a template and is {g.status()}; not touching it")
+    g.only_its_own()
     try:
         pve.api_task(g.node, "delete", f"/nodes/{g.node}/qemu/{g.vmid}", "--purge", "1",
                  "--destroy-unreferenced-disks", "1")
@@ -858,6 +913,25 @@ def refresh_template(tree, name, now, log):
     return f"{name}: " + "; ".join(done)
 
 
+def template_found(slots, image):
+    """{active, image} of the pair's current template when guests.json doesn't name one that's there (its row was lost,
+    or names one destroyed by hand), or None: of the finished templates in <slots> ({VMID: Guest}), the one whose
+    note (host side) says it's from <image>, the target, else the one from the highest version and build.
+    Destroying whichever VMID comes first could take the one the pool clones."""
+    found = []
+    for v, g in slots.items():
+        cfg = g.config() if g.exists() else {}
+        m = guest.NOTE_IMAGE.search(str(cfg.get("description", "")))
+        file = f"{m.group(1)}.qcow2" if m else ""
+        key = distribution.image_key(file)
+        if key and str(cfg.get("template", "0")) == "1":
+            found.append((file == image, key[1:], -v, file))
+    if not found:
+        return None
+    _, _, v, file = max(found)
+    return {"active": -v, "image": file}
+
+
 def refresh_template_node(tree, name, row, image, now, log):
     """refresh_template for one node's pair; returns what it did (None if nothing), or raises BuildFailed."""
     lt = dict(tree["launch-templates"][name], node=row["node"], vmids=row["vmids"])
@@ -874,6 +948,14 @@ def refresh_template_node(tree, name, row, image, now, log):
         if g.exists() and (guest_node(v) != node or not g.ours()):
             raise instance.BuildFailed("refresh", "tags", f"VM {v} isn't a {g.tags()} VM on {node}; not touching {node}'s pair")
     active = cur.get("active") if cur.get("active") in slots and slots[cur["active"]].exists() else None
+    if not active:
+        found = template_found(slots, image)
+        if found:
+            cur = dict(found, at=times.stamp(now), previous=None)
+            active = cur["active"]
+            save(cur)
+            log.line(f"{name}: guests.json named no template VM on {node} that's there; VM {active}, made from "
+                     f"{cur['image']}, is taken as the current one")
     a, b = row["vmids"]
     older = (b if active == a else a) if active else None
     if active and cur.get("image") == image:
@@ -901,6 +983,7 @@ def refresh_template_node(tree, name, row, image, now, log):
         with recovery.stop_deferred():   # a stop now waits until the cleanup is done
             try:   # only ours: the VMID may have been taken by something else since remove_template looked
                 if g.exists() and guest_node(idle) == node and g.ours():
+                    g.only_its_own()   # else it's left, for remove_template to name at the next refresh
                     pve.api_task(node, "delete", f"/nodes/{node}/qemu/{idle}", "--purge", "1",
                              "--destroy-unreferenced-disks", "1", "--skiplock", "1")
             except Exception as e:   # the next refresh removes it (remove_template) before it makes one there

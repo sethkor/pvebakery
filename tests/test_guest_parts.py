@@ -174,6 +174,27 @@ class VmDataMarker(unittest.TestCase):
             f.write("2026-01-02T03:04:05Z\n")
         self.assertIn("(created 2026-01-02T03:04:05Z)", self.mount())
 
+    FORGED = "2026-01-02T03:04:05Z\npvebakery: hello: refreshed"
+
+    def test_a_marker_the_guest_rewrote_never_reaches_the_log(self):
+        """https://github.com/sethkor/pvebakery/issues/315: a service that owns the volume can put a log line of its
+        own in there."""
+        for text in (self.FORGED, "\x1b[2J", "yesterday", ""):
+            with self.subTest(text):
+                with open(self.marker, "w", encoding="utf-8") as f:
+                    f.write(text)
+                said = self.mount()
+                self.assertTrue(said.endswith("(created: its marker doesn't say)"), repr(said))
+
+    def test_a_containers_marker_neither(self):
+        g = mock.Mock(lt={"dataVolume": {"mountPoint": "/srv/data"}})
+        g.name = "t"
+        for text, want in ((self.FORGED, "(created: its marker doesn't say)"),
+                           ("2026-01-02T03:04:05Z\n", "(created 2026-01-02T03:04:05Z)")):
+            g.exec = lambda script, timeout, text=text: (0, text, "")
+            pk.CtGuest.mount_data(g)
+            self.assertEqual(g.log.line.call_args[0][0], f"t: data volume at /srv/data {want}")
+
     def test_a_dangling_link_isnt_written_through(self):
         target = os.path.join(self.d, "target")
         os.symlink(target, self.marker)

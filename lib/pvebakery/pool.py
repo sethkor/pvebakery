@@ -148,7 +148,7 @@ def setup_worker(tree, lt, row, image, d, key_line, log):
         with recovery.stop_deferred():   # a stop now waits until the cleanup is done
             try:
                 if g.exists():
-                    g.destroy()
+                    g.discard()
             except Exception as e:
                 log.line(f"couldn't destroy VM {g.vmid}: {type(e).__name__}: {e}")
             raise
@@ -263,6 +263,7 @@ def refresh_pool(tree, name, now, log):
             g.node = found[v]["node"]   # where it is now; it's made again on its row's node
             if not g.ours():
                 raise instance.BuildFailed("refresh", "tags", f"VM {v} isn't tagged {g.tags()}; not touching it")
+            g.only_its_own()   # before it's taken out of the pool: a refusal leaves it working
             since = write_pool(d, lt, usable(leave_out={v}), have, log)   # this one out; the others keep working
             wait_released(d, lt, v, since, log)
             g.destroy()

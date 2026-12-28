@@ -166,8 +166,17 @@ class InBuild(Helpers, bakery.BuildBase):
         pk.reapply(log, ["hello"])
         units = [next(x for x in a if x.startswith("--unit=")) for a in self.node()["systemd_run"]]
         self.assertEqual(len(units), 2, units)
-        self.assertRegex(units[0], r"^--unit=kt-units-handover-\d+$")
+        self.assertRegex(units[0], r"^--unit=kt-units-handover-\d+(-\d+)?$")
         self.assertRegex(units[1], r"^--unit=kt-units-reapply-\d+-\d+$")
+
+    def test_each_handovers_hook_runs_in_a_unit_of_its_own(self):
+        """https://github.com/sethkor/pvebakery/issues/316: the first swap's unit may still run (its wait timed out)
+        as the same run's second swap starts one, and systemd-run refuses a name in use."""
+        self.patch("AFTER_READBACK", ("/usr/local/sbin/apply", "--now"))
+        for name in ("hello", "other"):
+            self.assertEqual(pk.apply_now([name], Log()), 0)
+        units = [next(x for x in a if x.startswith("--unit=")) for a in self.node()["systemd_run"]]
+        self.assertEqual(len(set(units)), 2, units)
 
     def assert_no_default(self, text):
         for name in DEFAULTS:

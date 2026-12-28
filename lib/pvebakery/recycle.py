@@ -14,7 +14,7 @@ import re
 import subprocess
 import time
 
-from pvebakery import config, pve
+from pvebakery import common, config, pve
 
 DAYS_DEFAULT = 7   # lifecycle.recycleDays when no distribution file sets it
 BIN = config.env("RECYCLE", config.STORE + "/recycle")
@@ -59,25 +59,38 @@ def put(path, log):
     log(f"lifecycle: {name} moved to the recycle bin on {pve.here()}")
 
 
-def take_out(name, dst_dir, log):
-    """<name> from the bin back into <dst_dir> (its STORAGE directory); True if it was there."""
+def take_out(name, dst_dir, log, sha512=None):
+    """<name> from the bin back into <dst_dir> (its STORAGE directory); True if it was there. <sha512>: its manifest's,
+    None when none records one. With a file of that name in <dst_dir> already (copied there while another node was the
+    runner), the bin's copy is only deleted if the two are the same file, or if the one there is the manifest's; if the
+    bin's is the manifest's, it replaces the one there; else both stay, and False."""
     src = os.path.join(BIN, name)
     if not NAME_RE.fullmatch(name) or not os.path.exists(src):
         return False
     dst = os.path.join(dst_dir, name)
-    if os.path.exists(dst):   # already back in storage (copied there while another node was the runner)
-        os.remove(src)
+    if os.path.exists(dst):
+        there, binned = common.sha512(dst), common.sha512(src)
+        if there in (binned, sha512):
+            os.remove(src)
+        elif binned == sha512:
+            os.replace(src, dst)
+        else:
+            log(f"lifecycle: {name} left in the recycle bin on {pve.here()}: storage has another file of that name "
+                f"(sha512 {there[:12]}…, the bin's {binned[:12]}…), and "
+                + (f"neither is its manifest's ({sha512[:12]}…)" if sha512 else "no manifest says which is right"))
+            return False
     else:
         os.replace(src, dst)
     log(f"lifecycle: {name} taken out of the recycle bin on {pve.here()} (a launch template pins it)")
     return True
 
 
-def expire(days, log, now=None):
-    """Delete for good each image in the bin for longer than <days> (all of them at 0)."""
+def expire(days, log, now=None, pinned=()):
+    """Delete for good each image in the bin for longer than <days> (all of them at 0), but none of <pinned> (pins):
+    one still there couldn't be taken out, which the next distribute or refresh tries again."""
     now = time.time() if now is None else now
     for f, at in sorted(in_bin().items()):
-        if now - at >= days * 86400:
+        if now - at >= days * 86400 and f not in pinned:
             try:
                 os.remove(os.path.join(BIN, f))
             except FileNotFoundError:   # a build beside this needed the room (make_room)
