@@ -542,6 +542,8 @@ entry below says what to change; read it before you deploy that release.
     disk, a data volume detached by hand too. Now each ✅ names the ones it leaves, until you attach or delete them.
     Before going back to v0.16.0, attach the ones you want to keep: its next swap deletes every detached one
     ([tree.md](tree.md#a-same-identity-vms-detached-disks)).
+  - **A systemd stop waits for a new VM's or container's create to end**, at worst 17 minutes. A unit of your own needs
+    `KillMode=mixed` for that too ([install.md](install.md#a-unit-of-your-own)).
   - **A two-slots guest with neither slot running** keeps the slot last made active as the rollback, and takes it out
     of HA and replication once the new slot is active. That slot could be destroyed, or start again beside the new one.
     With a `dataVolume`, a stopped slot that looks like a failed new one is refused, and the ❌ says how to settle it.

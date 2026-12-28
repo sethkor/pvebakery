@@ -29,7 +29,8 @@ from pvebakery import config, jobs, schedule
 # too (launch.import_root); anywhere else pvebakery itself kills the command a stop cuts
 # short, but not what that command had started on this node (an extract's tar), which runs on until systemd SIGKILLs
 # whatever is left once pvebakery has exited: a cleanup that meets it (a volume still busy) leaves the volume to the
-# next run. A run record counts as held through both (jobs.job_stale_after).
+# next run. A run record counts as held through both (jobs.job_stale_after). A new guest's create is waited for too,
+# and never cut short (instance.create_guest).
 def job_start_min(build):
     """The TimeoutStartSec of the <build> units, or else of the refresh unit, in minutes: jobs.job_limit, rounded up."""
     return -(-jobs.job_limit(build) // 60)

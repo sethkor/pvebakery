@@ -520,7 +520,8 @@ class BuildMore(Helpers, bakery.BuildBase):
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
         c = self.calls()
-        self.assertEqual(len(re.findall(rf"root@{OTHER} qm create 99\d\d ", c)), 2, "the build and the test instance")
+        self.assertEqual(len(re.findall(rf"root@{OTHER} timeout .* qm create 99\d\d ", c)), 2,
+                         "the build and the test instance")
         self.assertIn(f"root@{OTHER} qemu-img convert -f raw -O qcow2", c, "exported there")
         self.assertIn(f"root@{OTHER} cat " + os.path.join(os.path.dirname(pk.IMPORT_DIR), "staging"), c)
         self.assertEqual(len(re.findall(r"(?m)^qm create 99", c)), 2, "no other (the stub logs the forwarded ones)")
@@ -558,7 +559,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.on_other(avail={OTHER: 2**30})
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
-        self.assertNotIn(f"root@{OTHER} qm create", self.calls())
+        self.assertNotRegex(self.calls(), rf"root@{OTHER} .*qm create")
 
     def test_the_preferred_node_lost_mid_build_isnt_recorded(self):
         self.on_other(lost_at={OTHER: "qemu-img convert"})

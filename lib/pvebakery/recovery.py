@@ -14,18 +14,18 @@ from pvebakery import common, config, configdrift, containers, guest, instance, 
 
 @contextlib.contextmanager
 def stop_deferred():
-    """A put-back, or a build's or failed refresh's cleanup, that a systemd stop mustn't cut short: a SIGTERM during
-    the block is kept, and once the block is done (or has failed) the handler from before it runs, so the stop ends the
-    run there instead of being lost and the run going on to the next guest. That handler raises (pipeline.stopped):
-    what the block was raising goes into the stop's detail, so the ❌ still says what the guest runs (a failure that
-    would have held the image isn't recorded as a hold then: the next run tries it once more). Where a stop already
-    came (SIGTERM is ignored since: the block is that stop's own put-back or cleanup) or no handler is set, SIGTERM is
-    ignored for the block, and nothing is kept. Only this process is spared, so whatever unit runs a refresh or a build
-    needs KillMode=mixed, as pvebakery's have (units.render): under systemd's default, control-group, a stop also
-    signals the block's own ssh and pvesh calls, and the put-back fails (its marker makes the next run try again). A
-    stop in the instant before the block begins still skips it: a put-back's marker covers that. A cleanup has none:
-    the next refresh removes a half-made slot, template VM or worker, but takes a half-made same-identity VM, or a first
-    slot with its new data volume, for the guest."""
+    """A put-back, a build's or failed refresh's cleanup, or a new guest's create (instance.create_guest), that a
+    systemd stop mustn't cut short: a SIGTERM during the block is kept, and once the block is done (or has failed) the
+    handler from before it runs, so the stop ends the run there instead of being lost and the run going on to the next
+    guest. That handler raises (pipeline.stopped): what the block was raising goes into the stop's detail, so the ❌
+    still says what the guest runs (a failure that would have held the image isn't recorded as a hold then: the next run
+    tries it once more). Where a stop already came (SIGTERM is ignored since: the block is that stop's own put-back or
+    cleanup) or no handler is set, SIGTERM is ignored for the block, and nothing is kept. Only this process is spared,
+    so whatever unit runs a refresh or a build needs KillMode=mixed, as pvebakery's have (units.render): under
+    systemd's default, control-group, a stop also signals the block's own ssh and pvesh calls, and the put-back fails
+    (its marker makes the next run try again). A stop in the instant before the block begins still skips it: a
+    put-back's marker covers that. A cleanup has none: the next refresh removes a half-made slot, template VM or
+    worker, but takes a half-made same-identity VM, or a first slot with its new data volume, for the guest."""
     got = []
     previous = signal.signal(signal.SIGTERM, lambda signum, frame: got.append((signum, frame)))
     if not callable(previous):

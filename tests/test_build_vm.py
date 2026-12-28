@@ -661,7 +661,7 @@ class Build(Helpers, bakery.BuildBase):
         self.on_other(system="stopping", sigterm_on="systemd-analyze verify")
         rc, out = self.run_it()
         self.assertEqual(rc, 1, out)
-        self.assertIn(f"root@{OTHER} qm create", self.calls(), "built there")
+        self.assertRegex(self.calls(), rf"root@{OTHER} timeout .* qm create", "built there")
         self.assertNotIn("failed", self.state().get("hello", {}))
         self.assertIn(f"{LOCAL} is shutting down", self.posts[-1][1])
 

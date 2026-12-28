@@ -209,7 +209,14 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_chan
         return refresh_ct(lt, name, image, disk, state.get(name) or {}, state, now, log, forced, secrets_changed)
     g = gs[0]
     g.values = secretsrc.read_secrets(lt, log)
-    g.create_from(image, disk)
+    try:
+        g.create_from(image, disk)
+    except instance.BuildFailed as e:
+        if e.stage == "stopped":   # a stop, kept until the create had ended: most likely it's there
+            raise instance.BuildFailed(e.stage, e.step, f"{e.detail}. CT {g.vmid}, if it's there, was made but never "
+                                       "set up or started, and nothing launches it again until it's destroyed "
+                                       "(root)") from None
+        raise
     try:
         g.restore_etc(image)
         g.push_identity()

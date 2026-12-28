@@ -100,6 +100,8 @@ EXEC_POLL = 2
 # started, so it fails and says the command may have run (a retry could run a registration twice).
 AGENT_FROZEN_WAIT = 60
 SHUTDOWN_TIMEOUT = 300
+CREATE_LIMIT = 900   # seconds for a new guest's create, its disk's import or its image's extract included
+CREATE_ABORT_WAIT = 60   # and then for its task to end, once told to: it kills its qemu-img or tar and frees the disk
 IMPORT_LIMIT = 900   # seconds for a same-identity VM swap's import of its new root disk (launch.import_root)
 # A same-identity put-back after a SIGTERM (restore_identity, then the runner): the import a stop waits for (its limit,
 # and 30 s for its end: pve.pvesh_group), the shutdown and its wait, the start's agent wait, the registration and
@@ -116,7 +118,10 @@ IMPORT_LIMIT = 900   # seconds for a same-identity VM swap's import of its new r
 SAME_PUT_BACK_WORST = (IMPORT_LIMIT + 30 + 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT
                        + 300 + 60 + 300)   # 300 + 60: the registration
 DATA_PUT_BACK_WORST = (SHUTDOWN_TIMEOUT + 60) + 300 + 600 + AGENT_WAIT + 120 + 120 + 12 * (60 + 10) + 300
-PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST)
+# A new guest's create that a stop waits for (create_guest), then its clean-up: a build's two instances stopped and
+# destroyed, or a container's failed launch parked (shut down), which is shorter.
+CREATE_CLEAN_UP_WORST = CREATE_LIMIT + CREATE_ABORT_WAIT + 30 + 2 * (120 + 120 + 300)   # destroy_ct's calls
+PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST, CREATE_CLEAN_UP_WORST)
 UPGRADE_TIMEOUT = 1800
 BOOTSTRAP_TIMEOUT = 1200  # s: a bootstrap's route wait (300), apk's lock wait (600), the install
 READ_TIMEOUT = 120   # seconds for each read of exec_large's output, and its removal
@@ -291,7 +296,8 @@ class Instance:
     def create(self, source, infra, disk_gib_want, image=False, bootstrap=""):
         """<image>: ignored for a VM (Container.create's). <bootstrap>: a /bin/sh script run once the agent is up,
         before anything else (a build instance's Family.bootstrap; "" for none)."""
-        self.run([pve.QM, "create", str(self.vmid), "--name", self.name, "--tags", TAG,
+        create_guest(f"VM {self.vmid}", self.node, [
+             pve.QM, "create", str(self.vmid), "--name", self.name, "--tags", TAG,
              "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]), "--cpu", "host",
              "--ostype", "l26", "--scsihw", "virtio-scsi-single",
              "--scsi0", f"{DISK_STORAGE}:0,import-from={source},discard=on",
@@ -299,7 +305,8 @@ class Instance:
              "--serial0", "socket", "--vga", "serial0", "--agent", "enabled=1",
              "--net0", "virtio,bridge=" + infra["network"]["bridge"]
              + (f",tag={infra['network']['vlan']}" if infra["network"]["vlan"] else ""),
-             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0", *self.note()], timeout=900)
+             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0", *self.note()],
+             CREATE_LIMIT)
         # Grow to the recipe's size; a test instance from our own export is already that size, and qm refuses a
         # resize to the size a disk has.
         if disk_gib(self.config()["scsi0"]) < disk_gib_want:
@@ -1337,12 +1344,13 @@ class Container(Instance):
         written back over pct create's before the first start (restore_etc). <bootstrap>: as Instance.create's, run
         before the readiness check, which is bash's."""
         net = infra["network"]
-        self.run([pve.PCT, "create", str(self.vmid), source, "--hostname", self.name, "--tags", TAG,
+        create_guest(f"CT {self.vmid}", self.node, [
+             pve.PCT, "create", str(self.vmid), source, "--hostname", self.name, "--tags", TAG,
              "--unprivileged", "1", "--features", "nesting=1",
              "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]),
              "--rootfs", f"{DISK_STORAGE}:{disk_gib_want}",
              "--net0", f"name=eth0,bridge={net['bridge']},ip=dhcp" + (f",tag={net['vlan']}" if net["vlan"] else ""),
-             "--onboot", "0", *self.note()], timeout=900)
+             "--onboot", "0", *self.note()], CREATE_LIMIT)
         if image:
             restore_etc(self.node, source, self.run([pve.PVESM, "path", self.disk()]).strip(), self.name, "test",
                         self.log)
@@ -1439,6 +1447,47 @@ def disk_gib(spec):
     return float(m.group(1)) * {"K": 2**-20, "M": 2**-10, "G": 1, "T": 1024}[m.group(2)] if m else 0
 
 
+SSH_LOST = re.compile(r"client_loop:|closed by remote host|[Rr]ead from remote host|[Ww]rite to remote host|"
+                      r"packet_write|Timeout, server .* not responding")   # a connection that was up, and dropped
+
+
+def create_guest(what, node, argv, timeout):
+    """`qm create`, `pct create` or the API's create (<argv>) of <what> ("VM 9000"), its disk imported or its image
+    extracted, on <node> itself; its stdout.
+
+    Proxmox does the import in a task, a process with a session of its own that holds the VM's config lock, and qm or
+    pvesh, run from a command line, waits for it. Killed, as subprocess.run's own time limit does, they leave it
+    behind: its next progress line then ends the task (SIGPIPE) but not its qemu-img, which no task stop reaches any
+    more. So coreutils' `timeout` sends them a TERM at <timeout> seconds, which they pass on to their own task and no
+    other. The task then kills its qemu-img, frees the disk, removes the VM's config and ends, and so do they (read in
+    pve-common 9.2.16, RESTEnvironment.pm's fork_worker, and qemu-server 9.2.26, API2/Qemu.pm). On another node that
+    takes a command run there: here pvesh is only an ssh to that node's. --foreground: the TERM is sent once.
+    A container's is the same with pct and tar (pve-container 6.1.30, API2/LXC.pm): left behind, tar runs to its end,
+    and the root filesystem stays mounted on the node; told to end, the task unmounts and frees it.
+
+    A systemd stop waits for the create's end (recovery.stop_deferred), within the units' stop limit
+    (PUT_BACK_WORST): raised at once it would kill only the timeout, or the ssh, here. Raises CalledProcessError,
+    TimeoutExpired once the task has ended at the limit (the guest is there if it had just finished), or RuntimeError
+    if it isn't known to have ended. An ssh that dropped is a CalledProcessError whose stderr says that too."""
+    cmd = ["timeout", "--foreground", "-k", str(CREATE_ABORT_WAIT), str(timeout), pve.tool(node, argv[0]), *argv[1:]]
+    running = "its task, or that task's qemu-img or tar, may still run there"
+    lost = RuntimeError(f"{what}'s create on {node} passed its {timeout} s, and wasn't seen to end within "
+                        f"{CREATE_ABORT_WAIT} s of being told to: {running}")
+    with recovery.stop_deferred():
+        try:   # input: no terminal, which the task would take over
+            return pve.run_on(node, cmd, timeout + CREATE_ABORT_WAIT + 30, input="")
+        except subprocess.TimeoutExpired:   # no answer from the node
+            raise lost from None
+        except subprocess.CalledProcessError as e:
+            if e.returncode == 124:
+                raise subprocess.TimeoutExpired(argv[:3], timeout) from None
+            if e.returncode == 137:   # timeout's KILL, of qm, pct or pvesh alone
+                raise lost from None
+            if e.returncode == 255 and node != pve.here() and SSH_LOST.search(e.stderr or ""):   # 255: qm's own too
+                e.stderr = f"{e.stderr.strip()}\nThe connection to {node} dropped during {what}'s create: {running}"
+            raise
+
+
 def check_ours(what, cfg, made_by):
     """Raises NotOurs (OtherName for its name) unless <what> ("VM 9000"), whose config <cfg> has just been read, is
     tagged TAG, named as our instances are (a clone made by hand has their tags and note, but another name) and its note
@@ -1519,3 +1568,7 @@ def free_vmid(infra, taken=()):
         if v not in used and v not in taken:
             return v
     raise BuildFailed("setup", "vmid", f"no free VMID in {a}-{b}")
+
+
+# Last: recovery, and what it imports, uses this module's names (guest.Guest is an Instance) as it's imported.
+from pvebakery import recovery

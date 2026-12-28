@@ -98,7 +98,58 @@ def refuse(v, key, cmd=None):
     save()
     print(f"Agent error: Command {cmd or key} has been disabled: the command is not allowed", file=sys.stderr)
     sys.exit(255)
-
+def importing(v, on, guests=vms, disk="vm"):
+    # create_hang: seconds a new VM's import takes, as in Proxmox: qm or pvesh only waits for the task, a process with a
+    # session of its own (fork_worker). Until the disk is there the config has only `lock: create`. A TERM to qm or
+    # pvesh is passed on to the task's process group, and the task then frees the disk and removes the config. When qm
+    # or pvesh is killed instead, the task's next progress line kills it (SIGPIPE) and its qemu-img, here a sleep that
+    # holds the lock file "importing", runs on. create_stuck: the task ignores the TERM. A container's (cts,
+    # "subvol") is the same, with pct and tar.
+    secs = st.get("create_hang")
+    if not secs:
+        return
+    guests[v] = {"name": f"VM {v}", "tags": "", "status": "stopped", "node": on, "cfg": {"lock": "create"}}
+    vol = f"{DISK}:{disk}-{v}-disk-0"
+    st.setdefault("strays", {}).setdefault(on, []).append(vol)
+    save()
+    r, w = os.pipe()
+    task = os.fork()
+    if not task:
+        def aborted(*_):
+            raise InterruptedError
+        os.setsid()
+        signal.signal(signal.SIGTERM, signal.SIG_IGN if st.get("create_stuck") else aborted)
+        os.close(r)
+        child = None
+        try:
+            with open(os.path.join(d, "importing"), "w") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                child = subprocess.Popen(["sleep", str(secs)], pass_fds=[f.fileno()], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            while child.poll() is None:
+                time.sleep(0.1)
+                os.write(w, b".")
+            os._exit(0)
+        except InterruptedError:
+            if child:
+                child.kill()
+                child.wait()
+            guests.pop(v)
+            st["strays"][on].remove(vol)
+            save()
+        finally:   # BrokenPipeError: nobody reads its progress any more
+            os._exit(1)
+    os.close(w)
+    signal.signal(signal.SIGTERM, lambda *_: os.killpg(task, signal.SIGTERM))
+    while os.read(r, 4096):
+        pass
+    os.close(r)
+    if os.waitpid(task, 0)[1]:
+        print("received interrupt", file=sys.stderr)
+        sys.exit(255)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    guests.pop(v)
+    st["strays"][on].remove(vol)
 
 
 # What a script run in an instance (through the guest agent, or pct exec) answers: (exit code, stdout, hang).
@@ -210,6 +261,7 @@ if me == "pct":
         if st.get("pct_create_fail"):
             print("unable to create CT - no space", file=sys.stderr)
             sys.exit(255)
+        importing(v, node, cts, "subvol")
         os.makedirs(os.path.join(d, f"disk-subvol-{v}-disk-0", "etc", "cron.d"), exist_ok=True)   # the image's tree
         cts[v] = {"name": opts["--hostname"], "tags": opts["--tags"], "status": "stopped", "source": a[2],
                   "description": opts.get("--description", "") + "\n",
@@ -305,6 +357,7 @@ if me == "qm":
     if a[0] == "create":
         opts = dict(zip(a[2::2], a[3::2]))
         taken(v)
+        importing(v, via or node)
         # like Proxmox: the imported disk has its source's size (the parent 3G, our export the recipe's 4G)
         size = 4 if "staging" in opts["--scsi0"] else 3
         vms[v] = {"name": opts["--name"], "tags": opts["--tags"], "status": "stopped", "scsi0": opts["--scsi0"],
@@ -423,6 +476,11 @@ elif me == "ssh":
         st.setdefault("freed", []).append([host, w[2]])
         save()
         sys.exit(0)
+    if w[:2] == ["timeout", "--foreground"]:   # coreutils' own, over that node's qm, pct or pvesh: a new guest's create
+        if w[5] == "qm" and host != node:
+            st["via"] = host
+        save()
+        os.execv(shutil.which("timeout"), [*w[:5], os.path.join(d, w[5]), *w[6:]])
     if os.path.basename(w[0]) in ("qm", "pct", "pvesm", "lxc-usernsexec", AUDIT, "qemu-img"):
         w[0] = os.path.basename(w[0])   # a command on that node: the fake, with the same stdin
         if w[0] == "qm" and host != node:
@@ -535,6 +593,7 @@ elif me == "pvesh":
             sys.exit(255)
         opts = dict(zip(a[2::2], a[3::2]))
         v = opts["--vmid"]
+        importing(v, path.split("/")[2], cts, "subvol")
         rootfs = os.path.join(d, f"disk-subvol-{v}-disk-0")
         os.makedirs(os.path.join(rootfs, "etc", "ssh"))
         os.makedirs(os.path.join(rootfs, "etc", "cron.d"))
@@ -637,6 +696,7 @@ elif me == "pvesh":
             sys.exit(255)
         opts = dict(zip(a[2::2], a[3::2]))
         v = opts["--vmid"]
+        importing(v, path.split("/")[2])
         img = opts["--scsi0"].split(f"import-from={IMG}:import/")[1].split(",")[0]
         vms[v] = {"name": opts["--name"], "tags": opts["--tags"], "status": "stopped", "node": path.split("/")[2],
                   "disks": 1, "image": img, "net0": opts["--net0"],

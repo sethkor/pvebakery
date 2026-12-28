@@ -230,8 +230,8 @@ Those releases don't read `/etc/pve/pvebakery/pvebakery.yaml` either: put a copy
 ## A unit of your own
 
 pvebakery's own units have what a stop needs. If you run `pvebakery run` or `pvebakery refresh` from another systemd
-unit, a transient one (`systemd-run`) included, give it both of these, so a stop can't cut a put-back, or a
-build's or failed refresh's cleanup, short:
+unit, a transient one (`systemd-run`) included, give it both of these, so a stop can't cut a put-back, a
+build's or failed refresh's cleanup, or a new guest's create short:
 
 - `KillMode=mixed`: a stop then signals pvebakery alone, not the ssh and pvesh calls it is making.
 - `TimeoutStopSec=`, copied from the installed `<naming.unit_prefix>-refresh.service`: the longest a put-back takes.
