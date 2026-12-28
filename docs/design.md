@@ -750,7 +750,10 @@ How a refresh fails:
   fails isn't held (a refused image file is), nor is a two-slots refresh whose new slot fails before any handover
   while no slot was running: the next run tries again.
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
-  next run puts the old root back before anything else. A two-slots refresh is reconciled from what's running (with
+  next run puts the old root back before anything else. A VM's import of its new root that takes over 15 minutes is
+  stopped on the VM's node with all it started (coreutils' `timeout`), and the same run puts the old root back; the ❌
+  names the half-made volume, which pvebakery doesn't delete. A stop of the run waits for the import to end first, and
+  a Ctrl-C is ignored until then. A two-slots refresh is reconciled from what's running (with
   neither slot running, from the active slot in `guests.json`), and one cut off while handing its data volume over has a
   marker too: the next run keeps the volume on the new slot if it has it and passes its whole health check there, or
   else puts it back on the old slot, first ([tree.md](tree.md#a-two-slots-data-volume)).

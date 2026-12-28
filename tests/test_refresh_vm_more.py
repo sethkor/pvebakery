@@ -21,6 +21,7 @@ import bakery
 from bakery import LOCAL, NOW, OTHER, pk
 
 SAME = 9003   # hello-same's VM
+IMPORT = f"\npvesh set /nodes/{OTHER}/qemu/{SAME}/config --scsi0 local-zfs:0,import-from"   # a swap's, on its node
 IMG1, IMG2, IMG3 = (f"img-hello-1.0.0-{n}.qcow2" for n in (1, 2, 3))
 
 
@@ -111,7 +112,7 @@ class RefreshMore(bakery.RefreshBase):
         self.resume()
         fails, out, c = self.resume()
         self.assertEqual(fails, 0, out)
-        self.assertEqual(c.count("--scsi0 local-zfs:0,import-from"), 1, "one swap")
+        self.assertEqual(c.count(IMPORT), 1, "one swap")
         self.assertEqual(self.node()["images_of"][self.disk_of()], IMG1)
         self.assertEqual(self.guests()["hello-same"]["image"], IMG1)
 
@@ -150,6 +151,56 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIn("guest refresh stopped at hello-same: systemd stopped the run", text)
         for s in says:
             self.assertIn(s, text)
+
+    def import_past_its_limit(self, node):
+        """hello-same on <node>, its swap's import (15 s) cut off at 1 s: the old disk back in the same run."""
+        self.tree["launch-templates"]["hello-same"]["node"] = node
+        disk = self.swapped_twice()
+        self.patch("IMPORT_LIMIT", 1)
+        self.node(import_hang=15)
+        fails, out, c = self.resume()
+        self.assertEqual(fails, 1, out)
+        with open(os.path.join(self.d, "importing"), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)   # raises while the import's qemu-img still runs
+        self.assertEqual((self.disk_of(), self.vm(SAME)["status"]), (disk, "running"), out)
+        self.assertNotIn("swap", self.guests()["hello-same"], "put back at once: the marker cleared")
+        (left,) = self.node()["strays"][node]
+        self.assertIn(f"hello-same not refreshed (import): {IMG1}'s import into VM {SAME} on {node} stopped after 1 s. "
+                      f"{left} there is named for it but in no config", self.posts[-1][1])
+        self.assertIn(f"`pvesm free {left}`", self.posts[-1][1])
+        self.assertNotIn("hello-same", self.holds(), "tried again")
+        return c
+
+    def test_an_import_past_its_limit_is_stopped_whole_and_the_old_disk_put_back(self):
+        c = self.import_past_its_limit(LOCAL)
+        self.assertNotIn(" timeout -k ", c, "no ssh to this node")
+
+    def test_an_import_past_its_limit_on_another_node_is_stopped_there(self):
+        c = self.import_past_its_limit(OTHER)
+        self.assertRegex(c, rf"\nssh .*root@{OTHER} timeout -k 15 1 pvesh set "
+                            rf"/nodes/{OTHER}/qemu/{SAME}/config --scsi0 ")
+
+    def test_a_255_is_the_import_limits_only_once_it_has_passed(self):
+        # over ssh, timeout's own KILL is the ssh client's 255, and so is a pvesh that fails
+        self.patch("run_on", mock.Mock(side_effect=subprocess.CalledProcessError(255, "ssh")))
+        with self.assertRaises(subprocess.CalledProcessError):
+            pk.pvesh_group(OTHER, "set", "/x", limit=900)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            pk.pvesh_group(OTHER, "set", "/x", limit=0)
+
+    def test_a_stop_during_the_import_waits_for_its_end_then_puts_the_old_disk_back(self):
+        # Raised at once it would kill only the ssh or the timeout here, and the put-back would meet the config lock
+        disk = self.swapped_twice()
+        unused, before, seen = self.unused(), len(self.calls()), []
+        real = pk.pvesh_group
+        self.patch("pvesh_group", lambda *a, **kw: seen.append(signal.getsignal(signal.SIGINT)) or real(*a, **kw))
+        sigint = signal.getsignal(signal.SIGINT)
+        self.stopped_at("import-from")
+        self.assertEqual(self.calls()[before:].count(IMPORT), 1, "the import ran to its end")
+        self.assert_stopped_on(disk)
+        self.assertEqual(self.unused(), unused, "the new disk deleted")
+        self.assertEqual(seen, [signal.SIG_IGN], "a Ctrl-C can't cut it off either")
+        self.assertEqual(signal.getsignal(signal.SIGINT), sigint, "and works again after it")
 
     def test_a_stop_during_the_put_back_after_a_failure_ends_the_run_once_its_done(self):
         disk = self.swapped_twice()
@@ -195,9 +246,10 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(len([k for k in self.vm(SAME)["cfg"] if k.startswith("unused")]), 1, "only the rollback")
 
     def test_the_units_give_a_put_back_its_worst_case(self):
-        # The put-back's worst case covers two shutdowns, the agent's wait and the registration (a unit's
-        # TimeoutStopSec must be at least PUT_BACK_WORST)
-        self.assertGreaterEqual(pk.PUT_BACK_WORST, 2 * (pk.SHUTDOWN_TIMEOUT + 60) + pk.AGENT_WAIT)
+        # The put-back's worst case covers an import a stop waits for, two shutdowns, the agent's wait and the
+        # registration (a unit's TimeoutStopSec must be at least PUT_BACK_WORST)
+        self.assertGreaterEqual(pk.PUT_BACK_WORST,
+                                pk.IMPORT_LIMIT + 30 + 2 * (pk.SHUTDOWN_TIMEOUT + 60) + pk.AGENT_WAIT)
 
     def failing(self, match, times=1):
         """pvebakery's subprocess.run fails (exit 255, as pvesh does) the next <times> calls whose argv has <match>."""
@@ -318,7 +370,7 @@ class RefreshMore(bakery.RefreshBase):
         self.tree["launch-templates"]["hello-same"]["pin"] = IMG2
         fails, out, c = self.resume()   # a swap, not the up-to-date pass: the pending drop and the rollback both go
         self.assertEqual(fails, 0, out)
-        self.assertEqual(c.count("--scsi0 local-zfs:0,import-from"), 1, "a swap")
+        self.assertEqual(c.count(IMPORT), 1, "a swap")
         self.assertEqual(len(self.unused()), 2, "the new rollback and the detached volume")
         self.assertIn(data, self.unused())
         self.assertNotIn(first, self.unused())

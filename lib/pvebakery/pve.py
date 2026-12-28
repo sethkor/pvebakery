@@ -128,8 +128,8 @@ def tool(node, path):
     """A tool (QM, PCT…) as <node> runs it: its configured path here, its plain name on another node."""
     if node == here():
         return path
-    return {QM: "qm", PCT: "pct", PVESM: "pvesm", QEMU_IMG: "qemu-img", LXC_USERNSEXEC: "lxc-usernsexec",
-            ZSTD: "zstd"}.get(path, path)
+    return {config.PVESH: "pvesh", QM: "qm", PCT: "pct", PVESM: "pvesm", QEMU_IMG: "qemu-img",
+            LXC_USERNSEXEC: "lxc-usernsexec", ZSTD: "zstd"}.get(path, path)
 
 
 def run_on(node, argv, timeout=300, input=None):
@@ -155,6 +155,24 @@ def node_ssh(node, *args):
             "-o", "GlobalKnownHostsFile=none", "-o", "StrictHostKeyChecking=yes",
             "-o", "HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
             *args]
+
+
+def pvesh_group(node, *args, limit):
+    """A call that does its work in pvesh's own process (a config set with an import: no task, no UPID), run on <node>
+    itself under coreutils' timeout: at <limit> seconds pvesh and what it started (qemu-img) are stopped together
+    (TERM, then KILL 15 s on), and the VM's config lock goes with pvesh. pvesh() can't do that: it kills only its own
+    child, so qemu-img runs on, and for a VM on another node that child is only pvesh's ssh there, whose remote pvesh
+    keeps the lock and may still finish the change. Raises CalledProcessError, or TimeoutExpired at the limit."""
+    argv = ["timeout", "-k", "15", str(limit), tool(node, config.PVESH), *args]
+    began = time.monotonic()
+    try:
+        run_on(node, argv, limit + 30)
+    except subprocess.CalledProcessError as e:
+        # timeout's 124: TERM sent at <limit>. Its KILL reaches timeout itself too: -9 here, 137 from a shell, and over
+        # ssh the client's 255, as pvesh's own failure or a lost connection is: the limit's only once that has passed
+        if e.returncode in (124, 137, -9) or (e.returncode == 255 and time.monotonic() - began >= limit):
+            raise subprocess.TimeoutExpired(argv, limit) from None
+        raise
 
 
 def api_task(node, *args, timeout=600):
