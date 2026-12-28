@@ -498,10 +498,18 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         try:
             left = slots[src].unreferenced() if unsure else []
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as e:
-            raise instance.BuildFailed(
-                "refresh", "create", f"VM {src} is {now_is} with a data volume (scsi1), guests.json doesn't record it "
-                "as the active slot, and the volumes named for it couldn't be listed to tell whether it's a new slot "
-                f"whose creation failed ({type(e).__name__}). Nothing changed; the next refresh tries again") from None
+            if src not in half:
+                raise instance.BuildFailed(
+                    "refresh", "create", f"VM {src} is stopped with a data volume (scsi1), guests.json doesn't record "
+                    "it as the active slot, and the volumes named for it couldn't be listed to tell whether it's a new "
+                    f"slot whose creation failed ({type(e).__name__}). Nothing changed; the next refresh tries "
+                    "again") from None
+            log.line(f"{name}: the volumes named for VM {src} not listed ({type(e).__name__})")
+            left = []   # refused below all the same
+            first = ("The volumes named for it couldn't be listed: copy or free any its config doesn't name "
+                     "(docs/tree.md) first. ")
+        else:
+            first = "Copy or free the volume its config doesn't name (docs/tree.md) first. " if left else ""
         beside = unsure and cur.get("active") in running
         if left or beside or src in half:   # `create`: the ❌ doesn't say what runs, and it isn't held
             why = [f"{', '.join(left)} on {slots[src].node} is named for it but isn't in its config"] if left else []
@@ -512,8 +520,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             raise instance.BuildFailed(
                 "refresh", "create", f"VM {src} is {now_is} with a data volume (scsi1), guests.json doesn't record it "
                 f"as the active slot, and {', and '.join(why)}: most likely a new slot whose creation failed. Nothing "
-                "changed. " + ("Copy or free the volume its config doesn't name (docs/tree.md) first. " if left else "")
-                + f"If the VM is half-made, its scsi1 the new, blank one, destroy it with that (`qm destroy {src} "
+                f"changed. {first}"
+                f"If the VM is half-made, its scsi1 the new, blank one, destroy it with that (`qm destroy {src} "
                 "--purge 1`), so the next refresh makes it whole. If its scsi1 is the guest's data, never destroy it: "
                 + (f"`qm disk move {src} scsi1 --target-vmid {cur['active']} --target-disk scsi1` gives it to VM "
                    f"{cur['active']}" if beside else recovery.not_half_made(src, name) if src in half else

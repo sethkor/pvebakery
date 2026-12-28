@@ -392,6 +392,14 @@ class TwoSlotsData(bakery.RefreshBase):
         self.node(fail=[])
         self.refused_9001()
 
+    def test_a_half_made_slot_whose_volumes_still_cant_be_listed_is_refused_as_half_made(self):
+        def refuse(g):
+            raise pk.subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        self.keep_9001()
+        with mock.patch.object(pk.Guest, "unreferenced", refuse):
+            self.refused_9001()
+        self.assertIn("The volumes named for it couldn't be listed: copy or free any", self.alerts()[-1])
+
     def test_a_row_left_by_a_slot_destroyed_by_hand_doesnt_make_a_half_made_one_active(self):
         # https://github.com/sethkor/pvebakery/issues/338
         self.run_it()
