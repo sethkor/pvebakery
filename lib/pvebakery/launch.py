@@ -526,6 +526,16 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 + (f"`qm disk move {src} scsi1 --target-vmid {cur['active']} --target-disk scsi1` gives it to VM "
                    f"{cur['active']}" if beside else recovery.not_half_made(src, name) if src in half else
                    "the next refresh then takes it as the active slot"))
+        # Recorded without its creation time: it may be another VM, restored there since. Never destroyed or stopped.
+        unknown = next((v for v in present if v in half and half[v] is None), None)
+        if unknown is not None:
+            raise instance.BuildFailed(
+                "refresh", "create", f"VM {unknown} is recorded as half-made without its creation time (it couldn't be "
+                "read), so whether it's still that VM can't be told. Nothing changed. If it is, destroy it (`qm destroy "
+                f"{unknown} --purge 1`), after copying or freeing any volume named for it that its config doesn't name "
+                "(docs/tree.md), and the next refresh makes it again. If it's one you made or restored there since: "
+                + (f"VM {active} is the active slot, so move what you need of it to another VMID first"
+                   if active is not None else f"start it, then {recovery.not_half_made(unknown, name)}"))
         # Every refusal below before the first change (a stray running slot's retire, the idle slot's destroy), so
         # each one leaves both slots as they were.
         # The new slot is made beside the data volume it's to take over, on whichever node HA has moved it to: that

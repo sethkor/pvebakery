@@ -503,6 +503,32 @@ class Refresh(bakery.RefreshBase):
         row = self.guests()["hello"]
         self.assertEqual((row["active"], "half_made" in row), (9001, False))
 
+    def test_a_slot_recorded_without_its_creation_time_is_never_destroyed(self):
+        """It may be another VM, restored there since: refused, stopped or running, until it's settled by hand."""
+        def unread(g):
+            raise subprocess.CalledProcessError(1, ["pvesh"], "", "planted")
+        self.enable("hello")
+        self.node(fail=["9001|systemctl is-active -q hello.service"], strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        with mock.patch.object(pk, "creation_time", unread):
+            self.run_it()
+        self.assertEqual(self.guests()["hello"], {"half_made": {"9001": None}})
+        self.node(fail=[], strays={})
+        for status in ("stopped", "running"):
+            with self.subTest(status):
+                st = self.node()
+                st["vms"]["9001"].update(status=status, restored=True)
+                self.node(st)
+                self.assertEqual(self.refresh_now()[0], 1)
+                vm = self.vm(9001) or {}
+                self.assertEqual((vm.get("restored"), vm.get("status")), (True, status), "untouched")
+                self.assertIsNone(self.vm(9002))
+                self.assertIn("recorded as half-made without its creation time", self.posts[-1][1])
+                self.assertIn(f"row in {pk.guests_path()} (root)", self.posts[-1][1])
+        pk.write_json(pk.guests_path(), {"hello": {"half_made": {}}})   # as the ❌ says: running, and taken out
+        self.assertEqual(self.refresh_now()[0], 0)
+        self.assertTrue(self.vm(9001).get("restored"), "taken as the active slot: now the rollback")
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+
     def test_a_vm_restored_under_a_half_made_ones_vmid_isnt_half_made(self):
         self.kept_same()
         st = self.node()

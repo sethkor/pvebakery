@@ -82,7 +82,8 @@ def half_made_in(row):
 def kept_half_made(cur, guests):
     """{vmid: its creation time} of the VMs <guests> ({vmid: Guest}, all there) that guest row <cur> records as
     half-made: kept after their creation failed (record_half_made). Only the same VM counts, by its creation time: one
-    made, or restored, under that VMID since is another. One recorded without a time counts whichever it is."""
+    made, or restored, under that VMID since is another. One recorded without a time counts whichever it is, so it's
+    never destroyed by a refresh."""
     marks = half_made_in(cur)
     return {v: marks[str(v)] for v, g in guests.items()
             if str(v) in marks and marks[str(v)] in (None, creation_time(g))}
@@ -115,8 +116,8 @@ def record_half_made(g, name, cur, state, log):
 
 def not_half_made(vmid, name):
     """How a VM recorded as half-made that holds the guest's data after all becomes the guest."""
-    return (f"take \"{vmid}\" out of `half_made` in {name}'s row in guests.json (root), and the next refresh takes "
-            "it as the guest")
+    return (f"take \"{vmid}\" out of `half_made` in {name}'s row in {guest.guests_path()} (root), and the next "
+            "refresh takes it as the guest")
 
 
 def failure_text(e):

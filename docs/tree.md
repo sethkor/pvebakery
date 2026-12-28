@@ -704,10 +704,11 @@ it got a `dataVolume`), always destroy the half-made one by hand too, after copy
 the command). pvebakery records the kept VM, or one whose removal failed, in `guests.json` (`half_made`: its VMID and
 when Proxmox made it) and no refresh takes it as the guest, or as the active slot, until it's destroyed, even once the
 volume is gone or in its config after a rescan, or if you start it. After that the next refresh makes it again. A VM
-made or restored under that VMID since was made at another time, so it isn't taken for the half-made one (unless that
-time couldn't be read when it was recorded: `null`, which stands for any VM there). If the kept VM holds the guest's
-data (you moved it there by hand), never destroy it: the ❌ says what to do instead. A half-made slot without a data
-volume needs none of this: the next refresh makes it again itself once the volume is gone.
+made or restored under that VMID since was made at another time, so it isn't taken for the half-made one. If the kept
+VM holds the guest's data (you moved it there by hand), never destroy it: the ❌ says what to do instead. A half-made
+slot without a data volume needs none of this: the next refresh makes it again itself once the volume is gone. If the
+time couldn't be read when the VM was recorded (`null`), any VM there counts as the half-made one, and every refresh
+refuses it, with a data volume or not, and never destroys it: the ❌ says how to settle it.
 
 If `guests.json` couldn't be written then (no quorum), the ❌ says so, and only what's there can tell: a refresh refuses
 a same-identity VM that `guests.json` doesn't record while a volume its config doesn't name is there, and a stopped slot
