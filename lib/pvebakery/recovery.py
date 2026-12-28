@@ -67,6 +67,58 @@ def restore_identity(g, old_disk, log, config=None):
                           f"{old_disk} back failed too ({type(e).__name__}); see the journal") from None
 
 
+def creation_time(g):
+    """When Proxmox made VM <g>: its config's `meta` ctime, or None without one."""
+    m = re.search(r"(?:^|,)ctime=(\d+)", str(g.config().get("meta", "")))
+    return m.group(1) if m else None
+
+
+def half_made_in(row):
+    """What guest row <row> records as half-made, {"<vmid>": creation time or None}; {} for anything else there."""
+    half = row.get("half_made")
+    return half if isinstance(half, dict) else {}
+
+
+def kept_half_made(cur, guests):
+    """{vmid: its creation time} of the VMs <guests> ({vmid: Guest}, all there) that guest row <cur> records as
+    half-made: kept after their creation failed (record_half_made). Only the same VM counts, by its creation time: one
+    made, or restored, under that VMID since is another. One recorded without a time counts whichever it is."""
+    marks = half_made_in(cur)
+    return {v: marks[str(v)] for v, g in guests.items()
+            if str(v) in marks and marks[str(v)] in (None, creation_time(g))}
+
+
+def with_half_made(row, half):
+    """<row> with <half> ({vmid: creation time}) as all it records as half-made: no key when there's none."""
+    row = {k: v for k, v in row.items() if k != "half_made"}
+    return {**row, "half_made": {str(v): at for v, at in half.items()}} if half else row
+
+
+def record_half_made(g, name, cur, state, log):
+    """VM <g>, left there after its creation failed, recorded as half-made in <name>'s row (<cur>), so no refresh takes
+    it as the guest before it's destroyed. A row that has it as the active VM means one destroyed before this one was
+    made, by hand or as the idle slot: nothing of it is kept but other half-made VMs. True if written; if not
+    (no quorum), a log line."""
+    try:
+        at = creation_time(g)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError):
+        at = None
+    half = {**half_made_in(cur), str(g.vmid): at}
+    row = with_half_made({} if cur.get("active") == g.vmid else cur, half)
+    try:
+        common.write_json(guest.guests_path(), {**state, name: row})
+    except OSError as e:
+        log.line(f"{name}: VM {g.vmid} not recorded as half-made ({type(e).__name__})")
+        return False
+    return True
+
+
+def not_half_made(vmid, name):
+    """How a VM recorded as half-made that holds the guest's data after all becomes the guest."""
+    return (f"take \"{vmid}\" out of `half_made` in {name}'s row in guests.json (root), and the next refresh takes "
+            "it as the guest")
+
+
 def failure_text(e):
     """A failure in a few words: a BuildFailed's detail, else its type and last line."""
     return e.detail if isinstance(e, instance.BuildFailed) else \

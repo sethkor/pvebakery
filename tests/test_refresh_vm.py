@@ -523,7 +523,8 @@ class Refresh(bakery.RefreshBase):
         with mock.patch.object(pk, "write_json", write_json):
             self.kept_same()
         alert = [t for a, t in self.posts if a][-1]
-        self.assertIn("else a later refresh may take it for the guest (guests.json not writable", alert)
+        self.assertIn("guests.json couldn't be written, so it isn't recorded as half-made: destroy VM 9003 before",
+                      alert)
         self.assertNotIn("hello-same", pk.load_json(pk.guests_path()))
 
     def test_a_half_made_vm_whose_destroy_fails_is_recorded_too(self):
@@ -535,11 +536,24 @@ class Refresh(bakery.RefreshBase):
         with mock.patch.object(pk.Guest, "destroy", destroy):
             self.run_it()
         alert = [t for a, t in self.posts if a][-1]
-        self.assertIn("the half-made VM 9003 may still be there: destroying it failed (RuntimeError", alert)
+        self.assertIn("the half-made VM 9003 may still be there, even running: cleaning it up failed (RuntimeError",
+                      alert)
+        self.assertIn("`qm destroy 9003 --purge 1`", alert)
         self.assertNotIn("is removed", alert)
         self.node(fail=[])
         self.assertEqual(self.refresh_now()[0], 1)
         self.assertIn("guests.json records VM 9003 as half-made", self.posts[-1][1])
+
+    def test_a_half_made_vm_is_refused_while_its_volumes_and_creation_time_cant_be_read(self):
+        def refuse(*a):
+            raise subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        with mock.patch.object(pk, "creation_time", refuse):
+            self.kept_same()
+        self.assertEqual(self.guests()["hello-same"], {"half_made": {"9003": None}})
+        with mock.patch.object(pk.Guest, "unreferenced", refuse):
+            self.assertEqual(self.refresh_now()[0], 1)
+        self.assertIn("guests.json records VM 9003 as half-made: its creation failed", self.posts[-1][1])
+        self.assertEqual(self.vm(9003)["status"], "stopped")
 
     def disk_of_same(self):
         return self.vm(9003)["cfg"]["scsi0"]
