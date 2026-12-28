@@ -43,6 +43,24 @@ class Imports:
         p.start()
         self.addCleanup(p.stop)
 
+    def limits(self, do):
+        """The time limits of the commands <do>() runs, but for the reads (pvesh get): [(command, seconds)]."""
+        real, seen = pk.subprocess.run, []
+
+        def run(argv, *a, **kw):
+            line = " ".join(map(str, argv))
+            if "pvesh get " not in line:
+                seen.append((line, kw.get("timeout")))
+            return real(argv, *a, **kw)
+        with mock.patch.object(pk.subprocess, "run", run):
+            do()
+        return seen
+
+    def assert_a_stop_can_wait_for(self, create, clean_up):
+        """instance.CREATE_CLEAN_UP_WORST covers a create's limit, a clean-up's and 5 minutes for the config calls."""
+        self.assertGreaterEqual(pk.CREATE_CLEAN_UP_WORST, create + clean_up + 300)
+        self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.CREATE_CLEAN_UP_WORST)
+
     def assert_nothing_left(self, said):
         with open(os.path.join(self.d, "importing"), encoding="utf-8") as f:   # there: an import had begun
             try:
@@ -92,11 +110,19 @@ class BuildCreate(Imports, Helpers, bakery.BuildBase):
         with self.assertRaisesRegex(RuntimeError, "may still run there"):
             pk.create_guest("VM 9900", OTHER, [pk.QM, "create", "9900"], 900)
 
-    def test_a_stop_can_wait_for_a_create_and_its_clean_up(self):
-        # the clean-up: destroy_ct's stop, unlock and destroy, for a build's two instances
-        self.assertGreaterEqual(pk.CREATE_CLEAN_UP_WORST,
-                                pk.CREATE_LIMIT + pk.CREATE_ABORT_WAIT + 30 + 2 * (120 + 120 + 300))
-        self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.CREATE_CLEAN_UP_WORST)
+    def test_a_stop_can_wait_for_a_create_and_a_builds_clean_up(self):
+        log = pk.Log(os.path.join(self.d, "logs", "x"))
+        made = {"name": "bake-hello-1-build", "tags": "pvebakery-build", "status": "running"}
+        self.node(vms={"9900": dict(made, scsi0="x")},
+                  cts={"9901": dict(made, rootfs="local-zfs:subvol-9901-disk-0,size=4G")})
+        with mock.patch.object(pk.subprocess, "run", mock.Mock()) as run:
+            pk.create_guest("VM 9900", LOCAL, [pk.QM, "create", "9900"], pk.CREATE_LIMIT)
+        vm = self.limits(lambda: pk.destroy_vm(LOCAL, 9900, log))
+        ct = self.limits(lambda: pk.destroy_ct(LOCAL, 9901, log))
+        self.assertEqual((len(vm), len(ct)), (2, 3), (vm, ct))
+        # a build's two instances, then its staging (60 s, pipeline.build)
+        self.assert_a_stop_can_wait_for(run.call_args.kwargs["timeout"],
+                                        2 * max(sum(s for _, s in vm), sum(s for _, s in ct)) + 60)
 
     def test_a_dropped_ssh_says_the_import_may_still_run(self):
         def fails(node, err):
@@ -157,6 +183,19 @@ class GuestCreate(Imports, bakery.RefreshBase):
 
     def test_a_stop_during_the_import_leaves_nothing(self):
         self.stopped_during_it(LOCAL)
+
+    def test_a_stop_can_wait_for_a_create_and_its_guests_clean_up(self):
+        self.image_only(LOCAL)
+        made = [s for line, s in self.limits(self.refresh) if "timeout --foreground" in line]
+        self.assertEqual((len(made), self.vm(SAME)["status"]), (1, "running"))
+        g = pk.Guest(self.tree["launch-templates"]["hello-same"], SAME, pk.Log(os.path.join(self.d, "logs", "x")))
+        cleaned = self.limits(g.discard)
+        self.assertEqual([line.split()[1:3] for line, _ in cleaned],
+                         [["create", f"/nodes/{LOCAL}/qemu/{SAME}/status/shutdown"],
+                          ["delete", f"/nodes/{LOCAL}/qemu/{SAME}"]])
+        # and Guest.stop's own wait after the shutdown task, and the replica drop's
+        self.assert_a_stop_can_wait_for(made[0], sum(s for _, s in cleaned) + pk.SHUTDOWN_TIMEOUT + 60
+                                        + pk.REPLICA_DROP_WAIT)
 
     def test_a_stop_during_the_import_on_another_node_leaves_nothing(self):
         self.stopped_during_it(OTHER)
