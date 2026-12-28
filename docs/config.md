@@ -504,6 +504,65 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **Next release** (not released yet): nothing to change in the site config or the tree, unless they hold a value that
+  `check` now refuses (the first item), a `refreshWindow` was chosen for timers in another zone than `timezone`, or an
+  `apt` source's `index` redirects to http (both below). The upgrade's `install.sh` rewrites the units.
+  - **`check` refuses values that only failed later, or did the wrong thing:**
+    - in the site config, a path that comes to `/` however it's written (`//`, `/x/..`), a `file` secret source's too;
+      a variable set twice in a secret source's `env`; and a hint with a conversion or a format in a field (`{name!r}`,
+      `{name:>10}`), even one that worked;
+    - in the tree, a `network.bridge` with a character other than letters, digits and `_ . -`; a `files` path that is
+      `<guest.config_dir>/secrets` itself; a launch template whose guest's name, `<guestName or name>-<vmid>`, would
+      pass 63 characters (shorten its `name`, or set `guestName`); `schemaVersion: true`; and a directory of a
+      component's files that can't be listed, which used to be left out of the image.
+  - **A secret source's stderr no longer goes to `run.log`.** A build with `testSecrets` from a `command` source used
+    to copy the last 3 lines of the command's stderr there. Logs already written keep them: if a source of yours ever
+    printed a value on stderr, delete those `run.log`s (`<storage.base>/log/<pipeline>/*/run.log`, on each node that
+    has run builds) and rotate the value. A build run by hand now shows the lines on the terminal only.
+  - **A secret source's command must wait for its own children.** Once it has exited, a child that still holds its
+    output open is waited for only until it has written nothing for 2 seconds; what came by then is the value. It used
+    to be waited for until the timeout. The wrappers pvebakery ships do wait ([the contract](#secretssources)).
+  - **The timers run in the site config's [`timezone`](#timezone), if it's set.** They used the node's own zone, so
+    with another one set, the daily run and the weekly summary move. A `refreshWindow` was always read in `timezone`,
+    so one chosen to match the old times may now hold no run, and its guest is then skipped: run `pvebakery check`
+    after upgrading, which warns about each, and move the window to hold 02:15 or 03:00. After changing `timezone`, run
+    `install.sh` again on every node.
+  - **`daily` and `summary` exit 1, not 0, when the site config is gone** but the default `state.dir` holds pvebakery's
+    state, so the units show as failed. That includes a node without its copy of a per-node
+    `/etc/pvebakery/pvebakery.yaml`: [move it to `/etc/pve`](install.md#moving-the-site-config-to-etcpve).
+  - **A refresh no longer destroys a guest that has a volume its config doesn't name.** Proxmox would delete that
+    volume with it. The ❌ names the volume and nothing changes: copy or free it by hand, and the next refresh goes on.
+    A new guest that fails beside such a volume is stopped and kept, not removed: destroy it by hand too if the ❌ says
+    so ([tree.md](tree.md#a-two-slots-data-volume)).
+  - **A same-identity VM's swap deletes only the old root disks pvebakery recorded.** It used to delete every detached
+    disk, a data volume detached by hand too. Now each ✅ names the ones it leaves, until you attach or delete them.
+    Before going back to v0.16.0, attach the ones you want to keep: its next swap deletes every detached one
+    ([tree.md](tree.md#a-same-identity-vms-detached-disks)).
+  - **A two-slots guest with neither slot running** keeps the slot last made active as the rollback, and takes it out
+    of HA and replication once the new slot is active. That slot could be destroyed, or start again beside the new one.
+    With a `dataVolume`, a stopped slot that looks like a failed new one is refused, and the ❌ says how to settle it.
+  - **A runner that missed another node's builds no longer prunes newer images or refreshes guests down to an older
+    one.** Until it has the manifests, or has built the recipe itself, guests of that recipe get no new image unless
+    pinned, and a ⚠️ a day says how to copy the manifests ([design](design.md#a-runner-whose-manifests-are-behind)).
+  - **New ⚠️s, each at most once a day:** a guest's root disk smaller than its launch template's `rootDiskGiB` (the
+    next image's refresh makes it that size); a container's changed size left unset because its secret rotation failed;
+    and a pinned image whose copies in storage and in the recycle bin differ.
+  - **Options set by hand on a container's `rootfs` line** (`mountoptions`, `acl`, `quota`) now stay through a refresh,
+    where each one cleared them. Remove any you don't want.
+  - **A build cut off by the runner shutting down isn't recorded as failed:** the next daily run builds it if it's
+    still due. A time limit or `systemctl stop` is recorded as before.
+  - **Upstreams are checked more strictly.** A redirect from https to http is refused: give an `apt` source an `index`
+    that stays on https. An `apt` source's newest version now goes by dpkg's order, so it may resolve to another
+    version (with `~`, an epoch, or 1.2-2 beside 1.2.1-1, say) and start a build. A signature an upstream refuses (401
+    or 403, say) is "unverified", with a ⚠️ the same day, as a missing one already was.
+  - **`pvebakery purge` removes less.** `--storage` refuses while another Proxmox storage's path is inside the dataset.
+    `--state` removes only the files pvebakery writes from a `state.dir`, `state.records` or `secrets.dir` set outside
+    `/etc/pve/priv/pvebakery`. The secrets there stay, container host keys too, and it names what's left: delete them
+    yourself. It still exits 0 ([install.md](install.md#removing-the-storage-and-the-state)).
+  - **Only one `install.sh` at a time changes a node.** A second waits up to 4 minutes, then exits 1 with nothing
+    changed there. One of v0.16.0 or older doesn't look for the lock: don't start it beside another.
+  - **The handover unit's name has a number more,** for anything that matches it: it is now
+    `<unit_prefix>-handover-<pid>-<n>`.
 - **v0.16.0**: nothing to change in the site config or the tree, unless a container's size was changed by hand and should
   stay (the first item).
   - **The scheduled run now sets a container's cores, memory and swap to its launch template's**, while it runs and
