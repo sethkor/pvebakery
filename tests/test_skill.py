@@ -80,6 +80,11 @@ class Skill(unittest.TestCase):
         self.assertTrue(plugin["source"].startswith("./"), "a path inside this repository")
         self.assertTrue(os.path.samefile(os.path.join(REPO, plugin["source"]), SKILL_DIR))
         self.assertEqual(plugin["license"], "Apache-2.0")
+        # Claude Code's plugins reference: "A plugin with SKILL.md at its root, no skills/, and no skills key loads as a
+        # single skill." So the entry lists no skills, the folder has no plugin.json and no skills/ (the next test),
+        # and the plugin's name is this entry's
+        self.assertNotIn("skills", plugin)
+        self.assertNotIn("strict", plugin)
 
     def test_the_folder_is_the_page_alone(self):
         # The marketplace copies this folder and nothing beside it, so the page can't lean on another file here

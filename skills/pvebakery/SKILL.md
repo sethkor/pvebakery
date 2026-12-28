@@ -83,7 +83,7 @@ its `pin` names.
 
 | `refresh` | Guest | Needs |
 |---|---|---|
-| `two-slots` | A VM. The new image starts in the free slot, then the old slot stops | Two `vmids`, `address: dhcp`; `macs` (two) in place of `mac` |
+| `two-slots` | A VM. The new image starts in the free slot, then the old slot stops | Two `vmids` and `address: dhcp`. Never `mac`; `macs` (two) only if the MACs must be fixed |
 | `same-identity` | A VM or a container. One VMID and MAC for good; the root disk is swapped in place | One VMID in `vmids` |
 | `warm-pool` | VM workers handed out and rolled back by a dispatcher you write | Its own keys: see docs/tree.md |
 | `template` | Proxmox template VMs that something else makes linked clones from | Its own keys: see docs/tree.md |

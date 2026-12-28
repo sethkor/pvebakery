@@ -366,7 +366,8 @@ tree is pushed. It's one page in the [Agent Skills](https://agentskills.io) form
 (`tests/test_skill.py`) holds it to the code: its small tree must pass `check`, and the commands, parents and
 actions it names must be pvebakery's. It runs nothing itself, and pvebakery works the same without it.
 
-In Claude Code, install it from this repository:
+In Claude Code, install it from this repository (the plugin is that one folder, its `SKILL.md` at its root, which
+Claude Code loads as a single skill, `pvebakery:pvebakery`):
 
 ```
 /plugin marketplace add sethkor/pvebakery
