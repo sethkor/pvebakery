@@ -118,9 +118,14 @@ IMPORT_LIMIT = 900   # seconds for a same-identity VM swap's import of its new r
 SAME_PUT_BACK_WORST = (IMPORT_LIMIT + 30 + 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT
                        + 300 + 60 + 300)   # 300 + 60: the registration
 DATA_PUT_BACK_WORST = (SHUTDOWN_TIMEOUT + 60) + 300 + 600 + AGENT_WAIT + 120 + 120 + 12 * (60 + 10) + 300
-# A new guest's create that a stop waits for (create_guest), then its clean-up: a build's two instances stopped and
-# destroyed, or a container's failed launch parked (shut down), which is shorter.
-CREATE_CLEAN_UP_WORST = CREATE_LIMIT + CREATE_ABORT_WAIT + 30 + 2 * (120 + 120 + 300)   # destroy_ct's calls
+# A new guest's create that a stop waits for (create_guest), then the longer of two clean-ups, and 5 minutes for the
+# config calls and listings, as above. A build's: two instances destroyed (destroy_ct's stop, unlock and destroy; a VM's
+# has no unlock) and its staging emptied. A launch template's guest's (Guest.discard): its shutdown and the wait for it,
+# its replica drop (guest.REPLICA_DROP_WAIT) and the delete task (pve.api_task's 600 s). One whose create was just
+# stopped never ran and has no replicas, so that one takes only the delete; a container's failed launch is parked, which
+# is only the shutdown.
+CREATE_CLEAN_UP_WORST = (CREATE_LIMIT + CREATE_ABORT_WAIT + 30
+                         + max(2 * (120 + 120 + 300) + 60, 2 * (SHUTDOWN_TIMEOUT + 60) + 300 + 600) + 300)
 PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST, CREATE_CLEAN_UP_WORST)
 UPGRADE_TIMEOUT = 1800
 BOOTSTRAP_TIMEOUT = 1200  # s: a bootstrap's route wait (300), apk's lock wait (600), the install
