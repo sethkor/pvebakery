@@ -504,9 +504,9 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **Next release** (not released yet): nothing to change in the site config or the tree, unless they hold a value that
-  `check` now refuses (the first item), a `refreshWindow` was chosen for timers in another zone than `timezone`, or an
-  `apt` source's `index` redirects to http (both below). The upgrade's `install.sh` rewrites the units.
+- **v0.17.0**: nothing to change in the site config or the tree, unless they hold a value that `check` now refuses (the
+  first item), a `refreshWindow` was chosen for timers in another zone than `timezone`, or an `apt` source's `index`
+  redirects to http (both below). The upgrade's `install.sh` rewrites the units.
   - **`check` refuses values that only failed later, or did the wrong thing:**
     - in the site config, a path that comes to `/` however it's written (`//`, `/x/..`), a `file` secret source's too;
       a variable set twice in a secret source's `env`; and a hint with a conversion or a format in a field (`{name!r}`,
@@ -542,8 +542,11 @@ entry below says what to change; read it before you deploy that release.
     disk, a data volume detached by hand too. Now each ✅ names the ones it leaves, until you attach or delete them.
     Before going back to v0.16.0, attach the ones you want to keep: its next swap deletes every detached one
     ([tree.md](tree.md#a-same-identity-vms-detached-disks)).
-  - **A systemd stop waits for a new VM's or container's create to end**, at worst 17 minutes. A unit of your own needs
-    `KillMode=mixed` for that too ([install.md](install.md#a-unit-of-your-own)).
+  - **A systemd stop waits for a new VM's or container's create to end**, or for the import of a same-identity VM's new
+    root disk, at worst 17 minutes. A unit of your own needs `KillMode=mixed` for that too
+    ([install.md](install.md#a-unit-of-your-own)). Either is now stopped whole on the guest's node when it passes 15
+    minutes, the same limit as before. A swap stopped there leaves a half-made disk: `pvesm free` it by hand, as its ❌
+    says.
   - **A two-slots guest with neither slot running** keeps the slot last made active as the rollback, and takes it out
     of HA and replication once the new slot is active. That slot could be destroyed, or start again beside the new one.
     With a `dataVolume`, a stopped slot that looks like a failed new one is refused, and the ❌ says how to settle it.
