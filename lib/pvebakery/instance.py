@@ -100,8 +100,10 @@ EXEC_POLL = 2
 # started, so it fails and says the command may have run (a retry could run a registration twice).
 AGENT_FROZEN_WAIT = 60
 SHUTDOWN_TIMEOUT = 300
-# A same-identity put-back after a SIGTERM (restore_identity, then the runner): the shutdown and its wait, the start's
-# agent wait, the registration and GitHub seeing it, and 5 minutes for the config calls. The TimeoutStopSec of every
+IMPORT_LIMIT = 900   # seconds for a same-identity VM swap's import of its new root disk (launch.import_root)
+# A same-identity put-back after a SIGTERM (restore_identity, then the runner): the import a stop waits for (its limit,
+# and 30 s for its end: pve.pvesh_group), the shutdown and its wait, the start's agent wait, the registration and
+# GitHub seeing it, and 5 minutes for the config calls. The TimeoutStopSec of every
 # unit that runs a refresh or a build must be at least this, so systemd doesn't SIGKILL a put-back half done; a
 # SIGKILL anyway (a node reboot) is resume_swap's, or a container's resume_ct. A two-slots data volume's put-back
 # (twoslots.put_data_back) has its own bound, and the units' stop limit covers the longer of the two: the new slot's
@@ -111,7 +113,8 @@ SHUTDOWN_TIMEOUT = 300
 # jobs.STOP_LIMIT's 2 minutes of rounding on top. A SIGKILL in it anyway leaves its marker, and the next run's
 # resume_handover finishes it; one that lands inside the move itself can leave the volume in neither config
 # (docs/tree.md says how to find it by hand).
-SAME_PUT_BACK_WORST = 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT + 300 + 60 + 300   # 300 + 60: the registration
+SAME_PUT_BACK_WORST = (IMPORT_LIMIT + 30 + 2 * (SHUTDOWN_TIMEOUT + 60) + AGENT_WAIT
+                       + 300 + 60 + 300)   # 300 + 60: the registration
 DATA_PUT_BACK_WORST = (SHUTDOWN_TIMEOUT + 60) + 300 + 600 + AGENT_WAIT + 120 + 120 + 12 * (60 + 10) + 300
 PUT_BACK_WORST = max(SAME_PUT_BACK_WORST, DATA_PUT_BACK_WORST)
 UPGRADE_TIMEOUT = 1800

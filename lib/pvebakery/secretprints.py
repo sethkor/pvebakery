@@ -383,7 +383,7 @@ def secrets_status(tree, name=None, recorded=False, out=print, err=None, log=Non
         entries = [schema.secret_source(s) for s in lt.get("secrets") or []]
         if not entries and not rec:
             continue
-        why = ("no guest" if not cur else "no record" if rec is None
+        why = ("no guest" if not set(cur or ()) - {"half_made"} else "no record" if rec is None
                else (fingerprint_key_problem() or "unreadable key").split(" (")[0] if kid is None
                else "another key" if cur.get("secrets_key") != kid else None)
         listed = set()

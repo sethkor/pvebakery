@@ -534,6 +534,10 @@ entry below says what to change; read it before you deploy that release.
     volume with it. The ❌ names the volume and nothing changes: copy or free it by hand, and the next refresh goes on.
     A new guest that fails beside such a volume is stopped and kept, not removed: destroy it by hand too if the ❌ says
     so ([tree.md](tree.md#a-two-slots-data-volume)).
+  - **A new VM left half-made is recorded in `guests.json`** (its creation failed, and it was kept or couldn't be
+    removed), and no refresh takes it as the guest until it's destroyed: the ❌ says how. One that an earlier release
+    left there isn't recorded: destroy it by hand. Before going back to v0.16.0, destroy any the ❌ calls half-made:
+    it would swap a same-identity one as if it were the guest ([tree.md](tree.md#a-two-slots-data-volume)).
   - **A same-identity VM's swap deletes only the old root disks pvebakery recorded.** It used to delete every detached
     disk, a data volume detached by hand too. Now each ✅ names the ones it leaves, until you attach or delete them.
     Before going back to v0.16.0, attach the ones you want to keep: its next swap deletes every detached one

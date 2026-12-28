@@ -55,6 +55,13 @@ def taken(v):   # like Proxmox: no create over a VMID any guest on any node has
     if v in vms or v in cts or any(str(o["vmid"]) == v for o in st.get("others", [])):
         print(f"unable to create VM {v}: it already exists", file=sys.stderr)
         sys.exit(255)
+def config_lock(v):   # as Proxmox: refused while another process (an import_hang) holds VM <v>'s config lock
+    with open(os.path.join(d, f"lock-{v}"), "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print(f"can't lock file '/var/lock/qemu-server/lock-{v}.conf' - got timeout", file=sys.stderr)
+            sys.exit(255)
 def cgroup(v, only=None):
     # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
     # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. <only>: the
@@ -483,6 +490,9 @@ elif me == "ssh":
             print(f"ssh: connect to host {host} port 22: No route to host", file=sys.stderr)
             sys.exit(255)
         os.execv(os.path.join(d, w[0]), [w[0]] + w[1:])
+    if w[0] == "timeout":   # coreutils' own, over that node's pvesh
+        assert w[4] == "pvesh", w
+        os.execv(shutil.which("timeout"), [*w[:4], os.path.join(d, "pvesh"), *w[5:]])
     if w[0] in ("test", "realpath", "stat", "bash"):   # the real one, on "that node": this one's files
         if w[0] == "bash":   # an LXC export's pipeline names its tools as a node runs them: the fakes here
             w[2] = w[2].replace("lxc-usernsexec ", os.path.join(d, "lxc-usernsexec") + " ").replace(
@@ -691,6 +701,8 @@ elif me == "pvesh":
                           "description": opts.get("--description", ""), "onboot": opts["--onboot"],
                           "name": opts["--name"], "memory": opts["--memory"], "cores": int(opts["--cores"]),
                           "net0": opts["--net0"], "ipconfig0": opts["--ipconfig0"]}}
+        st["created"] = st.get("created", 1700000000) + 1   # as Proxmox: when it was made, never changed by a set
+        vms[v]["cfg"]["meta"] = f"creation-qemu=10.1.2,ctime={st['created']}"
         st.setdefault("images_of", {})[f"{DISK}:vm-{v}-disk-0"] = img
         save()
     elif a[0] == "set" and path.endswith("/resize"):
@@ -707,6 +719,20 @@ elif me == "pvesh":
             while f"unused{k}" in c:
                 k += 1
             c[f"unused{k}"] = vol
+        config_lock(v)
+        if "--scsi0" in opts and "import-from=" in opts["--scsi0"] and st.get("import_hang"):
+            # import_hang: seconds the import's qemu-img takes, as in Proxmox a child of the process with the lock. Its
+            # volume is there from the start; it holds the lock file "importing" for as long as it runs.
+            st.setdefault("strays", {}).setdefault(gp[2], []).append(f"{DISK}:vm-{v}-disk-{vms[v]['disks']}")
+            save()
+            with open(os.path.join(d, f"lock-{v}"), "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with open(os.path.join(d, "importing"), "w") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX)
+                    child = subprocess.Popen(["sleep", str(st["import_hang"])], pass_fds=[f.fileno()],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+                child.wait()
         if "--scsi0" in opts and "import-from=" in opts["--scsi0"] and st.get("import_fail"):
             print("import failed: no space left", file=sys.stderr)
             sys.exit(255)
@@ -765,6 +791,7 @@ elif me == "pvesh":
         save()
         out(upid)
     elif a[0] == "create" and path.endswith("/status/start"):
+        config_lock(path.split("/")[4])
         if int(path.split("/")[4]) in st.get("start_fail", []):   # start_fail: [vmid]: its start task fails
             print("volume does not exist", file=sys.stderr)
             sys.exit(255)
