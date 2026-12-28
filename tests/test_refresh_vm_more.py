@@ -857,7 +857,8 @@ class RefreshMore(bakery.RefreshBase):
         return fails, out.getvalue()
 
     def made_since(self, n):
-        return [x.split("--vmid ")[1].split()[0] for x in self.calls().splitlines()[n:] if "/qemu --vmid " in x]
+        return [x.split("--vmid ")[1].split()[0] for x in self.calls().splitlines()[n:]
+                if x.startswith("pvesh create ") and "/qemu --vmid " in x]   # not the ssh around it
 
     def test_a_warm_pool_follows_its_dispatcher_and_each_worker_is_clean_keyed_and_listed(self):
         self.pool()

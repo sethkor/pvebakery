@@ -288,7 +288,7 @@ class Instance:
     def create(self, source, infra, disk_gib_want, image=False, bootstrap=""):
         """<image>: ignored for a VM (Container.create's). <bootstrap>: a /bin/sh script run once the agent is up,
         before anything else (a build instance's Family.bootstrap; "" for none)."""
-        self.run([pve.QM, "create", str(self.vmid), "--name", self.name, "--tags", TAG,
+        create_vm(self.node, self.vmid, [pve.QM, "create", str(self.vmid), "--name", self.name, "--tags", TAG,
              "--memory", str(infra["memoryMiB"]), "--cores", str(infra["cores"]), "--cpu", "host",
              "--ostype", "l26", "--scsihw", "virtio-scsi-single",
              "--scsi0", f"{DISK_STORAGE}:0,import-from={source},discard=on",
@@ -296,7 +296,8 @@ class Instance:
              "--serial0", "socket", "--vga", "serial0", "--agent", "enabled=1",
              "--net0", "virtio,bridge=" + infra["network"]["bridge"]
              + (f",tag={infra['network']['vlan']}" if infra["network"]["vlan"] else ""),
-             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0", *self.note()], timeout=900)
+             "--ipconfig0", "ip=dhcp", "--cicustom", f"user={SNIPPET}", "--onboot", "0", *self.note()],
+             CREATE_LIMIT)
         # Grow to the recipe's size; a test instance from our own export is already that size, and qm refuses a
         # resize to the size a disk has.
         if disk_gib(self.config()["scsi0"]) < disk_gib_want:
@@ -1434,6 +1435,43 @@ def disk_gib(spec):
     """size=<n><K|M|G|T> from a disk's config line, in GiB (0 if it has none)."""
     m = re.search(r"(?:^|,)size=([0-9.]+)([KMGT])", spec)
     return float(m.group(1)) * {"K": 2**-20, "M": 2**-10, "G": 1, "T": 1024}[m.group(2)] if m else 0
+
+
+CREATE_LIMIT = 900   # seconds for a new VM's create, its disk's import included
+CREATE_ABORT_WAIT = 60   # and then for its task to end, once told to: it kills its qemu-img and frees the disk
+
+
+def create_vm(node, vmid, argv, timeout):
+    """`qm create` or the API's create (<argv>) of VM <vmid>, whose disk is imported, on <node> itself; its stdout.
+
+    Proxmox does the import in a task, a process with a session of its own that holds the VM's config lock, and qm or
+    pvesh, run from a command line, waits for it. Killed, as subprocess.run's own time limit does, they leave it
+    behind: its next progress line then ends the task (SIGPIPE) but not its qemu-img, which no task stop reaches any
+    more. So coreutils' `timeout` sends them a TERM at <timeout> seconds, which they pass on to their own task and no
+    other. The task then kills its qemu-img, frees the disk, removes the VM's config and ends, and so do they (read in
+    pve-common 9.2.16, RESTEnvironment.pm's fork_worker, and qemu-server 9.2.26, API2/Qemu.pm). On another node that
+    takes a command run there: here pvesh is only an ssh to that node's. --foreground: the TERM is sent once.
+
+    A systemd stop waits for the create's end (recovery.stop_deferred), within the units' stop limit
+    (PUT_BACK_WORST): raised at once it would kill only the timeout, or the ssh, here. Raises CalledProcessError,
+    TimeoutExpired once the task has ended at the limit (the VM is there if it had just finished), or RuntimeError if
+    it isn't known to have ended."""
+    from pvebakery import recovery   # here: recovery imports this module
+    cmd = ["timeout", "--foreground", "-k", str(CREATE_ABORT_WAIT), str(timeout), pve.tool(node, argv[0]), *argv[1:]]
+    lost = RuntimeError(f"VM {vmid}'s create on {node} passed its {timeout} s, and wasn't seen to end within "
+                        f"{CREATE_ABORT_WAIT} s of being told to: its task, or that task's qemu-img, may still run "
+                        "there")
+    with recovery.stop_deferred():
+        try:   # input: no terminal, which the task would take over
+            return pve.run_on(node, cmd, timeout + CREATE_ABORT_WAIT + 30, input="")
+        except subprocess.TimeoutExpired:   # no answer from the node
+            raise lost from None
+        except subprocess.CalledProcessError as e:
+            if e.returncode == 124:
+                raise subprocess.TimeoutExpired(argv[:3], timeout) from None
+            if e.returncode == 137:   # timeout's KILL, of qm or pvesh alone
+                raise lost from None
+            raise
 
 
 def check_ours(what, cfg, made_by):

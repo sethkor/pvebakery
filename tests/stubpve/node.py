@@ -55,6 +55,42 @@ def taken(v):   # like Proxmox: no create over a VMID any guest on any node has
     if v in vms or v in cts or any(str(o["vmid"]) == v for o in st.get("others", [])):
         print(f"unable to create VM {v}: it already exists", file=sys.stderr)
         sys.exit(255)
+def cgroup(v, only=None):
+    # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
+    # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. <only>: the
+    # files a set that then failed had written. What it uses is
+    # written at its start, for a test to change: 100 MiB in use, 50 MiB of page cache, no swap.
+    root = st.get("cgroup_dir")
+    if not root:
+        return
+    x, dr = cts[str(v)], os.path.join(root, "lxc", str(v))
+    files = {"memory.max": int(x["cfg"].get("memory", 512)) * 2**20,
+             "memory.high": int(x["cfg"].get("memory", 512)) * 1016 * 2**10,
+             "memory.swap.max": int(x["cfg"].get("swap", 512)) * 2**20,
+             "cpuset.cpus.effective": f"0-{min(int(x['cfg'].get('cores', 4)), 4) - 1}"}
+    if not os.path.isdir(dr):
+        os.makedirs(dr)
+        with open(os.path.join(root, "cpuset.cpus.effective"), "w") as f:
+            f.write("0-3\n")
+        files.update({"memory.current": 150 * 2**20, "memory.swap.current": 0,
+                      "memory.stat": f"anon {100 * 2**20}\nactive_file {20 * 2**20}\ninactive_file {30 * 2**20}"})
+    else:
+        files = {k: f for k, f in files.items() if k not in st.get("cgroup_stuck", []) and (not only or k in only)}
+    for k, text in files.items():
+        with open(os.path.join(dr, k), "w") as f:
+            f.write(f"{text}\n")
+def refuse(v, key, cmd=None):
+    # refuse: {vmid: {key: n}}: <cmd> (default: the key) refused n more times (-1: always), as while frozen. Keys:
+    # guest-exec, guest-exec-status (the API, and qm's start), qm-write-status / qm-register-status (qm guest exec's
+    # own status poll for a file or the registration, after the command ran).
+    r = st.get("refuse", {}).get(str(v), {})
+    if not r.get(key):
+        return
+    r[key] -= r[key] > 0
+    st.setdefault("refused", []).append(f"{v} {key}")
+    save()
+    print(f"Agent error: Command {cmd or key} has been disabled: the command is not allowed", file=sys.stderr)
+    sys.exit(255)
 def importing(v, on):
     # create_hang: seconds a new VM's import takes, as in Proxmox: qm or pvesh only waits for the task, a process with a
     # session of its own (fork_worker). Until the disk is there the config has only `lock: create`. A TERM to qm or
@@ -106,43 +142,6 @@ def importing(v, on):
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     vms.pop(v)
     st["strays"][on].remove(vol)
-def cgroup(v, only=None):
-    # cgroup_dir (a directory; none: no cgroup files): container <v>'s limits as its start or a config set leaves them
-    # (cores at once: pvestatd's pass), 4 CPUs on the node. cgroup_stuck: files a set doesn't change. <only>: the
-    # files a set that then failed had written. What it uses is
-    # written at its start, for a test to change: 100 MiB in use, 50 MiB of page cache, no swap.
-    root = st.get("cgroup_dir")
-    if not root:
-        return
-    x, dr = cts[str(v)], os.path.join(root, "lxc", str(v))
-    files = {"memory.max": int(x["cfg"].get("memory", 512)) * 2**20,
-             "memory.high": int(x["cfg"].get("memory", 512)) * 1016 * 2**10,
-             "memory.swap.max": int(x["cfg"].get("swap", 512)) * 2**20,
-             "cpuset.cpus.effective": f"0-{min(int(x['cfg'].get('cores', 4)), 4) - 1}"}
-    if not os.path.isdir(dr):
-        os.makedirs(dr)
-        with open(os.path.join(root, "cpuset.cpus.effective"), "w") as f:
-            f.write("0-3\n")
-        files.update({"memory.current": 150 * 2**20, "memory.swap.current": 0,
-                      "memory.stat": f"anon {100 * 2**20}\nactive_file {20 * 2**20}\ninactive_file {30 * 2**20}"})
-    else:
-        files = {k: f for k, f in files.items() if k not in st.get("cgroup_stuck", []) and (not only or k in only)}
-    for k, text in files.items():
-        with open(os.path.join(dr, k), "w") as f:
-            f.write(f"{text}\n")
-def refuse(v, key, cmd=None):
-    # refuse: {vmid: {key: n}}: <cmd> (default: the key) refused n more times (-1: always), as while frozen. Keys:
-    # guest-exec, guest-exec-status (the API, and qm's start), qm-write-status / qm-register-status (qm guest exec's
-    # own status poll for a file or the registration, after the command ran).
-    r = st.get("refuse", {}).get(str(v), {})
-    if not r.get(key):
-        return
-    r[key] -= r[key] > 0
-    st.setdefault("refused", []).append(f"{v} {key}")
-    save()
-    print(f"Agent error: Command {cmd or key} has been disabled: the command is not allowed", file=sys.stderr)
-    sys.exit(255)
-
 
 
 # What a script run in an instance (through the guest agent, or pct exec) answers: (exit code, stdout, hang).
@@ -468,6 +467,11 @@ elif me == "ssh":
         st.setdefault("freed", []).append([host, w[2]])
         save()
         sys.exit(0)
+    if w[:2] == ["timeout", "--foreground"]:   # coreutils' own, over that node's qm or pvesh: a new VM's create
+        if w[5] == "qm" and host != node:
+            st["via"] = host
+        save()
+        os.execv(shutil.which("timeout"), [*w[:5], os.path.join(d, w[5]), *w[6:]])
     if os.path.basename(w[0]) in ("qm", "pct", "pvesm", "lxc-usernsexec", AUDIT, "qemu-img"):
         w[0] = os.path.basename(w[0])   # a command on that node: the fake, with the same stdin
         if w[0] == "qm" and host != node:

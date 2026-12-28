@@ -130,14 +130,15 @@ class Guest(instance.Instance):
 
     def create_from(self, image_file, want_gib, onboot=False):
         launch.check_image(self.node, image_file)
-        pve.api_task(self.node, "create", f"/nodes/{self.node}/qemu", "--vmid", str(self.vmid), "--name", self.name,
+        pve.run_task(self.node, ("create", f"/nodes/{self.node}/qemu", "--vmid", str(self.vmid), "--name", self.name,
                  "--tags", self.tags(), "--memory", str(self.lt["memoryMiB"]), "--cores", str(self.lt["cores"]),
                  "--cpu", "host", "--ostype", "l26", "--scsihw", "virtio-scsi-single",
                  "--scsi0", f"{instance.DISK_STORAGE}:0,import-from={config.STORAGE}:import/{image_file},discard=on",
                  "--ide2", f"{instance.DISK_STORAGE}:cloudinit", "--boot", "order=scsi0", "--serial0", "socket",
                  "--vga", "serial0", "--agent", "enabled=1", "--net0", self.net(), "--ipconfig0", self.ipconfig(),
-                 "--ciupgrade", "0", "--onboot", "1" if onboot else "0", "--description", launch.image_note(image_file),
-                 timeout=900)
+                 "--ciupgrade", "0", "--onboot", "1" if onboot else "0", "--description",
+                 launch.image_note(image_file)), instance.CREATE_LIMIT,
+                 call=lambda *a, timeout: instance.create_vm(self.node, self.vmid, [config.PVESH, *a], timeout))
         self.grow(want_gib)
 
     def grow(self, want_gib):

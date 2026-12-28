@@ -926,7 +926,7 @@ class NoRoomRun(Base):
                 rc, out = self.run_it()
                 self.assertEqual(rc, 0, out)
                 self.assertIn("kept for other builds, needs", out)
-                self.assertNotIn(f"root@{OTHER} qm create", self.calls())
+                self.assertNotRegex(self.calls(), rf"root@{OTHER} .*qm create")
                 self.drop()
 
     def test_memory_and_vmid_go_once_the_test_instance_has(self):

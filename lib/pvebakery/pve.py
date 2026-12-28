@@ -25,14 +25,15 @@ def pvesh(*args, timeout=120):
 UPID = re.compile(r"UPID:(?:[^:\s/]*:){7}")
 
 
-def run_task(node, args, timeout):
+def run_task(node, args, timeout, call=None):
     """Start a task-creating call (download-url, aplinfo) and wait until the task has ended; raises if it failed.
 
     Either way pvesh may behave: run the task in the foreground, printing its log and exiting non-zero on failure,
     or hand back the task's UPID at once. With a UPID in the output, poll that task's status until it stops, within
-    the same time limit, and require exit status OK. A UPID it can't read raises: the task may still be running."""
+    the same time limit, and require exit status OK. A UPID it can't read raises: the task may still be running.
+    <call>: makes the call in place of pvesh(), with the same arguments."""
     end = time.monotonic() + timeout
-    out = pvesh(*args, timeout=timeout)
+    out = (call or pvesh)(*args, timeout=timeout)
     upids = UPID.findall(out)
     if not upids:
         if "UPID:" in out:
@@ -128,8 +129,8 @@ def tool(node, path):
     """A tool (QM, PCT…) as <node> runs it: its configured path here, its plain name on another node."""
     if node == here():
         return path
-    return {QM: "qm", PCT: "pct", PVESM: "pvesm", QEMU_IMG: "qemu-img", LXC_USERNSEXEC: "lxc-usernsexec",
-            ZSTD: "zstd"}.get(path, path)
+    return {config.PVESH: "pvesh", QM: "qm", PCT: "pct", PVESM: "pvesm", QEMU_IMG: "qemu-img",
+            LXC_USERNSEXEC: "lxc-usernsexec", ZSTD: "zstd"}.get(path, path)
 
 
 def run_on(node, argv, timeout=300, input=None):

@@ -929,8 +929,8 @@ def stopped(signum, frame):
     """systemd stopping the run (the unit's TimeoutStartSec, which is the run's overall limit, `systemctl stop`, or the
     node shutting down): raise into whatever runs now, so build()'s cleanup, record_failure() (not for a shutdown:
     shutdown_failure) and the ❌ happen as for any failure. A second signal during that cleanup is ignored; the unit's
-    TimeoutStopSec gives it the time. During a put-back or a build's or failed refresh's cleanup it's called once that
-    is done (recovery.stop_deferred)."""
+    TimeoutStopSec gives it the time. During a put-back, a build's or failed refresh's cleanup or a new VM's create
+    it's called once that is done (recovery.stop_deferred)."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise instance.BuildFailed("stopped", f"signal {signum}",
                       "systemd stopped the run (its time limit, systemctl stop, or the node shutting down); instances "

@@ -97,7 +97,7 @@ class Helpers:
         self.node(nodes=nodes)
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
-        self.assertNotIn(f"root@{OTHER} qm create", self.calls(), "distribution still copies it there")
+        self.assertNotRegex(self.calls(), rf"root@{OTHER} .*qm create", "distribution still copies it there")
         self.assertRegex(self.calls(), r"(?m)^qm create 99")
         self.assertFalse(os.path.exists(os.path.join(self.d, "nodes", OTHER, "snippets")), "nothing copied there")
 

@@ -67,7 +67,30 @@ class BuildCreate(Imports, Helpers, bakery.BuildBase):
     def test_an_import_past_its_limit_on_another_node_is_stopped_there(self):
         self.on_other()
         self.past_its_limit()
-        self.assertRegex(self.calls(), rf"root@{OTHER} .*qm create 99")
+        self.assertRegex(self.calls(), rf"root@{OTHER} timeout --foreground -k 60 3 qm create 99")
+
+    def test_a_task_that_doesnt_end_when_told_to_is_said_to_run_on(self):
+        self.patch("CREATE_ABORT_WAIT", 1)
+        self.node(create_hang=8, create_stuck=True)
+        self.imports()
+        rc, out = self.run_it()
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(self.posts[-1][1], rf"VM 99\d\d's create on {LOCAL} passed its 900 s, and wasn't seen to end "
+                                            "within 1 s of being told to: its task, or that task's qemu-img, may still")
+
+    def test_a_create_that_fails_by_itself_is_no_time_limit(self):
+        self.patch("run_on", mock.Mock(side_effect=subprocess.CalledProcessError(255, "qm")))
+        with self.assertRaises(subprocess.CalledProcessError):
+            pk.create_vm(OTHER, 9900, [pk.QM, "create", "9900"], 900)
+
+    def test_no_answer_from_the_node_is_not_taken_for_a_stopped_task(self):
+        self.patch("run_on", mock.Mock(side_effect=subprocess.TimeoutExpired("ssh", 990)))
+        with self.assertRaisesRegex(RuntimeError, "may still run there"):
+            pk.create_vm(OTHER, 9900, [pk.QM, "create", "9900"], 900)
+
+    def test_a_stop_can_wait_for_a_create_and_its_clean_up(self):
+        # the clean-up: destroy_vm's stop and destroy, for a build's two instances
+        self.assertGreaterEqual(pk.PUT_BACK_WORST, pk.CREATE_LIMIT + pk.CREATE_ABORT_WAIT + 30 + 2 * (120 + 300))
 
     def test_a_stop_during_the_import_leaves_nothing(self):
         self.on_other()
@@ -112,7 +135,13 @@ class GuestCreate(Imports, bakery.RefreshBase):
         self.past_its_limit(OTHER)
 
     def test_a_stop_during_the_import_leaves_nothing(self):
-        self.image_only(LOCAL)
+        self.stopped_during_it(LOCAL)
+
+    def test_a_stop_during_the_import_on_another_node_leaves_nothing(self):
+        self.stopped_during_it(OTHER)
+
+    def stopped_during_it(self, node):
+        self.image_only(node)
         self.node(create_hang=5)
         self.imports(limit=60, stop_after=2)
         previous = signal.signal(signal.SIGTERM, pk.stopped)

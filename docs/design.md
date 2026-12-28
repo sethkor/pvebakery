@@ -463,6 +463,12 @@ runner is shutting down alerts but isn't recorded, so the next daily run builds 
 free space, a parent download, an unreachable build node, a `testSecrets` source that's down) isn't recorded but backed
 off for 6 hours.
 
+**A new VM's disk import**, a build's or a guest's, may take 15 minutes. Then its Proxmox task is stopped on the VM's
+node (coreutils' `timeout` sends a TERM to `qm` or `pvesh`, which passes it on to its task): the task ends its
+`qemu-img` and removes the half-made disk and VM itself. If it hasn't ended a minute later, the failure says that it may
+still run. A systemd stop waits for the import to end first, then cleans up: usually a minute or two, at worst 16 or
+17, which a node's shutdown waits for too. Cut short, the import would run on over a half-made VM.
+
 **Test secrets** (`testSecrets`) are read in `pipeline.build` before any instance is made: files from `secrets.dir`, and
 `{source, ref, as}` entries through the same runner, memo and sanitised errors as a guest's
 (`secretsrc.read_testsecrets`). They go only into the test instance's tmpfs. A source's failure there is a ⚠️, never a
