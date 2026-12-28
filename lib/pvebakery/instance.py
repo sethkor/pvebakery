@@ -1556,4 +1556,4 @@ def free_vmid(infra, taken=()):
 
 
 # Last: recovery, and what it imports, uses this module's names (guest.Guest is an Instance) as it's imported.
-from pvebakery import recovery  # noqa: E402
+from pvebakery import recovery
