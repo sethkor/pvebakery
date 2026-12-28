@@ -557,7 +557,8 @@ built again. If a node can't be listed, it counts for that run. With no image le
 with all its images and manifests doesn't keep every recipe's baselines for good. An offline node's images count once
 it's back, and until then its baselines aren't touched. The record itself stays in `state.json`: a pipeline of the same
 name and recipe added again goes on from its build number, so no image name is used twice. A removed recipe this node
-has an older manifest of still counts, as does one still in the tree.
+has an older manifest of still counts, until the newer ones are copied, or its images and the manifests here are
+deleted. One whose recipe file is still in the tree always counts, even with its pipeline gone.
 
 A pipeline record without a build number can't say any of this. The lifecycle then still doesn't take an image with no
 manifest on the runner for the oldest: it places it by the build number in its file name, which only ever grows per

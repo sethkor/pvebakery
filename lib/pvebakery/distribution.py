@@ -313,7 +313,9 @@ def behind_warning(behind, log, now=None, guests=()):
         kept = ("no guest of it gets a newer image unless its launch template pins one (its settings and secrets are "
                 "still kept up, but a swap needs the manifest of the image it runs)")
         fix = (f"Copy the manifests from a node that has them (on {here}: `rsync -a --ignore-existing "
-               f"root@NODE:{lib}/ {lib}/`), or build the recipe again here")
+               f"root@NODE:{lib}/ {lib}/`), or build the recipe again here. One removed from the tree can't be built: "
+               "if no node has its manifests, delete its images on every node and any manifest of it here, once no "
+               "guest runs one")
     schedule.daily_warn("lifecycle", "lifecycle:behind" + (":guests" if guests else ""), now or times.utc_now(),
                         f":warning: lifecycle on {here}: {behind_text(behind)}{why}. {until} no image of {whose} "
                         f"is pruned on any node, no baseline is removed, and {kept}"
@@ -656,8 +658,8 @@ def distribute(tree, log=print):
     """Every node online: the newest images of every recipe, as many as recipe_keep says (copied if missing, sha512
     checked), older ones of ours deleted unless pinned or a guest still runs them (the runner's go into the
     recycle bin, recycle.py), and none of a recipe this node's manifests are behind for (manifests_behind: no baseline
-    is removed anywhere then either, and that recipe's record isn't written;
-    one removed from <tree> counts as behind only while a node still has an image of it or a guest runs one);
+    is removed anywhere then either, and that recipe's record isn't written; one removed from <tree> with no manifest
+    here counts as behind only while a node still has an image of it or a guest runs one);
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
     only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
@@ -726,7 +728,8 @@ def distribute(tree, log=print):
     def still_there(gone):
         """The recipes among <gone> (removed_recipes) that a node online still has an image of, or a guest runs one
         of: another node may have the manifests, and a baseline kept for them. All of <gone> when a node can't be
-        listed. An offline node's baselines aren't touched, and its images count once it's back."""
+        listed. An offline node's baselines aren't touched, and its images count once it's back. With the guests
+        unlisted (<running> None) only the images count: no image or baseline is removed in such a run anyway."""
         files = {f"{image}{ext}" for image in running or () for ext in (".qcow2", LXC_EXT)}
         for n in nodes:
             try:

@@ -505,9 +505,10 @@ change it. One run of `check` names every key a release no longer accepts, in ev
 entry below says what to change; read it before you deploy that release.
 
 - **The next release**: nothing to change.
-  - **A pipeline removed from the tree with all its images and manifests no longer counts as manifests behind.** Its
-    entry in `state.json` gave a ⚠️ a day and kept every recipe's old baselines on every node. The first `distribute`
-    removes those baselines; the entry can stay ([design](design.md#a-runner-whose-manifests-are-behind)).
+  - **A recipe removed from the tree, with all its images and manifests, no longer counts as manifests behind.** Its
+    pipeline's entry in `state.json` gave a ⚠️ a day and kept every recipe's old baselines on every node. `distribute`
+    now removes those baselines again; the entry can stay. If only the pipeline's file is gone and the recipe's is
+    still in the tree, it still counts ([design](design.md#a-runner-whose-manifests-are-behind)).
 - **v0.17.0**: nothing to change in the site config or the tree, unless they hold a value that `check` now refuses (the
   first item), a `refreshWindow` was chosen for timers in another zone than `timezone`, or an `apt` source's `index`
   redirects to http (both below). The upgrade's `install.sh` rewrites the units.
