@@ -18,7 +18,7 @@ In a real tree they come from your site config, your existing tree, and the plan
 ## What each one shows
 
 - **minimal**: everything not said is a default. "Ubuntu" is the newest one pvebakery has, a VM is `two-slots`, and its
-  size is 1 core, 1 GiB and the recipe's 4 GiB disk.
+  size is 1 core, 1 GiB and the recipe's 8 GiB disk.
 - **sized**: the size, node and VLAN are the launch template's. So is the 40 GiB disk (`rootDiskGiB`): in the recipe it
   would make every build need 90 GiB free. The build still runs where `infrastructure/default.yml` says.
 - **static-address**: a container is always `same-identity`, so it can have a fixed address. The request doesn't say

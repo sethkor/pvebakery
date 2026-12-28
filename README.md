@@ -373,7 +373,7 @@ With it, you can say:
 The tool reads your site config and tree, writes the component, recipe, pipeline and launch template, and runs
 `pvebakery check`. Then it shows you a plan, with what you didn't say filled in:
 
-> An Ubuntu 26.04 VM named `apache` on node1, in two slots (VMIDs 9001 and 9002): 1 core, 1 GiB of memory, a 4 GiB
+> An Ubuntu 26.04 VM on node1, in two slots (`apache-9001` and `apache-9002`): 1 core, 1 GiB of memory, an 8 GiB
 > disk, DHCP on vmbr0. The Ubuntu version, size, network and refresh strategy are defaults. Build and launch it?
 
 Say yes, and where it has root on the runner it builds the image, launches the guest, fetches the page and gives you the

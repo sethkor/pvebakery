@@ -6,4 +6,5 @@ parent: ubuntu-26.04-server-cloudimg
 components:
   - name: apache
     version: 1.1.0
-rootDiskGiB: 4
+# The build's upgrade installs a new kernel beside the image's own, which 4 GiB can't hold
+rootDiskGiB: 8

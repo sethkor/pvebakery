@@ -42,11 +42,12 @@ For "Build me an Ubuntu VM with Apache installed, serving a hello world page", o
    and schedule are edits to the launch template or pipeline. Run `pvebakery check` until it passes.
 4. **Show a short plan and get one yes** for the build and the launch: kind, parent, node, VMIDs, cores, memory, disk,
    network, refresh strategy, and which values were your defaults.
-5. **On the runner, as root:** `pvebakery run PIPELINE` builds and tests the image, which takes minutes, and usually
-   launches or replaces the guest too. Then `pvebakery refresh GUEST` does that if the build didn't (outside its
-   `refreshWindow`, say). A change to the launch template alone needs only the refresh,
-   except a bigger `rootDiskGiB`, which comes with the next image (so `run` too). A data volume that exists isn't
-   resized: say so.
+5. **Get the change into the runner's own copy of the tree** the way the site does (often a commit and a push), so the
+   image isn't built from edits nobody else has. Then, **on the runner, as root:** `pvebakery run PIPELINE` builds and
+   tests the image, which takes minutes, and usually launches or replaces the guest too. `pvebakery refresh GUEST` does
+   that if the build didn't (outside its `refreshWindow`, say). A change to the launch template alone needs only the
+   refresh, except a bigger `rootDiskGiB`, which comes with the next image (so `run` too). A data volume that exists
+   isn't resized: say so.
 6. **Check it from outside the guest** (here, fetch the page) and report its address. On its node, `qm list` shows which
    of two slots runs, and `qm guest cmd VMID network-get-interfaces` a VM's address
    (`pct exec VMID -- ip -4 addr` a container's).
@@ -57,7 +58,8 @@ the yes), or use the site's own way of deploying its tree. Never look for anothe
 **Defaults** for what the user didn't say, unless the tree's other guests do it differently:
 
 - A VM on Debian 13. "Ubuntu" with no version is the newest one in the parents table.
-- 1 core, `memoryMiB: 1024` (512 for a container), `rootDiskGiB: 4` in the recipe (10 for an AlmaLinux or Rocky Linux VM).
+- 1 core, `memoryMiB: 1024` (512 for a container), `rootDiskGiB: 4` in the recipe (8 for an Ubuntu VM,
+  whose upgrade at build adds a second kernel; 10 for an AlmaLinux or Rocky Linux VM).
 - `address: dhcp`, `maxAgeDays: 30`, and no `ha`, data volume or `refreshWindow`.
 - `two-slots` for a VM; `same-identity` for one with a static address or a data volume, and for every container (it's
   down for about a minute at each refresh: say so in the plan).
