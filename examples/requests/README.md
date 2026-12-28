@@ -6,6 +6,9 @@ directory is a whole tree that passes `pvebakery check`. Use the request as it i
 The trees use the examples' stand-in names: nodes `node1` and `node2`, VMIDs from 9001, addresses from `192.0.2.0/24`.
 In a real tree they come from your site config, your existing tree, and the plan you say yes to.
 
+What's been tried: an agent with only the skill was given the first request, and its tree was built and launched on a
+throwaway Proxmox VE node, which fetched the page (2026-12-29). The trees here pass `check` but haven't been built.
+
 | Request | Tree |
 |---|---|
 | "Build me an Ubuntu VM with Apache installed, serving a hello world page." | [minimal](minimal/) |
