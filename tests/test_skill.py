@@ -34,8 +34,13 @@ def slug(heading):
     return re.sub(r"[^a-z0-9 _-]", "", heading.lower()).replace(" ", "-")
 
 
+def prose(text):
+    """<text> without its fenced code blocks."""
+    return re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
+
+
 def anchors(text):
-    return {slug(h) for h in re.findall(r"^#+ (.+)$", re.sub(r"^```.*?^```", "", text, flags=re.M | re.S), re.M)}
+    return {slug(h) for h in re.findall(r"^#+ (.+)$", prose(text), re.MULTILINE)}
 
 
 def cli_help(*args):
@@ -51,13 +56,13 @@ class Skill(unittest.TestCase):
         with open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8") as fh:
             cls.text = fh.read()
         cls.body = cls.text.split("\n---\n", 1)[1]
-        cls.spans = re.findall(r"`([^`\n]+)`", re.sub(r"^```.*?^```", "", cls.body, flags=re.M | re.S))
+        cls.spans = re.findall(r"`([^`\n]+)`", prose(cls.body))
         cls.commands = sorted({s for s in cls.spans if s.startswith("pvebakery ")})
 
     def test_header(self):
         """What the Agent Skills format asks for (https://agentskills.io/specification): a name that is the folder's,
         and a one-line description of at most 1024 characters."""
-        head = re.fullmatch(r"---\nname: (\S+)\ndescription: ([^\n]+)\n---\n.*", self.text, re.S)
+        head = re.fullmatch(r"---\nname: (\S+)\ndescription: ([^\n]+)\n---\n.*", self.text, re.DOTALL)
         self.assertIsNotNone(head, "a header of name and description, each on one line")
         self.assertEqual(head[1], os.path.basename(SKILL_DIR))
         self.assertRegex(head[1], r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -82,11 +87,11 @@ class Skill(unittest.TestCase):
         self.assertEqual(re.findall(r"\]\((?!https://|#)[^)]*\)", self.text), [], "links are full URLs or in-page")
 
     def test_tree_directories(self):
-        named = re.findall(r"^\| `([a-z-]+)/[^`]*` \|", self.body, re.M)
+        named = re.findall(r"^\| `([a-z-]+)/[^`]*` \|", self.body, re.MULTILINE)
         self.assertEqual(named, list(schema.TREE_DIRS))
 
     def test_parents(self):
-        rows = re.findall(r"^\| [A-Z][A-Za-z0-9. ]+ \| `([a-z0-9.-]+)` \| `([a-z0-9.-]+)` \|$", self.body, re.M)
+        rows = re.findall(r"^\| [A-Z][A-Za-z0-9. ]+ \| `([a-z0-9.-]+)` \| `([a-z0-9.-]+)` \|$", self.body, re.MULTILINE)
         named = {p: kind for vm, lxc in rows for p, kind in ((vm, "vm"), (lxc, "lxc"))}
         self.assertEqual(named, {n: p.kind for n, p in parentdefs.BUILTIN.items()})
         # None named anywhere else that the table lacks (the small tree's, say)
@@ -99,7 +104,7 @@ class Skill(unittest.TestCase):
         self.assertEqual(re.findall(r"`([a-z]+)`", line), list(config.PHASES))
 
     def test_refresh_strategies(self):
-        rows = re.findall(r"^\| `([a-z-]+)` \| [^|]+ \| [^|]+ \|$", self.body, re.M)
+        rows = re.findall(r"^\| `([a-z-]+)` \| [^|]+ \| [^|]+ \|$", self.body, re.MULTILINE)
         self.assertEqual(rows, ["refresh", *STRATEGIES], "the table's heading, then a row each")
         # The code has no list of them to compare with: they're the ones the fixture tree, which has a launch template
         # of every kind and passes check (test_examples), uses
@@ -160,8 +165,9 @@ class Skill(unittest.TestCase):
     def test_the_small_tree_passes_check(self):
         """Each yaml block starts with a comment naming its file; together they're a tree `pvebakery check` takes, with
         no site config beyond the example one."""
-        blocks = re.findall(r"^```yaml\n# (\S+)\n(.*?)^```$", self.body, re.M | re.S)
-        self.assertEqual(len(blocks), len(re.findall(r"^```yaml$", self.body, re.M)), "every yaml block names its file")
+        blocks = re.findall(r"^```yaml\n# (\S+)\n(.*?)^```$", self.body, re.MULTILINE | re.DOTALL)
+        fences = re.findall(r"^```yaml$", self.body, re.MULTILINE)
+        self.assertEqual(len(blocks), len(fences), "every yaml block names its file")
         self.assertEqual({p.split("/")[0] for p, _ in blocks}, set(schema.TREE_DIRS) - {"launch-hooks"})
         self.assertEqual(len(blocks), 6, "the page says six files")
         self.assertIn("Six files that pass `check`", self.body)
