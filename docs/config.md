@@ -545,8 +545,8 @@ entry below says what to change; read it before you deploy that release.
   - **A systemd stop waits for a new VM's or container's create to end**, or for the import of a same-identity VM's new
     root disk, at worst 17 minutes. A unit of your own needs `KillMode=mixed` for that too
     ([install.md](install.md#a-unit-of-your-own)). Either is now stopped whole on the guest's node when it passes 15
-    minutes, the same limit as before. A swap stopped there leaves a half-made disk: `pvesm free` it by hand, as its ❌
-    says.
+    minutes, the same limit as before. A swap stopped there may leave a half-made disk: `pvesm free` it by hand if its
+    ❌ names one.
   - **A two-slots guest with neither slot running** keeps the slot last made active as the rollback, and takes it out
     of HA and replication once the new slot is active. That slot could be destroyed, or start again beside the new one.
     With a `dataVolume`, a stopped slot that looks like a failed new one is refused, and the ❌ says how to settle it.
