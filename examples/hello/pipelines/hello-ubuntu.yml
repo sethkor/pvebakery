@@ -4,7 +4,7 @@
 # same, as every recipe's is: delete recipes/hello-ubuntu/ and this file if you don't want it.
 name: hello-ubuntu
 description: The VM example on Ubuntu
-recipe: hello-ubuntu/1.0.0
+recipe: hello-ubuntu/1.0.1
 infrastructure: default
 distribution: every-node
 schedule:

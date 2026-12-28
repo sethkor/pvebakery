@@ -169,9 +169,9 @@ class BuildMore(Helpers, bakery.BuildBase):
         its parent the Ubuntu cloud image, cached here."""
         self.tree["pipelines"]["hello-ubuntu"] = {**bakery.tree()["pipelines"]["hello-ubuntu"], "enabled": True}
         if keep is not None:
-            self.tree["recipes"]["hello-ubuntu"]["1.0.0"]["keepSnapd"] = keep
+            self.tree["recipes"]["hello-ubuntu"]["1.0.1"]["keepSnapd"] = keep
         if keep_updates is not None:
-            self.tree["recipes"]["hello-ubuntu"]["1.0.0"]["keepAutoUpdates"] = keep_updates
+            self.tree["recipes"]["hello-ubuntu"]["1.0.1"]["keepAutoUpdates"] = keep_updates
         f = "ubuntu-24.04-server-cloudimg-amd64-20261017.qcow2"
         with open(os.path.join(pk.IMPORT_DIR, f), "wb") as fh:
             fh.write(b"UBUNTU")
@@ -229,7 +229,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertIn(pk.no_updates("ubuntu-24.04-server-cloudimg", {}), sc)
         self.assertIn("ua-timer.service", sc)
         self.assertIn("purge -y -q snapd", sc)
-        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.1-1.json"), encoding="utf-8") as fh:
             m = json.load(fh)
         self.assertEqual(m["parent"], {"source": "ubuntu-24.04-server-cloudimg", "version": "20261017", "file": f,
                                        "sha512": hashlib.sha512(b"UBUNTU").hexdigest()})
@@ -258,7 +258,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.assertIn("ua-timer.service", sc)
         self.assertIn("purge -y -q snapd", sc)
         self.assertEqual(sum("oscap oval eval" in sc for sc in self.scripts("test")), 1, "scanned in the test instance")
-        with open(os.path.join(pk.LIB, "images", "hello-ubuntu26", "1.0.0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu26", "1.0.1-1.json"), encoding="utf-8") as fh:
             m = json.load(fh)
         self.assertEqual((m["parent"]["source"], m["parent"]["version"]), ("ubuntu-26.04-server-cloudimg", "20261212"))
         self.assertEqual(pk.security_name(self.tree, "hello-ubuntu26"), "ubuntu-resolute-security")
@@ -270,7 +270,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.node(fail=["test|oscap oval eval"])
         rc, out = self.run_it("hello-ubuntu")
         self.assertEqual(rc, 0, out)
-        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.1-1.json"), encoding="utf-8") as fh:
             self.assertEqual(json.load(fh)["cves"]["unknown"], "failed")
         self.assertIn("CVEs unknown (scan didn't run)", self.posts[-1][1])
 
@@ -279,7 +279,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.node(oval_out="Evaluation done.\n")
         rc, out = self.run_it("hello-ubuntu")
         self.assertEqual(rc, 0, out)
-        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.1-1.json"), encoding="utf-8") as fh:
             cves = json.load(fh)["cves"]
         self.assertEqual((cves["unknown"], cves["scanner"]), ("unparsed", "oscap oval eval, Canonical USN OVAL"))
 
@@ -291,7 +291,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.node(lost=["oscap oval eval"])
         rc, out = self.run_it("hello-ubuntu")
         self.assertEqual(rc, 0, out)
-        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.1-1.json"), encoding="utf-8") as fh:
             m = json.load(fh)
         self.assertEqual((m["cves"]["unknown"], m["cves"]["scanner"]),
                          ("failed", "oscap oval eval, Canonical USN OVAL"))
@@ -309,7 +309,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         rc, out = self.run_it("hello-ubuntu")
         self.assertEqual(rc, 1, out)
         self.assertIn("image pipeline hello-ubuntu failed at build", self.posts[-1][1])
-        self.assertFalse(os.path.exists(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.0-1.json")))
+        self.assertFalse(os.path.exists(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.1-1.json")))
 
     def test_a_stop_while_waiting_for_the_agent_after_a_lost_scan_ends_the_run(self):
         """systemd stopping the run (BuildFailed stage "stopped", raised by the signal handler into whatever runs)
@@ -349,7 +349,7 @@ class BuildMore(Helpers, bakery.BuildBase):
         self.node(codes={"oscap oval eval": 137})
         rc, out = self.run_it("hello-ubuntu")
         self.assertEqual(rc, 0, out)
-        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.0-1.json"), encoding="utf-8") as fh:
+        with open(os.path.join(pk.LIB, "images", "hello-ubuntu", "1.0.1-1.json"), encoding="utf-8") as fh:
             cves = json.load(fh)["cves"]
         self.assertEqual(cves["unknown"], "failed")
         self.assertEqual(cves["error"], "exit 137: the scan was killed, likely out of memory: the test instance needs "
