@@ -159,6 +159,18 @@ class Trees(unittest.TestCase):
                 self.assertEqual(i["node"], "runner", f"{label}: {name}")
                 self.assertLessEqual({i.get("preferredNode", "node1")}, NODES, f"{label}: {name}")
 
+    def test_an_ubuntu_vm_has_room_for_a_second_kernel(self):
+        """A build's upgrade adds a kernel beside the cloud image's own when that one is behind: 4 GiB was too small
+        (https://github.com/sethkor/pvebakery/issues/356)."""
+        found = set()
+        for f in glob.glob(os.path.join(EXAMPLES, "**", "recipes", "*", "*.yml"), recursive=True):
+            with open(f, encoding="utf-8") as fh:
+                r = yaml.safe_load(fh)
+            if re.fullmatch(r"ubuntu-.*-cloudimg", r["parent"]):
+                found.add(r["name"])
+                self.assertGreaterEqual(r["rootDiskGiB"], 8, os.path.relpath(f, EXAMPLES))
+        self.assertLessEqual({"hello-ubuntu", "hello-ubuntu26", "apache"}, found)
+
     def test_the_fixture_tree_holds_every_example_unchanged(self):
         """tests/fixtures/tree is the examples plus the cases tests need: an example changed in one place only would
         test something other than what ships."""

@@ -271,11 +271,11 @@ class Check(bakery.TreeCase):
 
     def test_recipe_keep_snapd_only_on_a_parent_with_snapd(self):
         """keepSnapd: true or false, and only where the parent's images ship snapd (the Ubuntu cloud image)."""
-        self.edit("recipes/hello-ubuntu/1.0.0.yml", lambda d: d.update(keepSnapd=True))
-        self.assertIs(pk.check_all(self.root)["recipes"]["hello-ubuntu"]["1.0.0"]["keepSnapd"], True)
-        self.edit("recipes/hello-ubuntu/1.0.0.yml", lambda d: d.update(keepSnapd="yes"))
+        self.edit("recipes/hello-ubuntu/1.0.1.yml", lambda d: d.update(keepSnapd=True))
+        self.assertIs(pk.check_all(self.root)["recipes"]["hello-ubuntu"]["1.0.1"]["keepSnapd"], True)
+        self.edit("recipes/hello-ubuntu/1.0.1.yml", lambda d: d.update(keepSnapd="yes"))
         self.fails("keepSnapd must be true or false")
-        self.edit("recipes/hello-ubuntu/1.0.0.yml", lambda d: d.pop("keepSnapd"))
+        self.edit("recipes/hello-ubuntu/1.0.1.yml", lambda d: d.pop("keepSnapd"))
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(keepSnapd=False))
         self.fails("keepSnapd: parent debian-13-genericcloud has no snapd to keep")
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.pop("keepSnapd"))
@@ -298,9 +298,10 @@ class Check(bakery.TreeCase):
                           ("hello-alpine", "alpine-3.25-cloudinit"), ("hello-ct-rocky", "rocky-10-standard"),
                           ("hello-ct-almalinux", "almalinux-10-standard")):
             with self.subTest(r):
-                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepCockpit=True))
+                f = f"recipes/{r}/{'1.0.1' if r == 'hello-ubuntu' else '1.0.0'}.yml"
+                self.edit(f, lambda d: d.update(keepCockpit=True))
                 self.fails(f"keepCockpit: parent {parent} has no cockpit mask to skip")
-                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepCockpit"))
+                self.edit(f, lambda d: d.pop("keepCockpit"))
 
     def test_recipe_keep_kdump_only_on_an_el_vm_parent(self):
         """keepKdump: true or false, and only on an AlmaLinux or Rocky Linux VM parent, the one seal that masks kdump
@@ -318,9 +319,10 @@ class Check(bakery.TreeCase):
                           ("hello-alpine", "alpine-3.25-cloudinit"), ("hello-ct-rocky", "rocky-10-standard"),
                           ("hello-ct-almalinux", "almalinux-10-standard")):
             with self.subTest(r):
-                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepKdump=True))
+                f = f"recipes/{r}/{'1.0.1' if r == 'hello-ubuntu' else '1.0.0'}.yml"
+                self.edit(f, lambda d: d.update(keepKdump=True))
                 self.fails(f"keepKdump: parent {parent} has no kdump mask to skip")
-                self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepKdump"))
+                self.edit(f, lambda d: d.pop("keepKdump"))
 
     def test_recipe_agent_permissive_only_on_an_el_vm_parent(self):
         """agentPermissive: true or false, and only on an AlmaLinux or Rocky Linux VM parent, whose agent EL_AGENT makes
@@ -372,10 +374,11 @@ class Check(bakery.TreeCase):
 
     def test_recipe_keep_auto_updates_is_a_boolean(self):
         """keepAutoUpdates: true or false, on any parent."""
-        for r in ("hello", "hello-ubuntu", "hello-ct", "hello-ct-ubuntu"):
-            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.update(keepAutoUpdates=True))
-            self.assertIs(pk.check_all(self.root)["recipes"][r]["1.0.0"]["keepAutoUpdates"], True, r)
-            self.edit(f"recipes/{r}/1.0.0.yml", lambda d: d.pop("keepAutoUpdates"))
+        for r, v in (("hello", "1.0.0"), ("hello-ubuntu", "1.0.1"), ("hello-ct", "1.0.0"),
+                     ("hello-ct-ubuntu", "1.0.0")):
+            self.edit(f"recipes/{r}/{v}.yml", lambda d: d.update(keepAutoUpdates=True))
+            self.assertIs(pk.check_all(self.root)["recipes"][r][v]["keepAutoUpdates"], True, r)
+            self.edit(f"recipes/{r}/{v}.yml", lambda d: d.pop("keepAutoUpdates"))
         self.edit("recipes/hello/1.0.0.yml", lambda d: d.update(keepAutoUpdates="no"))
         self.fails("keepAutoUpdates must be true or false")
 

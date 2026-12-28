@@ -5,7 +5,7 @@
 # you don't want it.
 name: hello-ubuntu26
 description: The VM example on Ubuntu 26.04
-recipe: hello-ubuntu26/1.0.0
+recipe: hello-ubuntu26/1.0.1
 infrastructure: default
 distribution: every-node
 schedule:
