@@ -504,7 +504,7 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
-- **The next release**: nothing to change.
+- **v0.17.1**: nothing to change in the site config or the tree.
   - **A recipe removed from the tree, with all its images and manifests, no longer counts as manifests behind.** Its
     pipeline's entry in `state.json` gave a ⚠️ a day and kept every recipe's old baselines on every node. `distribute`
     now removes those baselines again; the entry can stay. If only the pipeline's file is gone and the recipe's is
