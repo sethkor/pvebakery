@@ -271,6 +271,14 @@ def manifests_behind(manifests=None):
     return out
 
 
+def removed_recipes(tree, behind):
+    """The recipes among manifests_behind()'s answer <behind> that are gone from <tree> (no recipe file, and no launch
+    template names one) and have no manifest here: a pipeline removed since, whose record stays in state.json. Such a
+    recipe can't be built again, so by itself it would count as behind for good."""
+    named = set(tree["recipes"]) | {lt["recipe"] for lt in tree["launch-templates"].values()}
+    return {rn for rn, (_, known) in (behind or {}).items() if not known and rn not in named}
+
+
 def is_behind(behind, rn):
     """Whether recipe <rn> counts as behind, by manifests_behind()'s answer <behind> (None: every recipe does)."""
     return behind is None or rn in behind
@@ -648,7 +656,8 @@ def distribute(tree, log=print):
     """Every node online: the newest images of every recipe, as many as recipe_keep says (copied if missing, sha512
     checked), older ones of ours deleted unless pinned or a guest still runs them (the runner's go into the
     recycle bin, recycle.py), and none of a recipe this node's manifests are behind for (manifests_behind: no baseline
-    is removed anywhere then either, and that recipe's record isn't written),
+    is removed anywhere then either, and that recipe's record isn't written;
+    one removed from <tree> counts as behind only while a node still has an image of it or a guest runs one);
     parent builds beyond the newest KEEP deleted, and every build cache() recorded (cached_parent_files) of a parent
     no recipe in <tree> names (parentdefs.named_parents). With hooks.archive set, a recipe image is deleted on any node
     only once the hook has taken it (archive_image), each recipe's oldest first; until then it's kept everywhere.
@@ -708,9 +717,28 @@ def distribute(tree, log=print):
     # read, so no recipe image beyond its recipe_keep is pruned anywhere until they can.
     running = running_images()
 
+    errors = (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
+              TypeError, OSError)
+
     def ours(n):
         return pve.cached_files(n, "import") | pve.cached_files(n, "vztmpl")
 
+    def still_there(gone):
+        """The recipes among <gone> (removed_recipes) that a node online still has an image of, or a guest runs one
+        of: another node may have the manifests, and a baseline kept for them. All of <gone> when a node can't be
+        listed. An offline node's baselines aren't touched, and its images count once it's back."""
+        files = {f"{image}{ext}" for image in running or () for ext in (".qcow2", LXC_EXT)}
+        for n in nodes:
+            try:
+                files |= ours(n)
+            except errors:
+                return gone
+        return gone & {image_key(f)[0] for f in files if image_key(f)}
+
+    gone = removed_recipes(tree, behind)
+    if gone:   # its state.json record stays: a recipe added again goes on from its build number (pipeline.next_build)
+        gone -= still_there(gone)
+        behind = {rn: b for rn, b in behind.items() if rn not in gone}
     told = set()   # (node, line): prune runs again after a copy; each line once per node
     by_file = {m["file"]: m for ms in manifests.values() for m in ms}
     archived = {}   # file -> None once hooks.archive took it this run, else why not (tried once per run)
@@ -826,8 +854,6 @@ def distribute(tree, log=print):
             detail = detail.decode("utf-8", "replace")
         log(f"distribute: {n}: FAILED: {type(e).__name__}: {' '.join(str(detail).split())[-300:]}")
 
-    errors = (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError, ValueError, KeyError,
-              TypeError, OSError)
     deadline = time.monotonic() + DISTRIBUTE_BUDGET
     fails, failed_nodes = 0, []
     runner_synced = False

@@ -102,6 +102,84 @@ class StaleRunner(bakery.RefreshBase):
         self.distribute()
         self.assertTrue(os.path.exists(record))
 
+    def removed(self, in_tree=False):
+        """state.json's record of a pipeline removed since, with no manifest of it here, and a baseline on each node
+        that no image needs. <in_tree>: its recipe is still there."""
+        self.built(1)
+        st = self.state()
+        st["gone"] = {**st["hello"], "recipe": "gone/1.0.0", "build": 1, "image": "img-gone-1.0.0-1"}
+        pk.write_json(pk.STATE, st)
+        if in_tree:
+            self.tree["recipes"]["gone"] = self.tree["recipes"]["hello"]
+        old = [os.path.join(lib, "baselines", "img-hello-1.0.0-0.files.gz")
+               for lib in (pk.LIB, os.path.join(self.d, "nodes", OTHER, "lib"))]
+        for f in old:
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            with open(f, "wb") as fh:
+                fh.write(b"an old baseline")
+        del self.posts[:]
+        return old
+
+    def held(self, old, distribute=None):
+        """A distribute that still counts gone as behind: it says so, and removes no baseline."""
+        (distribute or self.distribute)()
+        self.assertEqual([os.path.exists(f) for f in old], [True, True])
+        self.assertEqual(len(self.alerts("gone (state.json records build 1, no manifest of it is here)")), 1,
+                         self.posts)
+
+    def not_held(self, old):
+        self.distribute()
+        self.assertEqual([os.path.exists(f) for f in old], [False, False], "baselines are removed again")
+
+    def test_a_removed_recipe_with_no_image_left_doesnt_count(self):
+        old = self.removed()
+        self.not_held(old)
+        self.refresh_now()
+        self.assertEqual(self.alerts(), [])
+        self.assertEqual(self.state()["gone"]["build"], 1, "its record stays, for its build number")
+
+    def test_a_recipe_still_in_the_tree_counts_with_no_image_left(self):
+        self.held(self.removed(in_tree=True))
+
+    def test_a_recipe_only_a_launch_template_names_counts(self):
+        old = self.removed()
+        self.tree["launch-templates"]["hello-same"]["recipe"] = "gone"
+        self.held(old)
+
+    def test_a_removed_recipe_counts_while_another_node_has_an_image_of_it(self):
+        old = self.removed()
+        image = os.path.join(self.remote(OTHER), "img-gone-1.0.0-1.qcow2")
+        with open(image, "wb") as f:
+            f.write(b"another runner's")
+        self.held(old)
+        self.assertTrue(os.path.exists(image))
+        os.remove(image)
+        self.not_held(old)
+
+    def test_a_removed_recipe_counts_while_a_guest_runs_it(self):
+        old = self.removed()
+
+        def distribute():
+            with mock.patch.object(pk, "running_images", lambda: {"img-gone-1.0.0-1"}):
+                self.assertEqual(pk.distribute(self.tree, log=lambda line: None), 0)
+        self.held(old, distribute)
+        self.not_held(old)
+
+    def test_a_removed_recipe_counts_while_a_node_cant_be_listed(self):
+        """The listing fails once: the node's own prune, later in the same run, works."""
+        old = self.removed()
+        real, failed = pk.cached_files, []
+
+        def cached_files(node, content):
+            if node == OTHER and not failed:
+                failed.append(node)
+                raise RuntimeError("no answer")
+            return real(node, content)
+        with mock.patch.object(pk, "cached_files", cached_files):
+            self.held(old)
+        self.assertEqual(failed, [OTHER])
+        self.not_held(old)
+
     def test_a_pinned_image_with_no_manifest_here_is_kept(self):
         self.built(3)   # node2 holds builds 2 and 3
         os.remove(self.manifest(1))   # this node has no manifest for build 1

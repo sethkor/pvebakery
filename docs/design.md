@@ -550,9 +550,14 @@ manifests from a node that has them: the alert gives the command (`rsync -a --ig
 `state.json` can't be read at all, every recipe counts as behind until it can, and no unpinned guest is refreshed at
 all, not even its settings: this fails closed, and only delays a prune or a refresh.
 
-Every record in `state.json` counts, one of a pipeline since removed from the tree too (its images are still on the
-nodes, and still pruned). So a recipe that was only built while this node was away, and whose pipeline is gone, stays
-behind there, with its daily alert, until its manifests are copied: there's no pipeline left to build it again.
+A recipe removed from the tree (no recipe file, and no launch template names it) with no manifest on this node counts
+only while an online node still has an image of it, or a guest runs one. It then holds up the clean-up, with the daily
+alert from `distribute`, until its manifests are copied, or its images are deleted and no guest runs one: it can't be
+built again. If a node can't be listed, it counts for that run. With no image left it's ignored, so a pipeline removed
+with all its images and manifests doesn't keep every recipe's baselines for good. An offline node's images count once
+it's back, and until then its baselines aren't touched. The record itself stays in `state.json`: a pipeline of the same
+name and recipe added again goes on from its build number, so no image name is used twice. A removed recipe this node
+has an older manifest of still counts, as does one still in the tree.
 
 A pipeline record without a build number can't say any of this. The lifecycle then still doesn't take an image with no
 manifest on the runner for the oldest: it places it by the build number in its file name, which only ever grows per
