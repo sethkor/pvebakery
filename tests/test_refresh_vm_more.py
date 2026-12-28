@@ -918,6 +918,50 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(self.made_since(n), ["9041", "9042", "9043"], "one at a time")
         self.assertIn(HOSTK + " hello-disp-9051", self.node()["files"]["/etc/ssh/authorized_keys.d/pool"])
 
+    def recorded_build(self, pipeline, n):
+        """state.json's last good build of <pipeline>: above this node's newest manifest, another runner built it."""
+        st = self.state()
+        st[pipeline]["build"] = n
+        pk.write_json(pk.STATE, st)
+
+    def test_a_pool_follows_its_dispatchers_key_while_the_manifests_are_behind(self):
+        self.pool()
+        self.build()
+        self.recorded_build("hello-files", 2)
+        self.new_key()
+        n = len(self.calls().splitlines())
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.made_since(n), ["9041", "9042", "9043"], "on the image the pool runs")
+        self.assertEqual(self.guests()["hello-pool"]["image"], "img-hello-files-1.0.0-1.qcow2")
+        self.assertEqual(self.listed(), list(self.WORKERS))
+
+    def test_a_worker_out_of_date_by_image_only_waits_for_the_manifests(self):
+        self.pool()
+        self.build()
+        self.recorded_build("hello-files", 2)
+        rows = self.guests()
+        rows["hello-pool"]["workers"]["9042"]["want"]["image"] = "img-hello-files-0.9.0-1.qcow2"
+        pk.write_json(pk.GUESTS, rows)
+        n = len(self.calls().splitlines())
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.made_since(n), [], "its image change waits")
+        self.assertEqual(self.listed(), list(self.WORKERS), "and it goes on working")
+
+    def test_a_pool_whose_images_manifest_is_missing_fails_before_any_worker_goes(self):
+        self.pool()
+        self.build()
+        os.remove(os.path.join(pk.LIB, "images", "hello-files", "1.0.0-1.json"))
+        self.new_key()
+        n = len(self.calls().splitlines())
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 1, out)
+        self.assertIn("guest hello-pool not refreshed (image check): img-hello-files-1.0.0-1.qcow2: no manifest",
+                      self.posts[-1][1])
+        self.assertNotIn("pvesh delete", "\n".join(self.calls().splitlines()[n:]))
+        self.assertEqual([self.vm(v)["status"] for v in self.WORKERS], ["running"] * 3)
+
     def test_a_worker_the_dispatcher_still_holds_is_left_alone(self):
         self.pool()
         self.build()
@@ -1673,6 +1717,17 @@ class RefreshMore(bakery.RefreshBase):
         self.assertIsNone(self.vm(9023), "the clone's gone: so is the template")
         self.assertIsNone(self.on()["previous"])
         self.assertIn(f"• template runner-ephemeral on {OTHER}: VM 9024 from {IMG2}", pk.summary(self.tree, NOW))
+
+    def test_an_older_template_goes_while_the_manifests_are_behind(self):
+        self.templates()
+        self.run_it()
+        self.node(linked=["9023"])
+        self.run_it()   # 9024 from build 2; 9023 still cloned
+        self.recorded_build("hello", 3)
+        self.node(linked=[])
+        self.assertEqual(self.refresh_again(), 0)
+        self.assertIsNone(self.vm(9023), "its last clone is gone: so is the older template")
+        self.assertEqual((self.on()["active"], self.vm(9024)["image"]), (9024, IMG2), "the current one stays")
 
     def test_a_new_image_waits_while_the_older_template_is_still_cloned(self):
         self.templates()

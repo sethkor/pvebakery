@@ -644,7 +644,8 @@ class SourcesRefresh(bakery.RefreshBase):
         self.assertNotIn("hello", self.holds(), "never held")
         self.assertEqual(self.guests()["hello"]["active"], 9001)
         self.assertIsNone(self.vm(9002), "nothing made")
-        self.assertFalse([c for c in self.calls()[before:] if "/qemu/9001/status/" in c], "the guest untouched")
+        self.assertFalse([c for c in self.calls()[before:].splitlines()
+                          if "/qemu/9001/status/" in c and not c.startswith("pvesh get ")], "the guest untouched")
         self.run_it()
         self.assertEqual(len([t for a, t in self.posts if a and "guest hello not refreshed" in t]), 1, "once a day")
         self.assert_no_leak(out, stderr_ok=True)
@@ -653,6 +654,18 @@ class SourcesRefresh(bakery.RefreshBase):
         self.command("exit 1")
         self.run_it()
         self.assertEqual(len([t for a, t in self.posts if a and "guest hello not refreshed" in t]), 2)
+
+    def test_a_permanent_failure_beside_a_stopped_guest_says_its_stopped(self):
+        self.command(f'printf "%s" "{VALUE}"')
+        self.run_it()
+        st = self.node()
+        st["vms"]["9001"]["status"] = "stopped"
+        self.node(st)
+        self.command("exit 1")
+        self.run_it()
+        warned = [t for a, t in self.posts if a and "guest hello not refreshed" in t]
+        self.assertEqual(len(warned), 1, self.posts)
+        self.assertIn("nothing changed. The guest that ran before, VM 9001, is stopped. Retried each run.", warned[0])
 
     def test_a_permanent_failure_on_a_first_launch_claims_no_guest(self):
         self.command("exit 1")

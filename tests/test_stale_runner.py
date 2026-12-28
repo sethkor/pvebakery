@@ -167,6 +167,71 @@ class StaleRunner(bakery.RefreshBase):
         self.assertIn(line, out.getvalue())
         self.assertIsNone(self.vm(9003), "and not made from an older build")
 
+    def test_the_rest_of_a_refresh_goes_on_while_the_image_change_waits(self):
+        """The image the guest runs is its target meanwhile, with or without a manifest here: HA and replication are
+        brought in line, and it stays on that image."""
+        self.on_build_2()
+        self.tree["launch-templates"]["hello"].update(ha=True, replicate=True)
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.node().get("ha"), {"vm:9002": "started"}, out)
+        self.assertEqual([j["target"] for j in self.node().get("repl", []) if j["id"].startswith("9002-")],
+                         [bakery.LOCAL])
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG2), out)
+
+    def test_a_guest_whose_template_moved_to_this_recipe_waits_altogether(self):
+        """The image it runs is another recipe's, which the template's other fields may no longer fit."""
+        self.on_build_2()
+        rows = self.guests()
+        rows["hello"]["image"] = "img-other-1.0.0-4.qcow2"
+        pk.write_json(pk.GUESTS, rows)
+        self.tree["launch-templates"]["hello"].update(ha=True)
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertIn("refresh hello: not refreshed to a newer image: ", out)
+        self.assertFalse(self.node().get("ha"), "not even its HA")
+
+    def test_nothing_goes_on_while_state_json_cant_be_read(self):
+        self.on_build_2()
+        with open(pk.STATE, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        self.tree["launch-templates"]["hello"].update(ha=True)
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertIn("refresh hello: not refreshed: state.json can't be read", out)
+        self.assertFalse(self.node().get("ha"))
+        self.assertEqual((self.vm(9002)["status"], self.vm(9002)["image"]), ("running", IMG2))
+
+    def test_an_on_demand_guest_asked_for_by_name_gets_a_fresh_disk_of_its_own_image(self):
+        self.tree["launch-templates"]["hello-same"].update(onDemand=True, ha=False, replicate=False)
+        self.enable("hello-same")
+        self.built(1)
+
+        def by_name():
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(pk.refresh_all(self.tree, NOW, ("hello-same",), force=True), 0)
+            return self.vm(9003)["cfg"]["scsi0"].split(",")[0]
+        first = by_name()
+        self.elsewhere(2)
+        self.assertNotEqual(by_name(), first, "a fresh root disk, as at any refresh by name")
+        self.assertEqual(self.guests()["hello-same"]["image"], IMG1, "of the image it ran")
+
+    def test_a_guest_outside_its_window_or_put_back_isnt_said_to_be_left_for_it(self):
+        """The line says an image change was skipped because of the manifests: not for one that waits for its window,
+        nor for a cut-off swap put back in this run."""
+        self.enable("hello-same")
+        self.on_build_2()
+        self.tree["launch-templates"]["hello"]["refreshWindow"] = "03:00-04:00"   # NOW is 12:00
+        rows = self.guests()
+        rows["hello-same"]["swap"] = {"disk": "local-zfs:vm-9003-disk-0", "image": IMG2}
+        pk.write_json(pk.GUESTS, rows)
+        put_back = []
+        self.patch("resume_swap", lambda lt, name, cur, state, log: put_back.append(name))
+        _, out = self.refresh_now()
+        self.assertIn("refresh hello: outside its window 03:00-04:00", out)
+        self.assertEqual(put_back, ["hello-same"])
+        self.assertNotIn(": not refreshed", out)
+
     def test_a_pin_is_still_followed_while_the_manifests_are_behind(self):
         """A pin names its image itself, so nothing is guessed from this node's manifests."""
         self.on_build_2()

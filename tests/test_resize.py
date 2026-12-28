@@ -404,6 +404,16 @@ class Resize(Lxc, bakery.RefreshBase):
         self.assertEqual(self.sizes(), (1, 1024, 0))
         self.assert_never_stopped()
 
+    def test_a_size_is_set_while_the_nodes_manifests_are_behind(self):
+        """Another runner built hello-ct since: the new image waits for its manifest, the size doesn't."""
+        st = self.state()
+        st["hello-ct"]["build"] = 2
+        pk.write_json(pk.STATE, st)
+        self.lt.update(memoryMiB=1024)
+        out = self.scheduled(NOW + datetime.timedelta(days=1))
+        self.assertEqual(self.sizes(), (1, 1024, 0), out)
+        self.assertEqual(self.guests()["hello-ct"]["image"], "img-hello-ct-1.0.0-1.tar.zst")
+
     def test_a_secret_rotation_applies_them_with_its_swap(self):
         self.lt.update(memoryMiB=1024, secretRotation="auto")
         self.change_secret()

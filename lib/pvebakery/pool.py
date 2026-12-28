@@ -163,7 +163,10 @@ def refresh_pool(tree, name, now, log):
     that's gone is let go and destroyed the same way. A row whose node changed is made again on its new node the same
     way. A worker whose node is offline, or whose row names an offline node, is left as it is until that node is back,
     so one node down doesn't hold up the others. A failure stops there: the workers not reached yet stay as they were
-    and stay in the pool file while they're usable (out of date by image only)."""
+    and stay in the pool file while they're usable (out of date by image only). While this node's manifests are behind
+    for the recipe the pool's own image is the target (launch.target_image), and a worker out of date by image only
+    is left; one made again for another reason needs that image's manifest here (launch.check_image, before any
+    worker is taken out)."""
     lt = tree["launch-templates"][name]
     state = common.load_json(guest.guests_path())
     cur = state.get(name) or {}
@@ -230,6 +233,9 @@ def refresh_pool(tree, name, now, log):
                     "get", f"/nodes/{found[v]['node']}/qemu/{v}/snapshot")}:
                 have[v] = dict(have[v], want=None)
     stale = [r for r in rows if r not in good() and str(r["vmid"]) not in away]
+    if launch.behind_line(lt):   # this node's manifests are behind: one out of date by image only waits for them
+        works = usable()
+        stale = [r for r in stale if r not in works or have[str(r["vmid"])].get("node") != r["node"]]
     waiting = [str(r["vmid"]) for r in rows if r not in good() and str(r["vmid"]) in away]
     gone = [v for v in have if v not in by_id and v not in away]
     since = write_pool(d, lt, usable(), have, log)
