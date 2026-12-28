@@ -1,0 +1,14 @@
+{
+  "name": "pvebakery",
+  "description": "The pvebakery skill for Claude Code, from pvebakery's own repository",
+  "owner": {"name": "The pvebakery authors"},
+  "plugins": [
+    {
+      "name": "pvebakery",
+      "source": "./skills/pvebakery",
+      "description": "Teaches Claude to write and check a pvebakery tree: the components, recipes, pipelines and launch templates of an image pipeline for Proxmox VE",
+      "homepage": "https://github.com/sethkor/pvebakery",
+      "license": "Apache-2.0"
+    }
+  ]
+}

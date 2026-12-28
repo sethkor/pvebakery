@@ -357,6 +357,27 @@ From then on the daily timer builds what's due and refreshes the guests. `pvebak
   (VM, the Immich photo library under Docker Compose, its database dumped before an upgrade), warm-pool (VMs, a
   dispatcher and one-shot workers rolled back after every job)
 
+## Using pvebakery with AI tools
+
+AI coding tools are often what writes a tree, and they don't know pvebakery: they guess at keys, edit a version that's
+already built, or work around what the tree can't say. The skill in [skills/pvebakery](skills/pvebakery/SKILL.md) tells
+them the tree's layout, the rules that are easy to get wrong, where secrets go, and to run `pvebakery check` before a
+tree is pushed. It's one page in the [Agent Skills](https://agentskills.io) format, and a test
+(`tests/test_skill.py`) holds it to the code: its small tree must pass `check`, and the commands, parents and
+actions it names must be pvebakery's. It runs nothing itself, and pvebakery works the same without it.
+
+In Claude Code, install it from this repository (the plugin is that one folder, its `SKILL.md` at its root, which
+Claude Code loads as a single skill, `pvebakery:pvebakery`):
+
+```
+/plugin marketplace add sethkor/pvebakery
+/plugin install pvebakery@pvebakery
+```
+
+To update it, run `/plugin marketplace update pvebakery`, then `claude plugin update pvebakery@pvebakery` in a shell.
+It follows `main`, so it may describe a key your release doesn't have yet: your own `pvebakery check` decides. For
+another tool that reads Agent Skills, copy the `skills/pvebakery` folder to where that tool looks for them.
+
 ## Support
 
 Bugs and component or recipe requests: the [issue forms](https://github.com/sethkor/pvebakery/issues/new/choose).
