@@ -477,7 +477,9 @@ given it, and swaps onto the same image if any differs ([config.md](config.md#se
 A `rootDiskGiB` raised above a running guest's root disk is only warned about, at most once a day: a refresh by name
 doesn't swap or resize a guest for it, and the next image's refresh makes the root disk at that size. A root disk bigger
 than the template's isn't drift. Options set by hand on a container's `rootfs` line (`mountoptions`, `acl`, `quota`) stay
-through its refreshes; its `size` is the largest of the recipe's, the template's and what it was.
+through its refreshes; its `size` is the largest of the recipe's, the template's and what it was. A failed or cut-off
+refresh puts the old root filesystem back with the size its line had. Where that refresh ran under v0.16.0 or earlier,
+the line can say the new one's size instead, until the next good refresh.
 
 #### A same-identity VM's detached disks
 
@@ -696,9 +698,13 @@ refusal isn't held: the next refresh looks again. Replicas on other nodes don't 
 be looked at: that's only a log line, and the destroy goes on.
 
 A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
-same-identity VM, always destroy the half-made one by hand too, after copying or freeing the volume (the ❌ has the
-command). A refresh refuses a VM that `guests.json` doesn't record while such a volume is there, but once the volume is
-gone, or in the config after a rescan, the next one takes the VM as the guest.
+same-identity VM, and for a slot that was given a new, blank `dataVolume` (the template's first slot, or the first since
+it got a `dataVolume`), always destroy the half-made one by hand too, after copying or freeing the volume (the ❌ has
+the command). While such a volume is there, a refresh refuses a same-identity VM that `guests.json` doesn't record, and
+a stopped slot that holds the data volume but isn't the active slot `guests.json` records. Once the volume is gone, or
+in the config after a rescan, the next refresh takes that VM as the guest, or that slot as the active one. The exception is
+a slot beside the recorded one while that runs: it's refused either way, as taking it would destroy the slot that runs.
+If the slot's `scsi1` is the guest's data (you moved it there by hand), never destroy it: the ❌ says what to do instead.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new
@@ -740,7 +746,8 @@ a volume found on neither slot (neither started), an old slot that won't start, 
 (with and without the old slot's launch command run), a handover that finished but wasn't recorded (kept), a `haRule`
 with the slot as its only member (kept through a handover, a put-back and a resumed one), the old slot busy when asked
 again,
-the first launch with a blank volume, and both slots holding a volume. What the stub can't show, `move_disk` with
+the first launch with a blank volume, both slots holding a volume, and a half-made slot kept with a blank one (refused,
+first or beside a running slot). What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
 throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated
 every minute to two other nodes; the new one with a root disk, replicated to one of them. In the refresh's order, but

@@ -447,6 +447,30 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertIn("guest hello-ct not refreshed (health check)", self.posts[-1][1])
         self.assertEqual(self.ct()["cfg"]["rootfs"], kept, "and the old one again")
 
+    def test_a_put_back_gives_the_old_root_filesystem_its_own_size(self):
+        # https://github.com/sethkor/pvebakery/issues/335: it got the new one's, so the config said it was bigger
+        self.assertEqual(self.run_it()[0], 0)
+        self.tree["launch-templates"]["hello-ct"]["rootDiskGiB"] = 8
+        self.node(fail=["9011|ssh-keygen -yf"])   # build 2's health check fails: put back
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertIn("guest hello-ct not refreshed (health check)", self.posts[-1][1])
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["cfg"]["unused0"]),
+                         ("local-zfs:subvol-9011-disk-0,size=4G", "local-zfs:subvol-9011-disk-2"))
+        self.node(fail=[])
+        self.tree["launch-templates"]["hello-ct"]["pin"] = "img-hello-ct-1.0.0-1.tar.zst"   # the image it runs
+        self.assertIn("CT 9011's root disk is 4 GiB, smaller than its launch template's rootDiskGiB (8)",
+                      self.refresh()[1])
+
+    def test_a_put_back_adds_no_size_the_old_line_didnt_have(self):
+        self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["rootfs"] = "local-zfs:subvol-9011-disk-0,acl=1"
+        self.node(st)
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertIn("guest hello-ct not refreshed (health check)", self.posts[-1][1])
+        self.assertEqual(self.ct()["cfg"]["rootfs"], "local-zfs:subvol-9011-disk-0,acl=1")
+
     def test_a_root_filesystem_smaller_than_the_templates_is_warned_and_only_warned(self):
         self.assertEqual(self.run_it()[0], 0)
         self.tree["launch-templates"]["hello-ct"]["rootDiskGiB"] = 8
@@ -1075,7 +1099,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
                 patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
             patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
-            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", mock.Mock(),
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", "4G", "img", mock.Mock(),
                         {"mp1": old_line})
         names = [c[0] for c in order.mock_calls]
         self.assertEqual(names, ["stop", "free", "api_task", "start"])
@@ -1085,7 +1109,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
                 patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
             patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
-            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", mock.Mock(), {})
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", "4G", "img", mock.Mock(), {})
         self.assertEqual([c[0] for c in order.mock_calls], ["stop", "free", "start"], "no config: no set")
         order.reset_mock()
         order.api_task.side_effect = subprocess.CalledProcessError(255, "pvesh")
@@ -1094,7 +1118,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
             for owner, attr in ((pk, "api_task"), (pk.CtGuest, "stop"), (pk.CtGuest, "start"), (pk.CtGuest, "free")):
                 patched.enter_context(mock.patch.object(owner, attr, getattr(order, attr)))
             patched.enter_context(mock.patch.object(pk.CtGuest, "disk", return_value="local-zfs:subvol-9011-disk-0"))
-            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", 4, "img", log,
+            g.swap_back("local-zfs:subvol-9011-disk-0", "local-zfs:subvol-9011-disk-2", "4G", "img", log,
                         {"mp1": old_line})
         self.assertEqual([c[0] for c in order.mock_calls], ["stop", "free", "api_task", "start"],
                          "a failed set is logged and it still starts")
@@ -1120,6 +1144,30 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertEqual(fails, 0, out)
         self.assertIn([OTHER, self.NEW], self.node()["freed"])
         self.assert_swapped(4, 2, "img-hello-ct-1.0.0-1")
+
+    def killed_with_a_bigger_root(self):
+        """Killed with image 1's new root filesystem of 8 GiB in, image 2's one of 4 GiB as unused0."""
+        self.pinned_back()
+        self.tree["launch-templates"]["hello-ct"]["rootDiskGiB"] = 8
+        self.killed_at(at=lambda argv, data: "/lxc/9011/status/start" in argv)
+        self.assertEqual(self.ct()["cfg"]["rootfs"], self.NEW + ",size=8G")
+
+    def test_a_ct_killed_after_a_swap_to_a_bigger_root_gets_the_old_one_back_with_its_own_size(self):
+        self.killed_with_a_bigger_root()
+        fails, out, _ = self.resume()
+        self.assert_resumed(fails, out, f"{self.OLD} is back")   # with size=4G
+
+    def test_a_marker_of_an_older_release_without_the_old_size_still_resumes(self):
+        # v0.16.0's marker has only the new root filesystem's size: put back with that, as v0.16.0 does
+        self.killed_with_a_bigger_root()
+        st = self.guests()
+        st["hello-ct"]["swap"].pop("size", None)
+        pk.write_json(pk.GUESTS, st)
+        fails, out, _ = self.resume()
+        self.assertEqual(fails, 1, out)
+        self.assertIn(f"{self.OLD} is back", self.posts[-1][1])
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["status"]), (self.OLD + ",size=8G", "running"))
+        self.assertNotIn("swap", self.guests()["hello-ct"], "the marker cleared")
 
     def test_a_ct_killed_during_the_health_check_gets_its_old_root_filesystem_back(self):
         self.tree["launch-templates"]["hello-ct"]["launchHook"] = "hello-hook"

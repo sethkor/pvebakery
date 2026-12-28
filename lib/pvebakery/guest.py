@@ -1096,28 +1096,28 @@ class CtGuest(Guest):
                               + common.tail(r.stderr or r.stdout or f"exit {r.returncode}", 2))
         self.log.line(f"{self.name}: {vol} deleted")
 
-    def swap(self, rootfs, gib, unused, note, config=None):
-        """Stopped: <rootfs> the root filesystem, the one it replaces as unused0 (setting unused0 replaces whatever
-        that line named), with the rootfs line's own options as they are (mountoptions, acl, quota: set by hand, the
-        template has none), the description <note> (a refresh's carries no rollback line until the check passed), and
-        <config>, the template drift's lines (drift_config; mp1's mount path among them), in the
-        same call. Everything else in the config stays. Unlike qm for a VM's scsi0, pct doesn't add the replaced rootfs as an
-        unusedN by itself (seen on test and live refreshes), so unused0 is the
-        only line naming it; a duplicate would show as an unrecorded unusedN, which stops the next refresh before it
-        changes anything."""
+    def swap(self, rootfs, size, unused, note, config=None):
+        """Stopped: <rootfs> the root filesystem, of <size> ("8G"; "": not known, so none is written), the one it
+        replaces as unused0 (setting unused0 replaces whatever that line named), with the rootfs line's own
+        options as they are (mountoptions, acl, quota: set by hand, the template has none), the description
+        <note> (a refresh's carries no rollback line until the check passed), and <config>, the template drift's lines
+        (drift_config; mp1's mount path among them), in the same call. Everything else in the config stays.
+        Unlike qm for a VM's scsi0, pct doesn't add the replaced rootfs as an unusedN by itself (seen on test and live
+        refreshes), so unused0 is the only line naming it; a duplicate would show as an unrecorded unusedN, which
+        stops the next refresh before it changes anything."""
         own = [x for x in str(self.config()["rootfs"]).split(",")[1:] if x.partition("=")[0] != "size"]
-        pve.api_task(self.node, "set", self.api("/config"), "--rootfs", ",".join([rootfs, f"size={gib}G", *own]),
-                 "--unused0", unused,
+        line = ",".join([rootfs, *([f"size={size}"] if size else []), *own])
+        pve.api_task(self.node, "set", self.api("/config"), "--rootfs", line, "--unused0", unused,
                  "--description", note, *configdrift.config_args(config or {}))
 
-    def swap_back(self, old, new, gib, image, log, config=None):
-        """A refresh that failed after the stop: the old root filesystem back, the new one kept as unused0 (recorded,
-        so the next refresh frees it before its own swap), running again. Errors are logged, not raised over the
-        original failure; the ❌ says what state it's in."""
+    def swap_back(self, old, new, size, image, log, config=None):
+        """A refresh that failed after the stop: the old root filesystem back with its own <size>, the new one
+        kept as unused0 (recorded, so the next refresh frees it before its own swap), running again. Errors are
+        logged, not raised over the original failure; the ❌ says what state it's in."""
         try:
             self.stop()
             if self.disk() == new:   # its config (drift_config) went in with it: back as it was
-                self.swap(old, gib, new, launch.image_note(image, (new, self.node)), config)
+                self.swap(old, size, new, launch.image_note(image, (new, self.node)), config)
             else:   # the swap never happened: the new one is still only a volume
                 self.free(new)
                 # Its config lines put back anyway (they're the values it had, so it's idempotent): a Proxmox that

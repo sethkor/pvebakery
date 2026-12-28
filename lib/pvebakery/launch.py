@@ -215,6 +215,13 @@ def first_creation_failed(e, what, stopped=None, kept=None):
                        "the next refresh makes it again")
 
 
+def kept_advice(vmid):
+    """What follows Guest.discard's reason for a kept, half-made VM <vmid> that the next refresh would take as the guest
+    (a same-identity VM, or a slot given a new, blank data volume), once no volume its config doesn't name is left."""
+    return (f" once you've also destroyed the half-made VM {vmid}, after the volume is copied or freed "
+            f"(`qm destroy {vmid} --purge 1`); else a later refresh may take it for the guest")
+
+
 def held_advice(lt, idle, src):
     """What to do with a volume two-slots template <lt>'s idle slot <idle> holds besides its root disk, by case:
     <src> is the slot holding the data volume as scsi1, if any. Never advice that attaches a volume to a VMID its name
@@ -424,6 +431,30 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         active = src or recorded or (running[0] if running else None)
         serving = active in running   # else nothing is cut off, handed a key back to or said to run
         idle = b if active == a else a
+        # A stopped holder that isn't the recorded active slot, beside a volume its config doesn't name, or while the
+        # recorded slot runs: most likely a new slot that failed with a new, blank data volume, and that Guest.discard
+        # kept. Never taken as the active one: it would be kept as the rollback, and the other slot destroyed.
+        unsure = src is not None and src not in running and src != cur.get("active")
+        try:
+            left = slots[src].unreferenced() if unsure else []
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError) as e:
+            raise instance.BuildFailed(
+                "refresh", "create", f"VM {src} is stopped with a data volume (scsi1), guests.json doesn't record it "
+                "as the active slot, and the volumes named for it couldn't be listed to tell whether it's a new slot "
+                f"whose creation failed ({type(e).__name__}). Nothing changed; the next refresh tries again") from None
+        beside = unsure and cur.get("active") in running
+        if left or beside:   # `create`: the ❌ doesn't say what runs, and it isn't held
+            why = [f"{', '.join(left)} on {slots[src].node} is named for it but isn't in its config"] if left else []
+            if beside:
+                why.append(f"VM {cur['active']}, the recorded one, runs without that volume")
+            raise instance.BuildFailed(
+                "refresh", "create", f"VM {src} is stopped with a data volume (scsi1), guests.json doesn't record it "
+                f"as the active slot, and {', and '.join(why)}: most likely a new slot whose creation failed. Nothing "
+                "changed. " + ("Copy or free the volume its config doesn't name (docs/tree.md) first. " if left else "")
+                + f"If the VM is half-made, its scsi1 the new, blank one, destroy it with that (`qm destroy {src} "
+                "--purge 1`), so the next refresh makes it whole. If its scsi1 is the guest's data, never destroy it: "
+                + (f"`qm disk move {src} scsi1 --target-vmid {cur['active']} --target-disk scsi1` gives it to VM "
+                   f"{cur['active']}" if beside else "the next refresh then takes it as the active slot"))
         # Every refusal below before the first change (a stray running slot's retire, the idle slot's destroy), so
         # each one leaves both slots as they were.
         # The new slot is made beside the data volume it's to take over, on whichever node HA has moved it to: that
@@ -456,9 +487,11 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
         if made_on != g.node:
             log.line(f"{name}: the new slot is made on {made_on}, beside VM {src}'s data volume")
             g.node = made_on
+        blank = False   # the new slot was given a new, blank data volume (or that was tried)
         try:   # the import and resize too: a half-made slot (a timed-out import, a SIGTERM) goes (Guest.discard)
             g.create_from(image, disk)
             if lt.get("dataVolume") and src is None:   # nothing to take over: a new, blank volume, as same-identity's
+                blank = True
                 pve.api_task(g.node, "set", g.api("/config"), "--scsi1",
                              f"{instance.DISK_STORAGE}:{lt['dataVolume']['sizeGiB']},discard=on")
             g.start()
@@ -484,6 +517,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                 try:
                     if g.exists():
                         kept = g.discard()
+                        if kept and blank:   # the only slot that holds a data volume
+                            kept += kept_advice(idle)
                 except Exception as e2:   # the next refresh retries; the active guest is untouched either way
                     log.line(f"couldn't destroy VM {idle}: {type(e2).__name__}: {e2}")
                 # No slot ran before this one, nor does the stopped active one now (HA may have started it since)
@@ -582,8 +617,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                         if g.exists():
                             kept = g.discard()
                             if kept:   # the next run would take it as the guest, and swap it
-                                kept += (f" once you've also destroyed the half-made VM {vmid}, after the volume is "
-                                         f"copied or freed (`qm destroy {vmid} --purge 1`); else it becomes the guest")
+                                kept += kept_advice(vmid)
                     except Exception as e2:
                         log.line(f"couldn't destroy VM {vmid}: {type(e2).__name__}: {e2}")
                     raise first_creation_failed(e, f"VM {vmid}", kept=kept) from None

@@ -24,8 +24,8 @@ def stop_deferred():
     needs KillMode=mixed, as pvebakery's have (units.render): under systemd's default, control-group, a stop also
     signals the block's own ssh and pvesh calls, and the put-back fails (its marker makes the next run try again). A
     stop in the instant before the block begins still skips it: a put-back's marker covers that. A cleanup has none:
-    the next refresh removes a half-made slot, template VM or worker, but takes a half-made same-identity VM for the
-    guest."""
+    the next refresh removes a half-made slot, template VM or worker, but takes a half-made same-identity VM, or a first
+    slot with its new data volume, for the guest."""
     got = []
     previous = signal.signal(signal.SIGTERM, lambda signum, frame: got.append((signum, frame)))
     if not callable(previous):
@@ -242,7 +242,8 @@ def resume_ct(lt, name, cur, state, log):
         if found == new:
             g.hooked = hook
             try:   # stopped, swapped back (its config too, if the swap set some), started, the hook again
-                g.swap_back(old, new, sw["gib"], sw["was"], log, sw.get("config"))
+                # No `size` in a marker of v0.16.0 or earlier: the new one's, as that release put it back
+                g.swap_back(old, new, sw.get("size", f"{sw['gib']}G"), sw["was"], log, sw.get("config"))
             except instance.BuildFailed as r:
                 raise instance.BuildFailed("refresh", "resume", f"a refresh of CT {vmid} onto {sw['image']} "
                                   f"({times.shown_time(sw['at'])}) was cut off with {new} in, and putting {old} back failed: "
