@@ -256,7 +256,8 @@ def summary(tree, now):
                              + (f"; VM {prev['vmid']} waits for its last linked clone" if prev.get("vmid") else ""))
             continue
         lines.append(f"• guest {g}: " + (f"VM {cur.get('active')} on {cur.get('image')}, "
-                                         f"refreshed {times.shown_time(cur.get('at'))}" if cur else "not created")
+                                         f"refreshed {times.shown_time(cur.get('at'))}" if set(cur) - {"half_made"}
+                                         else "not created")
                      + ("" if lt["enabled"] else " (disabled)"))
     try:   # the daily run's record of every node's release (releases.check)
         skew = common.load_json(daily_path()).get("releases")

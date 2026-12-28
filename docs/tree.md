@@ -701,11 +701,19 @@ be looked at: that's only a log line, and the destroy goes on.
 A new guest whose creation fails is normally removed. With such a volume there it's stopped and kept instead. For a
 same-identity VM, and for a slot that was given a new, blank `dataVolume` (the template's first slot, or the first since
 it got a `dataVolume`), always destroy the half-made one by hand too, after copying or freeing the volume (the ❌ has
-the command). While such a volume is there, a refresh refuses a same-identity VM that `guests.json` doesn't record, and
-a stopped slot that holds the data volume but isn't the active slot `guests.json` records. Once the volume is gone, or
-in the config after a rescan, the next refresh takes that VM as the guest, or that slot as the active one. The exception is
-a slot beside the recorded one while that runs: it's refused either way, as taking it would destroy the slot that runs.
-If the slot's `scsi1` is the guest's data (you moved it there by hand), never destroy it: the ❌ says what to do instead.
+the command). pvebakery records the kept VM, or one whose removal failed, in `guests.json` (`half_made`: its VMID and
+when Proxmox made it) and no refresh takes it as the guest, or as the active slot, until it's destroyed, even once the
+volume is gone or in its config after a rescan, or if you start it. After that the next refresh makes it again. A VM
+made or restored under that VMID since was made at another time, so it isn't taken for the half-made one. If the kept
+VM holds the guest's data (you moved it there by hand), never destroy it: the ❌ says what to do instead. A half-made
+slot without a data volume needs none of this: the next refresh makes it again itself once the volume is gone. If the
+time couldn't be read when the VM was recorded (`null`), any VM there counts as the half-made one, and every refresh
+refuses it, with a data volume or not, and never destroys it: the ❌ says how to settle it.
+
+If `guests.json` couldn't be written then (no quorum), the ❌ says so, and only what's there can tell: a refresh refuses
+a same-identity VM that `guests.json` doesn't record while a volume its config doesn't name is there, and a stopped slot
+that holds the data volume but isn't the recorded active slot while such a volume is there or the recorded one runs.
+A half-made container isn't recorded: one is left alone until it's started or destroyed by hand.
 
 **If the old slot won't start because its volume "does not exist".** Proxmox failed after it had renamed the volume and
 before it wrote either config: the old slot's `scsi1` still has the old name, and the volume is now named for the new
@@ -748,7 +756,7 @@ a volume found on neither slot (neither started), an old slot that won't start, 
 with the slot as its only member (kept through a handover, a put-back and a resumed one), the old slot busy when asked
 again,
 the first launch with a blank volume, both slots holding a volume, and a half-made slot kept with a blank one (refused,
-first or beside a running slot). What the stub can't show, `move_disk` with
+first or beside a running slot, and once the volume it was kept for is gone). What the stub can't show, `move_disk` with
 `target-vmid` on a real node, was checked by hand on Proxmox VE 9.3.1 (2026-12-17), on a ZFS pool storage, with two
 throwaway VMs without an OS on one node: the old one with a root disk and a 1 GiB `scsi1` holding a marker, replicated
 every minute to two other nodes; the new one with a root disk, replicated to one of them. In the refresh's order, but

@@ -12,6 +12,7 @@ hello's slots are VMs 9001/9002 on node2 (RefreshBase); this node is node1."""
 import io
 import signal
 from contextlib import redirect_stdout
+from unittest import mock
 
 import bakery
 from bakery import OTHER, pk
@@ -328,7 +329,7 @@ class TwoSlotsData(bakery.RefreshBase):
         self.run_it()
         self.assertEqual(self.vm(9001)["status"], "stopped")
         self.assertTrue(self.data(9001))
-        self.assertNotIn("hello", pk.load_json(pk.GUESTS))
+        self.assertEqual(set(self.guests()["hello"]), {"half_made"})
         first = self.alerts()[-1]
         self.node(fail=[])
         out = io.StringIO()
@@ -349,6 +350,66 @@ class TwoSlotsData(bakery.RefreshBase):
         with redirect_stdout(out):
             self.assertEqual(pk.refresh_all(self.tree, bakery.NOW), 0, out.getvalue())
         self.assertEqual((self.guests()["hello"]["active"], self.vm(9001)["status"]), (9001, "running"))
+        self.assertNotIn("half_made", self.guests()["hello"])
+
+    def keep_9001(self):
+        """Slot 9001, made with a new, blank volume, fails and is kept beside a volume that's gone since."""
+        self.node(fail=["9001|systemctl is-active -q hello.service"],
+                  strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        self.run_it()
+        self.assertEqual(self.vm(9001)["status"], "stopped")
+        self.assertTrue(self.data(9001))
+        self.node(fail=[], strays={})
+
+    def refused_9001(self):
+        """The next refresh leaves the half-made 9001 as it is and makes no slot to take over from it."""
+        with redirect_stdout(io.StringIO()):
+            fails = pk.refresh_all(self.tree, bakery.NOW)
+        self.assertIsNone(self.vm(9002), "no slot made to take over from it")
+        self.assertEqual(fails, 1)
+        self.assertIn("it's recorded there as half-made", self.alerts()[-1])
+        self.assertIn("`qm destroy 9001 --purge 1`", self.alerts()[-1])
+        self.assertIn('take "9001" out of `half_made` in hello', self.alerts()[-1])
+
+    def test_a_slot_kept_half_made_isnt_the_active_one_once_the_volume_is_gone(self):
+        # https://github.com/sethkor/pvebakery/issues/338
+        self.keep_9001()
+        self.refused_9001()
+        st = self.node()   # started by hand: still not the guest
+        st["vms"]["9001"]["status"] = "running"
+        self.node(st)
+        self.refused_9001()
+        self.assertIn("VM 9001 is running with a data volume", self.alerts()[-1])
+
+    def test_a_slot_kept_because_its_volumes_couldnt_be_listed_isnt_the_active_one_later(self):
+        # https://github.com/sethkor/pvebakery/issues/338
+        def refuse(g):
+            raise pk.subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        self.node(fail=["9001|systemctl is-active -q hello.service"])
+        with mock.patch.object(pk.Guest, "unreferenced", refuse):
+            self.run_it()
+        self.assertTrue(self.data(9001))
+        self.node(fail=[])
+        self.refused_9001()
+
+    def test_a_half_made_slot_whose_volumes_still_cant_be_listed_is_refused_as_half_made(self):
+        def refuse(g):
+            raise pk.subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        self.keep_9001()
+        with mock.patch.object(pk.Guest, "unreferenced", refuse):
+            self.refused_9001()
+        self.assertIn("The volumes named for it couldn't be listed: copy or free any", self.alerts()[-1])
+
+    def test_a_row_left_by_a_slot_destroyed_by_hand_doesnt_make_a_half_made_one_active(self):
+        # https://github.com/sethkor/pvebakery/issues/338
+        self.run_it()
+        self.assertEqual(self.guests()["hello"]["active"], 9001)
+        st = self.node()
+        st["vms"].pop("9001")
+        self.node(st)
+        self.keep_9001()   # the next image, under the VMID the row still has as the active slot
+        self.assertEqual(set(self.guests()["hello"]), {"half_made"}, "nothing of the slot that's gone")
+        self.refused_9001()
 
     def test_a_half_made_slot_with_a_blank_volume_never_costs_the_slot_that_runs(self):
         """A dataVolume added to a template whose slot runs without one: the new slot, with a blank volume, fails and

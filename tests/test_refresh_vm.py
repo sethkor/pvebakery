@@ -438,10 +438,151 @@ class Refresh(bakery.RefreshBase):
         self.node(fail=[])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(pk.refresh_all(self.tree, NOW), 1)
-        self.assertIn("guests.json doesn't record VM 9003, and local-zfs:vm-9003-disk-7", self.posts[-1][1])
+        self.assertIn("guests.json records VM 9003 as half-made, and local-zfs:vm-9003-disk-7", self.posts[-1][1])
         self.assertNotIn("still runs", self.posts[-1][1])
         self.assertEqual((self.vm(9003)["status"], self.vm(9003)["cfg"]["scsi0"]), ("stopped", disk),
                          "never swapped as if it were the guest")
+
+    def kept_same(self):
+        """hello-same's VM 9003, its first creation failed and kept beside a volume that's gone since."""
+        self.enable("hello-same")
+        self.node(fail=["9003|mountpoint -q /srv/data"], strays={OTHER: ["local-zfs:vm-9003-disk-7"]})
+        self.run_it()
+        self.assertEqual(self.vm(9003)["status"], "stopped")
+        self.node(fail=[], strays={})
+
+    def test_a_same_identity_vm_kept_half_made_is_never_the_guest_until_its_destroyed(self):
+        # https://github.com/sethkor/pvebakery/issues/338
+        self.kept_same()
+        disk = self.disk_of_same()
+        fails, _ = self.refresh_now()
+        self.assertEqual((fails, self.vm(9003)["status"], self.disk_of_same()), (1, "stopped", disk), "not swapped")
+        alert = self.posts[-1][1]
+        self.assertIn("guests.json records VM 9003 as half-made", alert)
+        self.assertIn("`qm destroy 9003 --purge 1`", alert)
+        self.assertNotIn("still runs", alert)
+        self.assertNotIn("hello-same", self.holds())
+        st = self.node()
+        st["vms"].pop("9003")
+        self.node(st)
+        self.assertEqual(self.refresh_now()[0], 0)
+        self.assertEqual(self.vm(9003)["status"], "running")
+        row = self.guests()["hello-same"]
+        self.assertEqual((row["active"], "half_made" in row), (9003, False))
+
+    def test_a_row_left_by_a_vm_destroyed_by_hand_doesnt_make_a_half_made_one_the_guest(self):
+        # https://github.com/sethkor/pvebakery/issues/338
+        self.enable("hello-same")
+        self.run_it()
+        st = self.node()
+        st["vms"].pop("9003")
+        self.node(st)
+        self.kept_same()   # the next image's first creation, under the VMID the row still has
+        self.assertEqual(set(self.guests()["hello-same"]), {"half_made"}, "nothing of the VM that's gone")
+        disk = self.disk_of_same()
+        fails, _ = self.refresh_now()
+        self.assertEqual((fails, self.vm(9003)["status"], self.disk_of_same()), (1, "stopped", disk), "not swapped")
+        self.assertIn("guests.json records VM 9003 as half-made", self.posts[-1][1])
+
+    def test_a_half_made_slot_under_a_gone_active_slots_vmid_never_costs_the_rollback(self):
+        # https://github.com/sethkor/pvebakery/issues/338
+        self.enable("hello")
+        for _ in range(3):
+            self.run_it()   # 9001 active on image 3, 9002 its rollback on image 2
+        st = self.node()
+        st["vms"].pop("9001")
+        self.node(st)
+        self.node(fail=["9001|systemctl is-active -q hello.service"], strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        self.run_it()
+        self.assertEqual(self.vm(9001)["status"], "stopped")
+        self.assertEqual(list(self.guests()["hello"]["half_made"]), ["9001"])
+        self.node(fail=[], strays={})
+        self.assertEqual(self.refresh_now()[0], 0)
+        self.assertEqual((self.vm(9002) or {}).get("image"), IMG2, "the rollback, not destroyed")
+        self.assertEqual(self.vm(9001)["status"], "running", "made again by itself: it holds no data volume")
+        row = self.guests()["hello"]
+        self.assertEqual((row["active"], "half_made" in row), (9001, False))
+
+    def test_a_slot_recorded_without_its_creation_time_is_never_destroyed(self):
+        """It may be another VM, restored there since: refused, stopped or running, until it's settled by hand."""
+        def unread(g):
+            raise subprocess.CalledProcessError(1, ["pvesh"], "", "planted")
+        self.enable("hello")
+        self.node(fail=["9001|systemctl is-active -q hello.service"], strays={OTHER: ["local-zfs:vm-9001-disk-7"]})
+        with mock.patch.object(pk, "creation_time", unread):
+            self.run_it()
+        self.assertEqual(self.guests()["hello"], {"half_made": {"9001": None}})
+        self.node(fail=[], strays={})
+        for status in ("stopped", "running"):
+            with self.subTest(status):
+                st = self.node()
+                st["vms"]["9001"].update(status=status, restored=True)
+                self.node(st)
+                self.assertEqual(self.refresh_now()[0], 1)
+                vm = self.vm(9001) or {}
+                self.assertEqual((vm.get("restored"), vm.get("status")), (True, status), "untouched")
+                self.assertIsNone(self.vm(9002))
+                self.assertIn("recorded as half-made without its creation time", self.posts[-1][1])
+                self.assertIn(f"row in {pk.guests_path()} (root)", self.posts[-1][1])
+        pk.write_json(pk.guests_path(), {"hello": {"half_made": {}}})   # as the ❌ says: running, and taken out
+        self.assertEqual(self.refresh_now()[0], 0)
+        self.assertTrue(self.vm(9001).get("restored"), "taken as the active slot: now the rollback")
+        self.assertEqual(self.guests()["hello"]["active"], 9002)
+
+    def test_a_vm_restored_under_a_half_made_ones_vmid_isnt_half_made(self):
+        self.kept_same()
+        st = self.node()
+        st["vms"]["9003"]["cfg"]["meta"] = "creation-qemu=10.1.2,ctime=1600000000"   # another VM: made at another time
+        self.node(st)
+        self.assertEqual(self.refresh_now()[0], 0)
+        self.assertEqual(self.vm(9003)["status"], "running")
+        self.assertNotIn("half_made", self.guests()["hello-same"])
+
+    def test_a_half_made_vm_that_cant_be_recorded_is_said_so(self):
+        self.run_it()
+        real = pk.write_json
+
+        def write_json(path, data):
+            if path == pk.guests_path():
+                raise OSError(30, "Read-only file system")
+            return real(path, data)
+        with mock.patch.object(pk, "write_json", write_json):
+            self.kept_same()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("guests.json couldn't be written, so it isn't recorded as half-made: destroy VM 9003 before",
+                      alert)
+        self.assertNotIn("hello-same", pk.load_json(pk.guests_path()))
+
+    def test_a_half_made_vm_whose_destroy_fails_is_recorded_too(self):
+        self.enable("hello-same")
+        self.node(fail=["9003|mountpoint -q /srv/data"])
+
+        def destroy(g):
+            raise RuntimeError("planted")
+        with mock.patch.object(pk.Guest, "destroy", destroy):
+            self.run_it()
+        alert = [t for a, t in self.posts if a][-1]
+        self.assertIn("the half-made VM 9003 may still be there, even running: cleaning it up failed (RuntimeError",
+                      alert)
+        self.assertIn("`qm destroy 9003 --purge 1`", alert)
+        self.assertNotIn("is removed", alert)
+        self.node(fail=[])
+        self.assertEqual(self.refresh_now()[0], 1)
+        self.assertIn("guests.json records VM 9003 as half-made", self.posts[-1][1])
+
+    def test_a_half_made_vm_is_refused_while_its_volumes_and_creation_time_cant_be_read(self):
+        def refuse(*a):
+            raise subprocess.CalledProcessError(1, ["pvesh"], "", "storage error")
+        with mock.patch.object(pk, "creation_time", refuse):
+            self.kept_same()
+        self.assertEqual(self.guests()["hello-same"], {"half_made": {"9003": None}})
+        with mock.patch.object(pk.Guest, "unreferenced", refuse):
+            self.assertEqual(self.refresh_now()[0], 1)
+        self.assertIn("guests.json records VM 9003 as half-made: its creation failed", self.posts[-1][1])
+        self.assertEqual(self.vm(9003)["status"], "stopped")
+
+    def disk_of_same(self):
+        return self.vm(9003)["cfg"]["scsi0"]
 
     def test_a_volume_on_another_storage_stops_it_too(self):
         self.rollback_slot(storages=[{"storage": "slow", "type": "zfspool", "pool": "tank/slow"}],

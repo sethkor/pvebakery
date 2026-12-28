@@ -644,6 +644,8 @@ elif me == "pvesh":
                           "description": opts.get("--description", ""), "onboot": opts["--onboot"],
                           "name": opts["--name"], "memory": opts["--memory"], "cores": int(opts["--cores"]),
                           "net0": opts["--net0"], "ipconfig0": opts["--ipconfig0"]}}
+        st["created"] = st.get("created", 1700000000) + 1   # as Proxmox: when it was made, never changed by a set
+        vms[v]["cfg"]["meta"] = f"creation-qemu=10.1.2,ctime={st['created']}"
         st.setdefault("images_of", {})[f"{DISK}:vm-{v}-disk-0"] = img
         save()
     elif a[0] == "set" and path.endswith("/resize"):

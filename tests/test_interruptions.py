@@ -113,7 +113,7 @@ class Interruptions(Helpers, bakery.BuildBase):
     # ---- the daily run
 
     def test_a_bad_daily_json_is_read_as_empty_and_written_afresh(self):
-        for text in ("{trunc", "\xff"):
+        for text in ("{trunc", "\xff", "[]"):   # the last is JSON, but not an object
             with self.subTest(text):
                 os.makedirs(pk.CLUSTER_LIB, exist_ok=True)
                 with open(pk.daily_path(), "w", encoding="latin-1") as f:
@@ -125,6 +125,21 @@ class Interruptions(Helpers, bakery.BuildBase):
                 self.assertEqual(started, ["hello"])
                 self.assertIn("daily.json", self.err.getvalue(), "said")
                 self.assertIn("debian-13-genericcloud", pk.load_json(pk.daily_path())["sources"])
+
+    def test_a_warning_over_a_bad_daily_json_still_posts_once_a_day(self):
+        """A refresh's warnings (drift, a small root disk) go through daily.json too, with no daily run to mend it."""
+        for text in ("{trunc", "[]"):
+            with self.subTest(text), mock.patch.object(self, "posts", []):
+                os.makedirs(pk.CLUSTER_LIB, exist_ok=True)
+                with open(pk.daily_path(), "w", encoding="utf-8") as f:
+                    f.write(text)
+                log = mock.Mock()
+                for _ in range(2):
+                    pk.daily_warn("hello", "drift:hello", NOW, ":warning: guest hello: drift", log)
+                self.assertEqual(self.posts, [(True, ":warning: guest hello: drift")])
+                log.line.assert_called_once()
+                self.assertIn("daily.json unreadable", log.line.call_args.args[0])
+                self.assertEqual(list(pk.load_json(pk.daily_path())["alerted"]), ["drift:hello"], "written afresh")
 
     def test_a_unit_that_doesnt_start_doesnt_hold_up_the_others(self):
         self.tree["pipelines"]["hello-ct"] = {**bakery.tree()["pipelines"]["hello-ct"], "enabled": True}
