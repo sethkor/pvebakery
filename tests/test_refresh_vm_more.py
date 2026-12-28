@@ -180,6 +180,14 @@ class RefreshMore(bakery.RefreshBase):
         self.assertRegex(c, rf"\nssh .*root@{OTHER} timeout -k 15 1 pvesh set "
                             rf"/nodes/{OTHER}/qemu/{SAME}/config --scsi0 ")
 
+    def test_a_255_is_the_import_limits_only_once_it_has_passed(self):
+        # over ssh, timeout's own KILL is the ssh client's 255, and so is a pvesh that fails
+        self.patch("run_on", mock.Mock(side_effect=subprocess.CalledProcessError(255, "ssh")))
+        with self.assertRaises(subprocess.CalledProcessError):
+            pk.pvesh_group(OTHER, "set", "/x", limit=900)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            pk.pvesh_group(OTHER, "set", "/x", limit=0)
+
     def test_a_stop_during_the_import_waits_for_its_end_then_puts_the_old_disk_back(self):
         # Raised at once it would kill only the ssh or the timeout here, and the put-back would meet the config lock
         disk = self.swapped_twice()
@@ -238,8 +246,8 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(len([k for k in self.vm(SAME)["cfg"] if k.startswith("unused")]), 1, "only the rollback")
 
     def test_the_units_give_a_put_back_its_worst_case(self):
-        # The put-back's worst case covers an import a stop waits for, two shutdowns, the agent's wait and the registration (a unit's
-        # TimeoutStopSec must be at least PUT_BACK_WORST)
+        # The put-back's worst case covers an import a stop waits for, two shutdowns, the agent's wait and the
+        # registration (a unit's TimeoutStopSec must be at least PUT_BACK_WORST)
         self.assertGreaterEqual(pk.PUT_BACK_WORST,
                                 pk.IMPORT_LIMIT + 30 + 2 * (pk.SHUTDOWN_TIMEOUT + 60) + pk.AGENT_WAIT)
 

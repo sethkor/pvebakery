@@ -164,10 +164,13 @@ def pvesh_group(node, *args, limit):
     child, so qemu-img runs on, and for a VM on another node that child is only pvesh's ssh there, whose remote pvesh
     keeps the lock and may still finish the change. Raises CalledProcessError, or TimeoutExpired at the limit."""
     argv = ["timeout", "-k", "15", str(limit), tool(node, config.PVESH), *args]
+    began = time.monotonic()
     try:
         run_on(node, argv, limit + 30)
     except subprocess.CalledProcessError as e:
-        if e.returncode in (124, 137, -9):   # as hooks.archive's (distribution): TERM at <limit>, or its KILL
+        # timeout's 124: TERM sent at <limit>. Its KILL reaches timeout itself too: -9 here, 137 from a shell, and over
+        # ssh the client's 255, as pvesh's own failure or a lost connection is: the limit's only once that has passed
+        if e.returncode in (124, 137, -9) or (e.returncode == 255 and time.monotonic() - began >= limit):
             raise subprocess.TimeoutExpired(argv, limit) from None
         raise
 
