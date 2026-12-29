@@ -504,6 +504,11 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.17.2**: nothing to change in the site config or the tree, unless your tree has a copy of an Ubuntu VM example
+  (below). pvebakery itself is the same as v0.17.1: the changes are in the examples, the agent skill and the docs.
+  - **If your tree has a copy of `hello-ubuntu` or `hello-ubuntu26` with a 4 GiB root disk,** its build can run out of
+    space when Ubuntu has a newer kernel than its cloud image. The examples' recipes are now 1.0.1, with
+    `rootDiskGiB: 8`. Do the same in yours, as a new recipe version, and name it in your pipeline.
 - **v0.17.1**: nothing to change in the site config or the tree.
   - **A recipe removed from the tree, with all its images and manifests, no longer counts as manifests behind.** Its
     pipeline's entry in `state.json` gave a ⚠️ a day and kept every recipe's old baselines on every node. `distribute`
