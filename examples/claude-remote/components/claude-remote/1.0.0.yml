@@ -13,9 +13,10 @@ phases:
         action: ExecuteBash
         inputs:
           commands:
-            # git for the sessions' clones, tmux for the login, procps for ps (the idle check), logrotate for the log
+            # git and openssh-client for the sessions' clones, tmux for the login, procps for ps (the idle check),
+            # logrotate for the log
             - export DEBIAN_FRONTEND=noninteractive
-            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends git tmux procps curl ca-certificates logrotate
+            - apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends git openssh-client tmux procps curl ca-certificates logrotate
             # No sshd: nothing listens; the guest agent is the only way in
             - apt-get -o DPkg::Lock::Timeout=600 purge -y -q openssh-server
             - apt-get -o DPkg::Lock::Timeout=600 autoremove -y -q
@@ -51,6 +52,7 @@ phases:
             - systemctl is-enabled -q claude-remote.service
             - for s in launch check idle; do test -x "/usr/local/sbin/claude-remote-$s"; done
             - grep -qx 'su rc rc' /etc/logrotate.d/claude-remote
+            - for c in ssh ssh-keygen ssh-keyscan; do command -v "$c" >/dev/null; done
             - test ! -e /usr/sbin/sshd
   - name: test
     steps:
