@@ -10,7 +10,7 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 | File | What |
 |---|---|
 | `components/claude-code/1.0.0.yml` | Claude Code from Anthropic's signed apt repository (key fingerprint checked), pinned to the version the recipe resolved; the repository removed again, and `DISABLE_UPDATES=1` in `/etc/environment` and the unit, so it never updates itself |
-| `components/claude-remote/1.0.0.yml` | User `rc` (home `/data/rc`, on the data volume), the `claude-remote` system unit, its launch, health and idle scripts (`components/claude-remote/1.0.0/`), git and tmux; `openssh-server` purged |
+| `components/claude-remote/1.0.0.yml` | User `rc` (home `/data/rc`, on the data volume), the `claude-remote` system unit, its launch, health and idle scripts (`components/claude-remote/1.0.0/`), git, `openssh-client` and tmux; `openssh-server` purged |
 | `recipes/claude-remote/1.0.0.yml` | `kind: vm`, Debian 13, Claude Code at `{resolve: claude-code-stable}`, then the server |
 | `infrastructure/default.yml` | As in `hello`. Its build instances also reach `downloads.claude.ai`, and pvebakery's runner node reaches it to resolve the version: allow them in your firewall |
 | `distribution/every-node.yml` | As in `hello` |
@@ -24,7 +24,7 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 template's file `/etc/pvebakery/claude-remote.env`: one name for every slot, so your devices list one environment
 across rebuilds. The unit starts only once `/data` is mounted and someone has logged in; until then it's skipped, not
 failed. It connects outwards only (HTTPS to Anthropic), so it needs no inbound rule; the sessions it runs need
-whatever outbound access your work does (GitHub for clones, say). Its clock is kept right by Debian's own time
+whatever outbound access your work does (GitHub for clones, say: [Cloning over SSH](#cloning-over-ssh)). Its clock is kept right by Debian's own time
 client over NTP (UDP port 123 out): if your firewall blocks that, add a component that takes the time from the host
 instead ([docs/tree.md](../../docs/tree.md#two-things-a-component-should-get-right)). Don't set
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
@@ -104,6 +104,26 @@ refresh never touches the login.
 
 Anyone who is root on a node, or can restore the VM's backup, can read the login: treat both as access to the
 claude.ai account.
+
+## Cloning over SSH
+
+Only if your sessions clone private repositories, or push. Pin GitHub's RSA host key and use an RSA-4096 key: NIST
+disallows Ed25519 and P-256 (the type of GitHub's ECDSA host key) after 2027
+([NIST](https://csrc.nist.gov/projects/crypto-transitions)). Both live in `rc`'s home on the data volume, so once is
+enough. As root on the guest's node, with `VMID` the active slot:
+
+```sh
+qm guest exec VMID -- runuser -u rc -- install -d -m 0700 /data/rc/.ssh
+qm guest exec VMID -- runuser -u rc -- sh -c 'ssh-keyscan -t rsa github.com > /data/rc/.ssh/known_hosts'
+qm guest exec VMID -- runuser -u rc -- ssh-keygen -lf /data/rc/.ssh/known_hosts
+qm guest exec VMID -- runuser -u rc -- sh -c 'ssh-keygen -q -t rsa -b 4096 -N "" -C claude-remote -f /data/rc/.ssh/id_rsa'
+qm guest exec VMID -- cat /data/rc/.ssh/id_rsa.pub
+```
+
+The second command replaces any `known_hosts` already there. Go on only if the third prints the RSA fingerprint [GitHub
+publishes](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+Add the public key the last one prints to one repository as a deploy key, with write access only if sessions push: every
+session can read the private key, so don't add it to your account.
 
 ## Why a VM, not a container
 
