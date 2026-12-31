@@ -119,11 +119,11 @@ rest. A tag push on its own releases nothing.
    release's provenance", the attestation). If `main` moved between the tag and the run, it refuses: tag the new
    head with a new version.
 
-Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on
-(it should be), a published release's tag and files can't be changed, only its title and notes. Because
-a release is a Run workflow on `main`, its provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify` in docs/install.md
-checks: a release made any other way (a workflow on a pushed branch, say) fails that check. A `v*` tag ruleset
-blocking updates and deletions keeps a published tag where it is.
+Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on (it
+should be), a published release's tag and files can't be changed, only its title and notes. Because a release is a Run
+workflow on `main`, its provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify`
+in docs/install.md checks: a release made any other way (a workflow on a pushed branch, say) fails that check. A `v*`
+tag ruleset blocking updates and deletions keeps a published tag where it is.
 
 The release key is `pvebakery-release`, RSA-4096, listed in `.github/allowed_signers` (fingerprint
 `SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg`); a tag signed by any other key is refused. It signs every
