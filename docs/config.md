@@ -515,7 +515,8 @@ entry below says what to change; read it before you deploy that release.
     post-quantum hybrids `mldsa44-ed25519` (OpenSSH 10.6 or later) and `mldsa87-p384` (10.7 or later). `hostKey` takes
     a list of one or two `{name, type}`, `readBack` and `authorizedKey` a `type`, and a warm pool a `hostKeyType`
     ([the types](tree.md#ssh-key-types)). A `files` entry's `knownHost` key may be any of the four.
-    To change a container's host key with no changed-key warning, offer both for a while ([how](tree.md#rotating-a-containers-host-key)).
+    To change a container's host key with no changed-key warning, offer both for a while
+    ([how](tree.md#rotating-a-containers-host-key)).
   - **A container's first launch reads its host key before it makes the container.** One that's damaged, or that doesn't
     match its `.pub`, used to leave a stopped container that nothing launched again until it was destroyed. Now no
     container is made, and each run tries again.
