@@ -11,7 +11,7 @@ import shlex
 import subprocess
 import time
 
-from pvebakery import common, config, configdrift, instance, launch, pipeline, pve, schema, secretsrc
+from pvebakery import common, config, configdrift, instance, launch, pipeline, pve, schema, secretsrc, sshkeys
 
 
 # ---- launch templates and instance refresh --------------------------------------------------------------------
@@ -468,7 +468,7 @@ class Guest(instance.Instance):
         if "content" in f:
             return f["content"]
         with open(os.path.join(SECRETS_DIR, f["from"]), encoding="utf-8") as fh:
-            return f"{f['knownHost']} {launch.public_key(fh.read(), f['from'])}\n"
+            return f"{f['knownHost']} {launch.public_key(fh.read(), f['from'], tuple(sshkeys.KEY_TYPES))}\n"
 
     def push_files(self):
         """The template's `files` (nothing secret, 0644), at launch."""
@@ -500,9 +500,10 @@ class Guest(instance.Instance):
 
     def read_back(self):
         """Each `readBack` file (an SSH public key the guest made on its first start) from the guest into
-        SECRETS_DIR, checked to be one ed25519 key and written in a fixed shape, so a guest can't put anything else
-        there (whatever consumes it may render it into an authorized_keys line). Returns the names whose key changed; what each
-        held before is kept in self.replaced ({name: old text, "" for none}) for a handover that fails."""
+        SECRETS_DIR, checked to be one key of the entry's type and written in a fixed shape, so a guest can't put
+        anything else there (whatever consumes it may render it into an authorized_keys line). Returns the names whose
+        key changed; what each held before is kept in self.replaced ({name: old text, "" for none}) for a handover that
+        fails."""
         changed = []
         self.replaced = {}
         for r in self.lt.get("readBack") or []:
@@ -511,7 +512,7 @@ class Guest(instance.Instance):
                 raise instance.BuildFailed("refresh", "read back", f"{self.name}: {r['from']}: exit {code}: {common.tail(err)}")
             if instance.stdout_cut(self):
                 raise instance.BuildFailed("refresh", "read back", f"{self.name}: {r['from']}: cut by the guest agent")
-            key = f"{launch.public_key(out, r['from'])} {self.name}\n"
+            key = f"{launch.public_key(out, r['from'], (r.get('type', sshkeys.DEFAULT),))} {self.name}\n"
             dest = os.path.join(SECRETS_DIR, r["to"])
             try:
                 with open(dest, encoding="utf-8") as f:
@@ -689,14 +690,13 @@ class Guest(instance.Instance):
         self.log.line(f"{self.name}: runner registered with GitHub")
 
 
-# An LXC launch template's guest: made through the cluster API from its image in <STORAGE>:vztmpl, its host key,
+# An LXC launch template's guest: made through the cluster API from its image in <STORAGE>:vztmpl, its host keys,
 # secrets and files written into the stopped root filesystem before its first start (`pct push` needs a running
 # container), then driven by `pct exec` on its node like the build's containers.
 SSH_KEYGEN = config.env("SSH_KEYGEN", "ssh-keygen")
-OTHER_HOST_KEYS = tuple(f"ssh_host_{t}_key{x}" for t in ("rsa", "ecdsa", "dsa") for x in ("", ".pub"))
-# Our ed25519 key the only one sshd offers: a new root filesystem's first start is a first boot (pct create deletes
+# Our host keys the only ones sshd offers: a new root filesystem's first start is a first boot (pct create deletes
 # /etc/machine-id, and so does a refresh: first_boot()), so Debian trixie's sshd-keygen.service (ConditionFirstBoot=yes,
-# ssh-keygen -A) makes RSA and ECDSA keys then; with a HostKey line sshd loads only the keys named. In
+# ssh-keygen -A) makes the types that are missing then; with a HostKey line sshd loads only the keys named. In
 # BASELINE_SKIP_LXC.
 # A same-identity container's `launchHook`: launch-hooks/<name>.sh in the tree (config.TREE: --root, else the site
 # config's tree), run as root on the container's node.
@@ -708,7 +708,14 @@ def hooks_dir():
 
 
 HOOK_WAIT = 300   # seconds
-HOST_KEY_CONF = ("/etc/ssh/sshd_config.d", config.HOST_KEY_DROPIN, "HostKey /etc/ssh/ssh_host_ed25519_key\n")
+
+
+def host_key_conf(types):
+    """The sshd drop-in naming a container's host keys, as (directory, file, text)."""
+    return (f"{sshkeys.SSH_DIR}/sshd_config.d", config.HOST_KEY_DROPIN, sshkeys.sshd_conf(types))
+
+
+HOST_KEY_CONF = host_key_conf((sshkeys.DEFAULT,))   # a template's that names no type
 # What `pct create` does to a new container's root filesystem (pve-container's Setup/Base.pm post_create_hook) that a
 # same-identity refresh's extract (EXTRACT) doesn't, done by first_boot() before the new root filesystem's first start:
 # - its /etc/machine-id deleted (clear_machine_id), so that start is a first boot, as a created container's is. The
@@ -807,6 +814,7 @@ class CtGuest(Guest):
     Unprivileged with nesting, as the build's containers."""
     kind, word, sid_prefix = "lxc", "CT", "ct"
     hooked = False   # launch_hook() ran: a refresh put back must run it again for the old root filesystem
+    host_keys = None   # read_host_keys()
 
     def on_node(self, argv, input="", timeout=120, capped=False):
         """<argv> (pct, pvesm or lxc-usernsexec) on this guest's node: here, or over the nodes' pinned root SSH as
@@ -934,24 +942,58 @@ class CtGuest(Guest):
         self.write_rootfs(root, "rm", *SNAKEOIL_KEY, what="the image's snakeoil key")
         self.log.line(f"{self.name}: the image's snakeoil key deleted; {SNAKEOIL_UNIT} makes its own at its first boot")
 
-    def host_key(self):
-        """The template's hostKey in SECRETS_DIR (private key and .pub), made there on the first launch, so it outlives every container made from the template. Checked: the .pub is
-        one ed25519 key, the private key's. Returns (private key text, .pub line)."""
-        name = self.lt["hostKey"]
+    def host_key(self, name, t):
+        """The host key <name> of type <t> (the template's hostKey) in SECRETS_DIR, private key and .pub, made there on
+        the first launch or swap that names it, so it outlives every container made from the template. Checked: the
+        .pub is one key of that type, the private key's. Returns (private key text, .pub line)."""
         path = os.path.join(SECRETS_DIR, name)
+
+        def keygen(cant, *args):
+            try:
+                return pve.run([SSH_KEYGEN, *args, "-f", path], input="")
+            except subprocess.CalledProcessError as e:
+                raise instance.BuildFailed("refresh", "host key", f"{name}: this node's ssh-keygen {cant}: "
+                                           + common.tail(e.stderr or "", 1)) from None
         if not (os.path.isfile(path) and os.path.getsize(path)):
             for x in (path, path + ".pub"):
                 if os.path.lexists(x):
                     os.remove(x)
             os.makedirs(SECRETS_DIR, exist_ok=True)
-            pve.run([SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", f"root@{self.name}", "-f", path], input="")
-            self.log.line(f"{self.name}: new SSH host key {name} in {SECRETS_DIR}")
+            keygen(f"can't make a {t} key{sshkeys.needs(t)}", "-q", *sshkeys.KEY_TYPES[t].keygen, "-N", "",
+                   "-C", f"root@{self.name}")
+            self.log.line(f"{self.name}: new SSH host key {name} ({t}) in {SECRETS_DIR}")
         with open(path + ".pub", encoding="utf-8") as f:
-            pub = launch.public_key(f.read(), name + ".pub")
-        if launch.public_key(pve.run([SSH_KEYGEN, "-y", "-f", path], input=""), name) != pub:
+            pub = sshkeys.parse(f.read(), (t,))
+        if not pub:   # most likely the template gave the name of a key it had another type
+            raise instance.BuildFailed("refresh", "host key", f"{name}.pub isn't one {t} public key, and a key that's "
+                                       "there is never made again: a key of another type needs a name of its own")
+        cant = "can't read it (damaged, or it has a passphrase"
+        if sshkeys.KEY_TYPES[t].since:   # made on another node, say
+            cant += f", or this node's OpenSSH is older than {sshkeys.KEY_TYPES[t].since}, which {t} needs"
+        if launch.public_key(keygen(cant + ")", "-y"), name, (t,)) != pub:
             raise instance.BuildFailed("refresh", "host key", f"{name}.pub isn't {name}'s public key")
         with open(path, encoding="utf-8") as f:
             return f.read(), f"{pub} root@{self.name}\n"
+
+    def read_host_keys(self):
+        """The template's host keys, made if they aren't there yet (host_key), for push_identity: before anything of
+        the container is made or changed, so one this node can't make or read fails with nothing to undo."""
+        self.host_keys = [(sshkeys.KEY_TYPES[t].file, *self.host_key(name, t))
+                          for name, t in sshkeys.host_keys(self.lt)]
+
+    def check_host_keys(self):
+        """In the running container: its OpenSSH reads each host key of the template and its sshd offers those alone. A
+        type newer than the image's OpenSSH fails here, with the old root filesystem put back, and not silently (sshd
+        starts with the keys it can load). A template with the one default key isn't asked: its health check is."""
+        types = [t for _, t in sshkeys.host_keys(self.lt)]
+        if not types or types == [sshkeys.DEFAULT]:
+            return
+        code, out, err = self.exec("set -eu\n" + sshkeys.offered_script(types, only=True), 60, "host keys")
+        if code != 0:
+            raise instance.BuildFailed("refresh", "host keys", f"{self.name}: sshd wouldn't offer {' and '.join(types)}"
+                                       f"{''.join(map(sshkeys.needs, types))}: "
+                                       + ("timed out" if code is None else common.tail(err or out)))
+        self.log.line(f"{self.name}: sshd offers {' and '.join(types)}")
 
     def path_of(self, vol):
         """The node's path of volume <vol> (a container's dataset), or BuildFailed."""
@@ -966,21 +1008,26 @@ class CtGuest(Guest):
 
     def push_identity(self, vol=None):
         """Before the first start of a root filesystem (the container's, or <vol>, a refresh's new one, which first gets
-        what `pct create` would have done: first_boot()): the host key (and no other: Proxmox's create made rsa and
-        ecdsa ones too) with the sshd drop-in that makes it the only one offered, the secrets (GUEST_SECRETS 0700, each
+        what `pct create` would have done: first_boot()): the host keys (and no other: Proxmox's create made its
+        own) with the sshd drop-in that makes them the only ones offered, the secrets (GUEST_SECRETS 0700, each
         0600) and the files (0644), as the container's mapped root."""
         root = self.path_of(vol or self.disk())
         if vol:   # a refresh's: what the extract left out of `pct create` (a launch's create did it already)
             self.first_boot(root)
-        if self.lt.get("hostKey"):
-            key, pub = self.host_key()
-            self.write_rootfs(root, "rm", "/etc/ssh", *OTHER_HOST_KEYS, what="Proxmox's other host keys")
-            self.write_rootfs(root, "write", "/etc/ssh", "ssh_host_ed25519_key", "600", content=key, what="host key")
-            self.write_rootfs(root, "write", "/etc/ssh", "ssh_host_ed25519_key.pub", "644", content=pub,
-                              what="host key")
-            d, f, conf = HOST_KEY_CONF
+        named = sshkeys.host_keys(self.lt)
+        if named:
+            if self.host_keys is None:
+                self.read_host_keys()
+            types = [t for _, t in named]
+            self.write_rootfs(root, "rm", sshkeys.SSH_DIR, *sshkeys.other_files(types),
+                              what="Proxmox's other host keys")
+            for file, key, pub in self.host_keys:
+                self.write_rootfs(root, "write", sshkeys.SSH_DIR, file, "600", content=key, what="host key")
+                self.write_rootfs(root, "write", sshkeys.SSH_DIR, file + ".pub", "644", content=pub, what="host key")
+            d, f, conf = host_key_conf(types)
             self.write_rootfs(root, "write", d, f, "644", content=conf, what=f"{d}/{f}")
-            self.log.line(f"{self.name}: host key {self.lt['hostKey']} written, the only one sshd offers")
+            self.log.line(f"{self.name}: host key {' and '.join(n for n, _ in named)} written, the only "
+                          f"{'one' if len(named) == 1 else 'ones'} sshd offers")
         sec = self.lt.get("secrets") or []
         if sec:
             values = self.secret_values()
@@ -1031,8 +1078,9 @@ class CtGuest(Guest):
                               + common.tail(r.stderr or r.stdout, 3))
 
     def prepare(self):
-        """After the first start (its secrets and files went in before it): data volume, launch hook, launch command,
-        health check."""
+        """After the first start (its secrets and files went in before it): its host keys, data volume, launch hook,
+        launch command, health check."""
+        self.check_host_keys()
         if self.lt.get("dataVolume"):
             self.mount_data()
         if self.lt.get("launchHook"):

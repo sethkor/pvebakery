@@ -405,12 +405,12 @@ the volume is moving puts it back and starts the old slot, stopped before or not
 What a launch or refresh does, in order: the guest is made from the image (a container made by `pct create` then gets
 the image's own cron and shadow files back, before its first start; a same-identity refresh's new root filesystem gets
 what `pct create` would have done: its machine-id deleted, and the image's snakeoil key, if it kept one, replaced by
-Proxmox's first-boot unit); secrets and files go in (a container's before its first start, with its host key); the
-data volume is mounted; the launch hook (containers) runs; the launch command runs; the GitHub runner (VMs) is
-registered; then the health check must pass. A refresh that fails in the new guest's health check, data volume, launch
-command, launch hook or handover, or whose image file isn't the published one (its sha512 isn't its manifest's), is
-**held**: not tried again until the template (or its hook script) changes, a newer image arrives, or a refresh is
-asked for by name.
+Proxmox's first-boot unit); secrets and files go in (a container's before its first start, with its host keys); its
+sshd is checked to offer them, if any is of another type than `ed25519`; the data volume is mounted; the launch hook
+(containers) runs; the launch command runs; the GitHub runner (VMs) is registered; then the health check must pass. A
+refresh that fails in the new guest's health check, host key check (its sshd's), data volume, launch command, launch
+hook or handover, or whose image file isn't the published one (its sha512 isn't its manifest's), is **held**: not
+tried again until the template (or its hook script) changes, a newer image arrives, or a refresh is asked for by name.
 
 ### two-slots and same-identity
 
@@ -442,7 +442,7 @@ two-slots template may have.
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
 | `files[].path` | yes | An absolute path, not `<guest.config_dir>/secrets` or under it (that is what `secrets` is for). Each path once |
 | `files[].content` | one of | The file's text |
-| `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>` |
+| `files[].knownHost` + `files[].from` | one of | A host name with a domain (`git.example.com`) and a `.pub` file in `secrets.dir`: the file is the line `<knownHost> <key>`, the key of any of the [types](#ssh-key-types) |
 | `healthCheck.baked` | one of | A shell command: what the image alone makes true. The build's test stage runs it too, for every launch template of the recipe, enabled or not, and a failure fails the build |
 | `healthCheck.command` | one of | A shell command: what only the launch makes true (secrets, files, data volume, hook, runner). A launch or refresh runs `baked` then `command`; both must pass, within 12 tries of up to 60 s, 10 s apart. `healthCheck` needs at least one of the two |
 | `healthCheck.logPassing` | no | `true` or `false` (default). `true`: a passing try's last line on stderr is logged ("health check passed, and said: …", up to 200 characters), so a check can pass and still say what an operator should read; the check must then print no secret on stderr. Off, nothing a passing check prints is logged |
@@ -450,9 +450,9 @@ two-slots template may have.
 | `pin` | no | An image file of this recipe, `<naming.image_prefix>-<recipe>-<x.y.z>-<n>.qcow2` (VM) or `.tar.zst` (container). The guest runs it instead of the newest image, and it is never pruned |
 | `guestName` | no | 2 to 42 lower-case letters, digits and `-`, starting with a letter and not ending with `-`. The guest is named `<guestName>-<vmid>` (default `<name>-<vmid>`); cloud-init makes that a VM's hostname, so it's 63 characters at most (not checked for a container with its own `hostname`, nor for template VMs, which never start): a template with a long `name` needs a `guestName` |
 | `hostname` | no | Same-identity containers only. Same format as `guestName`, unique across templates. The container's hostname at a fresh launch instead of `<guestName>-<vmid>`. A refresh keeps the existing one |
-| `hostKey` | no | Containers only. A file name in `secrets.dir` (not ending `.pub`) for the container's ed25519 SSH host key. Made there, with its `.pub`, at the first launch; written into every new root filesystem as the only host key sshd offers |
+| `hostKey` | no | Containers only. The container's SSH host key: a file name in `secrets.dir` (not ending `.pub`) for an `ed25519` one, or a list of one or two `{name, type}` with different names and types ([key types](#ssh-key-types)). Made there, with its `.pub`, at the first launch or swap that names it, and never made again while the file is there, so a key of another type needs a new name; written into every new root filesystem as the only host keys sshd offers. Two are for a [rotation](#rotating-a-containers-host-key) |
 | `launchHook` | no | Same-identity containers only. The name of `launch-hooks/<name>.sh` (`[a-z][a-z0-9-]{0,40}`), which must exist. See [Launch hooks](#launch-hooks) |
-| `readBack` | no | `two-slots` VMs only. A list of `{from, to}`: `from` an absolute path in the guest holding one ed25519 public key; `to` a file name in `secrets.dir` ending `-active.pub`. After the new slot is healthy its key is copied there; if it changed, the site config's `hooks.after_readback` command runs ([config.md](config.md#hooks)). Needs `handoverCheck` |
+| `readBack` | no | `two-slots` VMs only. A list of `{from, to}`, each with an optional `type`: `from` an absolute path in the guest holding one public key of that [type](#ssh-key-types) (`ed25519` if left out; any other key fails the refresh); `to` a file name in `secrets.dir` ending `-active.pub`. After the new slot is healthy its key is copied there; if it changed, the site config's `hooks.after_readback` command runs ([config.md](config.md#hooks)). Needs `handoverCheck` |
 | `handoverCheck.command` | with `readBack` | A shell command run in the new slot every 20 s, for up to 15 minutes, after the keys are read back. The old slot is stopped only once it passes; if it never does, the old keys are put back, the new slot is stopped and the refresh is held. Not run when no slot was running before. Required with `readBack` and refused without it |
 | `ha` | no | `true` or `false` (default). An HA resource for the guest, requested state `started`. Needs `replicate: true` |
 | `replicate` | no | `true` or `false` (default). A replication job to every other online node, on the site config's `refresh.replicate_schedule` |
@@ -586,6 +586,52 @@ In both cases:
   refresh.
 - A swap onto the same image happens only for another difference or a changed secret, as before: `--force` skips the
   `idleCheck` and nothing else.
+
+### SSH key types
+
+What `hostKey[].type`, `readBack[].type`, a warm pool's `hostKeyType` and `authorizedKey.type` take:
+
+| Type | The key's algorithm | OpenSSH |
+|---|---|---|
+| `ed25519` | `ssh-ed25519`, the default | any |
+| `ecdsa-p384` | `ecdsa-sha2-nistp384` | any |
+| `mldsa44-ed25519` | `ssh-mldsa44-ed25519`, post-quantum hybrid | 10.6 or later |
+| `mldsa87-p384` | `ssh-mldsa87-p384`, post-quantum hybrid | 10.7 or later |
+
+**`check` can't tell which OpenSSH a guest has, so the build and the refresh do.** For a `hostKey` or `hostKeyType`
+other than `ed25519`, the build's test stage (for a template with a `healthCheck.baked`) makes a throwaway key of the
+type in the test instance, and checks that OpenSSH there reads it and that sshd's config (`sshd -T`) has its file and
+its algorithm. A launch or refresh checks the real guest the same way. A container's refresh that fails it gets the old
+root filesystem back and is held; a container's first launch is left stopped, as after any failure. A warm pool has
+already taken a worker out by then, and tries again at every run, so give its template a `healthCheck.baked`.
+Debian 13's OpenSSH is 10.0, so it has neither ML-DSA type. The clients need the type as well.
+
+**A container's host key is made and read by `ssh-keygen` on the node that runs the refresh, so that node's OpenSSH
+has to have the type too.** This comes first: when it fails (the node lacks the type, or a key file is damaged or
+doesn't match its `.pub`), no container is made and a running one isn't touched. It isn't held: each run tries again
+and alerts, so it goes through once the node's OpenSSH or the file is put right.
+
+### Rotating a container's host key
+
+A container keeps its host key until its launch template says otherwise: nothing moves an `ed25519` one by itself. To
+change it with no changed-key warning, offer both for a while:
+
+1. Name both, the one it has first, and the new one by a name of its own (the old name with a new `type` is refused at
+   the next swap, before anything is changed):
+   ```yaml
+   hostKey:
+     - {name: web-ssh-host-ed25519, type: ed25519}
+     - {name: web-ssh-host-p384, type: ecdsa-p384}
+   ```
+   The new one is made at the container's next swap, a new image's for example. `hostKey` alone isn't reported as drift
+   and `pvebakery refresh <name>` doesn't swap for it.
+2. Once it has been swapped, give clients the new key, from `web-ssh-host-p384.pub` in `secrets.dir`. An OpenSSH client
+   that has the old key goes on using it, and with `UpdateHostKeys` adds the new one by itself.
+3. When every client has it, name only the new one: `hostKey: [{name: web-ssh-host-p384, type: ecdsa-p384}]`. From the
+   next swap a client that has only the old key gets the warning. The old key's files stay in `secrets.dir`: delete them.
+
+A health check that names a key's file (`/etc/ssh/ssh_host_ed25519_key`) changes with step 3; the new types' files are
+`ssh_host_ecdsa_key`, `ssh_host_mldsa44_ed25519_key` and `ssh_host_mldsa87_p384_key`.
 
 ### On demand guests
 
@@ -823,6 +869,7 @@ small one to start from. The contract:
 | `network.vlan` | yes | `null` or 1 to 4094 |
 | `network.address` | yes | `dhcp` |
 | `authorizedKey.from` | yes | An absolute path in the dispatcher: its public key |
+| `authorizedKey.type` | no | That key's [type](#ssh-key-types), `ed25519` if left out; any other key fails the refresh |
 | `authorizedKey.to` | yes | An absolute path in each worker: written as `restrict,from="<fromAddresses>" <key> <dispatcher>` |
 | `authorizedKey.fromAddresses` | yes | A non-empty list of `a.b.c.d`: the dispatcher slots' addresses |
 | `pool.file` | yes | An absolute path in the dispatcher: the worker list pvebakery writes |
@@ -834,6 +881,7 @@ small one to start from. The contract:
 | `healthCheck` | yes | As for two-slots |
 | `pin` | no | An image file of this recipe ending `.qcow2` |
 | `guestName` | no | As for two-slots |
+| `hostKeyType` | no | The [type](#ssh-key-types) of the worker host key the pool file lists. Left out, or `ed25519`: the one its first boot made. Any other: pvebakery makes one in each worker before its `clean` snapshot, and the refresh fails if the worker's sshd wouldn't offer it. The worker's sshd still offers its other host keys; only this one is in the list. Changing it makes the workers again, one at a time |
 | `enabled` | yes | `true` or `false` |
 
 A warm pool takes no `vmids`, `node`, `secrets`, `dataVolume`, `ha`, `replicate` or `refreshWindow`. Warm pools are
@@ -911,7 +959,8 @@ one, [examples/labgate-gateway](../examples/labgate-gateway/), whose hook import
 - A `launchHook` names a file in `launch-hooks/`.
 - Strategy and kind rules: `dataVolume` with two-slots needs `healthCheck.baked` and no `readBack`; `mac` not with
   two-slots, `macs` two-slots only; two-slots needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
-  `swapMiB` and `hostKey` containers only; `hostname` and `launchHook` same-identity containers only; `replaces` and
+  `swapMiB` and `hostKey` containers only, a list of `hostKey`s one or two of different names and types; every SSH key
+  type is one of [the four](#ssh-key-types); `hostname` and `launchHook` same-identity containers only; `replaces` and
   `githubRunner` same-identity VMs only; `onDemand` same-identity VMs only, not with `ha`; `haRule` same-identity or
   two-slots, with `ha`; `ha` needs `replicate`.
 - No file in the tree names the `local` storage or `/var/lib/vz`.

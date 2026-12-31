@@ -38,8 +38,8 @@ LINE_END = re.compile(rb"\r\0?\n?|\n")   # CRLF, CR or LF, in UTF-16 too
 PATTERNS = [
     ("pem-block", re.compile(r"-----BEGIN [A-Z0-9 ]+-----"), False),
     ("ssh-public-key", re.compile(
-        r"(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp\d+|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)"
-        r"(?:-cert-v01@openssh\.com)? AAAA[0-9A-Za-z+/]{16,}"), True),
+        r"(?:ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-nistp\d+|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com"
+        r"|ssh-mldsa(?:44-ed25519|87-p384))(?:-cert(?:-v01@openssh\.com)?)? AAAA[0-9A-Za-z+/]{16,}"), True),
     ("slack-token", re.compile(r"xox[abposr]-[0-9A-Za-z-]{10,}"), True),
     ("slack-app-token", re.compile(r"xapp-\d-[0-9A-Za-z-]{10,}"), True),
     ("slack-webhook", re.compile(r"hooks\.slack\.com/services/T[0-9A-Z]{6,}/B[0-9A-Z]{6,}/[0-9A-Za-z]{16,}"), True),

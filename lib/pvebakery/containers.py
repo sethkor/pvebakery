@@ -14,7 +14,7 @@ from pvebakery import (common, config, configdrift, guest, instance, launch, pve
 
 def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secrets_changed=False):
     """A same-identity container onto <image>: a new root filesystem made beside the running container (the image
-    extracted, the host key, sshd drop-in, secrets and files written in as its mapped root), the rollback the last
+    extracted, the host keys, sshd drop-in, secrets and files written in as its mapped root), the rollback the last
     refresh parked in unused0 freed once its journal is exported (only that one: anything else in an unusedN stops
     it), then stopped through HA, the new root filesystem swapped in with the old one as unused0, started,
     health-checked. A failure after the stop puts the old one back and starts it; one before it frees the new volume
@@ -22,8 +22,8 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
     well, and is freed here like any other; replication then deletes its copy on the node the container left as
     stale. Only one that isn't here (HA moved it before a replication run) is left, its line replaced, and the
     summary names it. A stopped container (parked by a failed launch, or stopped by hand) is left alone. Its secrets
-    are read before the marker (secretsrc.read_secrets): one that can't be read changes nothing. Returns the summary, or
-    None."""
+    and host keys are read before the marker (secretsrc.read_secrets, read_host_keys): one that can't be read changes
+    nothing. Returns the summary, or None."""
     (vmid,) = lt["vmids"]
     g = guest.CtGuest(lt, vmid, log)
     g.node = launch.guest_node(vmid) or g.node
@@ -76,6 +76,7 @@ def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secret
     left = recorded if parked and not here and recorded[1] != g.node else None   # moved before a replication run
     new = g.next_rootfs()
     launch.check_image(g.node, image)   # where it runs now, before the marker: a refusal changes nothing, as a VM's
+    g.read_host_keys()   # likewise
     # Before anything is made, the swap's marker: a run cut off before it frees the new volume or puts the old root
     # filesystem back (SIGKILL after TimeoutStopSec, a node reboot) leaves it in guests.json, and the next run puts
     # the old one back, or frees the new volume, before anything else (resume_ct, as resume_swap for a VM). No
@@ -189,13 +190,14 @@ def is_lxc(tree, lt):
 
 
 def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_changed=False):
-    """An LXC launch template's first launch: the container made stopped from the image, its host key, secrets and
+    """An LXC launch template's first launch: the container made stopped from the image, its host keys, secrets and
     files written into its root filesystem, started, its data volume checked, the launch command and health check
     (pct exec on its node), then onboot, replication to every other node and HA. A container already there is never
     recreated: a same-identity one is refreshed (refresh_ct, the root-filesystem swap), any other left as it is. A
     launch that fails after the create leaves the container stopped, out of HA and not started at boot, data volume
     and all, for a look; the next run leaves it alone too. Its secrets are read before the create
-    (secretsrc.read_secrets): one that can't be read makes nothing. Returns the summary, or None if nothing was done."""
+    (secretsrc.read_secrets), and its host keys made or read (read_host_keys): one that can't be makes no container.
+    Returns the summary, or None if nothing was done."""
     gs = [guest.CtGuest(lt, v, log) for v in lt["vmids"]]
     for g in gs:
         g.node = launch.guest_node(g.vmid) or g.node   # HA may have moved it
@@ -209,6 +211,7 @@ def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_chan
         return refresh_ct(lt, name, image, disk, state.get(name) or {}, state, now, log, forced, secrets_changed)
     g = gs[0]
     g.values = secretsrc.read_secrets(lt, log)
+    g.read_host_keys()
     try:
         g.create_from(image, disk)
     except instance.BuildFailed as e:

@@ -31,6 +31,8 @@ def ed25519(n):
     return "ssh-ed25519 " + base64.b64encode(blob).decode()
 
 
+P384 = "ecdsa-sha2-nistp384 " + base64.b64encode(   # the same for ECDSA P-384: an uncompressed point
+    b"\x00\x00\x00\x13ecdsa-sha2-nistp384\x00\x00\x00\x08nistp384\x00\x00\x00a\x04" + bytes([5]) * 96).decode()
 KEY, KEY2 = ed25519(1), ed25519(2)   # a dispatcher slot's key read back: one slot's, the other's
 WKEY, HOSTK = ed25519(3), ed25519(4)   # a pool's: the dispatcher's worker key, a worker's host key
 
@@ -781,6 +783,20 @@ class RefreshMore(bakery.RefreshBase):
                 self.assertEqual(f.read(), KEY + " old\n")
             self.assertFalse(self.node().get("systemd_run"))
 
+    def test_a_key_read_back_is_of_the_type_its_template_names(self):
+        sec = self.dispatcher()
+        self.tree["launch-templates"]["hello-dispatcher"]["readBack"][0]["type"] = "ecdsa-p384"
+        for bad in (KEY2, P384.replace("nistp384", "nistp256", 1)):
+            self.node(reads={"/etc/hello/pool-key.pub": bad + " k@x\n"})
+            _rc, out = self.build()
+            self.assertIn("isn't one ecdsa-p384 public key", out)
+            self.assertIsNone(self.vm(9051), "the half-made slot is removed")
+        self.node(reads={"/etc/hello/pool-key.pub": P384 + " k@x\n"})
+        rc, out = self.build()
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(sec, "hello-pool-active.pub"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), P384 + " hello-disp-9051\n")
+
     def second_slot(self, rule=False, stopped=False, restarted=False, **node):
         """dispatcher with slot 9051 active on KEY2, then build 2 (slot 9052, its own key KEY) run with <node>;
         rule: its slots in an HA rule (in_rule); stopped: 9051 found stopped by build 2; restarted: and started
@@ -958,6 +974,45 @@ class RefreshMore(bakery.RefreshBase):
         before = self.calls()
         self.assertEqual(self.refresh_now()[0], 0)
         self.assertNotIn("--vmid 904", self.calls()[len(before):], "up to date: nothing made again")
+
+    def test_a_pools_key_types_are_its_templates(self):
+        """hostKeyType: each worker makes such a key before its snapshot, and that one is listed. A change of it makes
+        the workers again one at a time; authorizedKey.type is the dispatcher's key's."""
+        lt = self.pool()
+        self.assertEqual(self.build()[0], 0)
+        made = "ssh-keygen -q -t ecdsa -b 384 -N '' -f ssh_host_ecdsa_key"
+        self.assertNotIn(made, json.dumps(self.node()["scripts"]), "the default: its first boot's key")
+        self.assertNotIn("hostKeyType", json.dumps(self.guests()["hello-pool"]))
+        lt["hostKeyType"] = "ecdsa-p384"
+        self.node(reads=dict(self.node()["reads"], **{"/etc/ssh/ssh_host_ecdsa_key.pub": P384 + " root@w\n"}))
+        n = len(self.calls().splitlines())
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.made_since(n), [str(v) for v in self.WORKERS])
+        self.assertEqual(len([1 for _, sc in self.node()["scripts"] if made in sc and "sshd -T" in sc]), 3)
+        listed = json.loads(self.node()["files"]["/etc/hello/workers"])["workers"]
+        self.assertEqual({w["hostKey"] for w in listed}, {P384})
+        n = len(self.calls().splitlines())
+        self.assertEqual(self.refresh_now()[0], 0)
+        self.assertEqual(self.made_since(n), [], "up to date")
+        lt["authorizedKey"]["type"] = "ecdsa-p384"
+        self.assertEqual(self.refresh_now()[0], 1)
+        self.assertIn("worker key isn't one ecdsa-p384 public key", self.posts[-1][1])
+        self.node(reads=dict(self.node()["reads"], **{"/etc/hello/pool-key.pub": P384 + " pool-key@y\n"}))
+        fails, out = self.refresh_now()
+        self.assertEqual(fails, 0, out)
+        self.assertIn(P384 + " hello-disp-9051", self.node()["files"]["/etc/ssh/authorized_keys.d/pool"])
+
+    def test_a_worker_that_cant_make_its_host_key_is_removed(self):
+        self.pool()["hostKeyType"] = "mldsa44-ed25519"
+        self.node(fail=["test|ssh_host_mldsa44_ed25519_key"])
+        self.assertEqual(self.build()[0], 1, "the build's test stage tries it first")
+        self.assertIn("failed at test (hello-pool host key layout)", self.posts[-1][1])
+        self.node(fail=["9041|ssh_host_mldsa44_ed25519_key"])
+        rc, out = self.build()
+        self.assertEqual(rc, 0, "the image is published")
+        self.assertIn("no mldsa44-ed25519 host key (it needs OpenSSH 10.6 or later)", out)
+        self.assertIsNone(self.vm(9041))
 
     def test_a_pool_with_guest_names(self):
         self.pool()

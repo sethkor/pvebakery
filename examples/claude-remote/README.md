@@ -113,7 +113,8 @@ Ed25519 or P-256 (the type of GitHub's ECDSA host key): NIST's [transition
 schedule](https://csrc.nist.gov/projects/crypto-transitions), as updated 2026-12-30, deprecates curves smaller than 384
 bits, "including P-256 and Ed25519", and disallows them after 31 December 2027. That is newer than the dates in NIST IR
 8547 (2030 and 2035). RSA is a stopgap: the same schedule deprecates it after 2028 and plans to disallow it after 2032.
-pvebakery's own keys are still Ed25519 ([issue 361](https://github.com/sethkor/pvebakery/issues/361)).
+The SSH keys pvebakery itself makes or reads in guests are Ed25519 unless a launch template [names another
+type](../../docs/tree.md#ssh-key-types) ([issue 361](https://github.com/sethkor/pvebakery/issues/361)).
 
 Everything here goes in `rc`'s home on the data volume, so
 once is enough. As root on the guest's node, with `VMID` the active slot, first the host key (this replaces any

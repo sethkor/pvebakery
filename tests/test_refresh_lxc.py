@@ -1430,6 +1430,115 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
                             for _, t in self.posts), self.posts)
         self.assertIsNone(self.ct())
 
+    def host_files(self, disk):
+        """(the host keys in root filesystem <disk> by file, its sshd drop-in)."""
+        ssh = os.path.join(self.d, f"disk-subvol-9011-disk-{disk}", "etc", "ssh")
+        out = {}
+        for n in sorted(os.listdir(ssh)):
+            if n != "sshd_config.d":
+                with open(os.path.join(ssh, n)) as f:
+                    out[n] = f.read()
+        with open(os.path.join(ssh, "sshd_config.d", "pvebakery-host-key.conf")) as f:
+            return out, f.read()
+
+    def secret_file(self, name):
+        with open(os.path.join(self.secrets, name)) as f:
+            return f.read()
+
+    OLD_KEY = {"name": "hello-ct-ssh-host-ed25519", "type": "ed25519"}
+    NEW_KEY = {"name": "hello-ct-p384", "type": "ecdsa-p384"}
+
+    def test_a_rotation_offers_both_host_keys_and_then_the_new_one(self):
+        self.assertEqual(self.run_it()[0], 0)
+        old = self.secret_file("hello-ct-ssh-host-ed25519")
+        lt = self.tree["launch-templates"]["hello-ct"]
+        lt["hostKey"] = [self.OLD_KEY, self.NEW_KEY]
+        rc, out = self.run_it()   # build 2 swaps the container onto it
+        self.assertEqual(rc, 0, out)
+        files, conf = self.host_files(2)
+        self.assertEqual(files["ssh_host_ed25519_key"], old, "the key clients know, not made again")
+        self.assertEqual(files["ssh_host_ecdsa_key"], self.secret_file("hello-ct-p384"))
+        self.assertTrue(files["ssh_host_ecdsa_key.pub"].startswith("ecdsa-sha2-nistp384 "))
+        self.assertEqual(sorted(files), ["ssh_host_ecdsa_key", "ssh_host_ecdsa_key.pub", "ssh_host_ed25519_key",
+                                         "ssh_host_ed25519_key.pub"])
+        self.assertEqual(conf, "HostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_ecdsa_key\n")
+        self.assertTrue(any(n == "hello-ct-9011" and "sshd -T" in sc for n, sc in self.node()["scripts"]))
+        self.assertIn("sshd offers ed25519 and ecdsa-p384", out)
+        for part in (old.splitlines()[1], files["ssh_host_ecdsa_key"].splitlines()[1]):
+            self.assertNotIn(part, self.calls() + out)
+        new = self.secret_file("hello-ct-p384")
+        lt["hostKey"] = [self.NEW_KEY]
+        lt["healthCheck"]["baked"] = "true"
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        disk = self.ct()["cfg"]["rootfs"].split(",")[0].rsplit("-", 1)[1]
+        files, conf = self.host_files(disk)
+        self.assertEqual((sorted(files), files["ssh_host_ecdsa_key"], conf),
+                         (["ssh_host_ecdsa_key", "ssh_host_ecdsa_key.pub"], new,
+                          "HostKey /etc/ssh/ssh_host_ecdsa_key\n"))
+        self.assertEqual(self.secret_file("hello-ct-ssh-host-ed25519"), old, "the old key's file is left alone")
+
+    def test_a_guest_whose_sshd_wont_offer_the_keys_gets_its_old_root_filesystem_back(self):
+        self.assertEqual(self.run_it()[0], 0)
+        self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.OLD_KEY, self.NEW_KEY]
+        self.node(fail=["9011|sshd -T"])
+        self.assertEqual(self.run_it()[0], 0, "the image is published either way")
+        self.assertIn("guest hello-ct not refreshed (host keys)", self.posts[-1][1])
+        self.assertEqual((self.ct()["cfg"]["rootfs"].split(",")[0], self.ct()["status"]),
+                         ("local-zfs:subvol-9011-disk-0", "running"))
+        self.assertEqual(self.holds()["hello-ct"]["step"], "host keys")
+        before = len(self.calls())
+        self.refresh()
+        self.assertNotIn("/lxc/9011/status/shutdown", self.calls()[before:], "held: not stopped again every run")
+
+    def test_a_key_of_another_type_than_the_templates_is_refused(self):
+        key = os.path.join(self.secrets, "hello-ct-p384")
+        pk.run([pk.SSH_KEYGEN, "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", key])
+        before = self.secret_file("hello-ct-p384")
+        self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.NEW_KEY]
+        self.run_it()
+        self.assertIn("hello-ct-p384.pub isn't one ecdsa-p384 public key, and a key that's there is never made again: "
+                      "a key of another type needs a name of its own", self.posts[-1][1])
+        self.assertEqual(self.secret_file("hello-ct-p384"), before, "never replaced")
+        self.assertIsNone(self.ct(), "nothing made")
+
+    def test_a_type_the_nodes_ssh_keygen_lacks_says_which_openssh_has_it(self):
+        fake = os.path.join(self.d, "old-ssh-keygen")   # as Debian 13's 10.0 answers
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho 'unknown key type mldsa44-ed25519' >&2\nexit 1\n")
+        os.chmod(fake, 0o755)
+        real, lt = pk.SSH_KEYGEN, self.tree["launch-templates"]["hello-ct"]
+        plain, typed = lt["hostKey"], [{"name": "hello-ct-pq", "type": "mldsa44-ed25519"}]
+        says = ("hello-ct-pq: this node's ssh-keygen can't make a mldsa44-ed25519 key (it needs OpenSSH 10.6 or "
+                "later): unknown key type mldsa44-ed25519")
+        self.patch("SSH_KEYGEN", fake)
+        lt["hostKey"] = typed
+        self.run_it()
+        self.assertIn(says, self.posts[-1][1])
+        self.assertFalse(os.path.exists(os.path.join(self.secrets, "hello-ct-pq")))
+        self.assertIsNone(self.ct(), "no container made, so none to clean up: a later run launches it")
+        self.patch("SSH_KEYGEN", real)
+        lt["hostKey"] = plain
+        self.assertEqual(self.refresh()[0], 0)
+        was = self.ct()
+        self.patch("SSH_KEYGEN", fake)
+        lt["hostKey"] = typed
+        self.run_it()   # a new image: a running container
+        self.assertIn(says, self.posts[-1][1])
+        self.assertEqual((self.ct()["cfg"]["rootfs"], self.ct()["status"]), (was["cfg"]["rootfs"], "running"))
+        self.assertNotIn("swap", self.guests()["hello-ct"], "before the marker and the new volume")
+        self.assertNotIn("hello-ct", self.holds() or {}, "nothing was stopped, so it's tried at every run")
+
+    def test_a_host_key_file_that_cant_be_read_says_so(self):
+        key = os.path.join(self.secrets, "hello-ct-ssh-host-ed25519")
+        pk.run([pk.SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", key])
+        with open(key, "w") as f:
+            f.write("damaged\n")
+        self.run_it()
+        self.assertIn("hello-ct-ssh-host-ed25519: this node's ssh-keygen can't read it (damaged, or it has a "
+                      "passphrase): ", self.posts[-1][1])
+        self.assertIsNone(self.ct())
+
     def test_a_host_key_that_doesnt_match_its_pub_is_refused(self):
         key = os.path.join(self.secrets, "hello-ct-ssh-host-ed25519")
         for k in (key, os.path.join(self.secrets, "other")):
@@ -1437,6 +1546,5 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         shutil.copy(os.path.join(self.secrets, "other.pub"), key + ".pub")
         self.run_it()
         self.assertIn("hello-ct-ssh-host-ed25519.pub isn't hello-ct-ssh-host-ed25519's public key", self.posts[-1][1])
-        self.assertEqual(self.ct()["status"], "stopped")
-        self.assertEqual(sorted(os.listdir(self.rootfs("etc", "ssh")))[0], "ssh_host_ecdsa_key", "nothing written")
+        self.assertIsNone(self.ct(), "nothing made")
 

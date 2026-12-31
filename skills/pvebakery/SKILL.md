@@ -97,6 +97,7 @@ the yes), or use the site's own way of deploying its tree. Never look for anothe
 | off between uses | launch template | `onDemand` |
 | this setting in a file, this command at launch | launch template | `files`, `launchCommand` |
 | it needs this password or token | launch template | `secrets`. The user puts the value where the site keeps it: never ask for it |
+| a container's SSH host key that stays, or of another type | launch template | `hostKey` for a container. A file name alone is an `ed25519` key; in a list, each entry names its `type`, and a key of a new type needs a new file name. Of the types, only `ed25519` and `ecdsa-p384` work with Debian 13's OpenSSH. Changing a running container's: [rotate it](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#rotating-a-containers-host-key) |
 | fail the check if a secret is missing | recipe | `expectsSecrets` |
 | rebuild at least weekly | pipeline | `schedule.maxAgeDays` (at most 30) |
 | only rebuild on that schedule | pipeline | `schedule.startCondition` (`expression-match-only`) |

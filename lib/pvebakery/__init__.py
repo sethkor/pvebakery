@@ -10,6 +10,7 @@ and PyYAML only. The modules, lowest first:
     config        the site config (pvebakery.yaml) and the constants made from it
     times         the times the pipeline writes and reads (UTC with a Z)
     common        notifications, JSON state files, small helpers
+    sshkeys       the SSH key types a launch template can name, and a public key checked to be one
     cluster       the cluster's shared state files changed by one process at a time, and run.json, the running jobs
     pve           the cluster's commands: pvesh and its tasks, nodes, storage, root SSH to another node
     recycle       the recycle bin: pruned images held for lifecycle.recycleDays before they're deleted

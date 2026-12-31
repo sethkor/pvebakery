@@ -7,7 +7,7 @@ import json
 import subprocess
 import time
 
-from pvebakery import common, config, guest, instance, launch, pipeline, pve, recovery, times
+from pvebakery import common, config, guest, instance, launch, pipeline, pve, recovery, sshkeys, times
 
 POOL_RELEASE_TIMEOUT = 3600   # the longest job a worker runs, and its reset, before it may be replaced
 POOL_POLL = 10
@@ -121,11 +121,29 @@ def check_address(g, row):
         time.sleep(instance.EXEC_POLL)
 
 
+def worker_host_key(g, t):
+    """The worker's host key of type <t>, as `<algorithm> <base64>`. The default type's was made at its first boot. Any
+    other is made now, in place of a key under the same name (that boot's ecdsa key is a P-256 one): sshd loads it at
+    the start after this one, and this fails if the guest's OpenSSH can't. The worker's other host keys stay: only
+    this one is in the dispatcher's list."""
+    file = f"{sshkeys.SSH_DIR}/{sshkeys.KEY_TYPES[t].file}"
+    if t != sshkeys.DEFAULT:
+        script = (f"set -eu\ncd {sshkeys.SSH_DIR}\n{sshkeys.make_script(t)}"
+                  f"if command -v restorecon >/dev/null 2>&1; then restorecon {file} {file}.pub; fi\n"
+                  + sshkeys.offered_script((t,), only=False))
+        code, _, err = g.exec(script, 60, "host key")
+        if code != 0:
+            raise instance.BuildFailed("refresh", "host key", f"{g.name}: no {t} host key{sshkeys.needs(t)}: "
+                                       + ("timed out" if code is None else common.tail(err)))
+    return launch.public_key(read_guest(g, file + ".pub", "host key"), f"{g.name}'s host key", (t,))
+
+
 def setup_worker(tree, lt, row, image, d, key_line, log):
     """One worker from the image: created (not started at boot: the dispatcher's reset starts it), started, its
-    address checked against its row, its files and the dispatcher's key in, its health checked, its host key read, shut
-    down cleanly, snapshot `clean`, started again, and its ACL entry put back (Proxmox drops a VM's ACL entries when
-    it's destroyed, with or without --purge). Returns its host key. A half-made worker is removed."""
+    address checked against its row, its files and the dispatcher's key in, its health checked, its host key read (and
+    made, for a hostKeyType that isn't the default: worker_host_key), shut down cleanly,
+    snapshot `clean`, started again, and its ACL entry put back (Proxmox drops a VM's ACL entries when it's destroyed,
+    with or without --purge). Returns its host key. A half-made worker is removed."""
     g = guest.Guest(worker_lt(lt, row), row["vmid"], log)
     try:
         g.create_from(image, launch.recipe_disk(tree, image, lt), onboot=False)
@@ -137,7 +155,7 @@ def setup_worker(tree, lt, row, image, d, key_line, log):
         if not g.healthy():
             raise instance.BuildFailed("refresh", "health check", f"{g.name}: `{pipeline.health_command(lt)}` didn't pass "
                               f"in {guest.HEALTH_TRIES} tries")
-        host_key = launch.public_key(read_guest(g, "/etc/ssh/ssh_host_ed25519_key.pub", "host key"), f"{g.name}'s host key")
+        host_key = worker_host_key(g, lt.get("hostKeyType", sshkeys.DEFAULT))
         g.stop(force=False)   # `clean` must be a quiet disk: a shutdown that has to be forced fails the worker
         pve.api_task(g.node, "create", f"/nodes/{g.node}/qemu/{g.vmid}/snapshot", "--snapname", "clean",
                  "--description", f"{config.LOG_PREFIX}: {image}, quiet disk after a clean shutdown")
@@ -158,21 +176,22 @@ def setup_worker(tree, lt, row, image, d, key_line, log):
 
 def refresh_pool(tree, name, now, log):
     """A warm pool onto its target image and its dispatcher's current key, one worker at a time. A worker is replaced
-    when its image, its dispatcher slot or that slot's key changed, or it's missing: first left out of the
-    dispatcher's pool file, then waited for until the dispatcher lets it go, then destroyed and made again. A row
-    that's gone is let go and destroyed the same way. A row whose node changed is made again on its new node the same
-    way. A worker whose node is offline, or whose row names an offline node, is left as it is until that node is back,
-    so one node down doesn't hold up the others. A failure stops there: the workers not reached yet stay as they were
-    and stay in the pool file while they're usable (out of date by image only). While this node's manifests are behind
-    for the recipe the pool's own image is the target (launch.target_image), and a worker out of date by image only
-    is left; one made again for another reason needs that image's manifest here (launch.check_image, before any
-    worker is taken out)."""
+    when its image, its dispatcher slot, that slot's key or the pool's hostKeyType changed, or it's missing: first left
+    out of the dispatcher's pool file, then waited for until the dispatcher lets it go, then destroyed and made again.
+    A row that's gone is let go and destroyed the same way. A row whose node changed is made again on its new node the
+    same way. A worker whose node is offline, or whose row names an offline node, is left as it is until that node is
+    back, so one node down doesn't hold up the others. A failure stops there: the workers not reached yet stay as they
+    were and stay in the pool file while they're usable (out of date by image or host key type only). While this node's
+    manifests are behind for the recipe the pool's own image is the target (launch.target_image), and a worker out of
+    date by those only is left; one made again for another reason needs that image's manifest here
+    (launch.check_image, before any worker is taken out)."""
     lt = tree["launch-templates"][name]
     state = common.load_json(guest.guests_path())
     cur = state.get(name) or {}
     image = launch.target_image(tree, lt)
     if not image:
         return None
+    kt = lt.get("hostKeyType", sshkeys.DEFAULT)
     try:
         d = pool_dispatcher(tree, lt, state, log)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, ValueError) as e:
@@ -186,6 +205,7 @@ def refresh_pool(tree, name, now, log):
             w = ws.get(str(r["vmid"]))
             want_ = (w.get("want") if isinstance(w, dict) else None) or {}
             return (w.get("node") == r["node"] and want_.get("image") == image and want_.get("dispatcher") == slot
+                    and want_.get("hostKeyType", sshkeys.DEFAULT) == kt
                     if isinstance(w, dict) else False)
         if set(ws) == {str(r["vmid"]) for r in lt["workers"]} and all(done(r) for r in lt["workers"]):
             log.line(f"{name}: up to date; where {lt['dispatcher']} runs not read ({type(e).__name__}), so the "
@@ -194,9 +214,11 @@ def refresh_pool(tree, name, now, log):
         raise
     if not d:
         raise instance.BuildFailed("refresh", "dispatcher", f"no running {lt['dispatcher']} slot yet; the pool waits for it")
-    key = launch.public_key(read_guest(d, lt["authorizedKey"]["from"], "dispatcher key"), f"{d.name}'s worker key")
+    key = launch.public_key(read_guest(d, lt["authorizedKey"]["from"], "dispatcher key"), f"{d.name}'s worker key",
+                            (lt["authorizedKey"].get("type", sshkeys.DEFAULT),))
     key_line = f'restrict,from="{",".join(lt["authorizedKey"]["fromAddresses"])}" {key} {d.name}\n'
-    want = {"image": image, "dispatcher": d.vmid, "key": key}
+    # The default type isn't recorded: workers made before there was a choice are still what's wanted
+    want = {"image": image, "dispatcher": d.vmid, "key": key, **({"hostKeyType": kt} if kt != sshkeys.DEFAULT else {})}
     have = dict(cur.get("workers") or {})
     rows = sorted(lt["workers"], key=lambda r: r["vmid"])
     by_id = {str(r["vmid"]): r for r in rows}
@@ -206,8 +228,9 @@ def refresh_pool(tree, name, now, log):
                 and have[str(r["vmid"])].get("node") == r["node"]]
 
     def usable(leave_out=()):
-        """The workers the dispatcher may use now: the good ones, and those out of date by image only (same dispatcher
-        slot and key: they still work), so a new image takes them out one at a time, not all at once."""
+        """The workers the dispatcher may use now: the good ones, and those out of date by image or host key type
+        only (same dispatcher slot and key: they still work), so a change of either takes them out one at a
+        time, not all at once."""
         out = []
         for r in rows:
             v = str(r["vmid"])
@@ -233,7 +256,7 @@ def refresh_pool(tree, name, now, log):
                     "get", f"/nodes/{found[v]['node']}/qemu/{v}/snapshot")}:
                 have[v] = dict(have[v], want=None)
     stale = [r for r in rows if r not in good() and str(r["vmid"]) not in away]
-    if launch.behind_line(lt):   # this node's manifests are behind: one out of date by image only waits for them
+    if launch.behind_line(lt):   # this node's manifests are behind: one whose key still works waits for them
         works = usable()
         stale = [r for r in stale if r not in works or have[str(r["vmid"])].get("node") != r["node"]]
     waiting = [str(r["vmid"]) for r in rows if r not in good() and str(r["vmid"]) in away]

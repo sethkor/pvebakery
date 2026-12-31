@@ -3,6 +3,7 @@ tree (bakery.TreeCase); infrastructure's preferredNode; a component version's ow
 packed the same way every time."""
 import base64
 import builtins
+import copy
 import errno
 import io
 import os
@@ -590,6 +591,52 @@ class Check(bakery.TreeCase):
             self.edit(rel, lambda d, b=bad: d.update(b))
             with self.assertRaisesRegex(pk.Invalid, msg):
                 pk.check_all(self.root)
+
+    def test_a_containers_host_keys(self):
+        """hostKey: a file name (an ed25519 key, as ever), or one or two {name, type} of different names and types."""
+        lt = "launch-templates/hello-ct.yml"
+        old, new = {"name": "ct-ed25519", "type": "ed25519"}, {"name": "ct-p384", "type": "ecdsa-p384"}
+        for good in ([new], [old, new], [{"name": "ct-a", "type": "mldsa44-ed25519"},
+                                         {"name": "ct-b", "type": "mldsa87-p384"}]):
+            self.setUp()
+            self.edit(lt, lambda d, g=good: d.update(hostKey=copy.deepcopy(g)))
+            pk.check_all(self.root)
+        for bad, msg in (([], "one or two keys"),
+                         ([old, new, {"name": "c", "type": "mldsa87-p384"}], "one or two keys"),
+                         ([old, dict(new, name="ct-ed25519")], "different names and different types"),
+                         ([old, dict(new, type="ed25519")], "different names and different types"),
+                         ([dict(new, name="ct-p384.pub")], "hostKey: name"),
+                         ([dict(new, name="../x")], "hostKey: name"),
+                         ([dict(new, name=5)], "hostKey: name"), ([dict(new, type="rsa")], "hostKey: type: one of"),
+                         ([dict(new, type="ecdsa-p256")], "hostKey: type: one of"),
+                         ([dict(new, type=["ed25519"])], "hostKey: type: one of"), ([{"name": "x"}], "missing type"),
+                         (["ct-ed25519"], "expected a mapping"), ([dict(new, colour="blue")], "unknown key colour"),
+                         (new, "hostKey: an LXC launch template's")):
+            with self.subTest(bad=bad):
+                self.setUp()
+                self.edit(lt, lambda d, b=bad: d.update(hostKey=copy.deepcopy(b)))
+                with self.assertRaisesRegex(pk.Invalid, msg):
+                    pk.check_all(self.root)
+        self.setUp()
+        self.edit("launch-templates/hello-same.yml", lambda d: d.update(hostKey=[new]))
+        self.fails("hostKey: an LXC launch template's")
+
+    def test_key_types_of_a_read_back_and_a_pool(self):
+        pool = "launch-templates/hello-pool.yml"
+        edits = (("launch-templates/hello-dispatcher.yml", "readBack: type",
+                  lambda d, t: d["readBack"][0].update(type=t)),
+                 (pool, "authorizedKey: type", lambda d, t: d["authorizedKey"].update(type=t)),
+                 (pool, "hostKeyType", lambda d, t: d.update(hostKeyType=t)))
+        for rel, what, fn in edits:
+            for t in pk.KEY_TYPES:
+                self.setUp()
+                self.edit(rel, lambda d, f=fn, t=t: f(d, t))
+                pk.check_all(self.root)
+            for t in ("ssh-ed25519", "rsa", None, ["ed25519"]):
+                with self.subTest(what, type=t):
+                    self.setUp()
+                    self.edit(rel, lambda d, f=fn, t=t: f(d, t))
+                    self.fails(f"{what}: one of ed25519, ecdsa-p384, mldsa44-ed25519, mldsa87-p384")
 
     def test_runner_keys(self):
         """replaces, githubRunner, haRule: a VM's same identity only (haRule a container's or a two-slots one's too);

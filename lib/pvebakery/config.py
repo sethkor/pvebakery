@@ -112,7 +112,7 @@ def skip_pattern_problem(p):
     return None
 
 
-# The sshd drop-in naming a container's host key ends -host-key.conf, so it never takes the name of a drop-in a package
+# The sshd drop-in naming a container's host keys ends -host-key.conf, so it never takes the name of a drop-in a package
 # or the image ships (which pvebakery would overwrite, and the baseline would stop auditing).
 HOST_KEY_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,46}-host-key\.conf")
 # A seal drop-in must sort after a site's or a package's own (journald applies drop-ins in file name order, across
@@ -185,7 +185,7 @@ CONFIG = {
     "naming.user_agent": ("pvebakery", ONE_LINE),
     # Fixed names pvebakery writes, so a site moving to pvebakery can keep its own (each one word, shell-safe):
     # temp_suffix: a file written in a guest goes to <path><temp_suffix> first, then is renamed over <path>.
-    # host_key_dropin: the sshd drop-in in /etc/ssh/sshd_config.d naming a container's host key. seal_dropin: the
+    # host_key_dropin: the sshd drop-in in /etc/ssh/sshd_config.d naming a container's host keys. seal_dropin: the
     # build container's runtime journald drop-in (/run/systemd/journald.conf.d). data_label: a VM's data volume's ext4
     # label (at most 16 characters: ext4's limit), in its fstab. created_marker: the file at a data volume's root
     # holding when it was made. baseline_header: a baseline's first line is "# <baseline_header> baseline v3" (v4

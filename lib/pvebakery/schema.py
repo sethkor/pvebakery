@@ -16,7 +16,7 @@ import tarfile
 
 import yaml
 
-from pvebakery import config, distribution, guest, parentdefs, times
+from pvebakery import config, distribution, guest, parentdefs, sshkeys, times
 
 
 # ---- loading and checking --------------------------------------------------------------------------------
@@ -133,12 +133,13 @@ RESOLVED_PARAM_KEYS = (("resolve",), ("pin", "field"))
 SOURCE_SECRET_KEYS = (("source", "ref", "as"), ())
 FROM_SECRET_KEYS = (("from", "as"), ())
 FILE_KEYS = (("path",), ("content", "knownHost", "from"))
-READ_BACK_KEYS = (("from", "to"), ())
+HOST_KEY_KEYS = (("name", "type"), ())
+READ_BACK_KEYS = (("from", "to"), ("type",))
 HANDOVER_CHECK_KEYS = (("command",), ())
 IDLE_CHECK_KEYS = (("command",), ("maxSkips",))
 GITHUB_RUNNER_KEYS = (("app", "register"), ())
 WORKER_KEYS = (("vmid", "node", "mac", "address"), ())
-AUTHORIZED_KEY_KEYS = (("from", "to", "fromAddresses"), ())
+AUTHORIZED_KEY_KEYS = (("from", "to", "fromAddresses"), ("type",))
 ACL_KEYS = (("user", "role"), ())
 POOL_KEYS = (("file", "state"), ())
 TEMPLATE_ROW_KEYS = (("node", "vmids"), ())
@@ -179,7 +180,7 @@ def early_secrets(sec, w, entry, from_form=True):
 
 def early_launch_template(doc, w):
     """A launch template's mappings deeper in, by its kind: a warm pool's rows, authorizedKey, acl, pool and files;
-    template VMs' rows; any other's secrets, files, readBack, handoverCheck, idleCheck and githubRunner
+    template VMs' rows; any other's secrets, files, hostKey, readBack, handoverCheck, idleCheck and githubRunner
     (unknown_keys)."""
     refresh = doc.get("refresh")
     if refresh == "template":
@@ -196,6 +197,8 @@ def early_launch_template(doc, w):
         unknown_keys(doc.get("pool"), f"{w}: pool", *POOL_KEYS)
         return
     early_secrets(doc.get("secrets"), w, "secret")
+    for k in entries(doc.get("hostKey")):
+        unknown_keys(k, f"{w}: hostKey", *HOST_KEY_KEYS)
     for r in entries(doc.get("readBack")):
         unknown_keys(r, f"{w}: readBack", *READ_BACK_KEYS)
     unknown_keys(doc.get("handoverCheck"), f"{w}: handoverCheck", *HANDOVER_CHECK_KEYS)
@@ -808,10 +811,7 @@ def _check_all(root, found):
                  or ((distribution.image_key(str(pin)) or ("",))[0] == doc["recipe"] and str(pin).endswith(ext)), w,
                  f"pin: an image file of recipe {doc['recipe']}, "
                  f"{config.IMAGE_PREFIX}-{doc['recipe']}-<x.y.z>-<n>{ext}")
-            hk = doc.get("hostKey")
-            want(hk is None or (lxc and FLAT_NAME.fullmatch(str(hk)) and not str(hk).endswith(".pub")), w,
-                 f"hostKey: an LXC launch template's, the name of its ed25519 key in {guest.SECRETS_DIR}/ (made "
-                 "there at the first launch, with its .pub)")
+            check_host_key(doc.get("hostKey"), lxc, w)
             # hostname: a singleton container's own name at a fresh launch (`web`, not `web-101`), instead of
             # <guestName>-<vmid>; a same-identity refresh keeps the container's config, so it only matters at a launch.
             hn = doc.get("hostname")
@@ -880,6 +880,7 @@ def _check_all(root, found):
                      and str(r["to"]).endswith("-active.pub"), w,
                      f"readBack: from an absolute path in the guest, to a <name>-active.pub in {guest.SECRETS_DIR}/ "
                      "(a key read back from a guest never overwrites any other file there)")
+                check_key_type(r.get("type", sshkeys.DEFAULT), w, "readBack: type")
             want(not rb or doc["refresh"] == "two-slots", w,
                  "readBack: two-slots only (the new slot's key replaces the old one's at the swap)")
             # The old slot is stopped only once the new one has used its key (Guest.handover)
@@ -977,7 +978,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     gets the list. No HA, no replication: disposable, pinned to their node."""
     keys(doc, w, ("name", "recipe", "refresh", "dispatcher", "workers", "cores", "memoryMiB", "network",
                   "authorizedKey", "pool", "acl", "healthCheck", "enabled"),
-         ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName"))
+         ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName", "hostKeyType"))
     early_launch_template(doc, w)   # nested keys first (check_all)
     check_network(doc["network"], w, ("bridge", "vlan", "address"))
     check_health(doc, w)
@@ -1010,6 +1011,8 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     keys(ak, f"{w}: authorizedKey", *AUTHORIZED_KEY_KEYS)
     want(GUEST_PATH.fullmatch(str(ak["from"])) and GUEST_PATH.fullmatch(str(ak["to"])), w,
          "authorizedKey: from (in the dispatcher) and to (in each worker), absolute paths")
+    check_key_type(ak.get("type", sshkeys.DEFAULT), w, "authorizedKey: type")
+    check_key_type(doc.get("hostKeyType", sshkeys.DEFAULT), w, "hostKeyType")
     want(isinstance(ak["fromAddresses"], list) and ak["fromAddresses"]
          and all(ipv4(a) for a in ak["fromAddresses"]), w,
          "authorizedKey fromAddresses: the dispatcher slots' addresses")
@@ -1030,6 +1033,31 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
          f"pin: an image file of recipe {doc['recipe']}")
     check_ascii_commands(doc, w)
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
+
+
+def check_key_type(t, w, what):
+    """An SSH key type a template names (sshkeys.KEY_TYPES)."""
+    want(isinstance(t, str) and t in sshkeys.KEY_TYPES, w, f"{what}: one of {', '.join(sshkeys.KEY_TYPES)}")
+
+
+def check_host_key(hk, lxc, w):
+    """A container's hostKey: one file name (an ed25519 key), or a list of one or two {name, type}, two only of
+    different types and files, so a rotation can offer the old key and the new one side by side."""
+    def named(n):
+        return bool(FLAT_NAME.fullmatch(n)) and not n.endswith(".pub")
+    want(hk is None or (lxc and (isinstance(hk, list) or named(str(hk)))), w,
+         f"hostKey: an LXC launch template's, the name of its {sshkeys.DEFAULT} key in {guest.SECRETS_DIR}/ (made "
+         "there at the first launch, with its .pub), or a list of one or two {name, type}")
+    if not isinstance(hk, list):
+        return
+    want(len(hk) in (1, 2), w, "hostKey: one or two keys (two while a rotation overlaps)")
+    for k in hk:
+        keys(k, f"{w}: hostKey", *HOST_KEY_KEYS)
+        want(isinstance(k["name"], str) and named(k["name"]), w,
+             f"hostKey: name, a file in {guest.SECRETS_DIR}/ (not ending .pub)")
+        check_key_type(k["type"], w, "hostKey: type")
+    want(len({k["name"] for k in hk}) == len(hk) == len({k["type"] for k in hk}), w,
+         "hostKey: two keys have different names and different types")
 
 
 def check_health(doc, w):

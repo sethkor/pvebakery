@@ -146,7 +146,7 @@ pvebakery does root-level work on every node, so it runs as root there. Each nee
 | Need | Used by |
 |---|---|
 | **`pct exec`** into a container: its build steps, its baseline and its CVE scan. The Proxmox API has no way to run a command in a container | `run`, `refresh` |
-| **Writing into a container's mapped root filesystem** before its first start: the host key, its secrets and the launch template's `files`, as the container's mapped root. A host-root file operation | `refresh` |
+| **Writing into a container's mapped root filesystem** before its first start: its host keys, its secrets and the launch template's `files`, as the container's mapped root. A host-root file operation | `refresh` |
 | **Local `pvesh`**: creating, configuring and destroying guests, guest agent calls, storage. On a node `pvesh` runs only as root | `storage`, `cache`, `run`, `distribute`, `refresh` |
 | **Root SSH to the other nodes**, the cluster's own, to run `qm`, `pct`, a new guest's `pvesh` create and file copies there, and to ask whether a job there still runs (its boot ID and `/proc/<pid>/stat`, read only) | `storage`, `cache`, `run` (a build node that isn't the runner), `distribute`, `refresh`; only to ask about a job: `restore-image`, `purge`, `run --dry-run`, `summary` |
 | **ZFS**: creating its datasets and setting their quota and properties | `storage` |

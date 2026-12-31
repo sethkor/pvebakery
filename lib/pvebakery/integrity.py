@@ -70,10 +70,10 @@ BASELINE_META_SKIP = ("/boot/efi",)
 # A container's too: what Proxmox writes from the container's config at every start (pve-container's
 # PVE/LXC/Setup/Debian.pm and Ubuntu.pm: the network, resolv.conf, and the timezone when one is set), beside the
 # hostname and hosts above. The network file is the distribution's (BASELINE_SKIP_LXC_NET). And the sshd drop-in a
-# launch or refresh writes with the host key (HOST_KEY_CONF), which an audit of running containers checks exactly,
-# with guest.config_dir and its secrets directory. /etc/fstab, /etc/adjtime, /etc/ld.so.cache and /etc/.pwd.lock are
-# not skipped: none of them is what Proxmox writes at a start, and a skipped ld.so.cache or fstab could point root's
-# code anywhere unseen.
+# launch or refresh writes with the host keys (guest.host_key_conf), which an audit of running containers checks
+# exactly, with guest.config_dir and its secrets directory. /etc/fstab, /etc/adjtime, /etc/ld.so.cache and
+# /etc/.pwd.lock are not skipped: none of them is what Proxmox writes at a start, and a skipped ld.so.cache or fstab
+# could point root's code anywhere unseen.
 BASELINE_SKIP_LXC = ("/etc/timezone", "/etc/resolv.conf", "/etc/ssh/sshd_config.d/" + config.HOST_KEY_DROPIN)
 # Where Proxmox writes a container's network, by distribution: ifupdown's file on Debian; on Ubuntu (17.10 and
 # later) systemd-networkd's, one file per interface named for it, and a container here has only eth0 (checked

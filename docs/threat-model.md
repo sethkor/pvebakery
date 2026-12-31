@@ -208,8 +208,11 @@ build runs component code in an unprivileged container on the node's own kernel.
   under `<config_dir>/secrets`.
 - Refresh replaces its root from the image (a new root disk or filesystem, or a new VM), so persistence on the root
   doesn't survive a refresh (`launch.refresh`).
-- Keys read back from a guest are checked to be exactly one ed25519 public key (`launch.public_key`), as are a
-  warm-pool worker's host keys (`pool`).
+- Keys read back from a guest are checked to be exactly one public key of the one type its launch template names
+  (`ed25519` unless it says `ecdsa-p384`, `mldsa44-ed25519` or `mldsa87-p384`; `launch.public_key`, `sshkeys`): one
+  line, no options, a blob of that type's exact layout and length. So are a warm pool's worker host keys and its
+  dispatcher's key (`pool`). Whether a P-384 point is on its curve, or an ML-DSA key a real one, isn't checked: a guest
+  that sends a bad one only locks itself out.
 - The integrity baseline (of `/usr`, `/etc`, `/boot` and `/opt`) lets an audit you run compare it with its image.
 
 - An AlmaLinux or Rocky Linux VM's guest agent takes every command (its packaged allow-list, which leaves out
@@ -276,6 +279,12 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   read of that node's boot ID and `/proc/<pid>/stat`, nothing else. Builds, refreshes, `distribute` and
   `restore-image` ask it, and so do `run --dry-run`, the weekly summary and `purge`. That node's answer is trusted: a
   false one can hold jobs up, or let one start beside its own.
+- **SSH keys are Ed25519 unless a launch template says otherwise.** That is the default for a container's host key, a
+  key read back and a warm pool's keys, and nothing moves an existing guest off it. Neither it nor `ecdsa-p384` holds
+  against a large quantum computer; the ML-DSA hybrids are meant to, but Debian 13's OpenSSH has neither. While a
+  container has two host keys, whoever gets either one can pose as it to a client that trusts that key, and an old key
+  goes on working for that until the clients drop it ([rotating one](tree.md#rotating-a-containers-host-key)). A warm
+  pool worker's sshd still offers its first-boot keys beside the one the pool file lists.
 - **No egress control.** Build and test instances, and guests, reach whatever their network allows; pvebakery doesn't
   enforce an allowlist. Put build instances on a network of their own.
 - **The CVE scan never blocks.** It records counts in the manifest; a parent with no scanner, a scan that can't run

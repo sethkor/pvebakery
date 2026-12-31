@@ -40,7 +40,7 @@ naming:
   user_agent: pvebakery             # the HTTP User-Agent of its own requests (sources, parent and security indexes)
   # Fixed names pvebakery writes, for a site that already has its own (each one word, shell-safe):
   temp_suffix: .pvebakery-new       # a file written in a guest goes to <path><temp_suffix>, then is renamed
-  host_key_dropin: pvebakery-host-key.conf # a container's sshd drop-in naming its host key (*-host-key.conf)
+  host_key_dropin: pvebakery-host-key.conf # a container's sshd drop-in naming its host keys (*-host-key.conf)
   seal_dropin: zz-pvebakery-seal.conf # the build container's runtime journald drop-in (zz-*.conf: sorts last)
   data_label: pvebakery-data        # a VM's data volume's ext4 label (at most 16 characters)
   created_marker: .pvebakery-created # at a data volume's root: when it was made

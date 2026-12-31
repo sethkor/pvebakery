@@ -758,11 +758,12 @@ flowchart TD
 
 How a refresh fails:
 
-- **Held.** A two-slots or same-identity refresh that fails its health check, data volume, launch command, launch
-  hook, handover or image check is held: not retried until a newer target image arrives, the launch template or its
-  hook script changes, or you run `pvebakery refresh <name>`. A first launch whose new guest
-  fails isn't held (a refused image file is), nor is a two-slots refresh whose new slot fails before any handover
-  while no slot was running: the next run tries again.
+- **Held.** A two-slots or same-identity refresh that fails its health check, its sshd's host key check, data volume,
+  launch command, launch hook, handover or image check is held: not retried until a newer target image arrives, the
+  launch template or its hook script changes, or you run `pvebakery refresh <name>`. A host key the node itself can't
+  make or read isn't held: it fails before anything is changed, at every run until it's put right. A first launch
+  whose new guest fails isn't held (a refused image file is), nor is a two-slots refresh whose new slot fails before
+  any handover while no slot was running: the next run tries again.
 - **Resumed.** A same-identity swap cut off mid-way (a kill, a node reboot) leaves a marker in the cluster state; the
   next run puts the old root back before anything else. A VM's import of its new root that takes over 15 minutes is
   stopped on the VM's node with all it started (coreutils' `timeout`), and the same run puts the old root back; the ❌
