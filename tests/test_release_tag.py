@@ -192,14 +192,13 @@ def signer_problem(fields):
         except ValueError as e:
             return f"ssh-rsa: {e}"
         return None if bits >= MIN_RSA_BITS else f"ssh-rsa: {bits} bits, not {MIN_RSA_BITS} or more"
-    return None if fields[2] in ("ssh-ed25519", "sk-ssh-ed25519@openssh.com") else f"{fields[2]}: not a type we take"
+    return f"{fields[2]}: not a type we take"
 
 
 class AllowedSigners(unittest.TestCase):
     def test_the_repos_signers_file_is_well_formed(self):
         """The checkout's .github/allowed_signers (main's copy is what release.yml reads, so this checks it once the
-        file merges): each key line ssh-keygen's format, namespace git, an Ed25519 key or an RSA one of 3072 bits or
-        more."""
+        file merges): each key line ssh-keygen's format, namespace git, an RSA key of 3072 bits or more."""
         with open(os.path.join(HERE, "..", ".github", "allowed_signers"), encoding="utf-8") as f:
             keys = [line.split() for line in f if line.strip() and not line.startswith("#")]
         self.assertTrue(keys, "at least one signer, or every tag is refused")
@@ -222,6 +221,7 @@ class AllowedSigners(unittest.TestCase):
 
     def test_other_signers_are_refused(self):
         for bad in (["r", "ssh-rsa", "x"], ["r", 'namespaces="file"', "ssh-ed25519", "x"],
+                    ["r", 'namespaces="git"', "ssh-ed25519", "x"],   # the key up to 0.18.0 was one
                     ["r", 'namespaces="git"', "ecdsa-sha2-nistp256", "x"], ["r", 'namespaces="git"', "ssh-dss", "x"]):
             self.assertIsNotNone(signer_problem(bad), bad)
 
