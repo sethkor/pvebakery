@@ -112,10 +112,9 @@ its signature verifies.
   `git show v0.18.0:docs/install.md` prints into `signers`. v0.18.0 is the last release signed with the old key, and it
   publishes the new one for this. This step rests on the old key alone.
 - **You have neither key:** you have to trust one copy to start with. Take the line for `signers` above, and compare its
-  fingerprint (`ssh-keygen -lf` on a file holding the line from `ssh-rsa` on) with the one on
-  [v0.18.0's release page](https://github.com/sethkor/pvebakery/releases/tag/v0.18.0), which can't be edited. Both come
-  from this repository's GitHub account, so that catches a changed page here, not a stolen account. After that, keep
-  your copy.
+  fingerprint (`ssh-keygen -lf` on a file holding the line from `ssh-rsa` on) with the one in the notes of
+  [v0.18.0's release](https://github.com/sethkor/pvebakery/releases/tag/v0.18.0). Both come from the same GitHub
+  account, which can edit either, so that catches a changed page here, not a stolen account. After that, keep your copy.
 
 ### The tags the old key signed
 
