@@ -963,7 +963,10 @@ class CtGuest(Guest):
                    "-C", f"root@{self.name}")
             self.log.line(f"{self.name}: new SSH host key {name} ({t}) in {SECRETS_DIR}")
         with open(path + ".pub", encoding="utf-8") as f:
-            pub = launch.public_key(f.read(), name + ".pub", (t,))
+            pub = sshkeys.parse(f.read(), (t,))
+        if not pub:   # most likely the template gave the name of a key it had another type
+            raise instance.BuildFailed("refresh", "host key", f"{name}.pub isn't one {t} public key, and a key that's "
+                                       "there is never made again: a key of another type needs a name of its own")
         cant = "can't read it (damaged, or it has a passphrase"
         if sshkeys.KEY_TYPES[t].since:   # made on another node, say
             cant += f", or this node's OpenSSH is older than {sshkeys.KEY_TYPES[t].since}, which {t} needs"

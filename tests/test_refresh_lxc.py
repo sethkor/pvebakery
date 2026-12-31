@@ -1497,7 +1497,8 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         before = self.secret_file("hello-ct-p384")
         self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.NEW_KEY]
         self.run_it()
-        self.assertIn("hello-ct-p384.pub isn't one ecdsa-p384 public key", self.posts[-1][1])
+        self.assertIn("hello-ct-p384.pub isn't one ecdsa-p384 public key, and a key that's there is never made again: "
+                      "a key of another type needs a name of its own", self.posts[-1][1])
         self.assertEqual(self.secret_file("hello-ct-p384"), before, "never replaced")
         self.assertIsNone(self.ct(), "nothing made")
 
