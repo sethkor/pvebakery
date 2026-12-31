@@ -167,6 +167,13 @@ jobs:
             printf 'Pin both the version and the sha256 (README.md, "Install").\n\n'
             printf "The tag is signed with the maintainer's SSH key. Check it (git verify-tag) against a copy\n"
             printf 'of the key you keep yourself, not one fetched from this repository at the same time.\n'
+            printf 'Releases up to v0.18.0 are signed with the Ed25519 key, every later one with the RSA-4096 key:\n\n'
+            printf '    Ed25519   SHA256:N7viM2OrVDj/iAI8ui7z6DzPHUwfKcvlTnWKhxu35D4\n'
+            printf '    RSA-4096  SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg\n\n'
+            printf 'The RSA-4096 public key is below, to compare. Take your own copy from the signed tag v0.18.0, once\n'
+            printf "you have checked that tag with the Ed25519 key (docs/install.md, \"Checking a release's tag\"):\n\n"
+            printf '    ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCXqeucGjd9OwinDckbO36/86XQkILBZ1aJ41tlsZeCUs+jUMcPryxAByx9AfJfJPGUauv6HTbt7gmWxdxKpR5B++Sd/2RXv7rsgr0FQKLVOIpnAWAYtDpM0lm1sB3Z9OoOTFrOwchsma4pyTpe1Edp0efrcztMBJHel1FU17rw3SzBa3M/iSxGuQLad6NFroFSnsOZriXhuILmDQ5Tx0y2h+cOfCmBSS95F6vfSg/vAL0awu8NZdWgh1jxjAJDLMSIJBg4NTPiYcrinzedCWClmxCSolTBu9EnPVjni0wM9BoZ735xxvJZ4MwZGo9v9/gqCXQVFFF/HZX1mP88nEfKq42h3ElEuTf6IJxPqbGhp1Rt8EjrG1z7mPNGjN471HoHRCCX5GTMfqn+99FrunaOpTC/tmkO8N061FY3r2a8JiqLKJpiCW9IYyr7pqbZpijZSbmwt4RqTaklAgD4sJsRZMLYl5VDKN5By+il3AAbDc6mxR8g6EIg4k06ZSLpM0mqg1oE514g9hY0rG7afg+129V6Q73Y4sL843ozoicDAqquc43zNwGKpCdDzjYY3DE7dFvGqX7MIj5ulK+C80Oi4XCa/kE2EuyvNw/ctDwzStS5kI3gmdT3F3tNLuyr+OKfzvwnXPD+1BrSwol7G6CDhyglEmpmf0wnmrE4sh1aHQ==\n\n'
+            printf 'What changed: "Upgrading" in docs/config.md.\n'
             if [[ -n $BUNDLE ]]; then
               printf '\nBuild provenance, pinned to this workflow on main:\n\n'
               printf '    gh attestation verify %s --bundle %s.sigstore.json -R %s \\\n' "$tarball" "$tarball" "$GH_REPO"
