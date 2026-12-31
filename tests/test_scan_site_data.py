@@ -4,6 +4,7 @@ The fixtures are built at run time from pieces, so this file itself holds no add
 scanner to find when it scans the repo.
 """
 
+import base64
 import os
 import subprocess
 import sys
@@ -209,17 +210,33 @@ class ScanSiteData(unittest.TestCase):
 
     def test_the_repos_allowlist(self):
         """tools/site-data-allow (what the hook, CI and release.yml let through, from main) is no finding itself, and
-        lets the release key's signers line through."""
+        lets each release key's signers line through, and no other key's."""
         allow = os.path.join(HERE, "..", "tools", "site-data-allow")
         with open(allow, encoding="utf-8") as f:
             text = f.read()
         entries = [x.strip() for x in text.splitlines() if x.strip() and not x.startswith("#")]
-        self.assertTrue(entries)
+        keys = [x for x in entries if x.startswith("AAAA")]   # any other entry is a false match in a binary
+        self.assertTrue(keys)
         code, out = self.scan(text)
         self.assertEqual(code, 0, out)
-        line = 'pvebakery-release namespaces="git" ' + " ".join(("ssh" + "-ed25519", entries[0]))
-        self.assertHit(line + "\n", "ssh-public-key")
-        self.assertClean(line + "\n", "--allow", allow)
+        for entry in keys:
+            key = entry.replace("\\+", "+")
+            blob = base64.b64decode(key + "=" * (-len(key) % 4))
+            fields, rest = [], blob   # an SSH key blob: fields, each after its 4-byte length
+            while rest:
+                n = 4 + int.from_bytes(rest[:4], "big")
+                self.assertLessEqual(n, len(rest), "an entry cut short lets through any key that starts the same")
+                fields.append(rest[4:n])
+                rest = rest[n:]
+            kind = fields[0].decode()
+            self.assertEqual(len(fields), {"ssh-ed25519": 2, "ssh-rsa": 3}[kind], "a whole key")
+            with self.subTest(kind=kind):
+                padded = base64.b64encode(blob).decode()   # as ssh-keygen writes it, any = at the end included
+                line = f'pvebakery-release namespaces="git" {kind} {padded}\n'
+                self.assertHit(line, "ssh-public-key")
+                self.assertClean(line, "--allow", allow)
+                other = padded[:40] + ("A" if padded[40] not in "Aa" else "B") + padded[41:]
+                self.assertHit(line.replace(padded, other), "ssh-public-key", "--allow", allow)
 
     def test_allowlist(self):
         ip = dotted(10, 9, 9, 9)
