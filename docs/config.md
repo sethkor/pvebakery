@@ -319,8 +319,8 @@ had its own names before it moved to pvebakery sets them here, so its images and
 
 | Key | Default | Meaning |
 |---|---|---|
-| `temp_suffix` | `.pvebakery-new` | A file written into a guest (a template's `files`, a container's secrets and host key) goes to `<path><temp_suffix>` first, then is renamed over `<path>`. A `.` and then letters, digits, `_`, `-` |
-| `host_key_dropin` | `pvebakery-host-key.conf` | The sshd drop-in in a container's `/etc/ssh/sshd_config.d` naming its host key (and in the baseline's skips). Ends `-host-key.conf`, so it can't take the name of a drop-in a package or the image ships (pvebakery overwrites it in each container and the baseline doesn't look at it) |
+| `temp_suffix` | `.pvebakery-new` | A file written into a guest (a template's `files`, a container's secrets and host keys) goes to `<path><temp_suffix>` first, then is renamed over `<path>`. A `.` and then letters, digits, `_`, `-` |
+| `host_key_dropin` | `pvebakery-host-key.conf` | The sshd drop-in in a container's `/etc/ssh/sshd_config.d` naming its host keys (and in the baseline's skips). Ends `-host-key.conf`, so it can't take the name of a drop-in a package or the image ships (pvebakery overwrites it in each container and the baseline doesn't look at it) |
 | `seal_dropin` | `zz-pvebakery-seal.conf` | The runtime journald drop-in a build container's seal writes (`/run/systemd/journald.conf.d`). Starts `zz-` and ends `.conf`: journald reads drop-ins from `/etc`, `/run` and `/usr/lib` together in file name order, and the last to set a key wins, so the seal must sort after the image's own (usually `<NN>-<name>.conf`). An image drop-in that sorts after it anyway (`zzz-…`), or one in `/etc/systemd/journald.conf.d` with the same name, still overrides it: don't ship one |
 | `data_label` | `pvebakery-data` | A VM's data volume's ext4 label, and its line in the guest's `/etc/fstab`. At most 16 characters (ext4's limit) |
 | `created_marker` | `.pvebakery-created` | The file at a data volume's root that holds when it was made |

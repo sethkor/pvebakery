@@ -758,7 +758,7 @@ flowchart TD
 
 How a refresh fails:
 
-- **Held.** A two-slots or same-identity refresh that fails its health check, data volume, launch command, launch
+- **Held.** A two-slots or same-identity refresh that fails its health check, host keys, data volume, launch command, launch
   hook, handover or image check is held: not retried until a newer target image arrives, the launch template or its
   hook script changes, or you run `pvebakery refresh <name>`. A first launch whose new guest
   fails isn't held (a refused image file is), nor is a two-slots refresh whose new slot fails before any handover

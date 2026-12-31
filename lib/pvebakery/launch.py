@@ -4,7 +4,6 @@ template VMs, holds, and refresh_all() over every enabled template.
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
 """
-import base64
 import hashlib
 import json
 import os
@@ -15,21 +14,18 @@ import subprocess
 import time
 
 from pvebakery import (common, config, configdrift, containers, distribution, guest, idlecheck, instance, pipeline,
-                       pool, pve, recovery, resize, schedule, secretprints, secretsrc, times, twoslots)
+                       pool, pve, recovery, resize, schedule, secretprints, secretsrc, sshkeys, times,
+                       twoslots)
 
 
-def public_key(text, what):
-    """`ssh-ed25519 <base64>` from one line of text (a .pub file, or what a guest sends back), checked: one line, an
-    ed25519 key blob of the right length. Anything else raises BuildFailed naming `what`, never the text."""
-    lines = [x for x in str(text).splitlines() if x.strip()]
-    parts = lines[0].split() if len(lines) == 1 else []
-    try:
-        blob = base64.b64decode(parts[1], validate=True) if len(parts) >= 2 and parts[0] == "ssh-ed25519" else b""
-    except ValueError:
-        blob = b""
-    if len(blob) != 51 or not blob.startswith(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"):
-        raise instance.BuildFailed("refresh", "key", f"{what} isn't one ed25519 public key")
-    return f"ssh-ed25519 {parts[1]}"
+def public_key(text, what, types=(sshkeys.DEFAULT,)):
+    """`<algorithm> <base64>` from one line of text (a .pub file, or what a guest sends back), checked: one line, one
+    key of one of <types> (sshkeys.KEY_TYPES), its blob exactly that type's. Anything else raises BuildFailed naming
+    `what`, never the text."""
+    key = sshkeys.parse(text, types)
+    if not key:
+        raise instance.BuildFailed("refresh", "key", f"{what} isn't one {' or '.join(types)} public key")
+    return key
 
 
 def retire_failed(idle, image, active, e, serving=True):
@@ -1132,7 +1128,7 @@ def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, ro
 # and apply again, round and round. So is an image file that isn't the published one (`image check`): a planted or
 # damaged file doesn't mend itself, and it holds even a first creation (it's checked before anything is made). Only
 # these two strategies hold (HOLD_KINDS): a template or warm pool that hits one is retried, and alerts, on every run.
-HOLD_STEPS = ("health check", "data volume", "launch command", "launch hook", "handover", "image check")
+HOLD_STEPS = ("health check", "host keys", "data volume", "launch command", "launch hook", "handover", "image check")
 HOLD_KINDS = ("two-slots", "same-identity")
 
 

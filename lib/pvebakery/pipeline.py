@@ -22,8 +22,8 @@ import tarfile
 import time
 
 from pvebakery import (cleanup, cluster, common, config, distribution, dryrun, guest, instance, integrity, jobs, launch,
-                       owner, parentdefs, parents, pve, recovery, recycle, room, schedule, schema, secretsrc, times,
-                       upstream, waiting)
+                       owner, parentdefs, parents, pve, recovery, recycle, room, schedule, schema, secretsrc,
+                       sshkeys, times, upstream, waiting)
 
 
 def component_entry(tree, c, resolved):
@@ -204,10 +204,19 @@ def baked_templates(tree, rn):
                   key=lambda lt: (bool(lt.get("hostKey")), lt["name"]))
 
 
+def pool_type(lt):
+    """A warm pool's hostKeyType as a list of one, or none for the default (its workers' first boot makes that)."""
+    t = lt.get("hostKeyType", sshkeys.DEFAULT)
+    return [] if t == sshkeys.DEFAULT else [t]
+
+
 def baked_inputs(tree, rn):
     """What the test stage's baked checks of recipe <rn> are, as one short hash: an input of a recorded failure
     (record_failure, plan()), so a fixed `baked` check retries a build that failed on it."""
-    rows = [[lt["name"], lt["healthCheck"]["baked"], bool(lt.get("hostKey"))] for lt in baked_templates(tree, rn)]
+    def layout(lt):   # true for the one default key, as before there were types: the hash of such a template stays
+        types = [t for _, t in sshkeys.host_keys(lt)] or pool_type(lt)
+        return bool(types) if types in ([], [sshkeys.DEFAULT]) else types
+    rows = [[lt["name"], lt["healthCheck"]["baked"], layout(lt)] for lt in baked_templates(tree, rn)]
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]
 
 
@@ -215,15 +224,30 @@ def baked_checks(tree, rn, inst, log):
     """The test stage's part of the launch templates' health checks: the `baked` check of every launch template of
     recipe <rn>, enabled or not, in the test instance, so a wrong assumption about a baked file (a second HostKey
     line, say) fails the build rather than the swap in the refresh window. A template with a
-    hostKey first gets what its launch writes besides the key (push_identity: HOST_KEY_CONF, Proxmox's other host
-    keys gone); the ones without run before any of that."""
+    hostKey first gets what its launch writes besides the keys (push_identity: host_key_conf, Proxmox's other host
+    keys gone), and throwaway keys of its types, made in the test instance: an image whose OpenSSH lacks a type fails
+    here. The ones without run before any of that. A warm pool's hostKeyType is tried the same way, before a refresh
+    takes a worker out for it."""
     for lt in baked_templates(tree, rn):
         n = lt["name"]
-        if lt.get("hostKey"):
-            d, f, conf = guest.HOST_KEY_CONF
-            code, out, err = inst.exec(f"set -eu\ncd /etc/ssh\nrm -f {' '.join(guest.OTHER_HOST_KEYS)}\n"
-                                       f"install -d -m 755 {d}\nprintf %s {shlex.quote(conf)} > {d}/{f}\n"
-                                       f"chmod 644 {d}/{f}\n", 60, f"test-{n}-host-key")
+        script = None
+        if pool_type(lt):
+            types = pool_type(lt)
+            script = (f"set -eu\ncd {sshkeys.SSH_DIR}\n{sshkeys.make_script(*types)}"
+                      + sshkeys.offered_script(types, only=False))
+        elif lt.get("hostKey"):
+            types = [t for _, t in sshkeys.host_keys(lt)]
+            d, f, conf = guest.host_key_conf(types)
+            # Ed25519: Proxmox's own is the type, unless a template before this one removed it. Any other: its P-256
+            # ecdsa key has the P-384 one's name
+            made = [f"[ -s {sshkeys.KEY_TYPES[t].file} ] || {{ {sshkeys.make_script(t)}}}\n" if t == sshkeys.DEFAULT
+                    else sshkeys.make_script(t) for t in types]
+            script = (f"set -eu\ncd {sshkeys.SSH_DIR}\nrm -f {' '.join(sshkeys.other_files(types))}\n"
+                      f"install -d -m 755 {d}\nprintf %s {shlex.quote(conf)} > {d}/{f}\nchmod 644 {d}/{f}\n"
+                      + "".join(made)
+                      + (sshkeys.offered_script(types, only=True) if types != [sshkeys.DEFAULT] else ""))
+        if script:
+            code, out, err = inst.exec(script, 60, f"test-{n}-host-key")
             log.step(f"test-{n}-host-key", out, err)
             if code != 0:
                 raise instance.BuildFailed("test", f"{n} host key layout",

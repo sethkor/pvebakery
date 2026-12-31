@@ -208,8 +208,11 @@ build runs component code in an unprivileged container on the node's own kernel.
   under `<config_dir>/secrets`.
 - Refresh replaces its root from the image (a new root disk or filesystem, or a new VM), so persistence on the root
   doesn't survive a refresh (`launch.refresh`).
-- Keys read back from a guest are checked to be exactly one ed25519 public key (`launch.public_key`), as are a
-  warm-pool worker's host keys (`pool`).
+- Keys read back from a guest are checked to be exactly one public key of the one type its launch template names
+  (`ed25519` unless it says `ecdsa-p384`, `mldsa44-ed25519` or `mldsa87-p384`; `launch.public_key`, `sshkeys`): one
+  line, no options, a blob of that type's exact layout and length. So are a warm pool's worker host keys and its
+  dispatcher's key (`pool`). Whether a P-384 point is on its curve, or an ML-DSA key a real one, isn't checked: a guest
+  that sends a bad one only locks itself out.
 - The integrity baseline (of `/usr`, `/etc`, `/boot` and `/opt`) lets an audit you run compare it with its image.
 
 - An AlmaLinux or Rocky Linux VM's guest agent takes every command (its packaged allow-list, which leaves out

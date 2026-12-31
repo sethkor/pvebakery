@@ -1,6 +1,8 @@
 """Parts of a launch template's guest: the modes its secrets' directories get (Instance.write_file), a container's data
 volume marker (CtGuest.mount_data), and the health check in two parts, `baked` (the build's test stage runs it too:
 baked_checks) and `command` (only a launch makes it true; a launch or refresh runs both: health_command)."""
+import hashlib
+import json
 import os
 import shutil
 import stat
@@ -336,6 +338,53 @@ class HealthCheckParts(unittest.TestCase):
         self.assertIn("test: launch template b's baked health check passed", log.lines)
         pk.baked_checks(tree, "none", inst, log)
         self.assertEqual(len(inst.scripts), 3, "a recipe no launch template uses: nothing to run")
+
+    def test_the_test_stage_makes_a_key_of_each_type_and_checks_sshd_loads_it(self):
+        def lt(name, hk):
+            return {"name": name, "recipe": "r", "hostKey": hk, "healthCheck": {"baked": "check-" + name}}
+        two = [{"name": "k1", "type": "ed25519"}, {"name": "k2", "type": "ecdsa-p384"}]
+        tree = {"launch-templates": {"a": lt("a", [two[1]]), "b": lt("b", "b-key"), "c": lt("c", two)}}
+        inst = self.Inst()
+        pk.baked_checks(tree, "r", inst, self.Log())
+        a, b, c = [sc for st, sc in inst.scripts if st.endswith("-host-key")]
+        self.assertIn("printf %s 'HostKey /etc/ssh/ssh_host_ecdsa_key\n'", a)
+        self.assertIn(" ssh_host_ed25519_key ssh_host_ed25519_key.pub", a, "no other key left")
+        self.assertNotIn(" ssh_host_ecdsa_key ", a.split("rm -f ", 1)[1].split("\n", 1)[0])
+        self.assertIn("rm -f ssh_host_ecdsa_key ssh_host_ecdsa_key.pub\nssh-keygen -q -t ecdsa -b 384 -N '' "
+                      "-f ssh_host_ecdsa_key\n", a, "Proxmox's own is P-256")
+        self.assertIn("sshd -T", a)
+        self.assertIn("[ -s ssh_host_ed25519_key ] || {", b, "a's layout may have removed it")
+        self.assertNotIn("sshd -T", b, "one default key: as before")
+        self.assertIn("printf %s 'HostKey /etc/ssh/ssh_host_ed25519_key\nHostKey /etc/ssh/ssh_host_ecdsa_key\n'", c)
+        for sc in (a, b, c):
+            subprocess.run(["sh", "-n", "-c", sc], check=True)
+
+        pool = {"launch-templates": {"p": {"name": "p", "recipe": "r", "refresh": "warm-pool",
+                                           "healthCheck": {"baked": "check-p"}, "hostKeyType": "ecdsa-p384"}}}
+        inst = self.Inst()
+        pk.baked_checks(pool, "r", inst, self.Log())
+        self.assertEqual([st for st, _ in inst.scripts], ["test-p-host-key", "test-p-baked"])
+        self.assertIn("ssh-keygen -q -t ecdsa -b 384", inst.scripts[0][1], "tried before a refresh takes a worker out")
+        self.assertNotIn("HostKey /etc/ssh", inst.scripts[0][1], "a worker gets no drop-in")
+        typed = pk.baked_inputs(pool, "r")
+        pool["launch-templates"]["p"]["hostKeyType"] = "ed25519"
+        self.assertNotEqual(typed, pk.baked_inputs(pool, "r"))
+        inst = self.Inst()
+        pk.baked_checks(pool, "r", inst, self.Log())
+        self.assertEqual([st for st, _ in inst.scripts], ["test-p-baked"], "the default: as before")
+
+        with self.assertRaises(pk.BuildFailed) as e:
+            pk.baked_checks(tree, "r", self.Inst(fail=("sshd -T",)), self.Log())
+        self.assertEqual((e.exception.stage, e.exception.step), ("test", "a host key layout"))
+
+    def test_a_key_type_is_an_input_of_the_build_only_when_it_isnt_the_default(self):
+        def h(hk):
+            return pk.baked_inputs({"launch-templates": {"a": {"name": "a", "recipe": "r", "hostKey": hk,
+                                                               "healthCheck": {"baked": "x"}}}}, "r")
+        self.assertEqual(h("k"), hashlib.sha256(json.dumps([["a", "x", True]]).encode()).hexdigest()[:16],
+                         "as before there were types")
+        self.assertEqual(h("k"), h([{"name": "k", "type": "ed25519"}]))
+        self.assertNotEqual(h("k"), h([{"name": "k", "type": "ecdsa-p384"}]))
 
     def test_a_failing_baked_check_fails_the_test_stage(self):
         tree = {"launch-templates": {"a": {"name": "a", "recipe": "r", "healthCheck": {"baked": "check-a"}}}}
