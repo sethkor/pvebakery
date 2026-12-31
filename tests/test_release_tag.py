@@ -4,8 +4,10 @@ Each test builds a small repo in a temporary directory: main with a merged PR (a
 a branch commit), throwaway SSH keys, and tags made with `git tag -s`. Nothing touches this checkout's own tags.
 """
 
+import base64
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -88,6 +90,19 @@ class VerifyReleaseTag(unittest.TestCase):
         self.tag("v0.1.0", key="other")
         self.assertEqual(self.verify("v0.1.0")[0], 0)
 
+    def test_a_tag_signed_by_an_rsa_key_passes(self):
+        k = os.path.join(os.path.dirname(self.d), "rsa")
+        subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "3072", "-N", "", "-C", "rsa", "-f", k], check=True)
+        with open(k + ".pub", encoding="utf-8") as f:
+            self.keys["rsa"] = (k, f.read().split()[:2])
+        self.allow("rsa")
+        self.tag("v0.1.0", key="rsa")
+        code, out = self.verify("v0.1.0")
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(signer_problem(["rsa", 'namespaces="git"', *self.keys["rsa"][1]]), "ssh-keygen's own 3072")
+        self.allow("release")
+        self.assertRefused("v0.1.0", "isn't signed by a key in")
+
     def test_an_unsigned_annotated_tag_is_refused(self):
         self.tag("v0.1.0", sign="annotated")
         self.assertRefused("v0.1.0", "isn't signed by a key in")
@@ -146,18 +161,69 @@ class VerifyReleaseTag(unittest.TestCase):
         self.assertRefused("v0.1.0", "isn't an annotated tag")
 
 
+MIN_RSA_BITS = 3072
+
+
+def rsa_bits(key):
+    """The size of an `ssh-rsa` public key's modulus, from its base64 blob (RFC 4253 6.6: the string "ssh-rsa", mpint e,
+    mpint n). ValueError for anything that isn't exactly that."""
+    blob = base64.b64decode(key, validate=True)
+    parts = []
+    while blob:
+        size = struct.unpack(">I", blob[:4])[0] if len(blob) >= 4 else len(blob)
+        if size > len(blob) - 4:
+            raise ValueError("cut short")
+        parts.append(blob[4:4 + size])
+        blob = blob[4 + size:]
+    if len(parts) != 3 or parts[0] != b"ssh-rsa":
+        raise ValueError("not an ssh-rsa key")
+    return int.from_bytes(parts[2], "big").bit_length()
+
+
+def signer_problem(fields):
+    """What's wrong with a key line of allowed_signers, split into <fields>, or None."""
+    if len(fields) != 4:
+        return "not <principal> namespaces=\"git\" <type> <key>"
+    if fields[1] != 'namespaces="git"':
+        return f"{fields[1]}: namespaces=\"git\", for tags only"
+    if fields[2] == "ssh-rsa":
+        try:
+            bits = rsa_bits(fields[3])
+        except ValueError as e:
+            return f"ssh-rsa: {e}"
+        return None if bits >= MIN_RSA_BITS else f"ssh-rsa: {bits} bits, not {MIN_RSA_BITS} or more"
+    return None if fields[2] in ("ssh-ed25519", "sk-ssh-ed25519@openssh.com") else f"{fields[2]}: not a type we take"
+
+
 class AllowedSigners(unittest.TestCase):
     def test_the_repos_signers_file_is_well_formed(self):
         """The checkout's .github/allowed_signers (main's copy is what release.yml reads, so this checks it once the
-        file merges): each key line ssh-keygen's format, namespace git."""
+        file merges): each key line ssh-keygen's format, namespace git, an Ed25519 key or an RSA one of 3072 bits or
+        more."""
         with open(os.path.join(HERE, "..", ".github", "allowed_signers"), encoding="utf-8") as f:
             keys = [line.split() for line in f if line.strip() and not line.startswith("#")]
         self.assertTrue(keys, "at least one signer, or every tag is refused")
         for k in keys:
             with self.subTest(principal=k[0]):
-                self.assertEqual(len(k), 4, k)
-                self.assertEqual(k[1], 'namespaces="git"')
-                self.assertIn(k[2], ("ssh-ed25519", "sk-ssh-ed25519@openssh.com"))
+                self.assertIsNone(signer_problem(k))
+
+    def test_an_rsa_signer_has_3072_bits_or_more(self):
+        def rsa(bits, tail=b"", name=b"ssh-rsa"):
+            n = ((1 << bits) - 1).to_bytes(bits // 8 + 1, "big")   # an mpint: a zero byte before a set top bit
+            blob = b"".join(struct.pack(">I", len(p)) + p for p in (name, b"\1\0\1", n)) + tail
+            return ["r", 'namespaces="git"', "ssh-rsa", base64.b64encode(blob).decode()]
+        for bits in (3072, 4096):
+            self.assertIsNone(signer_problem(rsa(bits)), bits)
+        for bits in (1024, 2048, 3071):
+            self.assertEqual(signer_problem(rsa(bits)), f"ssh-rsa: {bits} bits, not 3072 or more")
+        for bad in (rsa(4096, tail=b"\0\0\0\1x"), rsa(4096, tail=b"\0"), rsa(4096, name=b"ssh-dss"),
+                    ["r", 'namespaces="git"', "ssh-rsa", "****"], ["r", 'namespaces="git"', "ssh-rsa", "AAAA"]):
+            self.assertRegex(signer_problem(bad), "^ssh-rsa: ")
+
+    def test_other_signers_are_refused(self):
+        for bad in (["r", "ssh-rsa", "x"], ["r", 'namespaces="file"', "ssh-ed25519", "x"],
+                    ["r", 'namespaces="git"', "ecdsa-sha2-nistp256", "x"], ["r", 'namespaces="git"', "ssh-dss", "x"]):
+            self.assertIsNotNone(signer_problem(bad), bad)
 
 
 if __name__ == "__main__":
