@@ -690,7 +690,7 @@ class Guest(instance.Instance):
         self.log.line(f"{self.name}: runner registered with GitHub")
 
 
-# An LXC launch template's guest: made through the cluster API from its image in <STORAGE>:vztmpl, its host key,
+# An LXC launch template's guest: made through the cluster API from its image in <STORAGE>:vztmpl, its host keys,
 # secrets and files written into the stopped root filesystem before its first start (`pct push` needs a running
 # container), then driven by `pct exec` on its node like the build's containers.
 SSH_KEYGEN = config.env("SSH_KEYGEN", "ssh-keygen")

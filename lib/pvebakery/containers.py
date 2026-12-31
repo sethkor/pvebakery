@@ -14,7 +14,7 @@ from pvebakery import (common, config, configdrift, guest, instance, launch, pve
 
 def refresh_ct(lt, name, image, disk, cur, state, now, log, forced=False, secrets_changed=False):
     """A same-identity container onto <image>: a new root filesystem made beside the running container (the image
-    extracted, the host key, sshd drop-in, secrets and files written in as its mapped root), the rollback the last
+    extracted, the host keys, sshd drop-in, secrets and files written in as its mapped root), the rollback the last
     refresh parked in unused0 freed once its journal is exported (only that one: anything else in an unusedN stops
     it), then stopped through HA, the new root filesystem swapped in with the old one as unused0, started,
     health-checked. A failure after the stop puts the old one back and starts it; one before it frees the new volume
@@ -189,7 +189,7 @@ def is_lxc(tree, lt):
 
 
 def launch_ct(lt, name, image, disk, state, now, log, forced=False, secrets_changed=False):
-    """An LXC launch template's first launch: the container made stopped from the image, its host key, secrets and
+    """An LXC launch template's first launch: the container made stopped from the image, its host keys, secrets and
     files written into its root filesystem, started, its data volume checked, the launch command and health check
     (pct exec on its node), then onboot, replication to every other node and HA. A container already there is never
     recreated: a same-identity one is refreshed (refresh_ct, the root-filesystem swap), any other left as it is. A

@@ -43,7 +43,8 @@ It is written into the test instance at build time under `/run/pvebakery/secrets
 the image. The component's `secretsDir` default and the health check name those paths: a site that sets either
 directory changes them with it. The guest's SSH host key (`hostKey`) is made in the secrets directory at the first
 launch and written into every root filesystem the container gets, so its clients see the same key after each
-refresh.
+refresh. It's an Ed25519 key: [docs/tree.md](../../docs/tree.md#ssh-key-types) has the other types, and how to move a
+container to one.
 
 ## Minimum requirements
 

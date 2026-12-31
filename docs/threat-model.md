@@ -279,6 +279,12 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   read of that node's boot ID and `/proc/<pid>/stat`, nothing else. Builds, refreshes, `distribute` and
   `restore-image` ask it, and so do `run --dry-run`, the weekly summary and `purge`. That node's answer is trusted: a
   false one can hold jobs up, or let one start beside its own.
+- **SSH keys are Ed25519 unless a launch template says otherwise.** That is the default for a container's host key, a
+  key read back and a warm pool's keys, and nothing moves an existing guest off it. Neither it nor `ecdsa-p384` holds
+  against a large quantum computer; the ML-DSA hybrids are meant to, but Debian 13's OpenSSH has neither. While a
+  container has two host keys, whoever gets either one can pose as it to a client that trusts that key, and an old key
+  goes on working for that until the clients drop it ([rotating one](tree.md#rotating-a-containers-host-key)). A warm
+  pool worker's sshd still offers its first-boot keys beside the one the pool file lists.
 - **No egress control.** Build and test instances, and guests, reach whatever their network allows; pvebakery doesn't
   enforce an allowlist. Put build instances on a network of their own.
 - **The CVE scan never blocks.** It records counts in the manifest; a parent with no scanner, a scan that can't run
