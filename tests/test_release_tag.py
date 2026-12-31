@@ -222,6 +222,7 @@ class AllowedSigners(unittest.TestCase):
     def test_other_signers_are_refused(self):
         for bad in (["r", "ssh-rsa", "x"], ["r", 'namespaces="file"', "ssh-ed25519", "x"],
                     ["r", 'namespaces="git"', "ssh-ed25519", "x"],   # the key up to 0.18.0 was one
+                    ["r", 'namespaces="git"', "sk-ssh-ed25519@openssh.com", "x"],
                     ["r", 'namespaces="git"', "ecdsa-sha2-nistp256", "x"], ["r", 'namespaces="git"', "ssh-dss", "x"]):
             self.assertIsNotNone(signer_problem(bad), bad)
 

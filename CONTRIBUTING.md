@@ -127,8 +127,8 @@ blocking updates and deletions keeps a published tag where it is.
 
 The release key is `pvebakery-release`, RSA-4096, listed in `.github/allowed_signers` (fingerprint
 `SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg`); a tag signed by any other key is refused. It signs every
-release after 0.18.0. The Ed25519 key before it signed those up to 0.18.0 and is refused now: docs/install.md,
-"Checking a release's tag", has both keys and the object IDs of the tags the old one signed.
+release after 0.18.0. The previous key, Ed25519, signed the releases up to 0.18.0 and is refused now:
+docs/install.md, "Checking a release's tag", has both keys and the object IDs of the tags the old one signed.
 
 Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s format: `<name> namespaces="git"
 <public key>` per line), merged before the first tag it signs: an RSA key of at least 3072 bits
