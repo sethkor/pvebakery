@@ -508,9 +508,9 @@ entry below says what to change; read it before you deploy that release.
   build is due because of this release. None of what's new here has run on a real guest or node, and no OpenSSH 10.7
   was run: the tests use stand-ins for Proxmox VE and the guests, real `ssh-keygen` keys of the `ed25519` and
   `ecdsa-p384` types only, and made-up keys of the right shape for the two ML-DSA types.
-  - **If you check release tags, add the new release key** to your signers file once you've checked this release's tag:
-    every later release is signed with it, not with the key that signs this one
-    ([install.md](install.md#checking-a-releases-tag)).
+  - **If you check release tags, put the new release key in a signers file of its own** once you've checked this
+    release's tag: every later release is signed with it, not with the key that signs this one. With both keys in one
+    file, git would accept a later release signed with the old key ([install.md](install.md#checking-a-releases-tag)).
   - **A launch template can name its SSH keys' type:** `ed25519` (the default, as before), `ecdsa-p384`, and the
     post-quantum hybrids `mldsa44-ed25519` (OpenSSH 10.6 or later) and `mldsa87-p384` (10.7 or later). `hostKey` takes
     a list of one or two `{name, type}`, `readBack` and `authorizedKey` a `type`, and a warm pool a `hostKeyType`

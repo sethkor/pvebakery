@@ -68,8 +68,27 @@ gh attestation verify pvebakery-v$v.tar.gz --bundle pvebakery-v$v.tar.gz.sigstor
 ## Checking a release's tag
 
 This is optional too. Each release's tag is signed with the maintainer's SSH key. Check it in a clone, against a copy
-of the key that you keep yourself, not one fetched at the same time. With that copy in a file `signers`, as a line
-like the ones below, and `v` set as in the [README's install block](../README.md#install):
+of the key that you keep yourself, not one fetched at the same time. The key changed after v0.18.0:
+
+| Releases | Key | Fingerprint | Keep it in |
+|---|---|---|---|
+| After v0.18.0 | RSA, 4096 bits | `SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg` | `signers` |
+| Up to v0.18.0 | Ed25519 | `SHA256:N7viM2OrVDj/iAI8ui7z6DzPHUwfKcvlTnWKhxu35D4` | `signers-old` |
+
+**Keep each key in a file of its own.** The old key signs nothing new, so a later release signed with it isn't genuine,
+and with both keys in one file `git` would accept it. The line for `signers`:
+
+```text
+pvebakery-release namespaces="git" ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCXqeucGjd9OwinDckbO36/86XQkILBZ1aJ41tlsZeCUs+jUMcPryxAByx9AfJfJPGUauv6HTbt7gmWxdxKpR5B++Sd/2RXv7rsgr0FQKLVOIpnAWAYtDpM0lm1sB3Z9OoOTFrOwchsma4pyTpe1Edp0efrcztMBJHel1FU17rw3SzBa3M/iSxGuQLad6NFroFSnsOZriXhuILmDQ5Tx0y2h+cOfCmBSS95F6vfSg/vAL0awu8NZdWgh1jxjAJDLMSIJBg4NTPiYcrinzedCWClmxCSolTBu9EnPVjni0wM9BoZ735xxvJZ4MwZGo9v9/gqCXQVFFF/HZX1mP88nEfKq42h3ElEuTf6IJxPqbGhp1Rt8EjrG1z7mPNGjN471HoHRCCX5GTMfqn+99FrunaOpTC/tmkO8N061FY3r2a8JiqLKJpiCW9IYyr7pqbZpijZSbmwt4RqTaklAgD4sJsRZMLYl5VDKN5By+il3AAbDc6mxR8g6EIg4k06ZSLpM0mqg1oE514g9hY0rG7afg+129V6Q73Y4sL843ozoicDAqquc43zNwGKpCdDzjYY3DE7dFvGqX7MIj5ulK+C80Oi4XCa/kE2EuyvNw/ctDwzStS5kI3gmdT3F3tNLuyr+OKfzvwnXPD+1BrSwol7G6CDhyglEmpmf0wnmrE4sh1aHQ==
+```
+
+The line for `signers-old`:
+
+```text
+pvebakery-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0
+```
+
+**A release after v0.18.0**, with `v` set as in the [README's install block](../README.md#install):
 
 ```sh
 git fetch --tags
@@ -77,27 +96,63 @@ git -c gpg.ssh.allowedSignersFile="$PWD/signers" -c gpg.program=false -c gpg.ope
   -c gpg.x509.program=false verify-tag -v v$v
 ```
 
-It must say `Good "git" signature`, and its `tag` line must name the version you asked for: an older release's tag
-under a newer name has a good signature too. (The three `false` settings make git refuse a PGP or X.509 signature,
+It must say `Good "git" signature for pvebakery-release`. With a key that isn't in your file it says `Good "git"
+signature with` and then `No principal matched.`: that tag isn't genuine. (v0.18.0's copy of this page doesn't say
+that.) Its `tag` line must also name the version you asked for: an older release's tag under a newer name has a good
+signature too. (The three `false` settings make git refuse a PGP or X.509 signature,
 which it would otherwise check against your own keyring instead of that file.)
 
-**The release key changes after v0.18.0.** v0.18.0 is the last release signed with the old key, and it publishes the
-new one, so anyone who already trusts the old key can trust the new one:
+**A release up to v0.18.0:** the same with `signers-old` in place of `signers`, and `git rev-parse refs/tags/v$v` must
+print the object ID listed [below](#the-tags-the-old-key-signed). A tag with another ID isn't the one released, even if
+its signature verifies.
 
-| Releases | Key | Fingerprint |
-|---|---|---|
-| Up to v0.18.0 | Ed25519 | `SHA256:N7viM2OrVDj/iAI8ui7z6DzPHUwfKcvlTnWKhxu35D4` |
-| Every later one | RSA, 4096 bits | `SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg` |
+### Getting the new key
 
-Take the new key from v0.18.0's signed tag, not from this page: check that tag against your copy of the old key, as
-above with `v=0.18.0`, then copy the `ssh-rsa` line that `git show v0.18.0:docs/install.md` prints here into your
-`signers` file. Take the old line out once you no longer check releases up to v0.18.0. The two lines, the old key's
-first:
+- **You have a copy of the old key:** check v0.18.0's tag with it, as above, then copy the `ssh-rsa` line that
+  `git show v0.18.0:docs/install.md` prints into `signers`. v0.18.0 is the last release signed with the old key, and it
+  publishes the new one for this. This step rests on the old key alone.
+- **You have neither key:** you have to trust one copy to start with. Take the line for `signers` above, and compare its
+  fingerprint (`ssh-keygen -lf` on a file holding the line from `ssh-rsa` on) with the one in the notes of
+  [v0.18.0's release](https://github.com/sethkor/pvebakery/releases/tag/v0.18.0). Both come from the same GitHub
+  account, which can edit either, so that catches a changed page here, not a stolen account. After that, keep your copy.
 
-```text
-pvebakery-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0
-pvebakery-release namespaces="git" ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCXqeucGjd9OwinDckbO36/86XQkILBZ1aJ41tlsZeCUs+jUMcPryxAByx9AfJfJPGUauv6HTbt7gmWxdxKpR5B++Sd/2RXv7rsgr0FQKLVOIpnAWAYtDpM0lm1sB3Z9OoOTFrOwchsma4pyTpe1Edp0efrcztMBJHel1FU17rw3SzBa3M/iSxGuQLad6NFroFSnsOZriXhuILmDQ5Tx0y2h+cOfCmBSS95F6vfSg/vAL0awu8NZdWgh1jxjAJDLMSIJBg4NTPiYcrinzedCWClmxCSolTBu9EnPVjni0wM9BoZ735xxvJZ4MwZGo9v9/gqCXQVFFF/HZX1mP88nEfKq42h3ElEuTf6IJxPqbGhp1Rt8EjrG1z7mPNGjN471HoHRCCX5GTMfqn+99FrunaOpTC/tmkO8N061FY3r2a8JiqLKJpiCW9IYyr7pqbZpijZSbmwt4RqTaklAgD4sJsRZMLYl5VDKN5By+il3AAbDc6mxR8g6EIg4k06ZSLpM0mqg1oE514g9hY0rG7afg+129V6Q73Y4sL843ozoicDAqquc43zNwGKpCdDzjYY3DE7dFvGqX7MIj5ulK+C80Oi4XCa/kE2EuyvNw/ctDwzStS5kI3gmdT3F3tNLuyr+OKfzvwnXPD+1BrSwol7G6CDhyglEmpmf0wnmrE4sh1aHQ==
-```
+### The tags the old key signed
+
+Whoever can change this repository can change this list too. The next release after v0.18.0 is the first to have it in
+a signed tag: check that tag with the new key, take the list from its `docs/install.md`, and keep it with your copy of
+the keys.
+
+| Tag | Object ID |
+|---|---|
+| `v0.1.0` | `3fea6920fc0546f6f7bd6fc8d666287b0a511bb7` |
+| `v0.1.1` | `03fd18eef72ba46bda7e92c1395ea3c109f16ff7` |
+| `v0.1.2` | `af749323c83f3bcda6661191dea110f18f59864b` |
+| `v0.1.3` | `6a1ec4a8cde9ea7044599004093bc3ad90c39d2c` |
+| `v0.2.0` | `8c4a1018727d59247fa758b58b5c0f9ecfe6a9b1` |
+| `v0.3.0` | `c8b8e855cb373ed6cf305c462b69edb4f7589fe6` |
+| `v0.3.1` | `2ce9171726f954d3bb2a905b2c3b72c376793cae` |
+| `v0.4.0` | `e3ade9bffaa6d7ed5ea8370795922e0b9d9182f0` |
+| `v0.4.1` | `b0a7346422cb22eaa1c080f5260ea98e66efa8b3` |
+| `v0.4.2` | `cea319817b1045124fc10e17c2d1e64618a2db67` |
+| `v0.5.0` | `341407e540821a555ff6330985c0dd1e463acf28` |
+| `v0.6.0` | `3d50fb196317fe177c008d221d530838a70f7f04` |
+| `v0.7.0` | `9a6be962ce287f5cf9f8b735a09f68cbc270d41e` |
+| `v0.8.0` | `c379ea0fe4be773c5ab73eae23451ea2953fcc6e` |
+| `v0.9.0` | `bd763dfdc46b1985405b53c65b779c968fdc2752` |
+| `v0.9.1` | `56b89486e07562b5e5682e353c420fc36ea215f3` |
+| `v0.10.0` | `3c3c0b724a061795e75378425384336bad631b76` |
+| `v0.11.0` | `bbabd11ec5085da56a6ba0a66060918c20263391` |
+| `v0.11.1` | `cb3709980abee5b2358ff30814951d8c89e81254` |
+| `v0.11.2` | `b13dddba6851c2326532769803e6dec3e31e63ab` |
+| `v0.12.0` | `835032aedcaf6103f65c7fe3d20624b8804fb1d5` |
+| `v0.13.0` | `78e78eb762d52587a6205f3510ae42faf5732ec0` |
+| `v0.14.0` | `305932faeec9b5c6f7c4e42d13fac6df2d9de69f` |
+| `v0.15.0` | `64be2447e349db95407bea30c47c97380f9cb545` |
+| `v0.16.0` | `5378e68db0e2f1c1cdd59bf57cdac5f3c46f6f7c` |
+| `v0.17.0` | `6505312ec0ff9093a5c01e4491856b37ce54c030` |
+| `v0.17.1` | `18d10366f124248df68a890b6a2a148b897c47cf` |
+| `v0.17.2` | `8d67726ee7dab69367c4cd52d6be49dc33110893` |
+| `v0.18.0` | `d632899fff6f5b6547c5667a8627b17517a35bbd` |
 
 ## What install.sh installs
 

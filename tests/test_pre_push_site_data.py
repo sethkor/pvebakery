@@ -65,9 +65,10 @@ class PrePushSiteData(unittest.TestCase):
     def head(self):
         return self.git("rev-parse", "HEAD")
 
-    def sshkey(self, name):
+    def sshkey(self, name, *how):
+        """A throwaway key's path: Ed25519, or as <how> says (ssh-keygen options)."""
         key = os.path.join(self.t, name)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", key], check=True)
+        subprocess.run(["ssh-keygen", "-q", *(how or ("-t", "ed25519")), "-N", "", "-C", name, "-f", key], check=True)
         return key
 
     def tag(self, name, at, msg=None, signed=False, key=None, **env):
@@ -106,6 +107,23 @@ class PrePushSiteData(unittest.TestCase):
         self.assertIn("-" * 5 + "BEGIN SSH SIGNATURE" + "-" * 5, self.git("cat-file", "tag", sha))
         code, out = self.push(("refs/tags/v0.1.0", sha))
         self.assertEqual(code, 0, out)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
+    def test_a_tag_signed_by_an_rsa_key_passes_once_main_lists_it(self):
+        """RSA, as the release key is. Listing it in place of the first key refuses that one's tags."""
+        rsa = self.sshkey("rsa", "-t", "rsa", "-b", "3072")
+        self.assertRefused([("refs/tags/v0.1.0", self.tag("v0.1.0", self.main, "one", signed=True, key=rsa))],
+                           "its signature doesn't verify")
+        with open(rsa + ".pub", encoding="utf-8") as f:
+            pub = f.read()
+        with open(os.path.join(self.d, ".github", "allowed_signers"), "w", encoding="utf-8") as f:
+            f.write(f'release namespaces="git" {pub}')
+        self.git("commit", "-q", "-a", "-m", "the new release key")
+        self.git("update-ref", "refs/remotes/origin/main", self.head())
+        code, out = self.push(("refs/tags/v0.2.0", self.tag("v0.2.0", self.head(), "two", signed=True, key=rsa)))
+        self.assertEqual(code, 0, out)
+        self.assertRefused([("refs/tags/v0.3.0", self.tag("v0.3.0", self.head(), "three", signed=True))],
+                           "its signature doesn't verify")
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "needs ssh-keygen (openssh-client)")
     def test_a_tag_signed_by_a_key_not_in_mains_allowed_signers_is_refused(self):

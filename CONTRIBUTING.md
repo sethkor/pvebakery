@@ -119,19 +119,19 @@ rest. A tag push on its own releases nothing.
    release's provenance", the attestation). If `main` moved between the tag and the run, it refuses: tag the new
    head with a new version.
 
-Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on
-(it should be), a published release can't be changed at all. Because a release is a Run workflow on `main`, its
-provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify` in docs/install.md
-checks: a release made any other way (a workflow on a pushed branch, say) fails that check. A `v*` tag ruleset
-blocking updates and deletions keeps a published tag where it is.
+Fix a mistake with a new version, not by editing the release: with the repository's immutable releases setting on (it
+should be), a published release's tag and files can't be changed, only its title and notes. Because a release is a Run
+workflow on `main`, its provenance names `refs/heads/main` and this workflow, which the pinned `gh attestation verify`
+in docs/install.md checks: a release made any other way (a workflow on a pushed branch, say) fails that check. A `v*`
+tag ruleset blocking updates and deletions keeps a published tag where it is.
 
-The release key is `pvebakery-release`, listed in `.github/allowed_signers` (fingerprint
-`SHA256:N7viM2OrVDj/iAI8ui7z6DzPHUwfKcvlTnWKhxu35D4`). After 0.18.0 a new key signs, RSA-4096 (fingerprint
-`SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg`), published by 0.18.0 in docs/install.md, "Checking a release's
-tag". It replaces the old line in `.github/allowed_signers` once 0.18.0 is released.
+The release key is `pvebakery-release`, RSA-4096, listed in `.github/allowed_signers` (fingerprint
+`SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg`); a tag signed by any other key is refused. It signs every
+release after 0.18.0. The previous key, Ed25519, signed the releases up to 0.18.0 and is refused now:
+docs/install.md, "Checking a release's tag", has both keys and the object IDs of the tags the old one signed.
 
 Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s format: `<name> namespaces="git"
-<public key>` per line), merged before the first tag it signs: an Ed25519 key, or an RSA one of at least 3072 bits
+<public key>` per line), merged before the first tag it signs: an RSA key of at least 3072 bits
 (`tests/test_release_tag.py` refuses any other). The site-data scan reports SSH key material and reads `main`'s
 `tools/site-data-allow`, so a PR of its own puts the key there first: its base64 alone, without the key type, each `+`
 written `\+` and any `=` at the end left off, as the scan's match stops before it. Once that's
