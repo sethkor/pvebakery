@@ -24,9 +24,9 @@ OS: Debian 13 (the genericcloud image); not built on Ubuntu.
 template's file `/etc/pvebakery/claude-remote.env`: one name for every slot, so your devices list one environment
 across rebuilds. The unit starts only once `/data` is mounted and someone has logged in; until then it's skipped, not
 failed. It connects outwards only (HTTPS to Anthropic), so it needs no inbound rule; the sessions it runs need
-whatever outbound access your work does (GitHub for clones, say: [Cloning over SSH](#cloning-over-ssh)). Its clock is kept right by Debian's own time
-client over NTP (UDP port 123 out): if your firewall blocks that, add a component that takes the time from the host
-instead ([docs/tree.md](../../docs/tree.md#two-things-a-component-should-get-right)). Don't set
+whatever outbound access your work does (GitHub for clones, say: [Cloning over SSH](#cloning-over-ssh)). Its clock is
+kept right by Debian's own time client over NTP (UDP port 123 out): if your firewall blocks that, add a component that takes the time
+from the host instead ([docs/tree.md](../../docs/tree.md#two-things-a-component-should-get-right)). Don't set
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
 
 Everything `rc` writes is on the data volume: `~/.claude` (the login, transcripts, child logs) and `~/.claude.json`
@@ -109,21 +109,30 @@ claude.ai account.
 
 Only if your sessions clone private repositories, or push. Pin GitHub's RSA host key and use an RSA-4096 key: NIST
 disallows Ed25519 and P-256 (the type of GitHub's ECDSA host key) after 2027
-([NIST](https://csrc.nist.gov/projects/crypto-transitions)). Both live in `rc`'s home on the data volume, so once is
-enough. As root on the guest's node, with `VMID` the active slot:
+([NIST](https://csrc.nist.gov/projects/crypto-transitions)). Everything here goes in `rc`'s home on the data volume, so
+once is enough. As root on the guest's node, with `VMID` the active slot, first the host key (this replaces any
+`known_hosts` and `config` already there):
 
 ```sh
 qm guest exec VMID -- runuser -u rc -- install -d -m 0700 /data/rc/.ssh
+qm guest exec VMID -- runuser -u rc -- sh -c 'printf "%s\n" "Host github.com" "  HostKeyAlgorithms rsa-sha2-512,rsa-sha2-256" "  UpdateHostKeys no" > /data/rc/.ssh/config'
 qm guest exec VMID -- runuser -u rc -- sh -c 'ssh-keyscan -t rsa github.com > /data/rc/.ssh/known_hosts'
 qm guest exec VMID -- runuser -u rc -- ssh-keygen -lf /data/rc/.ssh/known_hosts
+```
+
+Without `UpdateHostKeys no`, ssh would add GitHub's other host keys to the file by itself. Go on only if the last
+command prints the RSA fingerprint [GitHub
+publishes](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints);
+if not, delete `/data/rc/.ssh/known_hosts`. Then the sessions' own key:
+
+```sh
 qm guest exec VMID -- runuser -u rc -- sh -c 'ssh-keygen -q -t rsa -b 4096 -N "" -C claude-remote -f /data/rc/.ssh/id_rsa'
 qm guest exec VMID -- cat /data/rc/.ssh/id_rsa.pub
 ```
 
-The second command replaces any `known_hosts` already there. Go on only if the third prints the RSA fingerprint [GitHub
-publishes](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
-Add the public key the last one prints to one repository as a deploy key, with write access only if sessions push: every
-session can read the private key, so don't add it to your account.
+`qm guest exec` prints JSON: the public key is `out-data` without the `\n` at its end. Add it to one repository as a
+deploy key, with write access only if sessions push: every session can read the private key, so don't add it to your
+account.
 
 ## Why a VM, not a container
 
