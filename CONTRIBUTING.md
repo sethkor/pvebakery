@@ -129,8 +129,9 @@ Adding or replacing a key is a PR to `.github/allowed_signers` (`ssh-keygen`'s f
 <public key>` per line), merged before the first tag it signs: an Ed25519 key, or an RSA one of at least 3072 bits
 (`tests/test_release_tag.py` refuses any other). The site-data scan reports SSH key material and reads `main`'s
 `tools/site-data-allow`, so a PR of its own puts the key there first: its base64 alone, without the key type, each `+`
-written `\+` and any `=` at the end left off, as the scan's match stops before it. Consumers that check the signature
-keep their own copy of the key, so tell them too.
+written `\+` and any `=` at the end left off, as the scan's match stops before it. Once that's
+merged, update your local `main`: the pre-push hook reads the list there. Consumers that check the signature keep their
+own copy of the key, so tell them too.
 
 ## Licence of contributions
 

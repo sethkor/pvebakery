@@ -222,7 +222,14 @@ class ScanSiteData(unittest.TestCase):
         for entry in keys:
             key = entry.replace("\\+", "+")
             blob = base64.b64decode(key + "=" * (-len(key) % 4))
-            kind = blob[4:4 + int.from_bytes(blob[:4], "big")].decode()
+            fields, rest = [], blob   # an SSH key blob: fields, each after its 4-byte length
+            while rest:
+                n = 4 + int.from_bytes(rest[:4], "big")
+                self.assertLessEqual(n, len(rest), "an entry cut short lets through any key that starts the same")
+                fields.append(rest[4:n])
+                rest = rest[n:]
+            kind = fields[0].decode()
+            self.assertEqual(len(fields), {"ssh-ed25519": 2, "ssh-rsa": 3}[kind], "a whole key")
             with self.subTest(kind=kind):
                 padded = base64.b64encode(blob).decode()   # as ssh-keygen writes it, any = at the end included
                 line = f'pvebakery-release namespaces="git" {kind} {padded}\n'
