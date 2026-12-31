@@ -17,6 +17,7 @@ A few Proxmox VE terms this page uses:
 
 - [Installing a release](#installing-a-release)
 - [Checking a release's provenance](#checking-a-releases-provenance)
+- [Checking a release's tag](#checking-a-releases-tag)
 - [What install.sh installs](#what-installsh-installs)
 - [The other nodes](#the-other-nodes)
 - [The site config](#the-site-config)
@@ -68,15 +69,17 @@ gh attestation verify pvebakery-v$v.tar.gz --bundle pvebakery-v$v.tar.gz.sigstor
 
 This is optional too. Each release's tag is signed with the maintainer's SSH key. Check it in a clone, against a copy
 of the key that you keep yourself, not one fetched at the same time. With that copy in a file `signers`, as a line
-like the ones below, and `v` set as in the install block:
+like the ones below, and `v` set as in the [README's install block](../README.md#install):
 
 ```sh
+git fetch --tags
 git -c gpg.ssh.allowedSignersFile="$PWD/signers" -c gpg.program=false -c gpg.openpgp.program=false \
-  -c gpg.x509.program=false verify-tag v$v
+  -c gpg.x509.program=false verify-tag -v v$v
 ```
 
-(The three `false` settings make git refuse a PGP or X.509 signature, which it would otherwise check against your own
-keyring instead of that file.)
+It must say `Good "git" signature`, and its `tag` line must name the version you asked for: an older release's tag
+under a newer name has a good signature too. (The three `false` settings make git refuse a PGP or X.509 signature,
+which it would otherwise check against your own keyring instead of that file.)
 
 **The release key changes after v0.18.0.** v0.18.0 is the last release signed with the old key, and it publishes the
 new one, so anyone who already trusts the old key can trust the new one:

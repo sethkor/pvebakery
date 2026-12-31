@@ -514,12 +514,20 @@ entry below says what to change; read it before you deploy that release.
   - **A launch template can name its SSH keys' type:** `ed25519` (the default, as before), `ecdsa-p384`, and the
     post-quantum hybrids `mldsa44-ed25519` (OpenSSH 10.6 or later) and `mldsa87-p384` (10.7 or later). `hostKey` takes
     a list of one or two `{name, type}`, `readBack` and `authorizedKey` a `type`, and a warm pool a `hostKeyType`
-    ([the types](tree.md#ssh-key-types)). To change a container's host key with no changed-key warning, offer both for
-    a while ([how](tree.md#rotating-a-containers-host-key)).
-  - **A container's host key is read before the container is changed.** One that's damaged, or that doesn't match its
-    `.pub`, now fails a refresh with the container still running, and each run tries again.
-  - **Before going back to v0.17.2**, put any template that names a type back: `hostKey` to the file name of an
-    Ed25519 key, and no `type` or `hostKeyType`. The older release refuses them.
+    ([the types](tree.md#ssh-key-types)). A `files` entry's `knownHost` key may be any of the four.
+    To change a container's host key with no changed-key warning, offer both for a while ([how](tree.md#rotating-a-containers-host-key)).
+  - **A container's first launch reads its host key before it makes the container.** One that's damaged, or that doesn't
+    match its `.pub`, used to leave a stopped container that nothing launched again until it was destroyed. Now no
+    container is made, and each run tries again.
+  - **The `claude-remote` example's component installs `openssh-client` by name**, and its README says how to clone from
+    GitHub over SSH with RSA keys. If your tree has a copy, there's nothing you have to change.
+  - **Before going back to v0.17.2**, undo any use of the new types. It takes Ed25519 only:
+    - `check` there refuses a `hostKey` list, a `type` and a `hostKeyType`: put `hostKey` back to the file name of an
+      Ed25519 key and take the other two out. The guest has to have an Ed25519 key at each `readBack` and
+      `authorizedKey` path again.
+    - `check` there doesn't read a `knownHost` entry's key file, so one of another type fails the launch or refresh.
+    - A container gets its Ed25519 host key back at its next swap. A client that has only the new key then gets the
+      changed-key warning.
 - **v0.17.2**: nothing to change in the site config or the tree, unless your tree has a copy of an Ubuntu VM example
   (below). pvebakery itself is the same as v0.17.1: the changes are in the examples, the agent skill and the docs.
   - **If your tree has a copy of `hello-ubuntu` or `hello-ubuntu26` with a 4 GiB root disk,** its build can run out of
