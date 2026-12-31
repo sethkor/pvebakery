@@ -25,9 +25,10 @@ template's file `/etc/pvebakery/claude-remote.env`: one name for every slot, so 
 across rebuilds. The unit starts only once `/data` is mounted and someone has logged in; until then it's skipped, not
 failed. It connects outwards only (HTTPS to Anthropic), so it needs no inbound rule; the sessions it runs need
 whatever outbound access your work does (GitHub for clones, say: [Cloning over SSH](#cloning-over-ssh)). Its clock is
-kept right by Debian's own time client over NTP (UDP port 123 out): if your firewall blocks that, add a component that takes the time
-from the host instead ([docs/tree.md](../../docs/tree.md#two-things-a-component-should-get-right)). Don't set
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote Control off.
+kept right by Debian's own time client over NTP (UDP port 123 out): if your firewall blocks that, add a component that
+takes the time from the host instead ([docs/tree.md](../../docs/tree.md#two-things-a-component-should-get-right)).
+Don't set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`: either turns Remote
+Control off.
 
 Everything `rc` writes is on the data volume: `~/.claude` (the login, transcripts, child logs) and `~/.claude.json`
 (workspace trust, account details), the clones under `work/`, and the server's debug log under `/data/log` (rotated
@@ -107,9 +108,14 @@ claude.ai account.
 
 ## Cloning over SSH
 
-Only if your sessions clone private repositories, or push. Pin GitHub's RSA host key and use an RSA-4096 key: NIST
-disallows Ed25519 and P-256 (the type of GitHub's ECDSA host key) after 2027
-([NIST](https://csrc.nist.gov/projects/crypto-transitions)). Everything here goes in `rc`'s home on the data volume, so
+Only if your sessions clone private repositories, or push. Pin GitHub's RSA host key and use an RSA-4096 key, not
+Ed25519 or P-256 (the type of GitHub's ECDSA host key): NIST's [transition
+schedule](https://csrc.nist.gov/projects/crypto-transitions), as updated 2026-12-30, deprecates curves smaller than 384
+bits, "including P-256 and Ed25519", and disallows them after 31 December 2027. That is newer than the dates in NIST IR
+8547 (2030 and 2035). RSA is a stopgap: the same schedule deprecates it after 2028 and plans to disallow it after 2032.
+pvebakery's own keys are still Ed25519 ([issue 361](https://github.com/sethkor/pvebakery/issues/361)).
+
+Everything here goes in `rc`'s home on the data volume, so
 once is enough. As root on the guest's node, with `VMID` the active slot, first the host key (this replaces any
 `known_hosts` and `config` already there):
 
