@@ -1445,13 +1445,14 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         with open(os.path.join(self.secrets, name)) as f:
             return f.read()
 
-    OLD, NEW = {"name": "hello-ct-ssh-host-ed25519", "type": "ed25519"}, {"name": "hello-ct-p384", "type": "ecdsa-p384"}
+    OLD_KEY = {"name": "hello-ct-ssh-host-ed25519", "type": "ed25519"}
+    NEW_KEY = {"name": "hello-ct-p384", "type": "ecdsa-p384"}
 
     def test_a_rotation_offers_both_host_keys_and_then_the_new_one(self):
         self.assertEqual(self.run_it()[0], 0)
         old = self.secret_file("hello-ct-ssh-host-ed25519")
         lt = self.tree["launch-templates"]["hello-ct"]
-        lt["hostKey"] = [self.OLD, self.NEW]
+        lt["hostKey"] = [self.OLD_KEY, self.NEW_KEY]
         rc, out = self.run_it()   # build 2 swaps the container onto it
         self.assertEqual(rc, 0, out)
         files, conf = self.host_files(2)
@@ -1466,7 +1467,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         for part in (old.splitlines()[1], files["ssh_host_ecdsa_key"].splitlines()[1]):
             self.assertNotIn(part, self.calls() + out)
         new = self.secret_file("hello-ct-p384")
-        lt["hostKey"] = [self.NEW]
+        lt["hostKey"] = [self.NEW_KEY]
         lt["healthCheck"]["baked"] = "true"
         rc, out = self.run_it()
         self.assertEqual(rc, 0, out)
@@ -1479,7 +1480,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
 
     def test_a_guest_whose_sshd_wont_offer_the_keys_gets_its_old_root_filesystem_back(self):
         self.assertEqual(self.run_it()[0], 0)
-        self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.OLD, self.NEW]
+        self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.OLD_KEY, self.NEW_KEY]
         self.node(fail=["9011|sshd -T"])
         self.assertEqual(self.run_it()[0], 0, "the image is published either way")
         self.assertIn("guest hello-ct not refreshed (host keys)", self.posts[-1][1])
@@ -1494,7 +1495,7 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         key = os.path.join(self.secrets, "hello-ct-p384")
         pk.run([pk.SSH_KEYGEN, "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", key])
         before = self.secret_file("hello-ct-p384")
-        self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.NEW]
+        self.tree["launch-templates"]["hello-ct"]["hostKey"] = [self.NEW_KEY]
         self.run_it()
         self.assertIn("hello-ct-p384.pub isn't one ecdsa-p384 public key", self.posts[-1][1])
         self.assertEqual(self.secret_file("hello-ct-p384"), before, "never replaced")

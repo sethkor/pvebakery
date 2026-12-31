@@ -183,9 +183,8 @@ def refresh_pool(tree, name, now, log):
     back, so one node down doesn't hold up the others. A failure stops there: the workers not reached yet stay as they
     were and stay in the pool file while they're usable (out of date by image or host key type only). While this node's
     manifests are behind for the recipe the pool's own image is the target (launch.target_image), and a worker out of
-    date by those only
-    is left; one made again for another reason needs that image's manifest here (launch.check_image, before any
-    worker is taken out)."""
+    date by those only is left; one made again for another reason needs that image's manifest here
+    (launch.check_image, before any worker is taken out)."""
     lt = tree["launch-templates"][name]
     state = common.load_json(guest.guests_path())
     cur = state.get(name) or {}

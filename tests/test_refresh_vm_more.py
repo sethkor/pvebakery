@@ -996,16 +996,21 @@ class RefreshMore(bakery.RefreshBase):
         self.assertEqual(self.refresh_now()[0], 0)
         self.assertEqual(self.made_since(n), [], "up to date")
         lt["authorizedKey"]["type"] = "ecdsa-p384"
-        self.assertIn("worker key isn't one ecdsa-p384 public key", self.refresh_now()[1])
+        self.assertEqual(self.refresh_now()[0], 1)
+        self.assertIn("worker key isn't one ecdsa-p384 public key", self.posts[-1][1])
         self.node(reads=dict(self.node()["reads"], **{"/etc/hello/pool-key.pub": P384 + " pool-key@y\n"}))
-        fails, out = self.refresh_now("hello-pool")   # by name: held or not
+        fails, out = self.refresh_now()
         self.assertEqual(fails, 0, out)
         self.assertIn(P384 + " hello-disp-9051", self.node()["files"]["/etc/ssh/authorized_keys.d/pool"])
 
     def test_a_worker_that_cant_make_its_host_key_is_removed(self):
         self.pool()["hostKeyType"] = "mldsa44-ed25519"
-        self.node(fail=["ssh_host_mldsa44_ed25519_key"])
-        _rc, out = self.build()
+        self.node(fail=["test|ssh_host_mldsa44_ed25519_key"])
+        self.assertEqual(self.build()[0], 1, "the build's test stage tries it first")
+        self.assertIn("failed at test (hello-pool host key layout)", self.posts[-1][1])
+        self.node(fail=["9041|ssh_host_mldsa44_ed25519_key"])
+        rc, out = self.build()
+        self.assertEqual(rc, 0, "the image is published")
         self.assertIn("no mldsa44-ed25519 host key (it needs OpenSSH 10.6 or later)", out)
         self.assertIsNone(self.vm(9041))
 

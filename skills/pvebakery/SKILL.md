@@ -97,7 +97,7 @@ the yes), or use the site's own way of deploying its tree. Never look for anothe
 | off between uses | launch template | `onDemand` |
 | this setting in a file, this command at launch | launch template | `files`, `launchCommand` |
 | it needs this password or token | launch template | `secrets`. The user puts the value where the site keeps it: never ask for it |
-| a container's SSH host key that stays, or of another type | launch template | `hostKey`, with a `type`: only `ed25519` and `ecdsa-p384` work with Debian 13's OpenSSH. Changing a running container's: [rotate it](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#rotating-a-containers-host-key) |
+| a container's SSH host key that stays, or of another type | launch template | `hostKey` for a container. Each key's `type` is `ed25519` if left out; only that and `ecdsa-p384` work with Debian 13's OpenSSH. Changing a running container's: [rotate it](https://github.com/sethkor/pvebakery/blob/main/docs/tree.md#rotating-a-containers-host-key) |
 | fail the check if a secret is missing | recipe | `expectsSecrets` |
 | rebuild at least weekly | pipeline | `schedule.maxAgeDays` (at most 30) |
 | only rebuild on that schedule | pipeline | `schedule.startCondition` (`expression-match-only`) |
