@@ -944,8 +944,8 @@ class CtGuest(Guest):
 
     def host_key(self, name, t):
         """The host key <name> of type <t> (the template's hostKey) in SECRETS_DIR, private key and .pub, made there on
-        the first launch that names it, so it outlives every container made from the template. Checked: the .pub is one
-        key of that type, the private key's. Returns (private key text, .pub line)."""
+        the first launch or swap that names it, so it outlives every container made from the template. Checked: the
+        .pub is one key of that type, the private key's. Returns (private key text, .pub line)."""
         path = os.path.join(SECRETS_DIR, name)
 
         def keygen(cant, *args):
