@@ -1,6 +1,6 @@
 # Findings tools/scan-site-data.sh lets through: one case-insensitive regex per line (# comments), matched against
-# the finding's text. Only for what is meant to be published: today, the release signing key's public half
-# (.github/allowed_signers), written without its key type so this file itself isn't a finding. The pre-push hook, CI
+# the finding's text. Only for what is meant to be published: today, the release signing keys' public halves
+# (.github/allowed_signers), written without their key type so this file itself isn't a finding. The pre-push hook, CI
 # and release.yml read main's copy (git show), never a branch's, so a change here only counts once it's reviewed and
 # merged. Never add anything that names a site (an address, a host, a MAC): that's what the scan is there to stop.
 # The one exception is a false match in a committed binary's bytes (random bytes that read as an address or a MAC,
@@ -9,3 +9,6 @@
 # text whatever the file or commit, so it hides that address or MAC in the whole tree and history, later commits and
 # --denylist matches included. The reviewer confirms it isn't one of the site's own before merging it.
 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0
+# The RSA-4096 release signing key, for releases after 0.18.0: each + escaped and no = at the end, as
+# CONTRIBUTING.md, "Releasing", says (the scan's match stops before the =, so an entry with it never matches)
+AAAAB3NzaC1yc2EAAAADAQABAAACAQCXqeucGjd9OwinDckbO36/86XQkILBZ1aJ41tlsZeCUs\+jUMcPryxAByx9AfJfJPGUauv6HTbt7gmWxdxKpR5B\+\+Sd/2RXv7rsgr0FQKLVOIpnAWAYtDpM0lm1sB3Z9OoOTFrOwchsma4pyTpe1Edp0efrcztMBJHel1FU17rw3SzBa3M/iSxGuQLad6NFroFSnsOZriXhuILmDQ5Tx0y2h\+cOfCmBSS95F6vfSg/vAL0awu8NZdWgh1jxjAJDLMSIJBg4NTPiYcrinzedCWClmxCSolTBu9EnPVjni0wM9BoZ735xxvJZ4MwZGo9v9/gqCXQVFFF/HZX1mP88nEfKq42h3ElEuTf6IJxPqbGhp1Rt8EjrG1z7mPNGjN471HoHRCCX5GTMfqn\+99FrunaOpTC/tmkO8N061FY3r2a8JiqLKJpiCW9IYyr7pqbZpijZSbmwt4RqTaklAgD4sJsRZMLYl5VDKN5By\+il3AAbDc6mxR8g6EIg4k06ZSLpM0mqg1oE514g9hY0rG7afg\+129V6Q73Y4sL843ozoicDAqquc43zNwGKpCdDzjYY3DE7dFvGqX7MIj5ulK\+C80Oi4XCa/kE2EuyvNw/ctDwzStS5kI3gmdT3F3tNLuyr\+OKfzvwnXPD\+1BrSwol7G6CDhyglEmpmf0wnmrE4sh1aHQ
