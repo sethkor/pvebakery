@@ -814,6 +814,7 @@ class CtGuest(Guest):
     Unprivileged with nesting, as the build's containers."""
     kind, word, sid_prefix = "lxc", "CT", "ct"
     hooked = False   # launch_hook() ran: a refresh put back must run it again for the old root filesystem
+    host_keys = None   # read_host_keys()
 
     def on_node(self, argv, input="", timeout=120, capped=False):
         """<argv> (pct, pvesm or lxc-usernsexec) on this guest's node: here, or over the nodes' pinned root SSH as
@@ -947,25 +948,35 @@ class CtGuest(Guest):
         key of that type, the private key's. Returns (private key text, .pub line)."""
         path = os.path.join(SECRETS_DIR, name)
 
-        def keygen(*args):
+        def keygen(cant, *args):
             try:
                 return pve.run([SSH_KEYGEN, *args, "-f", path], input="")
             except subprocess.CalledProcessError as e:
-                raise instance.BuildFailed("refresh", "host key", f"{name}: this node's ssh-keygen can't make or read "
-                                           f"it as {t}{sshkeys.needs(t)}: {common.tail(e.stderr or '', 1)}") from None
+                raise instance.BuildFailed("refresh", "host key", f"{name}: this node's ssh-keygen {cant}: "
+                                           + common.tail(e.stderr or "", 1)) from None
         if not (os.path.isfile(path) and os.path.getsize(path)):
             for x in (path, path + ".pub"):
                 if os.path.lexists(x):
                     os.remove(x)
             os.makedirs(SECRETS_DIR, exist_ok=True)
-            keygen("-q", *sshkeys.KEY_TYPES[t].keygen, "-N", "", "-C", f"root@{self.name}")
+            keygen(f"can't make a {t} key{sshkeys.needs(t)}", "-q", *sshkeys.KEY_TYPES[t].keygen, "-N", "",
+                   "-C", f"root@{self.name}")
             self.log.line(f"{self.name}: new SSH host key {name} ({t}) in {SECRETS_DIR}")
         with open(path + ".pub", encoding="utf-8") as f:
             pub = launch.public_key(f.read(), name + ".pub", (t,))
-        if launch.public_key(keygen("-y"), name, (t,)) != pub:
+        cant = "can't read it (damaged, or it has a passphrase"
+        if sshkeys.KEY_TYPES[t].since:   # made on another node, say
+            cant += f", or this node's OpenSSH is older than {sshkeys.KEY_TYPES[t].since}, which {t} needs"
+        if launch.public_key(keygen(cant + ")", "-y"), name, (t,)) != pub:
             raise instance.BuildFailed("refresh", "host key", f"{name}.pub isn't {name}'s public key")
         with open(path, encoding="utf-8") as f:
             return f.read(), f"{pub} root@{self.name}\n"
+
+    def read_host_keys(self):
+        """The template's host keys, made if they aren't there yet (host_key), for push_identity: before anything of
+        the container is made or changed, so one this node can't make or read fails with nothing to undo."""
+        self.host_keys = [(sshkeys.KEY_TYPES[t].file, *self.host_key(name, t))
+                          for name, t in sshkeys.host_keys(self.lt)]
 
     def check_host_keys(self):
         """In the running container: its OpenSSH reads each host key of the template and its sshd offers those alone. A
@@ -1002,11 +1013,12 @@ class CtGuest(Guest):
             self.first_boot(root)
         named = sshkeys.host_keys(self.lt)
         if named:
-            made = [(sshkeys.KEY_TYPES[t].file, *self.host_key(name, t)) for name, t in named]   # all, before any write
+            if self.host_keys is None:
+                self.read_host_keys()
             types = [t for _, t in named]
             self.write_rootfs(root, "rm", sshkeys.SSH_DIR, *sshkeys.other_files(types),
                               what="Proxmox's other host keys")
-            for file, key, pub in made:
+            for file, key, pub in self.host_keys:
                 self.write_rootfs(root, "write", sshkeys.SSH_DIR, file, "600", content=key, what="host key")
                 self.write_rootfs(root, "write", sshkeys.SSH_DIR, file + ".pub", "644", content=pub, what="host key")
             d, f, conf = host_key_conf(types)

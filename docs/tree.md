@@ -408,9 +408,9 @@ what `pct create` would have done: its machine-id deleted, and the image's snake
 Proxmox's first-boot unit); secrets and files go in (a container's before its first start, with its host keys); its
 sshd is checked to offer them, if any is of another type than `ed25519`; the data volume is mounted; the launch hook
 (containers) runs; the launch command runs; the GitHub runner (VMs) is registered; then the health check must pass. A
-refresh that fails in the new guest's health check, host keys, data volume, launch command, launch hook or handover,
-or whose image file isn't the published one (its sha512 isn't its manifest's), is **held**: not tried again until the
-template (or its hook script) changes, a newer image arrives, or a refresh is asked for by name.
+refresh that fails in the new guest's health check, host key check (its sshd's), data volume, launch command, launch
+hook or handover, or whose image file isn't the published one (its sha512 isn't its manifest's), is **held**: not
+tried again until the template (or its hook script) changes, a newer image arrives, or a refresh is asked for by name.
 
 ### two-slots and same-identity
 
@@ -604,9 +604,12 @@ type in the test instance, and checks that OpenSSH there reads it and that sshd'
 its algorithm. A launch or refresh checks the real guest the same way. A container's refresh that fails it gets the old
 root filesystem back and is held; a container's first launch is left stopped, as after any failure. A warm pool has
 already taken a worker out by then, and tries again at every run, so give its template a `healthCheck.baked`.
-Debian 13's OpenSSH is 10.0, so it has neither ML-DSA type. A container's host key is made and checked by
-`ssh-keygen` on the node that runs the refresh, so **that node's OpenSSH has to have the type too**: on one that hasn't,
-the refresh fails and says so. The clients need it as well.
+Debian 13's OpenSSH is 10.0, so it has neither ML-DSA type. The clients need the type as well.
+
+**A container's host key is made and read by `ssh-keygen` on the node that runs the refresh, so that node's OpenSSH
+has to have the type too.** This comes first: when it fails (the node lacks the type, or a key file is damaged or
+doesn't match its `.pub`), no container is made and a running one isn't touched. It isn't held: each run tries again
+and alerts, so it goes through once the node's OpenSSH or the file is put right.
 
 ### Rotating a container's host key
 
