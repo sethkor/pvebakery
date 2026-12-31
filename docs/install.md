@@ -64,8 +64,37 @@ gh attestation verify pvebakery-v$v.tar.gz --bundle pvebakery-v$v.tar.gz.sigstor
   --signer-workflow sethkor/pvebakery/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
-The release's tag is signed with the maintainer's SSH key too. Check it with `git verify-tag` in a clone, against a
-copy of the key you keep yourself ([CONTRIBUTING.md, "Releasing"](../CONTRIBUTING.md#releasing-maintainers)).
+## Checking a release's tag
+
+This is optional too. Each release's tag is signed with the maintainer's SSH key. Check it in a clone, against a copy
+of the key that you keep yourself, not one fetched at the same time. With that copy in a file `signers`, as a line
+like the ones below, and `v` set as in the install block:
+
+```sh
+git -c gpg.ssh.allowedSignersFile="$PWD/signers" -c gpg.program=false -c gpg.openpgp.program=false \
+  -c gpg.x509.program=false verify-tag v$v
+```
+
+(The three `false` settings make git refuse a PGP or X.509 signature, which it would otherwise check against your own
+keyring instead of that file.)
+
+**The release key changes after v0.18.0.** v0.18.0 is the last release signed with the old key, and it publishes the
+new one, so anyone who already trusts the old key can trust the new one:
+
+| Releases | Key | Fingerprint |
+|---|---|---|
+| Up to v0.18.0 | Ed25519 | `SHA256:N7viM2OrVDj/iAI8ui7z6DzPHUwfKcvlTnWKhxu35D4` |
+| Every later one | RSA, 4096 bits | `SHA256:Pxa1CPH1BO9867s+PfOF3gPoFmeUNxD8B2t4WEyp0dg` |
+
+Take the new key from v0.18.0's signed tag, not from this page: check that tag against your copy of the old key, as
+above with `v=0.18.0`, then copy the `ssh-rsa` line that `git show v0.18.0:docs/install.md` prints here into your
+`signers` file. Take the old line out once you no longer check releases up to v0.18.0. The two lines, the old key's
+first:
+
+```text
+pvebakery-release namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOggZQMqkROT4/6pMJF7TBOYcWBOSXtjiG502q2LLvY0
+pvebakery-release namespaces="git" ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCXqeucGjd9OwinDckbO36/86XQkILBZ1aJ41tlsZeCUs+jUMcPryxAByx9AfJfJPGUauv6HTbt7gmWxdxKpR5B++Sd/2RXv7rsgr0FQKLVOIpnAWAYtDpM0lm1sB3Z9OoOTFrOwchsma4pyTpe1Edp0efrcztMBJHel1FU17rw3SzBa3M/iSxGuQLad6NFroFSnsOZriXhuILmDQ5Tx0y2h+cOfCmBSS95F6vfSg/vAL0awu8NZdWgh1jxjAJDLMSIJBg4NTPiYcrinzedCWClmxCSolTBu9EnPVjni0wM9BoZ735xxvJZ4MwZGo9v9/gqCXQVFFF/HZX1mP88nEfKq42h3ElEuTf6IJxPqbGhp1Rt8EjrG1z7mPNGjN471HoHRCCX5GTMfqn+99FrunaOpTC/tmkO8N061FY3r2a8JiqLKJpiCW9IYyr7pqbZpijZSbmwt4RqTaklAgD4sJsRZMLYl5VDKN5By+il3AAbDc6mxR8g6EIg4k06ZSLpM0mqg1oE514g9hY0rG7afg+129V6Q73Y4sL843ozoicDAqquc43zNwGKpCdDzjYY3DE7dFvGqX7MIj5ulK+C80Oi4XCa/kE2EuyvNw/ctDwzStS5kI3gmdT3F3tNLuyr+OKfzvwnXPD+1BrSwol7G6CDhyglEmpmf0wnmrE4sh1aHQ==
+```
 
 ## What install.sh installs
 
