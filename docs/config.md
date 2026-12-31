@@ -504,6 +504,11 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.18.1**: nothing to change in the site config or the tree. pvebakery's own code is the same as v0.18.0's: only
+  the docs, the tests and the release key changed.
+  - **If you check release tags, this is the first release signed with the RSA-4096 key.** Check it with a signers file
+    that holds only that key ([install.md](install.md#checking-a-releases-tag)). v0.18.0's copy of that page says to
+    keep both keys in one file: don't, as git would then accept a later release signed with the old key too.
 - **v0.18.0**: nothing to change in the site config or the tree. Every guest keeps the SSH host key it has, and no
   build is due because of this release. None of what's new here has run on a real guest or node, and no OpenSSH 10.7
   was run: the tests use stand-ins for Proxmox VE and the guests, real `ssh-keygen` keys of the `ed25519` and
