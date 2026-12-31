@@ -198,10 +198,10 @@ def health_command(lt):
 
 def baked_templates(tree, rn):
     """The launch templates of recipe <rn> with a `baked` check, in the order baked_checks runs them: those without a
-    hostKey first (nothing of a launch's host-key layout written yet), then by name."""
+    hostKey, or a warm pool's typed one, first (no host key of a launch written yet), then by name."""
     return sorted((lt for lt in tree["launch-templates"].values()
                    if lt.get("recipe") == rn and (lt.get("healthCheck") or {}).get("baked")),
-                  key=lambda lt: (bool(lt.get("hostKey")), lt["name"]))
+                  key=lambda lt: (bool(lt.get("hostKey") or pool_type(lt)), lt["name"]))
 
 
 def pool_type(lt):

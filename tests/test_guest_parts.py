@@ -366,6 +366,10 @@ class HealthCheckParts(unittest.TestCase):
         self.assertEqual([st for st, _ in inst.scripts], ["test-p-host-key", "test-p-baked"])
         self.assertIn("ssh-keygen -q -t ecdsa -b 384", inst.scripts[0][1], "tried before a refresh takes a worker out")
         self.assertNotIn("HostKey /etc/ssh", inst.scripts[0][1], "a worker gets no drop-in")
+        lts = pool["launch-templates"]
+        lts["z"] = {"name": "z", "recipe": "r", "refresh": "two-slots", "healthCheck": {"baked": "check-z"}}
+        self.assertEqual([lt["name"] for lt in pk.baked_templates(pool, "r")], ["z", "p"], "z sees the image's own keys")
+        del lts["z"]
         typed = pk.baked_inputs(pool, "r")
         pool["launch-templates"]["p"]["hostKeyType"] = "ed25519"
         self.assertNotEqual(typed, pk.baked_inputs(pool, "r"))
