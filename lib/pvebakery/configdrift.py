@@ -24,13 +24,13 @@ def net_settings(line):
 
 def template_drift(lt, g, cfg, lxc):
     """[(field, guest's, template's)] for the launch template fields that reach a running guest only when it's made
-    again: vmids (the guest's VMID no longer one of them), cores, memoryMiB, a CT's swapMiB (only when the template
-    sets one; no line is Proxmox's 512), the network's bridge, VLAN, MAC (only when the template sets one), address
-    and gateway, a VM's name (<guestName>-<vmid>), and a CT's data volume's mount path (dataVolume.mountPoint against
-    mp1's mp=, when both are there; the volume itself never changes).
-    Read from the guest's running config <cfg>: a VM's net0 and ipconfig0, a CT's net0 and mp1. A CT's hostname isn't
-    compared: a refresh never changes it, and a fresh launch takes the template's hostname. Settings the template
-    doesn't make (a CT's firewall=1, type=veth) aren't either. A CT without a cores line has every host core: none."""
+    again: vmids (the guest's VMID no longer one of them), cores, memoryMiB, cpuUnits and a CT's swapMiB (each only when
+    the template sets one; no line is Proxmox's 100 and 512), the network's bridge, VLAN, MAC (only when the template
+    sets one), address and gateway, a VM's name (<guestName>-<vmid>), and a CT's data volume's mount path
+    (dataVolume.mountPoint against mp1's mp=, when both are there; the volume itself never changes). Read from the
+    guest's running config <cfg>: a VM's net0 and ipconfig0, a CT's net0 and mp1. A CT's hostname isn't compared: a
+    refresh never changes it, and a fresh launch takes the template's hostname. Settings the template doesn't make (a
+    CT's firewall=1, type=veth) aren't either. A CT without a cores line has every host core: none."""
     n = lt["network"]
     if g.vmid not in lt["vmids"]:   # g.net() can't pick its slot's MAC; the VMID is the drift that matters
         return [("vmids", g.vmid, lt["vmids"])]
@@ -46,6 +46,8 @@ def template_drift(lt, g, cfg, lxc):
             ("network.gateway", ip_have.get("gw"), ip_want.get("gw"))]
     if lxc and "swapMiB" in lt:
         rows.insert(2, ("swapMiB", int(cfg.get("swap", 512)), lt["swapMiB"]))
+    if "cpuUnits" in lt:
+        rows.insert(2, ("cpuUnits", resize.cpu_units(cfg.get("cpuunits")), lt["cpuUnits"]))
     if want.get("mac"):
         rows.append(("network.mac", (have.get("mac") or "").upper() or None, want["mac"].upper()))
     if not lxc:
@@ -119,6 +121,8 @@ def drift_config(lt, g, cfg, lxc):
         new["memory"] = str(lt["memoryMiB"])
     if "swapMiB" in fields:
         new["swap"] = str(lt["swapMiB"])
+    if "cpuUnits" in fields:
+        new["cpuunits"] = str(lt["cpuUnits"])
     if fields & (net | ip if lxc else net):
         new["net0"] = merged_net0(g, cfg.get("net0"), lxc)
     if not lxc and fields & ip:
@@ -186,12 +190,12 @@ def swap_drift(lt, name, g, lxc, log, forced, secrets_changed=False):
 
 def forced_drift(lt, name, cur, lxc, log):
     """A refresh asked for by name (hints.refresh, force) of a guest already on its target image: (template drift,
-    secret drift) that make it swap onto the same image to apply them, or None (nothing differs, or it can't tell:
-    the up-to-date path runs then, as on any apply). The secrets are read here, once the guest is known to be ours and
-    running: one that can't be read raises (secretsrc.read_secrets), before anything changed. A row with no
-    fingerprint record, or one made with another key, counts as changed, so the guest swaps once (decision 2). A
-    container that differs only in cores, memory or swap isn't swapped but resized (resize.size_only), which needs to
-    know that no secret changed: there a secret, or the fingerprint key, that can't be read fails this refresh."""
+    secret drift) that make it swap onto the same image to apply them, or None (nothing differs, or it can't tell: the
+    up-to-date path runs then, as on any apply). The secrets are read here, once the guest is known to be ours and
+    running: one that can't be read raises (secretsrc.read_secrets), before anything changed. A row with no fingerprint
+    record, or one made with another key, counts as changed, so the guest swaps once (decision 2). A container that
+    differs only in cores, memory, swap or CPU weight isn't swapped but resized (resize.size_only), which needs to know
+    that no secret changed: there a secret, or the fingerprint key, that can't be read fails this refresh."""
     active = cur.get("active")
     try:
         where = launch.guest_node(active) if active else None
@@ -258,12 +262,12 @@ def small_disk_warning(lt, name, g, cfg, lxc, now, log):
 
 
 def drift_warning(lt, name, g, lxc, image, now, log, scheduled=False):
-    """The up-to-date path's check: a log line every run and a ⚠️ once a day per guest while a
-    running guest's config differs from its launch template in a field only a new guest gets (a template change, or
-    one by hand). Nothing is changed here. The config is read with current=1: what the guest runs with, not a change by
-    hand that's pending until its next start. A second drift found the same day is logged, and posted the next day.
-    Never raises but for a stop: a config it can't read or make sense of is a log line. Returns True, with no ⚠️, for a
-    container that differs only in cores, memory or swap in the scheduled run (<scheduled>), which sets them next
+    """The up-to-date path's check: a log line every run and a ⚠️ once a day per guest while a running guest's config
+    differs from its launch template in a field only a new guest gets (a template change, or one by hand). Nothing is
+    changed here. The config is read with current=1: what the guest runs with, not a change by hand that's pending until
+    its next start. A second drift found the same day is logged, and posted the next day. Never raises but for a stop: a
+    config it can't read or make sense of is a log line. Returns True, with no ⚠️, for a container that differs only in
+    cores, memory, swap or CPU weight in the scheduled run (<scheduled>), which sets them next
     (resize.resize_scheduled), or leaves them to a due secret rotation's swap (whose failure then reports them:
     launch.rotation_left_size); not if that failed before with this template on this image (resize.size_hold). A
     container whose sizes are the template's has an earlier resize's entry settled (resize.settle), and the ⚠️ of one

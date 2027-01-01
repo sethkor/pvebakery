@@ -1,6 +1,7 @@
 # Fixture: a two-slots guest with everything a two-slots template may have: a MAC per slot, a pin, files (literal
 # content and a known_hosts line from a public key in the secrets directory), a secret under another name, a key read
-# back from the new slot with a handover check, a launch command, HA with a node-affinity rule, and a refresh window.
+# back from the new slot with a handover check, a launch command, HA with a node-affinity rule, a refresh window, and a
+# CPU weight.
 name: hello-dispatcher
 guestName: hello-disp
 description: Two slots that hand a warm pool its work
@@ -10,6 +11,7 @@ vmids: [9051, 9052]
 node: node2
 cores: 2
 memoryMiB: 2048
+cpuUnits: 200
 rootDiskGiB: 8
 network:
   bridge: vmbr0

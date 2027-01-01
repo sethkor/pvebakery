@@ -83,6 +83,7 @@ the yes), or use the site's own way of deploying its tree. Never look for anothe
 | Ubuntu 26.04, Rocky, a container | recipe | `parent`, `kind` |
 | Apache, PHP, a package, a page | component | `phases`, `parameters` |
 | 4 cores, 8 GB of memory | launch template | `cores`, `memoryMiB` (8 GB is 8192) |
+| give way to the other guests when the node is busy | launch template | `cpuUnits`, under 100 (Proxmox's default). It's weighed only against guests of the same kind, VMs or containers |
 | a 40 GB disk | launch template | `rootDiskGiB`. In the recipe, every build would need 10 GiB plus twice it free |
 | on node2, VLAN 20, this bridge | launch template | `node`, `network.vlan`, `network.bridge` |
 | a fixed address | launch template | `network.address` (`a.b.c.d/nn`), `network.gateway` |

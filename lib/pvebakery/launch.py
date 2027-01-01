@@ -313,13 +313,13 @@ def held_advice(lt, idle, src):
 
 def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
     """Refresh guest <name> if it doesn't run its target image, or (<force>: asked for by name) if it does but its
-    launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does
-    and its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own
-    work). A container asked for by name that differs in nothing but cores, memory or swap gets them while it runs
+    launch template's fields or its secrets have drifted (forced_drift), or (<rotate>: the scheduled run) if it does and
+    its secretRotation is auto and a secret changed (secretprints.rotation_check, after the up-to-date pass's own work).
+    A container asked for by name that differs in nothing but cores, memory, swap or CPU weight gets them while it runs
     (resize.resize_ct), with no swap; so does one the scheduled run (<rotate>) finds up to date
     (resize.resize_scheduled), unless its secrets are rotated: that swap applies them. Returns a one-line summary, or
-    None if up to date or its idleCheck says the guest is busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`,
-    not asked). Raises BuildFailed (the guest that was running before still runs, or is put back) or another error.
+    None if up to date or its idleCheck says the guest is busy (idlecheck.idle_gate; <skip_idle>: `refresh --force`, not
+    asked). Raises BuildFailed (the guest that was running before still runs, or is put back) or another error.
 
     An `onDemand` guest (a same-identity VM kept off between uses) is made, swapped and started only by a refresh asked
     for by name (<force>), which always swaps it onto a fresh root disk, even on the image it runs, and starts it. A
@@ -364,7 +364,7 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
                   if force and cur.get("image") == image and lt["refresh"] in HOLD_KINDS else None)
     drift, secrets = forced or ([], [])
     resized = None
-    sizes_due = False   # a container whose cores, memory or swap this scheduled run sets
+    sizes_due = False   # a container whose cores, memory, swap or CPU weight this scheduled run sets
     if lxc and resize.size_only(drift, secrets):   # set while it runs; then the up-to-date pass below, as on any run
         resized = resize.resize_ct(lt, name, cur, now, log)
         forced = None
@@ -785,8 +785,8 @@ def refresh(tree, name, now, log, force=False, rotate=False, skip_idle=False):
             # deletes none of them.
             cfg = g.config()
             had = sorted(recovery.unused_disks(cfg))
-            # The template's cores, memory, network and name, set with the new disk (one call, so never one
-            # without the other); what they were goes into the marker for a put-back.
+            # The template's cores, memory, CPU weight, network and name, set with the new disk (one call, so never
+            # one without the other); what they were goes into the marker for a put-back.
             new_fields = configdrift.swap_drift(lt, name, g, False, log, bool(forced) and not fresh, bool(secrets))
             if new_fields is None:   # forced, and the drift has gone since: nothing to do
                 return None
@@ -1086,15 +1086,15 @@ def refresh_template_node(tree, name, row, image, now, log):
 
 def refresh_all(tree, now, only=(), log_print=print, force=False, clock=None, rotate=False, skip_idle=False,
                 busy=None):
-    """Every enabled launch template (or the ones named), one after another. Returns the number of failures.
-    A template with a refreshWindow (a quiet hour) is skipped outside it unless `force` (a refresh asked for by
-    name), checked by `clock()` when the run reaches it (`now` without one). `rotate`: the scheduled run (`pvebakery
-    refresh` with no names), which checks up-to-date guests' secrets (secretprints.rotation_check) and sets their
-    containers' changed cores, memory and swap (resize.resize_scheduled); a build's refreshes never do either.
-    `skip_idle`: `refresh --force` (by name), which doesn't ask a guest's idleCheck. Slack: ✅ per refresh, ❌ per
-    failure (the old guest's state in the message), and one notice naming the guests whose fingerprints were
-    baselined. <busy>: a list, given (name, why) for each guest asked for by name (`force`) that
-    wasn't refreshed because its idleCheck said busy: not a failure, so cli.py exits BUSY_EXIT for it."""
+    """Every enabled launch template (or the ones named), one after another. Returns the number of failures. A template
+    with a refreshWindow (a quiet hour) is skipped outside it unless `force` (a refresh asked for by name), checked by
+    `clock()` when the run reaches it (`now` without one). `rotate`: the scheduled run (`pvebakery refresh` with no
+    names), which checks up-to-date guests' secrets (secretprints.rotation_check) and sets their containers' changed
+    cores, memory, swap and CPU weight (resize.resize_scheduled); a build's refreshes never do either. `skip_idle`:
+    `refresh --force` (by name), which doesn't ask a guest's idleCheck. Slack: ✅ per refresh, ❌ per failure (the old
+    guest's state in the message), and one notice naming the guests whose fingerprints were baselined. <busy>: a list,
+    given (name, why) for each guest asked for by name (`force`) that wasn't refreshed because its idleCheck said busy:
+    not a failure, so cli.py exits BUSY_EXIT for it."""
     log = RunLog(log_print)
     distribution._VERIFIED.clear()   # each run checks each image afresh: a file can change between runs
     distribution.unbin_pins(tree, log.line)   # a pin to an image in the bin: back before any guest needs it

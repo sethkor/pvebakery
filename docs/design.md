@@ -655,7 +655,7 @@ deduplicates across versions, and its own prune job decides how long they stay.
 ## Launch templates and guests
 
 A launch template describes a guest. The image says *what* runs; the template says *where and as whom*: VMIDs, node,
-cores, memory, disk, network (bridge, VLAN, MAC, address), secrets and files to write into it, a health check
+cores, memory, CPU weight, disk, network (bridge, VLAN, MAC, address), secrets and files to write into it, a health check
 (`baked`, the image's own command, and/or `command`, run in the guest), HA, replication, a data volume that outlives
 the root disk, and when refreshes may happen (`refreshWindow`, in the site's `timezone`, and `idleCheck`, a command
 the running guest answers before a refresh stops or swaps it), or that it's kept off between uses and refreshed only
@@ -744,11 +744,11 @@ flowchart TD
 ```
 
 A refresh by name, or the scheduled run in the guest's window, of a container on its target image, when only its cores,
-memory or swap differ:
+memory, swap or CPU weight differ:
 
 ```mermaid
 flowchart TD
-  D["only cores, memory or swap differ,<br/>no swap due"] --> U{"uses more than<br/>the new limit?"}
+  D["only cores, memory, swap or<br/>CPU weight differ,<br/>no swap due"] --> U{"uses more than<br/>the new limit?"}
   U -->|yes| R["refused,<br/>nothing changed"]
   U -->|no| SET["set on the running container"]
   SET --> RB{"in effect in its cgroup,<br/>health check passes?"}
@@ -772,25 +772,25 @@ How a refresh fails:
   neither slot running, from the active slot in `guests.json`), and one cut off while handing its data volume over has a
   marker too: the next run keeps the volume on the new slot if it has it and passes its whole health check there, or
   else puts it back on the old slot, first ([tree.md](tree.md#a-two-slots-data-volume)).
-- **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied
-  at the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret. That's a
-  swap onto the same image, except for a container that differs only in cores, memory or swap: those are set while it
-  runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values put back
-  if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
+- **Drift.** A difference between a guest's configuration and its launch template is warned about daily, and applied at
+  the next refresh, or now with `pvebakery refresh <name>`, which also applies a changed or removed secret. That's a
+  swap onto the same image, except for a container that differs only in cores, memory, swap or CPU weight: those are set
+  while it runs (`resize.resize_ct`), read back from its cgroup and followed by its health check, with the old values
+  put back if either fails ([tree.md](tree.md#a-containers-size)). The scheduled run does that too
   (`resize.resize_scheduled`), last in an up-to-date guest's pass: after the rotation check, since a rotation's swap
   applies the sizes itself (one that fails is followed by a ⚠️ if they still differ, `launch.rotation_left_size`), and
-  never in a build's refreshes. Every resize has an entry
-  in `holds.json` under a key of its own (`size:<guest>`: the image, the launch template's hash, the step, the old sizes
-  and the cgroup limits it had), written before the set and removed when it ends well or changed nothing. One that failed once anything had
-  changed keeps it, with the step that failed, and the scheduled run doesn't try it again until the image or the
-  template changes. It isn't a hold on the guest: the up-to-date pass still runs, and a failed rotation's entry is
-  neither replaced nor cleared by it. That pass ends the entry of a container that has its template's sizes
-  (`resize.settle`), after a health check if the run was killed or the put-back failed; while a new image's swap is
-  held or waits, that's done too. A set that Proxmox refused may have changed some of the cgroup's limits before its
-  error (never the config), so those are compared with what they were. They can't be set back: Proxmox drops a value
-  equal to the config's before it reaches the cgroup. Setting another value first would do it, but it would leave a size
-  nobody asked for in the config if the run died in between, for a failure that should hardly ever happen. So it's
-  reported as not put back, with the commands to do it by hand (`resize.limits_left`).
+  never in a build's refreshes. Every resize has an entry in `holds.json` under a key of its own (`size:<guest>`: the
+  image, the launch template's hash, the step, the old sizes and the cgroup limits it had), written before the set and
+  removed when it ends well or changed nothing. One that failed once anything had changed keeps it, with the step that
+  failed, and the scheduled run doesn't try it again until the image or the template changes. It isn't a hold on the
+  guest: the up-to-date pass still runs, and a failed rotation's entry is neither replaced nor cleared by it. That pass
+  ends the entry of a container that has its template's sizes (`resize.settle`), after a health check if the run was
+  killed or the put-back failed; while a new image's swap is held or waits, that's done too. A set that Proxmox refused
+  may have changed some of the cgroup's limits before its error (never the config), so those are compared with what they
+  were. They can't be set back: Proxmox drops a value equal to the config's before it reaches the cgroup. Setting
+  another value first would do it, but it would leave a size nobody asked for in the config if the run died in between,
+  for a failure that should hardly ever happen. So it's reported as not put back, with the commands to do it by hand
+  (`resize.limits_left`).
 - **Busy.** A guest with an `idleCheck` is asked, in its running guest (the agent, or `pct exec`; a two-slots guest's
   every running slot), before a refresh changes it: after the refusals every strategy shares (the template's node
   offline, the image not cached there, its root disk's size not known) and a two-slots VM's image check on the
