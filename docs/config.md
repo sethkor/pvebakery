@@ -504,6 +504,16 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.19.0**: nothing to change in the site config or the tree. No guest changes and no build is due because of this
+  release. What's new hasn't run on a real node: the tests use a stand-in for Proxmox VE.
+  - **New: [`cpuUnits`](tree.md#cpu-weight), a launch template's CPU weight** (Proxmox's `cpuunits`), an integer from 1
+    to 10000, for VMs and containers. It's a share when the node is busy, not a cap, and it counts only against guests
+    of the same kind: VMs against VMs, containers against containers. A container's is set while it runs, a VM's goes
+    in with a swap. Left out, nothing is set and nothing is reported.
+  - **If you've set a guest's `cpuunits` by hand**, it stays as long as it did before.
+    Once its template has `cpuUnits`, the template's wins.
+  - **Before going back to v0.18.1**, take `cpuUnits` out of every launch template: `check` there refuses it. Guests
+    keep the weight they have. To put Proxmox's default back, apply `cpuUnits: 100` first.
 - **v0.18.1**: nothing to change in the site config or the tree. pvebakery's own code is the same as v0.18.0's: only
   the docs, the tests and the release key changed.
   - **If you check release tags, this is the first release signed with the RSA-4096 key.** Check it with a signers file
