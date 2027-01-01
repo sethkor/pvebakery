@@ -356,15 +356,16 @@ Root on any node; write access to the tree or the site config; the Proxmox VE ho
   also leaves out rpm's SQLite shared-memory file, `/usr/lib/sysimage/rpm/rpmdb.sqlite-shm` (its exact path only, a
   `# skip-shm:` rule, format v4; measured on Rocky Linux; an AlmaLinux guest's audit passed). It's passed only while
   it's a regular file with exactly its database's recorded mode, owner and group and no execute, setuid, setgid or
-  sticky bit, and its bytes are exactly the WAL index SQLite makes over an empty WAL (`integrity.wal_index_empty`):
-  fixed but for four read marks, each one of two values, so root can't keep data there or hand SQLite a crafted index,
-  and it can't be executable or a symlink. What it still can't see: an audit reads a snapshot, so bytes root puts there
-  and puts back between two audits go unseen, as for any audited file; the four read marks carry four bits; and the
-  exact bytes come from SQLite's format and its own `-shm` for a read-only open over an empty WAL (EL 10's SQLite writes
-  the same), so a guest whose SQLite writes the index otherwise reports the file (noise, never a pass). An audit written
-  to v4's rule as v0.7.0 to v0.9.0 published it (no content check, same format number) still passes any bytes there
-  until it's updated ([design](design.md)). A file of that name elsewhere, the database and its WAL stay audited.
-  Without the rule, every such guest reported the file, noise that hid nothing an auditor could act on.
+  sticky bit, and its bytes are exactly a WAL index SQLite makes over an empty WAL (`integrity.wal_index_empty`):
+  fixed but for four read marks, each one of two values, and one 4-byte salt that SQLite makes random, so root can keep
+  only those few bytes there, can't make the index point at frames, and it can't be executable or a symlink. What it
+  still can't see: an audit reads a snapshot, so bytes root puts there and puts back between two audits go unseen, as
+  for any audited file; the four read marks carry four bits and the salt 32, since any value there passes; and the exact
+  bytes come from SQLite's format, its own `-shm` and an AlmaLinux 10 guest, after a read-only open and a read-write one
+  that changed nothing, so a guest whose SQLite writes the index otherwise reports the file (noise, never a pass). An
+  audit written to v4's rule as v0.7.0 to v0.9.0 published it (no content check, same format number) still passes any
+  bytes there until it's updated ([design](design.md)). A file of that name elsewhere, the database and its WAL stay
+  audited. Without the rule, every such guest reported the file, noise that hid nothing an auditor could act on.
   `config_dir` must be `/etc/<name>`, not one of the system's own directories (`config.NEVER_SKIP`), and a build fails
   if a package in the image owns it or anything under it (`dpkg -S`; it fails closed if it can't tell). A directory
   no package owns but that root's own hooks or services read is still the site's responsibility: files planted there

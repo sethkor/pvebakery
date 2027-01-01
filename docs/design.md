@@ -413,23 +413,28 @@ An audit ignores a rule that isn't such a path. The baseline leaves that path ou
 guest's entry at exactly that path, unreported, only while it's a regular file whose mode, owner and group are exactly
 those the baseline recorded for its database (the path less `-shm`, itself a regular file there), and that mode has no
 execute, setuid, setgid or sticky bit (SQLite gives the `-shm` its database's mode, and, as root, its owner and group),
-and its content is exactly the WAL index SQLite makes over an empty WAL (`integrity.match_skip_shm`,
+and its content is exactly a WAL index SQLite makes over an empty WAL (`integrity.match_skip_shm`,
 `integrity.wal_index_empty`; [SQLite's format](https://www.sqlite.org/walformat.html)): 32 KiB, both header copies
-version 3007000, initialised, no frames, salts, page size or count, with SQLite's checksum (little-endian, x86-64's and
-arm64's order), no backfill, read mark 0 zero and marks 1 to 4 each 0 or unused, and every other byte zero. That's the
-only index a guest's rpm leaves while the database and its `-wal` match the baseline: the first open after the last
-close truncates the file and rebuilds the index from the WAL, which the image holds empty (no frames; one with old
-frames would give every guest an index with their salts and count, reported), and a write changes the database or its
-WAL, which an audit reports anyway. So root can't keep data there: the bytes are fixed but for four read marks, each
-one of two values. Checked 2026-12-18 against SQLite 3.55's own `-shm` for a read-only open over an empty WAL,
-and 2026-12-21 on an AlmaLinux 10 guest, whose audit passed the file its image's own, older SQLite had written in the
-build. A guest whose index differs reports it, as before the rule. An audit reads the
-file's bytes for this, and only a regular file (its first 32 KiB and one byte are enough). **This tightens v4's rule
-after v0.7.0 to v0.9.0 published it without the content check; the baseline's bytes and its format number are
-unchanged.** An audit written to the earlier rule still reads v4 and passes the file on its type, mode, owner and
-group alone, any content included, until it adds `integrity.wal_index_empty` (copy that block unchanged). Anything
-else there, a symlink, a directory, an executable, another mode or owner, other bytes, is reported, and so is a file
-of that name anywhere else, the database itself and its `-wal`.
+version 3007000, initialised, no frames, page size or count, with SQLite's checksum (little-endian, x86-64's and
+arm64's order), no backfill, read mark 0 zero and marks 1 to 4 each 0 or unused, and every other byte zero but the
+header's two salts. Those are both zero, or the first is 1 and the second any value. That's what a guest's rpm leaves
+while the database and its `-wal` match the baseline: the first open after the last close truncates the file and
+rebuilds the index, with no salts, from the WAL, which the image holds empty (no frames; one with old frames would give
+every guest an index with their salts and count, reported), and a write changes the database or its WAL, which an audit
+reports anyway. If that first open is read-only (`rpm -q`), the salts stay zero. A read-write open that changes nothing
+(`rpm --initdb`) ends with a checkpoint that restarts the WAL: SQLite adds 1 to the first salt and makes the second
+random. So root can keep next to nothing there: the bytes are fixed but for four read marks, each one of two values, and
+the 4 bytes of the second salt. A first salt above 1 is reported: it takes another such checkpoint while some process
+still has the database open, and the next first open sets the salts back to zero. Checked 2026-12-18 against SQLite
+3.55's own `-shm`, and 2027-01-02 on an AlmaLinux 10 guest with SQLite 3.46: no salts after a read-only open, salts
+after a read-write one, which an audit without the second form reported, a false alarm. A guest whose index differs
+reports it. An audit reads the file's bytes for this, and only a regular file (its first 32 KiB and one byte are
+enough). **This tightens v4's rule after v0.7.0 to v0.9.0 published it without the content check; the baseline's bytes
+and its format number are unchanged.** An audit written to the earlier rule still reads v4 and passes the file on its
+type, mode, owner and group alone, any content included, until it adds `integrity.wal_index_empty` (copy that block
+unchanged; a copy made from v0.9.1 to v0.18.1 lacks the salts' second form, and reports it). Anything else there, a
+symlink, a directory, an executable, another mode or owner, other bytes, is reported, and so is a file of that name
+anywhere else, the database itself and its `-wal`.
 Containers have no rule, and need none: an AlmaLinux 10 container's image holds the file (the container seal leaves the
 one the build's reads made), and a guest's first `rpm -q` rewrote it with the same bytes, which an audit passed
 (measured 2026-12-21). Nor do other distributions: Debian's and Ubuntu's dpkg database is under `/var`, outside the

@@ -1759,7 +1759,8 @@ class Sources(unittest.TestCase):
     def test_the_shm_rule_passes_only_an_empty_wals_index(self):
         """match_skip_shm passes rpm's -shm only while its bytes are exactly an empty WAL's index (wal_index_empty,
         https://www.sqlite.org/walformat.html): any other size, header, frame count, checkpoint state or a byte in the
-        hash table is reported, so root can't keep data there. Only read marks 1 to 4 may vary, each 0 or unused."""
+        hash table is reported, so root can't keep data there. Only read marks 1 to 4 may vary, each 0 or unused,
+        and the salts a restarted WAL's header has (the next test)."""
         rules, shm = pk.BASELINE_SKIP_SHM_VM_DISTRO["rocky"], self.RPMDB + "-shm"
 
         def passes(data):
@@ -1796,6 +1797,49 @@ class Sources(unittest.TestCase):
         self.assertFalse(passes(hdr * 2 + self.INDEX[96:]), "five frames, checksum right")
         # the -shm's mode, owner and group still count with a genuine index
         self.assertFalse(pk.match_skip_shm(shm, "f 755 0 0", rules, self.RECORDED, self.INDEX), "executable")
+
+    # The header an AlmaLinux 10 guest's SQLite 3.46 left after `rpm --initdb`, a read-write open that changed nothing
+    # (measured 2027-01-02): the first salt 1, the second random, and the checksum over them. Its read marks were
+    # measured too: mark 1 zero, marks 2 to 4 unused, as wal.c's restart sets them.
+    SALTED_HDR = bytes.fromhex("18e22d00000000000000000001000000000000000000000000000000"
+                               "00000000000000013184cc18380718076617a823")
+
+    def test_the_shm_rule_passes_a_restarted_wals_index(self):
+        """wal_index_empty's second header form: the salts of a WAL restarted once. Only the second salt is free, and
+        only with its own checksum and in both copies; any other salts, or frames, are still reported."""
+        def passes(first, second=None, rest=self.INDEX[96:]):
+            data = first + (first if second is None else second) + rest
+            return pk.match_skip_shm(self.RPMDB + "-shm", "f 644 0 0", pk.BASELINE_SKIP_SHM_VM_DISTRO["rocky"],
+                                     self.RECORDED, data)
+
+        def header(salts, base=self.WAL_HDR[:32]):
+            return base + salts + pk.wal_checksum(base + salts)
+
+        marks = bytes(8) + bytes(4) + b"\xff" * 12 + bytes(16)   # the guest's read marks
+        self.assertTrue(passes(self.SALTED_HDR, rest=marks + self.INDEX[136:]), "the guest's header and read marks")
+        self.assertEqual(header(self.SALTED_HDR[32:40]), self.SALTED_HDR, "the checksum SQLite wrote")
+        for salt in (bytes(4), b"\xff" * 4, b"\0\0\0\1"):
+            self.assertTrue(passes(header(b"\0\0\0\1" + salt)), f"any second salt: {salt.hex()}")
+        other = header(b"\0\0\0\1\1\2\3\4")
+        for first, second, why in (
+                (self.SALTED_HDR[:40] + self.WAL_HDR[40:], None, "the unsalted header's checksum"),
+                (self.SALTED_HDR[:47] + b"\x22", None, "a checksum one bit off"),
+                (self.SALTED_HDR[:36] + b"\x32" + self.SALTED_HDR[37:], None, "another salt, its checksum not redone"),
+                (self.SALTED_HDR, other, "two valid copies that differ"),
+                (self.SALTED_HDR, self.WAL_HDR, "the second copy unsalted"),
+                (self.WAL_HDR, self.SALTED_HDR, "the first copy unsalted"),
+                (header(bytes(4) + b"\x31\x84\xcc\x18"), None, "first salt 0, second not"),
+                (header(b"\0\0\0\2\x31\x84\xcc\x18"), None, "first salt 2"),
+                (header(b"\1\0\0\0\x31\x84\xcc\x18"), None, "first salt 1, little-endian"),
+                (header(self.SALTED_HDR[32:40], self.WAL_HDR[:16] + b"\5\0\0\0" + self.WAL_HDR[20:32]), None,
+                 "five frames, checksum right"),
+                (header(self.SALTED_HDR[32:40], self.WAL_HDR[:8] + b"\1\0\0\0" + self.WAL_HDR[12:32]), None,
+                 "iChange, checksum right")):
+            self.assertFalse(passes(first, second), why)
+        for offset, why in ((0, "nBackfill"), (4, "read mark 0"), (24, "a lock byte"), (32, "nBackfillAttempted"),
+                            (40, "a page number in the hash table"), (32671, "the last byte")):
+            rest = self.INDEX[96:96 + offset] + b"\1" + self.INDEX[97 + offset:]
+            self.assertFalse(passes(self.SALTED_HDR, rest=rest), why)
 
     def test_deb_and_rpm_vm_seals_empty_the_builds_logs(self):
         """SEAL_LOGS: every log emptied but still there, archived journals gone, the live journal left to journald;
