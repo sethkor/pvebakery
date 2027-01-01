@@ -132,11 +132,11 @@ BASELINE_SKIP_VM_DISTRO = {"almalinux": ("/etc/NetworkManager/system-connections
 # (SHM_RULE), so it can't reach an executable or a library, and narrower than a skip: the baseline leaves that one path
 # out, and an audit passes it only while it's a regular file whose mode, owner and group are exactly its database's as
 # the baseline recorded them (SQLite gives the -shm its database's mode and, as root, its owner and group), and that
-# mode has no execute, setuid, setgid or sticky bit, and its content is exactly the WAL index SQLite makes over an empty
-# WAL (wal_index_empty), the only one a guest's rpm leaves while the database and its WAL match the baseline
+# mode has no execute, setuid, setgid or sticky bit, and its content is exactly a WAL index SQLite makes over an empty
+# WAL (wal_index_empty), all a guest's rpm normally leaves while the database and its WAL match the baseline
 # (match_skip_shm). Anything else there (a symlink, a directory, an executable, another owner or mode, other bytes, or
-# no database in the baseline) is reported as usual. So root can't keep data there: the bytes are fixed but for four
-# read marks, each one of two values.
+# no database in the baseline) is reported as usual. So root can keep next to nothing there: the bytes are fixed but
+# for four read marks, each one of two values, and one random 4-byte salt.
 # No container's: its image keeps the build's -shm (instance.SEAL_LXC_DNF doesn't remove it), and an AlmaLinux 10
 # container's first `rpm -q` rewrote it with the same bytes, which an audit passed (measured 2026-12-21,
 # https://github.com/sethkor/pvebakery/issues/189).
@@ -169,23 +169,35 @@ def wal_checksum(data):
 # count), then aCksum over those 40 bytes.
 WAL_INDEX_HDR = struct.pack("<IIIBBHIIIIII", 3007000, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0)
 WAL_INDEX_HDR += wal_checksum(WAL_INDEX_HDR)
+# The same header after one checkpoint that restarts the WAL (wal.c's walRestartHdr) has two salts at bytes 32 to 39:
+# the first goes from 0 to 1 (big-endian), the second is random.
+WAL_RESTARTED_SALT0 = b"\0\0\0\1"
 
 
 def wal_index_empty(data):
-    """Whether <data>, a -shm file's bytes, is exactly the WAL index SQLite makes over a database whose WAL is empty
+    """Whether <data>, a -shm file's bytes, is exactly a WAL index SQLite makes over a database whose WAL is empty
     (https://www.sqlite.org/walformat.html): one 32 KiB block (an index grows only past 4062 frames); both copies of
-    the header exactly WAL_INDEX_HDR (little-endian: x86-64's and arm64's byte order); nBackfill and read mark 0
-    zero; read marks 1 to 4 each 0 or READMARK_NOT_USED (what recovery sets; SQLite versions differ); the lock bytes,
-    nBackfillAttempted, the rest of the header and every byte after it zero (no frames: an empty hash table). That is
-    what a guest's rpm leaves while its database and WAL match the baseline (a write changes one of them, which is
-    reported anyway): the first open after the last close truncates the file and recovers the index from the WAL,
-    which must be empty in the image (no frames: one holding old frames gives an index with their salts and count,
-    so every guest would report the file). Checked 2026-12-18 against SQLite 3.55's own -shm (a read-only open over
-    an empty WAL), and 2026-12-21 on what AlmaLinux 10's older SQLite wrote. None, or anything else, is False."""
+    the header the same, either WAL_INDEX_HDR (little-endian: x86-64's and arm64's byte order) or that header with
+    WAL_RESTARTED_SALT0, any second salt and the checksum over them; nBackfill and read mark 0 zero; read marks 1 to 4
+    each 0 or READMARK_NOT_USED (recovery and a restart set them differently, and so do SQLite versions); the lock
+    bytes, nBackfillAttempted, the rest of the header and every byte after it zero (no frames: an empty hash table).
+    That is what a guest's rpm leaves while its database and WAL match the baseline (a write changes one of them,
+    which is reported anyway): the first open after the last close truncates the file and recovers the index from the
+    WAL, which must be empty in the image (no frames: one holding old frames gives an index with their salts and
+    count, so every guest would report the file). If that first open is read-only (`rpm -q`), it stays so, with no
+    salts. A read-write one that changes nothing (`rpm --initdb`) ends with one wal_checkpoint(TRUNCATE), which sets
+    the salts.
+    A first salt above 1 is refused: it takes another such checkpoint while some process still has the database open,
+    since the next first open sets the salts back to 0. A guest caught like that reports the file until then (noise,
+    never a pass).
+    Checked against SQLite 3.55's own -shm (2026-12-18), and on an AlmaLinux 10 guest, whose SQLite is 3.46
+    (2027-01-02): no salts after a read-only open, salts after a read-write one. None, or anything else, is False."""
     if not isinstance(data, bytes) or len(data) != WAL_INDEX_SIZE:
         return False
+    restarted = WAL_INDEX_HDR[:32] + WAL_RESTARTED_SALT0 + data[36:40]   # only the second salt is <data>'s
+    restarted += wal_checksum(restarted)
     marks = struct.unpack_from("<4I", data, 104)
-    return (data[:96] == WAL_INDEX_HDR * 2 and not any(data[96:104])
+    return (data[:96] in (WAL_INDEX_HDR * 2, restarted * 2) and not any(data[96:104])
             and all(m in (0, READMARK_NOT_USED) for m in marks) and not any(data[120:]))
 # A container image that keeps ssl-cert (PURGE_SSL_CERT: something in it depends on it) holds a snakeoil
 # certificate and key that each guest replaces at its first boot: Proxmox's create (pve-container's Setup/Debian.pm,
