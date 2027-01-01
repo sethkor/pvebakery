@@ -592,6 +592,21 @@ class Check(bakery.TreeCase):
             with self.assertRaisesRegex(pk.Invalid, msg):
                 pk.check_all(self.root)
 
+    def test_a_cpu_weight_is_any_launch_templates_and_in_the_kernels_range(self):
+        for name in ("hello-ct", "hello-same", "hello-dispatcher", "hello-pool", "runner-ephemeral"):
+            lt = f"launch-templates/{name}.yml"
+            for good in (1, 10000):
+                with self.subTest(name, good=good):
+                    self.setUp()
+                    self.edit(lt, lambda d, v=good: d.update(cpuUnits=v))
+                    pk.check_all(self.root)
+            for bad in (0, 10001, True, "50", 1.5, None):
+                with self.subTest(name, bad=bad):
+                    self.setUp()
+                    self.edit(lt, lambda d, v=bad: d.update(cpuUnits=v))
+                    with self.assertRaisesRegex(pk.Invalid, f"{name}.yml: cpuUnits: an integer from 1 to 10000"):
+                        pk.check_all(self.root)
+
     def test_a_containers_host_keys(self):
         """hostKey: a file name (an ed25519 key, as ever), or one or two {name, type} of different names and types."""
         lt = "launch-templates/hello-ct.yml"

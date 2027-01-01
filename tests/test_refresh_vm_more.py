@@ -947,6 +947,7 @@ class RefreshMore(bakery.RefreshBase):
 
     def test_a_warm_pool_follows_its_dispatcher_and_each_worker_is_clean_keyed_and_listed(self):
         self.pool()
+        self.tree["launch-templates"]["hello-pool"]["cpuUnits"] = 50
         rc, out = self.build()   # the build refreshes the dispatcher, then the pool after it
         self.assertEqual(rc, 0, out)
         st = self.node()
@@ -954,6 +955,7 @@ class RefreshMore(bakery.RefreshBase):
             vm = self.vm(v)
             self.assertEqual((vm["status"], vm["tags"], vm["snapshots"], vm["node"]),
                              ("running", "pvebakery-guest;lt-hello-pool", ["clean"], self.WHERE[v]))
+            self.assertEqual(vm["cfg"]["cpuunits"], 50)
             self.assertRegex(self.calls(), rf"--vmid {v} .*--onboot 0 ", "the dispatcher's reset starts it, not a boot")
             self.assertEqual(st["acl"][f"/vms/{v}"], ["hello-pool@pve", "PVEVMUser", "0"])
         self.assertEqual(st["files"]["/etc/hello/worker.conf"], "role = worker\n")
@@ -1773,9 +1775,11 @@ class RefreshMore(bakery.RefreshBase):
 
     def test_a_build_makes_a_template_vm_never_started(self):
         self.templates()
+        self.tree["launch-templates"]["runner-ephemeral"]["cpuUnits"] = 50
         self.assertEqual(self.run_it()[0], 0)
         t = self.vm(9023)
         self.assertEqual(t["cfg"].get("template"), 1)
+        self.assertEqual(t["cfg"]["cpuunits"], 50, "its linked clones start with it")
         self.assertEqual(t["status"], "stopped")
         self.assertEqual(t["image"], IMG1)
         self.assertEqual(t["tags"], "pvebakery-template;runner-ephemeral", "never pvebakery-guest: an audit skips it")

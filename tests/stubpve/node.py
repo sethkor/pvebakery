@@ -71,7 +71,8 @@ def cgroup(v, only=None):
     if not root:
         return
     x, dr = cts[str(v)], os.path.join(root, "lxc", str(v))
-    files = {"memory.max": int(x["cfg"].get("memory", 512)) * 2**20,
+    files = {"cpu.weight": min(int(x["cfg"].get("cpuunits", 100)), 10000),
+             "memory.max": int(x["cfg"].get("memory", 512)) * 2**20,
              "memory.high": int(x["cfg"].get("memory", 512)) * 1016 * 2**10,
              "memory.swap.max": int(x["cfg"].get("swap", 512)) * 2**20,
              "cpuset.cpus.effective": f"0-{min(int(x['cfg'].get('cores', 4)), 4) - 1}"}
@@ -612,6 +613,8 @@ elif me == "pvesh":
                "tags": opts["--tags"], "net0": opts["--net0"], "description": opts["--description"],
                "onboot": opts["--onboot"], "hostname": opts["--hostname"], "memory": int(opts["--memory"]),
                "cores": int(opts["--cores"])}
+        if "--cpuunits" in opts:
+            cfg["cpuunits"] = int(opts["--cpuunits"])
         if "--swap" in opts:   # none: Proxmox's default 512, which template_drift reads for a missing line
             cfg["swap"] = int(opts["--swap"])
         vols = st.setdefault("vols", {}).setdefault(path.split("/")[2], [])
@@ -632,9 +635,13 @@ elif me == "pvesh":
                 sys.exit(255)
             st["ct_set_ok"] -= 1
         # As Proxmox (AbstractConfig's cleanup_pending): a value the config already has is dropped, so it never reaches
-        # the cgroup; memory writes memory.high and memory.max. cores is pvestatd's, from the config, at every pass
+        # the cgroup; cpuunits writes cpu.weight, memory memory.high and memory.max. cores is pvestatd's, from the
+        # config, at every pass
+        if "--cpuunits" in opts:   # as Proxmox: a weight above cgroup v2's highest is set as that
+            opts["--cpuunits"] = str(min(int(opts["--cpuunits"]), 10000))
         new = {k[2:] for k, x in opts.items() if k != "--delete" and str(c["cfg"].get(k[2:])) != x}
-        writes = {"cpuset.cpus.effective", *(["memory.swap.max"] if "swap" in new else []),
+        writes = {"cpuset.cpus.effective", *(["cpu.weight"] if "cpuunits" in new else []),
+                  *(["memory.swap.max"] if "swap" in new else []),
                   *(["memory.high", "memory.max"] if "memory" in new else [])}
         if st.get("ct_set_partial") and "memory" in new:   # ct_set_partial: n sets that fail at memory.max, after swap's and memory.high
             st["ct_set_partial"] -= 1   # were written; Proxmox then leaves the config as it was
@@ -703,7 +710,8 @@ elif me == "pvesh":
                   "cfg": {"scsi0": f"{DISK}:vm-{v}-disk-0,discard=on,size=3G", "tags": opts["--tags"],
                           "description": opts.get("--description", ""), "onboot": opts["--onboot"],
                           "name": opts["--name"], "memory": opts["--memory"], "cores": int(opts["--cores"]),
-                          "net0": opts["--net0"], "ipconfig0": opts["--ipconfig0"]}}
+                          "net0": opts["--net0"], "ipconfig0": opts["--ipconfig0"],
+                          **({"cpuunits": int(opts["--cpuunits"])} if "--cpuunits" in opts else {})}}
         st["created"] = st.get("created", 1700000000) + 1   # as Proxmox: when it was made, never changed by a set
         vms[v]["cfg"]["meta"] = f"creation-qemu=10.1.2,ctime={st['created']}"
         st.setdefault("images_of", {})[f"{DISK}:vm-{v}-disk-0"] = img
@@ -758,13 +766,14 @@ elif me == "pvesh":
         if "--scsi1" in opts:
             c["scsi1"] = f"{DISK}:vm-{v}-disk-{vms[v]['disks']},size=1G"
             vms[v]["disks"] += 1
-        if "--delete" in opts:
-            c.pop(opts["--delete"], None)
+        for k in filter(None, opts.get("--delete", "").split(",")):
+            c.pop(k, None)
         if "--onboot" in opts:
             c["onboot"] = opts["--onboot"]
         if "--description" in opts:
             c["description"] = opts["--description"]
-        for k in ("--memory", "--cores", "--net0", "--ipconfig0", "--name"):   # what a new guest's create sets
+        # what a new guest's create sets
+        for k in ("--memory", "--cores", "--cpuunits", "--net0", "--ipconfig0", "--name"):
             if k in opts:
                 c[k[2:]] = int(opts[k]) if k == "--cores" else opts[k]
         save()

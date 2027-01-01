@@ -1,6 +1,7 @@
-"""A running container's cores, memory and swap set in place by a refresh asked for by name or the scheduled run
-(pvebakery.resize), when nothing else about it differs from its launch template: hello-ct's CT 9011 on node2 of the stub
-cluster, whose cgroup files (the stub's cgroup_dir) follow each config set that changes a value, as Proxmox's do. What a real node's kernel and pvestatd do isn't tested here."""
+"""A running container's cores, memory, swap and CPU weight set in place by a refresh asked for by name or the scheduled
+run (pvebakery.resize), when nothing else about it differs from its launch template: hello-ct's CT 9011 on node2 of the
+stub cluster, whose cgroup files (the stub's cgroup_dir) follow each config set that changes a value, as Proxmox's do.
+What a real node's kernel and pvestatd do isn't tested here."""
 import datetime
 import io
 import os
@@ -70,7 +71,8 @@ class Resize(Lxc, bakery.RefreshBase):
     def sets(self):
         """The config calls that set a size."""
         return [x for x in self.calls()[self.before:].splitlines()
-                if "set /nodes/node2/lxc/9011/config" in x and any(k in x for k in ("--cores", "--memory", "--swap"))]
+                if "set /nodes/node2/lxc/9011/config" in x
+                and any(k in x for k in ("--cores", "--memory", "--swap", "--cpuunits"))]
 
     def checks(self):
         """How many times CT 9011's health check has run."""
@@ -150,6 +152,101 @@ class Resize(Lxc, bakery.RefreshBase):
         self.lt["cores"] = 16
         self.assertEqual(self.refresh()[0], 0)
         self.assertEqual(self.limit("cpuset.cpus.effective"), "0-3")
+
+    # ---- CPU weight
+    def weight(self):
+        return self.cfg().get("cpuunits"), self.limit("cpu.weight")
+
+    def test_a_cpu_weight_is_set_with_no_restart(self):
+        self.assertEqual(self.weight(), (None, "100"), "none in the template: Proxmox's default")
+        self.lt["cpuUnits"] = 100
+        self.assertNotIn("drift", self.refresh(force=False)[1], "the default by another name")
+        self.lt["cpuUnits"] = 50
+        fails, out = self.refresh()
+        self.assertEqual(fails, 0, out)
+        self.assertIn("hello-ct: cpuUnits 100 → 50 applied to CT 9011 while it ran, with no restart", self.posts[-1][1])
+        self.assertEqual(self.weight(), ("50", "50"))
+        self.assertEqual(len(self.sets()), 1)
+        self.assert_never_stopped()
+        self.assertNotIn("drift", self.refresh(force=False)[1])
+
+    def test_the_scheduled_run_sets_a_cpu_weight_with_the_other_sizes(self):
+        self.lt.update(cpuUnits=50, memoryMiB=1024)
+        self.scheduled()
+        self.assertEqual((self.weight(), self.sizes(), len(self.sets())), (("50", "50"), (1, 1024, 0), 1))
+        self.assert_never_stopped()
+        self.lt.pop("cpuUnits")   # no longer the template's: left as it is
+        self.assertNotIn("drift", self.scheduled())
+        self.assertEqual((self.weight(), len(self.sets())), (("50", "50"), 1))
+
+    def test_a_failed_health_check_puts_the_default_cpu_weight_back(self):
+        self.lt["cpuUnits"] = 50
+        self.node(fail=["9011|ssh-keygen -yf"])
+        self.assert_failed("CT 9011 has its old sizes", step="health check", held=True)
+        self.assertEqual(self.weight(), ("100", "100"))
+
+    def test_a_cpu_weight_it_didnt_get_is_a_failure(self):
+        self.lt["cpuUnits"] = 50
+        self.node(cgroup_stuck=["cpu.weight"])
+        self.assert_failed("it runs with cpuUnits 100, not 50", held=True)
+
+    def from_cgroup_v1(self):
+        """A config with a weight above cgroup v2's highest: it runs with that."""
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["cpuunits"] = 50000
+        self.node(st)
+        self.uses("cpu.weight", 10000)
+
+    def test_a_cpu_weight_above_the_kernels_highest_is_put_back_as_that(self):
+        self.from_cgroup_v1()
+        self.lt["cpuUnits"] = 10000
+        self.assertNotIn("drift", self.refresh(force=False)[1], "what it runs with")
+        self.lt["cpuUnits"] = 50
+        self.node(ct_set_ok=0)
+        self.assert_failed("cpuUnits 10000 → 50 not applied to CT 9011", "It still has its old sizes")
+        self.assertEqual(self.cfg()["cpuunits"], 50000, "a refused set changed nothing")
+        self.node(ct_set_ok=None, fail=["9011|ssh-keygen -yf"])
+        self.assert_failed("CT 9011 has its old sizes", step="health check", held=True)
+        self.assertEqual(self.weight(), ("10000", "10000"), "what 50000 is set as")
+
+    def test_a_cpu_weight_left_by_a_partly_applied_set_is_named(self):
+        """Proxmox writes it before memory, whose failure then leaves the config as it was."""
+        for old, other in ((200, 201), (10000, 9999)):
+            with self.subTest(old):
+                self.lt.update(cpuUnits=old, memoryMiB=512)
+                self.assertEqual(self.refresh()[0], 0)
+                self.lt.update(cpuUnits=50, memoryMiB=1024)
+                self.node(ct_set_partial=1)
+                self.assert_failed(f"cpu.weight is 50, not {old}, {self.LEFT}",
+                                   f"`pct set 9011 --cpuunits {other} --memory 513 && "
+                                   f"pct set 9011 --cpuunits {old} --memory 512`", step="restore", held=True)
+                self.assertEqual(self.refresh()[0], 0)
+                self.assertEqual((self.weight(), self.holds()), (("50", "50"), {}))
+
+    def test_a_cpu_weight_left_by_a_failed_resize_is_seen_with_no_drift(self):
+        """The template goes back to the old weight: only cpu.weight still says otherwise."""
+        self.lt["cpuUnits"] = 200
+        self.assertEqual(self.refresh()[0], 0)
+        self.lt.update(cpuUnits=50, memoryMiB=1024)
+        self.node(ct_set_partial=1)
+        self.scheduled(fails=1)
+        self.lt.update(cpuUnits=200, memoryMiB=512)
+        self.by_hand(513, 512)   # memory.high put right, the weight not
+        self.scheduled()
+        self.assertIn("couldn't be put back", self.posts[-1][1])
+        self.assertIn("cpu.weight is 50, not 200, though its config is right", self.posts[-1][1])
+        self.assertIn("size:hello-ct", self.holds())
+        for n in (201, 200):
+            pk.pvesh("set", "/nodes/node2/lxc/9011/config", "--cpuunits", str(n))
+        self.scheduled()
+        self.assertEqual((self.weight(), self.holds()), (("200", "200"), {}))
+
+    def test_a_killed_runs_cpu_weight_is_checked_by_the_next_one(self):
+        self.lt["cpuUnits"] = 50
+        self.killed()
+        self.assertEqual(self.weight(), ("50", "50"), "no drift left to see")
+        self.assertIn("the size an unfinished resize left it is checked now", self.scheduled())
+        self.assertEqual(self.holds(), {})
 
     # ---- not this path
     def test_a_builds_refresh_only_reports_it_with_the_command(self):

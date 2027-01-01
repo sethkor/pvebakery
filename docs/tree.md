@@ -427,6 +427,7 @@ two-slots template may have.
 | `node` | yes | The guest's home node, where it is made. A guest that HA moved is refreshed where it is |
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256 |
+| `cpuUnits` | no | An integer from 1 to 10000. The guest's CPU weight (Proxmox's `cpuunits`): its share when the node's CPUs are all busy, not a cap. Left out: Proxmox's default (100) and no drift check. [Who it's weighed against](#cpu-weight) |
 | `swapMiB` | no | Containers only. An integer ≥ 0. `0` keeps the container's tmpfs secrets and memory off the node's swap. Left out: Proxmox's default (512) and no drift check |
 | `rootDiskGiB` | no | A positive integer. The root disk is this or the recipe's `rootDiskGiB`, whichever is larger |
 | `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
@@ -467,12 +468,13 @@ two-slots template may have.
 | `onDemand` | no | Same-identity VMs only, not with `ha`. `true` or `false` (default). A guest kept off between uses, such as a test node: `pvebakery refresh <name>` (with or without `--force`) makes it, or swaps it onto a fresh root disk from its target image even when it already runs that image, stopped or running, and starts it and checks it as any swap does. The scheduled run and a build's refresh never make, swap, start or check it, whatever image it runs and whether it runs (except a swap cut off part-way, which the next run puts back and starts, as for any guest), and it is never started at boot (`onboot` off) nor held. Stopping it is the site's: shut it down when done ([below](#on-demand-guests)) |
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
-Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, the network or `guestName` doesn't reach a running guest by itself:
-it is reported as drift, and a refresh asked for by name applies it with a swap onto the same image. The exception is a
-container that differs in nothing but `cores`, `memoryMiB` or `swapMiB`: a refresh by name and the scheduled run both
-set those [while it runs](#a-containers-size). A refresh by name also applies a changed, added or removed secret,
-including a new value in the file or the manager: it compares each with the fingerprint recorded when the guest was
-given it, and swaps onto the same image if any differs ([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
+Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, `cpuUnits`, the network or `guestName` doesn't reach a running guest
+by itself: it is reported as drift, and a refresh asked for by name applies it with a swap onto the same image. The
+exception is a container that differs in nothing but `cores`, `memoryMiB`, `swapMiB` or `cpuUnits`: a refresh by name
+and the scheduled run both set those [while it runs](#a-containers-size). A refresh by name also applies a changed,
+added or removed secret, including a new value in the file or the manager: it compares each with the fingerprint
+recorded when the guest was given it, and swaps onto the same image if any differs
+([config.md](config.md#secret-rotation)). The scheduled run checks secrets too, once a day, as `secretRotation` says.
 `ha`, `replicate` and `files` are brought in line on every run.
 
 A `rootDiskGiB` raised above a running guest's root disk is only warned about, at most once a day: a refresh by name
@@ -532,13 +534,26 @@ nor names in `secretsSuppliedElsewhere`: the guest runs that image until the nex
 may fail (if its software reads that secret). Supply it in `secrets` until the build, or let the build end the
 warning. A guest still on an image older than the newest isn't compared.
 
+### CPU weight
+
+`cpuUnits` decides who gets the CPU when guests want more than the node has: one at 50 gets about half the time of one
+at 100. While there's CPU to spare it changes nothing, so a guest that runs long, all-core work can have every core of
+an idle node and still give way on a busy one. Give that guest a low value rather than every other guest a high one.
+
+Proxmox keeps a node's VMs in one cgroup and its containers in another, and the kernel weighs guests only within each:
+a VM's `cpuUnits` counts against the other VMs, a container's against the other containers. Between the two groups, all
+the VMs together and all the containers together get an equal share, whatever their guests' values.
+
+Taken out of the template, a guest keeps the value it has until it's made again (a `two-slots` refresh makes a new
+guest; a same-identity one keeps its configuration). Set `cpuUnits: 100` to put Proxmox's default back.
+
 ### A container's size
 
 `pvebakery refresh <name>` of a container on its target image that differs from its launch template only in `cores`,
-`memoryMiB` or `swapMiB` sets them on the running container: no stop, the same root filesystem. Any other difference, a
-changed secret (or one with no fingerprint recorded) or a new image swaps it as usual and applies the size with it. A
-VM's size always goes in with a swap. A secret, or the fingerprint key, that can't be read fails the refresh, since
-nothing then says whether one changed.
+`memoryMiB`, `swapMiB` or `cpuUnits` sets them on the running container: no stop, the same root filesystem. Any other
+difference, a changed secret (or one with no fingerprint recorded) or a new image swaps it as usual and applies the size
+with it. A VM's size always goes in with a swap. A secret, or the fingerprint key, that can't be read fails the refresh,
+since nothing then says whether one changed.
 
 **The scheduled run does the same by itself**, inside the container's `refreshWindow` (at any scheduled run without
 one), with the same checks and put-back, and posts a ✅ with what it applied. So the launch template always wins: a size
@@ -558,8 +573,8 @@ template to keep it.
   tries again, with a ⚠️ a day, not a ❌.
 - **Left alone:** a disabled template and a stopped container. A template pinned to an image has its size applied like
   any other. A build's refresh of its own recipe's guests, and any other difference, only report the drift.
-- **`swapMiB` taken out of the template** leaves the container's swap as it is, with no drift, as does a refresh by
-  name. `cores` and `memoryMiB` can't be left out.
+- **`swapMiB` or `cpuUnits` taken out of the template** leaves the container's as it is, with no drift, as does a
+  refresh by name. `cores` and `memoryMiB` can't be left out.
 
 In both cases:
 
@@ -568,18 +583,18 @@ In both cases:
   in use leaves out the page cache, which the kernel can drop, but counts tmpfs files. Free some, or stop the
   container's busiest service, and run it again. Within the last 1% or so of a limit Proxmox slows the container down
   (`memory.high`), so leave it room.
-- **Checked** in the container's cgroup on its node, not only in its config, for up to a minute: Proxmox sets memory
-  and swap at once, and `cores` at `pvestatd`'s next pass, about 10 seconds later. Then the template's health check
-  runs.
+- **Checked** in the container's cgroup on its node, not only in its config, for up to a minute: Proxmox sets memory,
+  swap and the CPU weight at once, and `cores` at `pvestatd`'s next pass, about 10 seconds later. Then the template's
+  health check runs.
 - **Put back** if a value isn't in effect, the health check fails or the run is stopped: the old values are set and read
   back, and the ❌ says so. If that fails too, or the container has come to use more than the old limit, the ❌ says it
   may still have the new sizes. A set that Proxmox itself broke off half-way is the one case pvebakery doesn't put back:
   the config still has the old values, and Proxmox ignores a value the config already has. The ❌, and a ⚠️ a day until
-  it's right, then name the limits that are off and the `pct set` commands that put them back (one that sets 1 MiB more,
-  one that sets the old value); `pvebakery refresh <name>` applies the new sizes instead. After a put-back that failed,
-  the config may match the template, with no drift to report, and so may that of a run killed outright (a node reboot)
-  before its health check. So each resize is recorded in the cluster state before it sets anything (no record, no
-  resize), and the next run that finds one unfinished checks the limits and the health check again: a ⚠️ a day, with
+  it's right, then name the limits that are off and the `pct set` commands that put them back (one that sets another
+  value, one that sets the old one); `pvebakery refresh <name>` applies the new sizes instead. After a put-back that
+  failed, the config may match the template, with no drift to report, and so may that of a run killed outright (a node
+  reboot) before its health check. So each resize is recorded in the cluster state before it sets anything (no record,
+  no resize), and the next run that finds one unfinished checks the limits and the health check again: a ⚠️ a day, with
   the old sizes, until they pass. After any other failure the drift is reported until a refresh succeeds.
 - It isn't asked its `idleCheck`, since nothing is interrupted. A stopped container is left alone, one HA has moved is
   changed on the node it's on, and the library lock keeps it apart from other jobs that change guests, as for any
@@ -864,6 +879,7 @@ small one to start from. The contract:
 | `workers[].address` | yes | `a.b.c.d`, one per worker: the address the worker's DHCP reservation gives it (pvebakery doesn't make the reservation, but checks that a new worker gets it) |
 | `cores` | yes | An integer ≥ 1 |
 | `memoryMiB` | yes | An integer ≥ 256 |
+| `cpuUnits` | no | As for two-slots. Like `cores`, a change reaches a worker when it is next made |
 | `rootDiskGiB` | no | As for two-slots |
 | `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` or 1 to 4094 |
@@ -908,6 +924,7 @@ destroyed to make room.
 | `templates[].vmids` | yes | Two different VMIDs, 100 to 999999999, used by no other launch template, in no `vmidRange` |
 | `cores` | yes | An integer ≥ 1 (the clones' starting size) |
 | `memoryMiB` | yes | An integer ≥ 256 |
+| `cpuUnits` | no | As for two-slots: a linked clone starts with its template's. Like `cores`, a change reaches a template VM when it is next made |
 | `rootDiskGiB` | no | As for two-slots |
 | `network.bridge` | yes | The NIC's bridge or SDN vnet, by name (letters, digits, `_ . -`) |
 | `network.vlan` | yes | `null` or 1 to 4094 |

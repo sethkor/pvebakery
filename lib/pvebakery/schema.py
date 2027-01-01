@@ -16,7 +16,7 @@ import tarfile
 
 import yaml
 
-from pvebakery import config, distribution, guest, parentdefs, sshkeys, times
+from pvebakery import config, distribution, guest, parentdefs, resize, sshkeys, times
 
 
 # ---- loading and checking --------------------------------------------------------------------------------
@@ -737,7 +737,7 @@ def _check_all(root, found):
                                        "refreshWindow", "files", "readBack", "launchCommand", "rootDiskGiB",
                                        "guestName", "hostKey", "replaces", "githubRunner", "haRule", "launchHook",
                                        "handoverCheck", "hostname", "swapMiB", "secretRotation", "idleCheck",
-                                       "onDemand", "secretsSuppliedElsewhere"))
+                                       "onDemand", "secretsSuppliedElsewhere", "cpuUnits"))
             # The nested mappings' keys before the rest, so an unknown one is named whatever else fails
             early_launch_template(doc, w)
             check_network(doc["network"], w, ("bridge", "vlan", "address"), ("mac", "macs", "gateway"))
@@ -790,6 +790,7 @@ def _check_all(root, found):
             want(isinstance(doc["node"], str) and config.NODE_NAME.fullmatch(doc["node"]), w,
                  "node: the guest's home node")
             want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+            check_cpu_units(doc, w)
             # A container's swap: 0 keeps its tmpfs secrets and its processes' memory off the node's swap. Left out,
             # Proxmox's default (512 MiB) and no drift on it; a VM's swap is its own guest's.
             sw = doc.get("swapMiB")
@@ -978,7 +979,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     gets the list. No HA, no replication: disposable, pinned to their node."""
     keys(doc, w, ("name", "recipe", "refresh", "dispatcher", "workers", "cores", "memoryMiB", "network",
                   "authorizedKey", "pool", "acl", "healthCheck", "enabled"),
-         ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName", "hostKeyType"))
+         ("description", "files", "launchCommand", "rootDiskGiB", "pin", "guestName", "hostKeyType", "cpuUnits"))
     early_launch_template(doc, w)   # nested keys first (check_all)
     check_network(doc["network"], w, ("bridge", "vlan", "address"))
     check_health(doc, w)
@@ -988,6 +989,7 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     check_vm_recipe(doc, w, recipes, "workers are VMs, reset by snapshot rollback")
     check_agent_permissive(doc, w, recipes)
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+    check_cpu_units(doc, w)
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (each worker's address is its row's reservation)")
     rows = doc["workers"]
     want(isinstance(rows, list) and rows, w, "workers: one row per worker")
@@ -1035,6 +1037,13 @@ def check_warm_pool(doc, w, built, vmids, ranges, recipes):
     want(isinstance(doc["enabled"], bool), w, "enabled must be true or false")
 
 
+def check_cpu_units(doc, w):
+    """A launch template's CPU weight (Proxmox's cpuunits), in the range cgroup v2 has. Left out, Proxmox's default
+    (100) and no drift on it."""
+    want("cpuUnits" not in doc or is_int(doc["cpuUnits"], 1, resize.CPU_UNITS_MAX), w,
+         f"cpuUnits: an integer from 1 to {resize.CPU_UNITS_MAX}")
+
+
 def check_key_type(t, w, what):
     """An SSH key type a template names (sshkeys.KEY_TYPES)."""
     want(isinstance(t, str) and t in sshkeys.KEY_TYPES, w, f"{what}: one of {', '.join(sshkeys.KEY_TYPES)}")
@@ -1080,7 +1089,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
     template on its own node's storage). So nothing that only
     a running guest uses: no MAC (each clone gets its own), no secrets, files, health check, HA or replication."""
     keys(doc, w, ("name", "recipe", "refresh", "templates", "cores", "memoryMiB", "network", "enabled"),
-         ("description", "pin", "rootDiskGiB", "guestName"))
+         ("description", "pin", "rootDiskGiB", "guestName", "cpuUnits"))
     early_launch_template(doc, w)   # nested keys first (check_all)
     check_network(doc["network"], w, ("bridge", "vlan", "address"))
     check_guest_name(doc, w)
@@ -1103,6 +1112,7 @@ def check_template(doc, w, built, vmids, ranges, recipes):
             want(not any(a <= v <= b for a, b in ranges), w, f"VMID {v} is in a build instance range")
             vmids[v] = doc["name"]
     want(is_int(doc["cores"], 1) and is_int(doc["memoryMiB"], 256), w, "cores ≥ 1, memoryMiB ≥ 256")
+    check_cpu_units(doc, w)
     want(doc["network"]["address"] == "dhcp", w, "address: dhcp (a template is never started; each clone its own)")
     want(doc.get("rootDiskGiB") is None or is_int(doc["rootDiskGiB"], 1), w, "rootDiskGiB: a positive integer")
     pin = doc.get("pin")

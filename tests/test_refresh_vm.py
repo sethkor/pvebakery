@@ -721,6 +721,22 @@ class Refresh(bakery.RefreshBase):
         self.assertNotIn("swap", self.guests()["hello-same"])
         self.assertNotIn("drift", self.drift_run(), "nothing left to warn about")
 
+    def test_a_cpu_weight_goes_in_with_a_swap_and_is_put_back_with_it(self):
+        self.enable("hello-same")
+        self.run_it()
+        self.assertNotIn("--cpuunits", self.calls(), "none in the template: Proxmox's default")
+        lt = self.tree["launch-templates"]["hello-same"]
+        lt["cpuUnits"] = 50
+        self.assertIn("template drift: cpuUnits 100 → 50", self.drift_run())
+        self.node(fail=["9003|mountpoint -q /srv/data"])
+        self.forced("hello-same", rc=1)
+        self.assertNotIn("cpuunits", self.vm(9003)["cfg"], "no line before, none after the put-back")
+        self.node(fail=[])
+        self.forced("hello-same")
+        self.assertEqual(self.vm(9003)["cfg"]["cpuunits"], "50")
+        self.assertIn("cpuUnits 100 → 50 applied", self.posts[-1][1])
+        self.assertNotIn("drift", self.drift_run())
+
     def test_a_forced_refresh_with_no_drift_does_nothing(self):
         self.enable("hello-same")
         self.run_it()

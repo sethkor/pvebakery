@@ -1,15 +1,15 @@
-"""pvebakery.resize: a container's cores, memory and swap set while it runs, when nothing else about it differs from its
-launch template, by `pvebakery refresh <name>` or the scheduled run: no stop, no new root filesystem. A VM's go in with
-a swap, as before.
+"""pvebakery.resize: a container's cores, memory, swap and CPU weight (its sizes, here) set while it runs, when nothing
+else about it differs from its launch template, by `pvebakery refresh <name>` or the scheduled run: no stop, no new root
+filesystem. A VM's go in with a swap, as before.
 
 What Proxmox does with `set` on a running container (pve-container's src/PVE/LXC/Config.pm, vmconfig_hotplug_pending,
-and pve-manager's pvestatd): memory and swap are written to its cgroup at once; cores is only written to its config,
-and pvestatd gives it that many host CPUs at its next pass, some 10 s later. So a set that returned isn't proof: the
-cgroup is read until it says so. `memory` can't be deleted while it runs (it stays pending), and deleting `swap` sets
-the running limit to 0, not Proxmox's default, so neither line is ever deleted here: its default is written instead.
-Deleting `cores` takes effect like setting it (it's in LXC_FASTPLUG_OPTIONS, which the delete branch applies at once).
-A value the config already has is dropped before any of that (pve-guest-common's AbstractConfig, cleanup_pending), so
-setting it again never reaches the cgroup.
+and pve-manager's pvestatd): cpuunits, then memory and swap, are written to its cgroup at once; cores is only written to
+its config, and pvestatd gives it that many host CPUs at its next pass, some 10 s later. So a set that returned isn't
+proof: the cgroup is read until it says so. `memory` can't be deleted while it runs (it stays pending), and deleting
+`swap` sets the running limit to 0, not Proxmox's default, so neither line is ever deleted here: its default is written
+instead. Deleting `cores` takes effect like setting it (it's in LXC_FASTPLUG_OPTIONS, which the delete branch applies at
+once). A value the config already has is dropped before any of that (pve-guest-common's AbstractConfig,
+cleanup_pending), so setting it again never reaches the cgroup.
 
 A name used from another of pvebakery's modules is read as that module's attribute (config.CFG, pve.pvesh) at each
 call, which is where tests patch it.
@@ -19,15 +19,18 @@ import time
 
 from pvebakery import common, config, configdrift, guest, instance, launch, pve, recovery, schedule, times
 
-SIZE_FIELDS = {"cores": "cores", "memory": "memoryMiB", "swap": "swapMiB"}   # config line: launch template field
+# config line: launch template field
+SIZE_FIELDS = {"cores": "cores", "memory": "memoryMiB", "swap": "swapMiB", "cpuunits": "cpuUnits"}
 LINES = {"memory": "memory", "high": "memory", "swap": "swap"}   # cgroup_sizes()'s limit: the config line it's from
-SIZE_DEFAULTS = {"memory": 512, "swap": 512}   # Proxmox's, for a config without the line; no cores: every host core
+CPU_UNITS_MAX = 10000   # cgroup v2's highest CPU weight
+# Proxmox's, for a config without the line (cpuunits: cgroup v2's); no cores: every host core
+SIZE_DEFAULTS = {"memory": 512, "swap": 512, "cpuunits": 100}
 CGROUP_DIR = "/sys/fs/cgroup"
 SIZE_WAIT = 60   # for pvestatd's next pass (cores); a busy node's can be late
 SIZE_POLL = 2
 # cgroup v2, the only one Proxmox VE 9 has: elsewhere a file is missing, grep fails, and nothing is changed
-CGROUP_READ = ('cd "$1/lxc/$2" && grep -H . cpuset.cpus.effective memory.max memory.high memory.swap.max '
-               'memory.current memory.swap.current memory.stat ../../cpuset.cpus.effective')
+CGROUP_READ = ('cd "$1/lxc/$2" && grep -H . cpuset.cpus.effective cpu.weight memory.max memory.high '
+               'memory.swap.max memory.current memory.swap.current memory.stat ../../cpuset.cpus.effective')
 MIB = 2**20
 BOOTING = 300   # seconds after its start in which a container's failed health check may only mean it isn't up yet
 SIZE_ERRORS = (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError, KeyError, ValueError, TypeError,
@@ -40,6 +43,12 @@ class SizesRefused(instance.BuildFailed):
 
 class SizesUnchanged(instance.BuildFailed):
     """The container has the sizes it had: nothing was set, or Proxmox refused the set before it changed anything."""
+
+
+def cpu_units(value):
+    """The CPU weight a guest runs with, from its config's cpuunits <value> (None: no such line). A config from
+    the days of cgroup v1 may have a higher one than v2 takes: the guest runs with v2's highest."""
+    return SIZE_DEFAULTS["cpuunits"] if value is None else min(int(value), CPU_UNITS_MAX)
 
 
 def size_only(drift, secrets=()):
@@ -55,9 +64,9 @@ def cpu_count(text):
 
 def cgroup_sizes(g):
     """The running container's limits and use from its cgroup, on its node: cores, memory and swap (bytes; None: no
-    limit), high (memory.high, which Proxmox sets just under memory's), host (the node's CPUs), and used, {memory,
-    swap} in bytes. Memory in use leaves out the page cache on the file lists, which the kernel gives back when the
-    limit drops; tmpfs files aren't on them, so they count. Raises one of SIZE_ERRORS."""
+    limit), high (memory.high, which Proxmox sets just under memory's), cpuunits (its CPU weight), host (the node's
+    CPUs), and used, {memory, swap} in bytes. Memory in use leaves out the page cache on the file lists, which the
+    kernel gives back when the limit drops; tmpfs files aren't on them, so they count. Raises one of SIZE_ERRORS."""
     p = launch.node_run(g.node, ["bash", "-c", CGROUP_READ, "cgroup", CGROUP_DIR, str(g.vmid)], 60)
     if p.returncode != 0:
         raise RuntimeError(f"its cgroup can't be read: {common.tail(p.stderr or 'no output', 1)}")
@@ -74,6 +83,7 @@ def cgroup_sizes(g):
         return None if files[name] == "max" else int(files[name])
     return {"cores": cpu_count(files["cpuset.cpus.effective"]),
             "host": cpu_count(files["../../cpuset.cpus.effective"]),
+            "cpuunits": int(files["cpu.weight"]),
             "memory": limit("memory.max"), "high": limit("memory.high"), "swap": limit("memory.swap.max"),
             "used": {"memory": int(files["memory.current"]) - int(stat["active_file"]) - int(stat["inactive_file"]),
                      "swap": int(files["memory.swap.current"])}}
@@ -98,6 +108,8 @@ def config_mismatch(g, values):
         cfg = pve.pvesh_json("get", g.api("/config"), *args)
         for k, want in values.items():
             have = cfg.get(k, SIZE_DEFAULTS.get(k))
+            if k == "cpuunits":
+                have = cpu_units(have)
             if (None if have is None else int(have)) != (None if want is None else int(want)):
                 wrong.append(f"its config{'' if args else ' (pending)'} has {SIZE_FIELDS[k]} "
                              f"{'none' if have is None else have}, not {'none' if want is None else want}")
@@ -113,6 +125,8 @@ def size_mismatch(g, values):
         have = now[k]
         if k == "cores":
             want = min(int(want or now["host"]), now["host"])
+        elif k == "cpuunits":
+            want = int(want)
         else:
             want, have = int(want), None if have is None else have / MIB
         if have != want:
@@ -146,10 +160,13 @@ def in_config(g, values):
 
 
 def limits_off(now, values, was):
-    """[(config line, cgroup file, its value, what it should be)], in bytes, for each limit of <now> (cgroup_sizes())
-    that is neither what Proxmox sets for <values> nor what it was before (<was>, the same; one from an older Proxmox
-    may have had no memory.high). memory.high as PVE::LXC::Config's calculate_memory_constraints has it."""
+    """[(config line, cgroup file, its value, what it should be)], in bytes (cpu.weight: as it is), for each limit of
+    <now> (cgroup_sizes()) that is neither what Proxmox sets for <values> nor what it was before (<was>, the same; one
+    from an older Proxmox may have had no memory.high). memory.high as PVE::LXC::Config's calculate_memory_constraints
+    has it."""
     want = []
+    if "cpuunits" in values:   # not in <was>: it should be its config's, so any other value is left over
+        want.append(("cpuunits", "cpu.weight", "cpuunits", int(values["cpuunits"])))
     if "swap" in values:
         want.append(("swap", "memory.swap.max", "swap", int(values["swap"]) * MIB))
     if "memory" in values:
@@ -168,9 +185,12 @@ def limits_left(g, old, was):
     if not off:
         return ""
     lines = sorted({line for line, _, _, _ in off})
-    sets = " && ".join(f"pct set {g.vmid} " + " ".join(f"--{k} {int(old[k]) + more}" for k in lines) for more in (1, 0))
-    what = ", ".join(f"{file} is {'max' if now is None else f'{now / MIB:g} MiB'}, not {want / MIB:g}"
-                     for _, file, now, want in off)
+    # Another value first, then the old one: 1 more, or 1 less than the highest CPU weight
+    other = {k: int(old[k]) + (-1 if k == "cpuunits" and int(old[k]) >= CPU_UNITS_MAX else 1) for k in lines}
+    sets = " && ".join(f"pct set {g.vmid} " + " ".join(f"--{k} {int(v[k])}" for k in lines) for v in (other, old))
+    what = ", ".join(f"{file} is {now}, not {want}" if line == "cpuunits" else
+                     f"{file} is {'max' if now is None else f'{now / MIB:g} MiB'}, not {want / MIB:g}"
+                     for line, file, now, want in off)
     return (f"{what}, though its config is right, and Proxmox ignores a set of what the config already has. By hand, "
             f"on {g.node}: `{sets}`")
 
@@ -193,8 +213,8 @@ def sizes_back(g, old, was, log, refused):
     """The sizes from before a resize that failed, set again and read back. Returns False if nothing had changed.
     Raises BuildFailed (step restore) if that can't be told or the put-back fails, or if the container has come to use
     more than they hold: it then keeps what it has. <refused>: Proxmox answered the set with an error. A backup's lock
-    stops it before it touches anything, but a cgroup write that fails comes after others may have worked (swap, then
-    memory.high, then memory.max; PVE::CGroup::change_memory_limit), and the config is then never written
+    stops it before it touches anything, but a cgroup write that fails comes after others may have worked (cpu.weight,
+    then swap, memory.high and memory.max; PVE::CGroup::change_memory_limit), and the config is then never written
     (PVE::API2::LXC::Config). So the cgroup is compared with <was> (cgroup_sizes() before the set), memory.high too,
     and nothing is set if nothing changed. What did change can't be set back while the config still has the old value
     (limits_left): a failed put-back too, which says how to do it by hand. A set that timed out or was cut off may
@@ -393,11 +413,11 @@ def resize_scheduled(lt, name, cur, now, log):
 
 
 def resize_ct(lt, name, cur, now, log):
-    """The template's cores, memory and swap on running container <name>, whose guest differs in nothing else
-    (size_only): checked against what it uses now, set, read back, then its health check. A failure or a stop after
+    """The template's cores, memory, swap and CPU weight on running container <name>, whose guest differs in nothing
+    else (size_only): checked against what it uses now, set, read back, then its health check. A failure or a stop after
     that puts the old sizes back. guests.json isn't touched: the drift check reads the guest's own config. Returns the
-    ✅'s summary, or None if the drift has gone since it was read. The memory check can't rule out a container that
-    grows in the moment before the set.
+    ✅'s summary, or None if the drift has gone since it was read. The memory check can't rule out a container that grows
+    in the moment before the set.
 
     Its entry in holds.json (above) is written before the set, or nothing is set: a run killed outright (SIGKILL, the
     node down) leaves it for settle(). A failure once anything had changed is recorded there whoever asked for the
@@ -423,6 +443,8 @@ def resize_ct(lt, name, cur, now, log):
     if over:
         raise unchanged("resize", f"{what} not applied to CT {vmid}: {over}. Nothing changed")
     old = {k: SIZE_DEFAULTS.get(k) if v is None else v for k, v in old.items()}
+    if "cpuunits" in old:   # Proxmox sets a higher one as v2's highest, so it would never read back as it was
+        old["cpuunits"] = str(cpu_units(old["cpuunits"]))
     before = size_entry(name)
     was = {k: was[k] for k in LINES}
     if before and before.get("step") in (STARTED, "restore") and isinstance(before.get("was"), dict) \
