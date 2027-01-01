@@ -275,6 +275,13 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertIn("swapMiB 512 → 0 applied", self.posts[-1][1])
         self.assertNotIn("drift", self.refresh()[1], "applied: no drift left")
 
+    def test_a_container_with_a_cpu_weight_is_launched_with_it(self):
+        self.tree["launch-templates"]["hello-ct"]["cpuUnits"] = 50
+        rc, out = self.run_it()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.ct()["cfg"]["cpuunits"], 50)
+        self.assertNotIn("drift", self.refresh()[1])
+
     def test_a_container_with_swapmib_is_launched_with_it(self):
         self.tree["launch-templates"]["hello-ct"]["swapMiB"] = 0
         rc, out = self.run_it()

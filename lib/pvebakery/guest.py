@@ -128,10 +128,15 @@ class Guest(instance.Instance):
             return "ip=dhcp"
         return f"ip={n['address']}" + (f",gw={n['gateway']}" if n.get("gateway") else "")
 
+    def cpu_units(self):
+        """The create's argument for the template's CPU weight: none without one (Proxmox's default)."""
+        return ("--cpuunits", str(self.lt["cpuUnits"])) if "cpuUnits" in self.lt else ()
+
     def create_from(self, image_file, want_gib, onboot=False):
         launch.check_image(self.node, image_file)
         pve.run_task(self.node, ("create", f"/nodes/{self.node}/qemu", "--vmid", str(self.vmid), "--name", self.name,
                  "--tags", self.tags(), "--memory", str(self.lt["memoryMiB"]), "--cores", str(self.lt["cores"]),
+                 *self.cpu_units(),
                  "--cpu", "host", "--ostype", "l26", "--scsihw", "virtio-scsi-single",
                  "--scsi0", f"{instance.DISK_STORAGE}:0,import-from={config.STORAGE}:import/{image_file},discard=on",
                  "--ide2", f"{instance.DISK_STORAGE}:cloudinit", "--boot", "order=scsi0", "--serial0", "socket",
@@ -847,7 +852,8 @@ class CtGuest(Guest):
                  "--tags", self.tags(),
                  "--unprivileged", "1", "--features", "nesting=1", "--memory", str(self.lt["memoryMiB"]),
                  *(["--swap", str(self.lt["swapMiB"])] if "swapMiB" in self.lt else []),
-                 "--cores", str(self.lt["cores"]), "--rootfs", f"{instance.DISK_STORAGE}:{want_gib}", "--net0", self.net(),
+                 "--cores", str(self.lt["cores"]), *self.cpu_units(),
+                 "--rootfs", f"{instance.DISK_STORAGE}:{want_gib}", "--net0", self.net(),
                  *(["--mp1", f"{instance.DISK_STORAGE}:{dv['sizeGiB']},mp={dv['mountPoint']},backup=0"] if dv else []),
                  "--onboot", "1" if onboot else "0", "--start", "0", "--description", launch.image_note(image_file)),
                  instance.CREATE_LIMIT,
