@@ -504,6 +504,17 @@ in `check` (which the commands that build or refresh run first), naming what to 
 change it. One run of `check` names every key a release no longer accepts, in every document it can read. Each release's
 entry below says what to change; read it before you deploy that release.
 
+- **v0.19.1**: nothing to change in the site config or the tree. No guest changes and no build is due because of this
+  release. What's new hasn't run on a real node: the tests use a stand-in for Proxmox VE.
+  - **Fixed: a container's data volume could not be included in Proxmox VE's backups** from its launch template, so a
+    backup job succeeded but saved only the root filesystem. Set
+    [`dataVolume.backup: true`](tree.md#backups-of-a-data-volume) on each container whose volume holds something that
+    can't be made again: without it, a new container's volume is still left out. The backup job is still yours to make.
+  - **Setting it on a container you already have** takes a swap, which stops the container for about a minute: at a
+    refresh asked for by name, or at the next image's.
+  - **If you've set `backup=1` on a data volume by hand**, it stays, unless the template says `backup: false`.
+  - **Before going back to v0.19.0**, take `dataVolume.backup` out of every launch template: `check` there refuses it.
+    Containers keep the setting they have. To leave a volume out of backups again, apply `backup: false` first.
 - **v0.19.0**: nothing to change in the site config or the tree. No guest changes and no build is due because of this
   release. What's new hasn't run on a real node: the tests use a stand-in for Proxmox VE.
   - **New: [`cpuUnits`](tree.md#cpu-weight), a launch template's CPU weight** (Proxmox's `cpuunits`), an integer from 1
