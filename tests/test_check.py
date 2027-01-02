@@ -456,6 +456,20 @@ class Check(bakery.TreeCase):
             self.edit("launch-templates/hello-same.yml", lambda d, good=good: d["dataVolume"].update(mountPoint=good))
             pk.check_all(self.root)
 
+    def test_a_data_volumes_backup_is_a_containers_boolean(self):
+        lt = "launch-templates/hello-ct.yml"
+        for good in (True, False):
+            self.edit(lt, lambda d, v=good: d["dataVolume"].update(backup=v))
+            pk.check_all(self.root)
+        for bad in (None, 1, 0, "yes", "true", []):
+            with self.subTest(bad):
+                self.edit(lt, lambda d, v=bad: d["dataVolume"].update(backup=v))
+                self.fails("dataVolume: backup: true or false")
+        self.edit(lt, lambda d: d["dataVolume"].pop("backup"))
+        for v in (True, False):   # a VM's is in its backups already, so neither would mean anything
+            self.edit("launch-templates/hello-same.yml", lambda d, v=v: d["dataVolume"].update(backup=v))
+            self.fails("dataVolume: backup: an LXC launch template's")
+
     def test_lifecycle_keeps_the_previous_version(self):
         self.edit("distribution/every-node.yml", lambda d: d["lifecycle"].update(keep=1))
         self.fails("lifecycle keep ≥ 2")

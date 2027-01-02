@@ -116,8 +116,9 @@ AdGuard Home's changelog usually says when the schema version changes, but not e
 the same reason, pin releases here rather than following them with a `github-release` source, which would convert the
 file on a night nobody chose.
 
-The data volume isn't in Proxmox VE's backups of the guest (pvebakery leaves data volumes out), and replication copies
-mistakes too: keep a copy of the configuration elsewhere. It holds the password hash.
+The data volume isn't in Proxmox VE's backups of the guest unless the launch template sets
+[`dataVolume.backup: true`](../../docs/tree.md#backups-of-a-data-volume), and replication copies mistakes too: keep a
+copy of the configuration elsewhere. It holds the password hash.
 
 The paths under `/etc/pvebakery` are the site config's `guest.config_dir` default, and the component's
 `/tmp/pvebakery-components/adguard-home/` paths are `naming.component_dir`'s: a site that changes either edits those

@@ -90,6 +90,7 @@ the yes), or use the site's own way of deploying its tree. Never look for anothe
 | a fixed MAC | launch template | `network.mac`, or `network.macs` for `two-slots` |
 | call it web | launch template | `guestName` (the VMID is added), or `hostname` for a container |
 | keep its data, 100 GB at /srv/data | launch template | `dataVolume.sizeGiB`, `dataVolume.mountPoint`. It starts empty and hides the image's files there: fill it in `launchCommand` |
+| back up a container's data too | launch template | `dataVolume.backup`. Left out, a container's data volume isn't in Proxmox VE's backups (a VM's is already). The backup job is still theirs to make |
 | no downtime when it's updated | launch template | `refresh` (`two-slots`) |
 | only update between 2 and 4 am | launch template | `refreshWindow` (`"02:00-04:00"`, in the site config's `timezone`). A refresh by name ignores it, and builds aren't limited by it |
 | not while it's busy | launch template | `idleCheck.command` |

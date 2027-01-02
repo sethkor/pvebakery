@@ -762,6 +762,9 @@ def _check_all(root, found):
                  "refresh: two-slots or same-identity (warm-pool and template have their own checks)")
             want(not (lxc and doc["refresh"] == "two-slots"), w,
                  "refresh: same-identity for a container (a two-slots container is made once and never refreshed)")
+            # A VM's second disk has no backup=0, so its backups hold it already
+            want(lxc or "backup" not in (doc.get("dataVolume") or {}), w,
+                 "dataVolume: backup: an LXC launch template's (a VM's backups include its data volume already)")
             # On demand: off between uses, started only by a refresh asked for by name (launch.refresh), so never at
             # boot and never by HA (whose requested state `started` would start it again).
             od = doc.get("onDemand", False)
@@ -1430,7 +1433,7 @@ def check_runner_keys(doc, w, lxc):
 
 def check_volume(v, w):
     if v is not None:
-        keys(v, f"{w}: dataVolume", ("sizeGiB", "mountPoint"))
+        keys(v, f"{w}: dataVolume", ("sizeGiB", "mountPoint"), ("backup",))
         # It goes into the guest script's single quotes, fstab and pct's comma-separated --mp1; a dot-file
         # segment is fine (/home/app/.config/app), . and .. aren't
         want(is_int(v["sizeGiB"], 1) and MOUNT_POINT.fullmatch(str(v["mountPoint"])), w,
@@ -1438,6 +1441,7 @@ def check_volume(v, w):
         want(not system_dir(str(v["mountPoint"])), w,
              f"dataVolume: mountPoint {v['mountPoint']} would hide the system's own files: not on or under "
              f"{', '.join(SYSTEM_TREES)}, nor on {', '.join(SYSTEM_DIRS)} (/srv/<name> or /var/lib/<name> is usual)")
+        want(isinstance(v.get("backup", False), bool), w, "dataVolume: backup: true or false")
 
 
 # What Proxmox VE takes as a bridge (PVE::JSONSchema's pve-bridge-id, pve-container's net bridge), an SDN vnet's ID

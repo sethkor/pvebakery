@@ -26,8 +26,9 @@ def template_drift(lt, g, cfg, lxc):
     """[(field, guest's, template's)] for the launch template fields that reach a running guest only when it's made
     again: vmids (the guest's VMID no longer one of them), cores, memoryMiB, cpuUnits and a CT's swapMiB (each only when
     the template sets one; no line is Proxmox's 100 and 512), the network's bridge, VLAN, MAC (only when the template
-    sets one), address and gateway, a VM's name (<guestName>-<vmid>), and a CT's data volume's mount path
-    (dataVolume.mountPoint against mp1's mp=, when both are there; the volume itself never changes). Read from the
+    sets one), address and gateway, a VM's name (<guestName>-<vmid>), and a CT's data volume's mount path and, only
+    when the template sets it, whether backups include it (dataVolume.mountPoint and .backup against mp1's mp= and
+    backup=, when mp1 is there; the volume itself never changes). Read from the
     guest's running config <cfg>: a VM's net0 and ipconfig0, a CT's net0 and mp1. A CT's hostname isn't compared: a
     refresh never changes it, and a fresh launch takes the template's hostname. Settings the template doesn't make (a
     CT's firewall=1, type=veth) aren't either. A CT without a cores line has every host core: none."""
@@ -53,8 +54,13 @@ def template_drift(lt, g, cfg, lxc):
     if not lxc:
         rows.append(("name", cfg.get("name"), g.name))
     if lxc and lt.get("dataVolume") and cfg.get("mp1"):
-        have = mp_settings(cfg["mp1"]).get("mp")
+        mp1 = mp_settings(cfg["mp1"])
+        have = mp1.get("mp")
         rows.append(("dataVolume.mountPoint", have.rstrip("/") or "/" if have else have, lt["dataVolume"]["mountPoint"]))
+        if "backup" in lt["dataVolume"]:   # no backup= on the line: Proxmox leaves the volume out
+            on = mp1.get("backup", "0").lower() in ("1", "on", "yes", "true")
+            rows.append(("dataVolume.backup", "true" if on else "false",
+                         "true" if lt["dataVolume"]["backup"] else "false"))
     return [r for r in rows if r[1] != r[2]]
 
 
@@ -63,12 +69,12 @@ def mp_settings(line):
     return dict(part.partition("=")[::2] for part in str(line or "").split(",")[1:] if "=" in part)
 
 
-def moved_mp(line, path):
-    """The CT's mpN <line> with only its mp= set to <path>: the same volume and every other setting as it was
-    (a service's state directory that moves with a new image)."""
-    parts = str(line).split(",")
-    rest = [f"mp={path}" if p.partition("=")[0] == "mp" else p for p in parts[1:]]
-    return ",".join([parts[0]] + (rest if f"mp={path}" in rest else [f"mp={path}"] + rest))
+def mp_with(line, key, value):
+    """The CT's mpN <line> with only its <key>= set to <value>: the same volume and every other setting as it was
+    (mp: a service's state directory that moves with a new image; backup: whether backups include the volume)."""
+    parts, setting = str(line).split(","), f"{key}={value}"
+    rest = [setting if p.partition("=")[0] == key else p for p in parts[1:]]
+    return ",".join([parts[0]] + (rest if setting in rest else [setting] + rest))
 
 
 def drift_text(drift):
@@ -141,7 +147,11 @@ def drift_config(lt, g, cfg, lxc):
     # And should a call ever apply some lines and not the root filesystem, swap_back and resume_ct set the old lines
     # again before the old root filesystem starts.
     if "dataVolume.mountPoint" in fields:
-        new["mp1"] = moved_mp(cfg["mp1"], lt["dataVolume"]["mountPoint"])
+        new["mp1"] = mp_with(cfg["mp1"], "mp", lt["dataVolume"]["mountPoint"])
+    # Its backup= goes in the same way, not set while the container runs: only newer versions of pve-container apply
+    # that to a running one, and the others leave it pending until its next start.
+    if "dataVolume.backup" in fields:
+        new["mp1"] = mp_with(new.get("mp1", cfg["mp1"]), "backup", int(lt["dataVolume"]["backup"]))
     return new, {k: cfg.get(k) for k in new}, drift
 
 
