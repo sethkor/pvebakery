@@ -515,6 +515,15 @@ entry below says what to change; read it before you deploy that release.
   - **If you've set `backup=1` on a data volume by hand**, it stays, unless the template says `backup: false`.
   - **Before going back to v0.19.0**, take `dataVolume.backup` out of every launch template: `check` there refuses it.
     Containers keep the setting they have. To leave a volume out of backups again, apply `backup: false` first.
+- **v0.20.0**: nothing to change in the site config or the tree. No guest changes and no build is due because of this
+  release. What's new hasn't run on a real node: the tests use a stand-in for Proxmox VE.
+  - **New: [`dataVolume.backup`](tree.md#backups-of-a-data-volume), for containers.** `true` includes the container's
+    data volume in Proxmox VE's backups; until now it was always made with `backup=0`. The backup job is still yours to
+    make. On an existing container it goes in with a swap, so the container stops for about a minute.
+  - **If you've set `backup=1` on a container's data volume by hand**, it stays. Once its template has
+    `dataVolume.backup`, the template's wins.
+  - **Before going back to v0.19.0**, take `dataVolume.backup` out of every launch template: `check` there refuses it.
+    Containers keep the setting they have. To put a volume back out of backups, apply `backup: false` first.
 - **v0.19.0**: nothing to change in the site config or the tree. No guest changes and no build is due because of this
   release. What's new hasn't run on a real node: the tests use a stand-in for Proxmox VE.
   - **New: [`cpuUnits`](tree.md#cpu-weight), a launch template's CPU weight** (Proxmox's `cpuunits`), an integer from 1
