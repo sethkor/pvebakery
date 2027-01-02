@@ -438,6 +438,7 @@ two-slots template may have.
 | `network.macs` | no | `two-slots` only, instead of `mac`: two different upper-case MACs, one per VMID in `vmids` order |
 | `dataVolume.sizeGiB` | with `dataVolume` | An integer ≥ 1 |
 | `dataVolume.mountPoint` | with `dataVolume` | An absolute path of letters, digits and `_ . -`, no `.` or `..` part. Not a system directory: not on or under `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/proc`, `/run`, `/sbin`, `/sys`, `/usr`, `/var/lib/apt`, `/var/lib/dnf`, `/var/lib/dpkg`, `/var/lib/rpm`, `/var/lib/systemd`, `/var/lock` or `/var/run`, nor on `/root`, `/tmp`, `/var`, `/var/cache`, `/var/lib`, `/var/log`, `/var/spool` or `/var/tmp` (their subdirectories, such as `/var/lib/<app>`, are fine). A volume that outlives every root disk: a VM's second disk (formatted ext4 once, mounted by label through fstab), a container's `mp1`. With `two-slots` it is handed from the old slot to the new one at each refresh ([below](#a-two-slots-data-volume)), and needs `healthCheck.baked` and no `readBack` |
+| `dataVolume.backup` | no | Containers only. `true` or `false`. `true` includes the volume in Proxmox VE's backups of the container; without it a new container's volume is left out. [Backups of a data volume](#backups-of-a-data-volume) |
 | `secrets` | no | A list. Each item is a file name in the site's `secrets.dir` (letters, digits, `_ . -`, starting with a letter, digit or `_`), or `{from: <path under secrets.dir>, as: <name>}` for a secret in a subdirectory, or `{source: <name>, ref: <ref>, as: <name>}` for one read from a secret source ([config.md](config.md#secretssources)): `source` one of `pvebakery.yaml`'s `secrets.sources` (so `check` needs the site config), `ref` one line of at most 1024 characters, no control characters, never starting with `-`. Each is written to `<guest.config_dir>/secrets/<name>` in the guest (directory 0700, file 0600, root). Each name in the guest once, and none named like a directory of code (`bin`, `sbin`, `lib`, `lib32`, `lib64`, `libx32`, `libexec`, any case): the baseline never skips such an entry, so every audit would report it. `check` does not look for the files or run a source: a launch or refresh reads them all before it changes the guest, so a missing or unreadable file fails it (❌, not held), and a source that fails posts a ⚠️ once a day, with the guest that runs now untouched either way |
 | `secretsSuppliedElsewhere` | no | A list of names the recipe version's `expectsSecrets` lists and `secrets` doesn't supply, because something else puts them in `<guest.config_dir>/secrets/`: a `launchHook`, or the image's own code (from its data volume, say: a data volume can't be mounted under `/etc` itself). Each once. `check` refuses a name the recipe version doesn't expect, or one `secrets` supplies too. See [Expected secrets](#expected-secrets) below |
 | `files` | no | A list of world-readable files (0644) written at launch, and rewritten on a running guest when the template's text changes. Each is `{path, content}` or `{path, knownHost, from}`. Below `guest.config_dir`, no part of the path may be named like a directory of code (as for `secrets`) |
@@ -468,7 +469,8 @@ two-slots template may have.
 | `onDemand` | no | Same-identity VMs only, not with `ha`. `true` or `false` (default). A guest kept off between uses, such as a test node: `pvebakery refresh <name>` (with or without `--force`) makes it, or swaps it onto a fresh root disk from its target image even when it already runs that image, stopped or running, and starts it and checks it as any swap does. The scheduled run and a build's refresh never make, swap, start or check it, whatever image it runs and whether it runs (except a swap cut off part-way, which the next run puts back and starts, as for any guest), and it is never started at boot (`onboot` off) nor held. Stopping it is the site's: shut it down when done ([below](#on-demand-guests)) |
 | `enabled` | yes | `true` or `false`. A disabled template is skipped by the daily refresh unless named. Its `baked` check still runs at build time |
 
-Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, `cpuUnits`, the network or `guestName` doesn't reach a running guest
+Changing `vmids`, `cores`, `memoryMiB`, `swapMiB`, `cpuUnits`, the network, `guestName` or a container's
+`dataVolume.mountPoint` or `dataVolume.backup` doesn't reach a running guest
 by itself: it is reported as drift, and a refresh asked for by name applies it with a swap onto the same image. The
 exception is a container that differs in nothing but `cores`, `memoryMiB`, `swapMiB` or `cpuUnits`: a refresh by name
 and the scheduled run both set those [while it runs](#a-containers-size). A refresh by name also applies a changed,
@@ -840,6 +842,28 @@ guest was down for 35 to 39 seconds each time, and a marker file came through. U
 taken as failed, though the volume had moved: the move's task ID holds a `>`, which pvebakery's pattern stopped at. A
 reassign made to fail before its rename was put back on the old slot, and the next refresh handed the volume over.
 
+### Backups of a data volume
+
+A container's data volume is left out of Proxmox VE's backups unless its launch template says otherwise: pvebakery makes
+it with `backup=0`, so a backup job succeeds but saves only the root filesystem, which the next refresh replaces anyway.
+If the volume holds something that can't be made again, such as a database, include it:
+
+```yaml
+dataVolume:
+  sizeGiB: 20
+  mountPoint: /var/lib/app
+  backup: true
+```
+
+- **It only marks the volume.** pvebakery makes no backup job: that's yours, in Proxmox VE (Datacenter → Backup).
+- **An existing container** gets a changed setting as it gets any other drift: reported once a day, and applied by a
+  refresh asked for by name or by the next image's. That is a swap, so the container stops for about a minute. Only
+  `backup=` changes on its `mp1` line; the volume and its other options stay. If Proxmox VE refuses the change (a backup
+  holds the container's lock, say), the refresh fails and the container runs on as it was.
+- **Left out of the template,** a new container's volume gets `backup=0`, and an existing one's setting stays as it is,
+  with no drift: one set by hand, or one from a `backup: true` since taken out. To turn it off, set `backup: false`.
+- **A VM's data volume** is in the VM's backups already, as any disk of its is, so `check` refuses `backup` there.
+
 ### warm-pool
 
 N disposable VM workers. Each is made from the image (not started at boot), started, checked to be on its row's
@@ -976,7 +1000,7 @@ one, [examples/labgate-gateway](../examples/labgate-gateway/), whose hook import
 - A `launchHook` names a file in `launch-hooks/`.
 - Strategy and kind rules: `dataVolume` with two-slots needs `healthCheck.baked` and no `readBack`; `mac` not with
   two-slots, `macs` two-slots only; two-slots needs `address: dhcp`; `readBack` two-slots VMs only, with `handoverCheck` exactly when `readBack` is set;
-  `swapMiB` and `hostKey` containers only, a list of `hostKey`s one or two of different names and types; every SSH key
+  `swapMiB`, `hostKey` and `dataVolume.backup` containers only, a list of `hostKey`s one or two of different names and types; every SSH key
   type is one of [the four](#ssh-key-types); `hostname` and `launchHook` same-identity containers only; `replaces` and
   `githubRunner` same-identity VMs only; `onDemand` same-identity VMs only, not with `ha`; `haRule` same-identity or
   two-slots, with `ha`; `ha` needs `replicate`.

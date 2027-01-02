@@ -75,8 +75,9 @@ mounted under `/etc`, so it's mounted on `/var/lib/pihole` and `/etc/pihole` is 
 - **On an empty volume,** `pihole-launch` copies the seed in, so the first launch blocks names at once.
 - **On a volume with state,** it copies nothing, and brings the lists' database up to the new release's schema.
 
-The volume isn't in Proxmox VE's own backups (pvebakery makes it with `backup=0`). Export a Teleporter file now and
-then: Settings → Teleporter, on each copy.
+The volume isn't in Proxmox VE's own backups unless the launch template sets
+[`dataVolume.backup: true`](../../docs/tree.md#backups-of-a-data-volume). Export a Teleporter file now and then:
+Settings → Teleporter, on each copy.
 
 Files on the volume are owned by number, so the component makes the `pihole` user with a fixed UID and GID, 640. If your
 parent image already uses 640, the build fails at that step: pick another free number there and in the validate check.

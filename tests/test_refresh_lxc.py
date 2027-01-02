@@ -254,8 +254,92 @@ class RefreshLxc(Lxc, bakery.RefreshBase):
         self.assertEqual(pk.template_drift(lt, g, {k: v for k, v in cfg.items() if k != "mp1"}, True), [],
                          "no mp1 to compare: nothing to drift")
         self.assertEqual(pk.template_drift(dict(lt, dataVolume=None), g, cfg, True), [], "no dataVolume: nothing")
-        self.assertEqual(pk.moved_mp("local-zfs:subvol-1-disk-1,backup=0", "/x"),
+        self.assertEqual(pk.mp_with("local-zfs:subvol-1-disk-1,backup=0", "mp", "/x"),
                          "local-zfs:subvol-1-disk-1,mp=/x,backup=0", "no mp= yet: added after the volume")
+
+    MP1 = "local-zfs:subvol-9011-disk-1,mp=/srv/data,backup={},size=1G"
+
+    def backup(self, on):
+        self.tree["launch-templates"]["hello-ct"]["dataVolume"]["backup"] = on
+
+    def test_a_new_containers_data_volume_is_in_backups_only_when_the_template_says(self):
+        self.backup(True)
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.ct()["cfg"]["mp1"], self.MP1.format(1))
+        self.assertNotIn("drift", self.refresh()[1])
+
+    def test_a_new_containers_data_volume_with_backup_false_is_left_out(self):
+        self.backup(False)
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.ct()["cfg"]["mp1"], self.MP1.format(0))
+        self.assertNotIn("drift", self.refresh()[1])
+
+    def test_an_existing_data_volume_follows_the_templates_backup_both_ways(self):
+        self.assertEqual(self.run_it()[0], 0)
+        st = self.node()
+        st["cts"]["9011"]["cfg"]["mp1"] += ",mountoptions=noatime"   # set by hand: kept
+        self.node(st)
+        line, was, disk = self.MP1 + ",mountoptions=noatime", 0, 2
+        for on, text in ((True, "false → true"), (False, "true → false")):
+            self.backup(on)
+            fails, out = self.refresh()
+            self.assertEqual(fails, 0, out)
+            self.assertIn(f"template drift: dataVolume.backup {text}", out)
+            self.assertEqual(self.ct()["cfg"]["mp1"], line.format(was), "nothing changed by itself")
+            fails, out = self.refresh(force=True)
+            self.assertEqual(fails, 0, out)
+            was = int(on)
+            self.assertEqual(self.ct()["cfg"]["mp1"], line.format(was), "only its backup=")
+            self.assertIn(f"--mp1 {line.format(was)}", self.set_with_rootfs(disk), "with the root filesystem's swap")
+            self.assertEqual(self.node()["vols"][OTHER].count("subvol-9011-disk-1"), 1, "the same volume, no new one")
+            self.assertIn(f"dataVolume.backup {text} applied", self.posts[-1][1])
+            disk += 1
+            before = len(self.calls())
+            self.assertNotIn("drift", self.refresh()[1], "applied: no drift left")
+            self.refresh(force=True)
+            self.assertNotIn("--mp1", self.calls()[before:], "unchanged: not written")
+
+    def test_a_new_image_applies_the_templates_backup(self):
+        self.assertEqual(self.run_it()[0], 0)
+        self.backup(True)
+        self.assertEqual(self.run_it()[0], 0)   # build 2 refreshes onto it
+        self.assertEqual(self.ct()["cfg"]["mp1"], self.MP1.format(1))
+
+    def test_a_refused_backup_change_leaves_the_container_as_it_was_and_is_tried_again(self):
+        self.assertEqual(self.run_it()[0], 0)
+        rootfs = self.ct()["cfg"]["rootfs"]
+        self.backup(True)
+        self.failing("backup=1")   # the swap's one config call, as when a backup holds the lock
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 1, out)
+        c = self.ct()
+        self.assertEqual((c["cfg"]["mp1"], c["cfg"]["rootfs"], c["status"]), (self.MP1.format(0), rootfs, "running"))
+        self.assertIn("guest hello-ct not refreshed", self.posts[-1][1])
+        self.assertIn("subvol-9011-disk-1", self.node()["vols"][OTHER], "the data volume is still there")
+        fails, out = self.refresh(force=True)
+        self.assertEqual(fails, 0, out)
+        self.assertEqual(self.ct()["cfg"]["mp1"], self.MP1.format(1))
+
+    def test_backup_drift_is_only_the_templates_own_setting(self):
+        lt = self.tree["launch-templates"]["hello-ct"]
+        lt.pop("swapMiB")
+        g = pk.CtGuest(lt, 9011, None)
+
+        def drift(line, **backup):
+            cfg = {"cores": lt["cores"], "memory": lt["memoryMiB"], "net0": g.net(), "mp1": line}
+            t = dict(lt, dataVolume={"sizeGiB": 1, "mountPoint": "/srv/data", **backup})
+            new, old, rows = pk.drift_config(t, g, cfg, True)
+            self.assertEqual(old, {"mp1": line} if new else {})
+            return new.get("mp1"), [f for f, _, _ in rows]
+        vol = "local-zfs:subvol-9011-disk-1"
+        self.assertEqual(drift(f"{vol},mp=/srv/data,backup=1"), (None, []), "left out: one set by hand stays")
+        self.assertEqual(drift(f"{vol},mp=/srv/data", backup=False), (None, []), "no backup=: left out already")
+        self.assertEqual(drift(f"{vol},mp=/srv/data", backup=True),
+                         (f"{vol},backup=1,mp=/srv/data", ["dataVolume.backup"]))
+        self.assertEqual(drift(f"{vol},mp=/srv/data,backup=yes", backup=True), (None, []), "Proxmox's other spellings")
+        self.assertEqual(drift(f"{vol},mp=/srv/old,backup=0,size=1G", backup=True),
+                         (f"{vol},mp=/srv/data,backup=1,size=1G", ["dataVolume.mountPoint", "dataVolume.backup"]),
+                         "both on the one line")
 
     def test_a_containers_swap_is_its_templates_and_drifts_only_when_set(self):
         # swapMiB left out: Proxmox's default and never a drift

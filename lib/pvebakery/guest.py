@@ -844,7 +844,9 @@ class CtGuest(Guest):
     def create_from(self, image_file, want_gib, onboot=False):
         """Made stopped and not started at boot; activate() turns that on once it has passed its health check. The
         data volume (mp1) is a ZFS dataset Proxmox makes with it, owned by the container's root, mounted at its path
-        and left out of vzdump (backup=0): made here once, and nothing in the pipeline touches it again."""
+        and left out of vzdump (backup=0) unless the template's dataVolume.backup is true: made here once. A swap can
+        change those two settings on its line (configdrift.drift_config); nothing in the pipeline touches the volume
+        itself again."""
         dv = self.lt.get("dataVolume")
         launch.check_image(self.node, image_file)
         pve.run_task(self.node, ("create", f"/nodes/{self.node}/lxc", "--vmid", str(self.vmid),
@@ -854,7 +856,8 @@ class CtGuest(Guest):
                  *(["--swap", str(self.lt["swapMiB"])] if "swapMiB" in self.lt else []),
                  "--cores", str(self.lt["cores"]), *self.cpu_units(),
                  "--rootfs", f"{instance.DISK_STORAGE}:{want_gib}", "--net0", self.net(),
-                 *(["--mp1", f"{instance.DISK_STORAGE}:{dv['sizeGiB']},mp={dv['mountPoint']},backup=0"] if dv else []),
+                 *(["--mp1", f"{instance.DISK_STORAGE}:{dv['sizeGiB']},mp={dv['mountPoint']},"
+                             f"backup={int(dv.get('backup', False))}"] if dv else []),
                  "--onboot", "1" if onboot else "0", "--start", "0", "--description", launch.image_note(image_file)),
                  instance.CREATE_LIMIT,
                  call=lambda *a, timeout: instance.create_guest(f"CT {self.vmid}", self.node, [config.PVESH, *a],
@@ -1159,7 +1162,7 @@ class CtGuest(Guest):
         replaces as unused0 (setting unused0 replaces whatever that line named), with the rootfs line's own
         options as they are (mountoptions, acl, quota: set by hand, the template has none), the description
         <note> (a refresh's carries no rollback line until the check passed), and <config>, the template drift's lines
-        (drift_config; mp1's mount path among them), in the same call. Everything else in the config stays.
+        (drift_config; mp1's mount path and backup= among them), in the same call. Everything else in the config stays.
         Unlike qm for a VM's scsi0, pct doesn't add the replaced rootfs as an unusedN by itself (seen on test and live
         refreshes), so unused0 is the only line naming it; a duplicate would show as an unrecorded unusedN, which
         stops the next refresh before it changes anything."""
