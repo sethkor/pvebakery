@@ -510,8 +510,15 @@ entry below says what to change; read it before you deploy that release.
     backup job succeeded but saved only the root filesystem. Set
     [`dataVolume.backup: true`](tree.md#backups-of-a-data-volume) on each container whose volume holds something that
     can't be made again: without it, a new container's volume is still left out. The backup job is still yours to make.
-  - **Setting it on a container you already have** takes a swap, which stops the container for about a minute: at a
-    refresh asked for by name, or at the next image's.
+  - **To fix a container you already have:** nothing changes until you do this, one container at a time.
+    1. Add `backup: true` under `dataVolume` in its launch template, run `pvebakery check`, and deploy your tree.
+    2. Run `pvebakery refresh NAME`, NAME being the launch template's. It stops the container for about a minute and
+       keeps the data volume. If its `idleCheck` says it's busy, nothing changes and the command exits 3: run it again
+       later, or with `--force`, which cuts off the container's work. If you skip this step, the next image's refresh
+       applies the setting; until then the scheduled run reports the difference once a day.
+    3. On the container's node, `pct config VMID` (the VMID stays the same) should show `backup=1` on the `mp1` line. If
+       it doesn't, go back to step 2: a backup now would still leave the volume out.
+    4. Run your backup job. Backups made before this don't hold the volume.
   - **If you've set `backup=1` on a data volume by hand**, it stays, unless the template says `backup: false`.
   - **Before going back to v0.19.0**, take `dataVolume.backup` out of every launch template: `check` there refuses it.
     Containers keep the setting they have. To leave a volume out of backups again, apply `backup: false` first.
